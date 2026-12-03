@@ -81,6 +81,18 @@ impl WorktreeCowReport {
     }
 }
 
+/// Returns the full-cluster byte count eligible for extent sharing.
+///
+/// ReFS shares full clusters via `FSCTL_DUPLICATE_EXTENTS_TO_FILE` and keeps
+/// any partial trailing cluster private to each file.
+pub(crate) const fn shared_bytes_for_file(bytes: u64, cluster_size: u32) -> u64 {
+    if cluster_size == 0 {
+        return 0;
+    }
+    let cluster = cluster_size as u64;
+    (bytes / cluster) * cluster
+}
+
 /// Platform volume metadata needed to decide whether two paths share a CoW volume.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CowVolumeInfo {
@@ -611,9 +623,8 @@ where
                             cluster_size_bytes = Some(cluster_size);
                         }
                         cloned_bytes = cloned_bytes.saturating_add(bytes);
-                        shared_bytes = shared_bytes.saturating_add(
-                            soda_windows::cow::shared_bytes_for_file(bytes, cluster_size),
-                        );
+                        shared_bytes =
+                            shared_bytes.saturating_add(shared_bytes_for_file(bytes, cluster_size));
                     }
                     CowCloneOutcome::ResidentCopied { bytes } => {
                         resident_files += 1;

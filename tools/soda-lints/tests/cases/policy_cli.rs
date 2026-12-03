@@ -493,3 +493,80 @@ fn checks_timing() {
         ("src/lib.rs", 9, 5, "no-tight-wall-clock-test-budget"),
     ]);
 }
+
+#[test]
+fn platform_specific_crates_and_std_os_modules_require_cfg_gates() {
+    Fixture::new(
+        r#"use std::os::windows::fs::MetadataExt;
+
+fn unguarded_calls() {
+    let _ = soda_windows::cow::shared_bytes_for_file(10, 4096);
+    let _ = windows_spawn::Command::new("tool");
+    let _ = rustix::io::Errno::SRCH;
+    let _ = std::os::unix::fs::PermissionsExt::mode;
+}
+
+#[cfg(windows)]
+fn guarded_windows() {
+    use std::os::windows::fs::MetadataExt;
+    let _ = soda_windows::cow::shared_bytes_for_file(10, 4096);
+    let _ = windows_spawn::Command::new("tool");
+}
+
+#[cfg(unix)]
+fn guarded_unix() {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = rustix::io::Errno::SRCH;
+}
+
+#[cfg(all(windows, test))]
+fn guarded_windows_test() {
+    let _ = soda_native_test_support::guard();
+}
+"#,
+    )
+    .assert_findings(&[
+        ("src/lib.rs", 1, 27, "unguarded-platform-api"),
+        ("src/lib.rs", 4, 13, "unguarded-platform-api"),
+        ("src/lib.rs", 5, 13, "unguarded-platform-api"),
+        ("src/lib.rs", 6, 13, "unguarded-platform-api"),
+        ("src/lib.rs", 7, 13, "unguarded-platform-api"),
+    ]);
+}
+
+#[test]
+fn platform_cfg_propagates_across_external_modules_and_windows_crate_boundary() {
+    let fixture = Fixture::new(
+        r#"#[cfg(windows)]
+mod win_only;
+mod shared;
+"#,
+    );
+    fs::write(
+        fixture.0.join("src").join("win_only.rs"),
+        "pub fn ok() { let _ = soda_windows::cow::shared_bytes_for_file(10, 4096); }\n",
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.join("src").join("shared.rs"),
+        "pub fn bad() { let _ = soda_windows::cow::shared_bytes_for_file(10, 4096); }\n",
+    )
+    .unwrap();
+    fs::create_dir_all(fixture.0.join("windows").join("src")).unwrap();
+    fs::write(
+        fixture.0.join("windows").join("src").join("lib.rs"),
+        r#"pub fn self_ref() { let _ = soda_windows::cow::shared_bytes_for_file(10, 4096); }
+pub fn bad_sys() { let _ = windows_sys::Win32::Foundation::FALSE; }
+#[cfg(windows)]
+pub fn ok_sys() { let _ = windows_sys::Win32::Foundation::FALSE; }
+"#,
+    )
+    .unwrap();
+    fixture.assert_findings_in(
+        &["src", "tests", "windows"],
+        &[
+            ("src/shared.rs", 1, 24, "unguarded-platform-api"),
+            ("windows/src/lib.rs", 2, 28, "unguarded-platform-api"),
+        ],
+    );
+}

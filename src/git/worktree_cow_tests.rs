@@ -1038,6 +1038,26 @@ fn reports_cluster_aligned_shared_bytes_and_resident_bytes() -> TestResult {
     Ok(())
 }
 
+#[cfg(windows)]
+#[test]
+fn shared_bytes_for_file_matches_windows_cow_helper() {
+    for &(bytes, cluster_size) in &[
+        (0u64, 0u32),
+        (1024, 0),
+        (0, 65_536),
+        (4_095, 4_096),
+        (4_096, 4_096),
+        (70_001, 65_536),
+        (131_072, 65_536),
+        (u64::MAX / 2, 65_536),
+    ] {
+        assert_eq!(
+            shared_bytes_for_file(bytes, cluster_size),
+            soda_windows::cow::shared_bytes_for_file(bytes, cluster_size)
+        );
+    }
+}
+
 #[test]
 fn verifies_and_clones_large_worktree_in_parallel_deterministically() -> TestResult {
     use std::sync::atomic::AtomicUsize;

@@ -74,6 +74,13 @@ cargo run --quiet --manifest-path tools\soda-lints\Cargo.toml -- check src
 - CI applies the semantic checker to every Rust source file under `src`,
   including test modules. The standalone checker source under `tools` is
   covered by its own fmt, Clippy, and test gates.
+- CI also runs `check-policy` across `src`, `tests`, `windows`, `ui-contract`,
+  and `xtask`, including `unguarded-platform-api`, which rejects unguarded
+  references to Windows-only (`soda_windows`, `soda_native_test_support`,
+  `self_replace`, `windows_spawn`, `windows_sys`, `std::os::windows`) or
+  Unix-only (`rustix`, `signal_hook`, `std::os::unix`) crates and modules
+  outside matching `#[cfg(windows)]` / `#[cfg(unix)]` scopes so cross-platform
+  compile breaks surface locally before push.
 - CI also runs `check-env` across `src`, `tests`, `windows`,
   and `xtask` to block any direct environment-variable configuration,
   enumeration, mutation, or removal outside the linter's explicit test fixtures.

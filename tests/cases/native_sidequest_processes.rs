@@ -151,7 +151,7 @@ impl FixtureTools {
                 );
                 fs::write(&wrapper, contents).expect("write fake cmd wrapper");
             }
-            #[cfg(not(windows))]
+            #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
                 let wrapper = bin.join(manager);

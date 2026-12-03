@@ -10,6 +10,7 @@ use std::sync::Mutex;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
+mod platform_guard;
 mod rust_style;
 mod structure;
 mod test_policy;
