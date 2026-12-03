@@ -920,6 +920,10 @@ mod tests {
             resident_files: 3,
             empty_files: 1,
             fallback_files: 0,
+            cluster_size_bytes: Some(65_536),
+            cloned_bytes: 1_048_576,
+            shared_bytes: 983_040,
+            resident_bytes: 8_192,
             donor_path: Some("D:\\repo".to_owned()),
         });
         mutate_global_sidequests(&home, |registry| {

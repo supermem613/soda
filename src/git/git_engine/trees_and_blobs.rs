@@ -869,7 +869,8 @@ impl GitRepository {
     ) -> Result<Vec<u8>, GitRepositoryError> {
         let path = path.as_ref();
         let policy = self.checkout_form_policy(path)?;
-        let bytes = self.checkout_builtin_form(path, bytes, policy, AttrCheckFlags::default())?;
+        let bytes =
+            self.checkout_builtin_form(path, bytes, policy, AttrCheckFlags::default(), true)?;
         self.filter_checkout_bytes(path, &bytes, gix_filter::driver::Operation::Smudge)
     }
 
@@ -900,12 +901,65 @@ impl GitRepository {
         oid: Oid,
         path: &Path,
     ) -> Result<Vec<u8>, GitRepositoryError> {
-        let policy = self.checkout_form_policy_with_flags(path, AttrCheckFlags::INDEX_ONLY)?;
+        self.read_blob_worktree_form_with_scope(oid, path, true, false)
+    }
+
+    pub(crate) fn read_blob_checkout_worktree_form(
+        &self,
+        oid: Oid,
+        path: &Path,
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        // WHY: libgit2 checkout_index reads effective Git config (including global core.autocrlf
+        // and core.eol) and expands +ident before EOL/encoding conversion.
+        self.read_blob_worktree_form_with_scope(oid, path, false, true)
+    }
+
+    fn read_blob_worktree_form_with_scope(
+        &self,
+        oid: Oid,
+        path: &Path,
+        local_only: bool,
+        expand_ident: bool,
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        let policy =
+            self.checkout_form_policy_with_flags(path, AttrCheckFlags::INDEX_ONLY, local_only)?;
         let blob = self
             ._repository
             .find_blob(oid)
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        self.checkout_builtin_form(path, blob.content(), policy, AttrCheckFlags::INDEX_ONLY)
+        let ident_expanded;
+        let input_bytes: &[u8] = if expand_ident {
+            match checkout_form_attribute(
+                &self._repository,
+                path,
+                "ident",
+                AttrCheckFlags::INDEX_ONLY,
+            )? {
+                AttrValue::Unspecified | AttrValue::False => blob.content(),
+                AttrValue::True => {
+                    ident_expanded = crate::checkout_form::expand_checkout_ident(
+                        blob.content(),
+                        &oid.to_string(),
+                    );
+                    &ident_expanded
+                }
+                AttrValue::String(value) => {
+                    return Err(malformed_checkout_attribute("ident", value));
+                }
+                AttrValue::Bytes(value) => {
+                    return Err(malformed_checkout_attribute_bytes("ident", value));
+                }
+            }
+        } else {
+            blob.content()
+        };
+        self.checkout_builtin_form(
+            path,
+            input_bytes,
+            policy,
+            AttrCheckFlags::INDEX_ONLY,
+            local_only,
+        )
     }
 
     pub(super) fn checkout_builtin_form(
@@ -914,6 +968,7 @@ impl GitRepository {
         bytes: &[u8],
         policy: CheckoutFormPolicy,
         flags: AttrCheckFlags,
+        local_only: bool,
     ) -> Result<Vec<u8>, GitRepositoryError> {
         let (encoding, policy) = match policy {
             CheckoutFormPolicy::Encoded { encoding, eol } => (
@@ -926,7 +981,7 @@ impl GitRepository {
             ),
             policy => (None, policy),
         };
-        let bytes = self.checkout_eol_form(path, bytes, policy, flags)?;
+        let bytes = self.checkout_eol_form(path, bytes, policy, flags, local_only)?;
         // Reads fail before smudge on malformed encoding. SDK mutation's diagnostic
         // and continue behavior must not be used for reads or public DPK apply.
         convert_checkout_form(
@@ -942,6 +997,7 @@ impl GitRepository {
         bytes: &[u8],
         policy: CheckoutFormPolicy,
         flags: AttrCheckFlags,
+        local_only: bool,
     ) -> Result<Vec<u8>, GitRepositoryError> {
         if matches!(policy, CheckoutFormPolicy::UnsupportedFilter { .. }) {
             return Ok(bytes.to_vec());
@@ -949,7 +1005,7 @@ impl GitRepository {
         // Git checkout expands LF only for CRLF output. It never cleans stored CRLF.
         // Automatic expansion preserves existing CR and full-buffer binary data.
         match self
-            .checkout_eol_inputs(path, flags, true)?
+            .checkout_eol_inputs(path, flags, local_only)?
             .resolve_worktree_eol_mode()
         {
             WorktreeEolMode::Preserve => return Ok(bytes.to_vec()),

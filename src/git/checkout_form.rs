@@ -20,6 +20,62 @@ pub(crate) fn automatic_checkout_preserves_bytes(bytes: &[u8]) -> bool {
     nonprintable > printable / 128
 }
 
+/// Expands the first `$Id...$` marker to `$Id: <oid> $`, matching libgit2's
+/// `ident` smudge filter (`ident_insert_id` in `libgit2/src/libgit2/ident.c`).
+pub(crate) fn expand_checkout_ident(bytes: &[u8], oid_hex: &str) -> Vec<u8> {
+    if is_binary_for_ident(bytes) {
+        return bytes.to_vec();
+    }
+    let Some((id_start, id_end)) = find_ident_span(bytes) else {
+        return bytes.to_vec();
+    };
+    let mut out = Vec::with_capacity(bytes.len() - (id_end - id_start) + 7 + oid_hex.len());
+    out.extend_from_slice(&bytes[..id_start]);
+    out.extend_from_slice(b"$Id: ");
+    out.extend_from_slice(oid_hex.as_bytes());
+    out.extend_from_slice(b" $");
+    out.extend_from_slice(&bytes[id_end..]);
+    out
+}
+
+fn is_binary_for_ident(bytes: &[u8]) -> bool {
+    // WHY: libgit2's git_str_is_binary inspects the first 8000 bytes (GIT_FILTER_BYTES_TO_CHECK_NUL).
+    let sample = &bytes[..bytes.len().min(8000)];
+    if sample.contains(&0) {
+        return true;
+    }
+    let (printable, nonprintable) =
+        sample
+            .iter()
+            .fold((0usize, 0usize), |counts, byte| match byte {
+                b'\n' | b'\r' | b'\t' | b'\x0c' | b'\x0b' | b'\x08' | b'\x1b' => {
+                    (counts.0 + 1, counts.1)
+                }
+                _ if byte.is_ascii_control() => (counts.0, counts.1 + 1),
+                _ => (counts.0 + 1, counts.1),
+            });
+    nonprintable > printable / 128
+}
+
+fn find_ident_span(bytes: &[u8]) -> Option<(usize, usize)> {
+    let mut cursor = 0usize;
+    while bytes.len().saturating_sub(cursor) > 3 {
+        let rel_dollar = bytes[cursor..].iter().position(|&b| b == b'$')?;
+        let dollar = cursor + rel_dollar;
+        let after = dollar + 1;
+        if bytes.len().saturating_sub(after) < 3 {
+            return None;
+        }
+        if bytes[after] == b'I' && bytes[after + 1] == b'd' {
+            let search_start = after + 2;
+            let close_rel = bytes[search_start..].iter().position(|&b| b == b'$')?;
+            return Some((dollar, search_start + close_rel + 1));
+        }
+        cursor = after;
+    }
+    None
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CheckoutTextAttr {
     Unspecified,

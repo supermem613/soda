@@ -997,16 +997,21 @@ impl GitRepository {
         let materialize_result =
             (|| -> Result<(crate::worktree_cow::WorktreeCowReport, Self), GitRepositoryError> {
                 let mut linked_git = GitRepository::discover(path)?;
+                let worker_root = path.to_path_buf();
                 let report = crate::worktree_cow::materialize_worktree_with_backend(
                     &self._repository,
                     linked_git.native_repository(),
                     path,
                     target,
                     validated_sparse.as_deref(),
-                    |oid, rel_path| {
-                        linked_git
-                            .read_blob_index_worktree_form(oid, rel_path)
-                            .map_err(|error| error.to_string())
+                    || {
+                        let worker_git = GitRepository::discover(&worker_root)
+                            .map_err(|error| error.to_string())?;
+                        Ok(move |oid, rel_path: &Path| {
+                            worker_git
+                                .read_blob_checkout_worktree_form(oid, rel_path)
+                                .map_err(|error| error.to_string())
+                        })
                     },
                     &crate::worktree_cow::NativeCowBackend,
                 )

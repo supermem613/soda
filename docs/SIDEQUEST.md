@@ -453,7 +453,8 @@ Git checkout. To use ReFS CoW when your repo is on a Dev Drive, place the
 sidequest root on the same volume with `sidequest.root` or `-r`.
 
 `sd sidequest start` returns a `cow` object (`active`, `reason`, `clonedFiles`,
-`residentFiles`, `emptyFiles`, `fallbackFiles`, and optional `donorPath`), and
+`residentFiles`, `emptyFiles`, `fallbackFiles`, optional `clusterSizeBytes`,
+`clonedBytes`, `sharedBytes`, `residentBytes`, and optional `donorPath`), and
 persists it on the sidequest entry so `sd sidequest list` and
 `sd sidequest diagnose` report whether CoW was active.
 

@@ -307,7 +307,7 @@
     },
     {
       "before": "start: [{ name, path, stream, originStream, base, status, bootstrapStatus, bootstrapManager, bootstrapCommand, bootstrapReason, bootstrapHint, bootstrapNodeWarning }];",
-      "after": "start: [{ name, path, stream, originStream, base, status, cow: { active, reason, clonedFiles, residentFiles, emptyFiles, fallbackFiles, donorPath? }, bootstrapStatus, bootstrapManager, bootstrapCommand, bootstrapReason, bootstrapHint, bootstrapNodeWarning }];"
+      "after": "start: [{ name, path, stream, originStream, base, status, cow: { active, reason, clonedFiles, residentFiles, emptyFiles, fallbackFiles, clusterSizeBytes?, clonedBytes, sharedBytes, residentBytes, donorPath? }, bootstrapStatus, bootstrapManager, bootstrapCommand, bootstrapReason, bootstrapHint, bootstrapNodeWarning }];"
     },
     {
       "before": "  - resolve [options] <file>",

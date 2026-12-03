@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::UNIX_EPOCH;
 
 use git2::build::CheckoutBuilder;
@@ -29,6 +30,15 @@ pub const COW_REASON_PROBE_FAILED: &str = "probe-failed";
 
 const REGULAR_FILE_MODE: u32 = 0o100_644;
 const EXECUTABLE_FILE_MODE: u32 = 0o100_755;
+/// Minimum eligible files before spawning parallel CoW workers.
+/// Measured on ReFS Dev Drive (`P:\`) and aligned with `parallel_checkout.rs` (<15ms sequential below 32 files).
+const PARALLEL_COW_MIN_FILES: usize = 32;
+/// Work-stealing chunk size per worker thread.
+/// Measured on ReFS Dev Drive (`P:\`) with 301 files (7 MB, `* text=auto eol=lf`): ~986ms debug end-to-end.
+const COW_WORKER_CHUNK_SIZE: usize = 16;
+/// Maximum concurrent worker threads for ReFS block cloning and byte verification.
+/// Matches `parallel_checkout.rs` 16-worker NVMe scaling ceiling.
+const MAX_PARALLEL_COW_WORKERS: usize = 16;
 
 /// Structured report describing whether copy-on-write was active while
 /// materializing a sidequest worktree and how files were materialized.
@@ -42,6 +52,14 @@ pub struct WorktreeCowReport {
     pub empty_files: usize,
     pub fallback_files: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster_size_bytes: Option<u32>,
+    #[serde(default)]
+    pub cloned_bytes: u64,
+    #[serde(default)]
+    pub shared_bytes: u64,
+    #[serde(default)]
+    pub resident_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub donor_path: Option<String>,
 }
 
@@ -54,6 +72,10 @@ impl WorktreeCowReport {
             resident_files: 0,
             empty_files: 0,
             fallback_files,
+            cluster_size_bytes: None,
+            cloned_bytes: 0,
+            shared_bytes: 0,
+            resident_bytes: 0,
             donor_path: None,
         }
     }
@@ -79,15 +101,15 @@ pub struct CowFileStat {
 /// Per-file outcome returned by the platform CoW backend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CowCloneOutcome {
-    BlockCloned,
-    ResidentCopied,
+    BlockCloned { bytes: u64, cluster_size: u32 },
+    ResidentCopied { bytes: u64 },
     EmptyCreated,
 }
 
 /// Abstraction over platform-specific CoW file operations so materialization logic
 /// can be verified on non-ReFS hosts with an in-memory/filesystem fake backend.
-pub trait CowBackend {
-    type DirHandle;
+pub trait CowBackend: Sync {
+    type DirHandle: Sync;
     type FileHandle;
 
     fn is_supported_platform(&self) -> bool;
@@ -168,9 +190,15 @@ impl CowBackend for NativeCowBackend {
     ) -> io::Result<(CowCloneOutcome, CowFileStat)> {
         let (outcome, stat) = soda_windows::cow::clone_open_file(source, destination)?;
         let mapped_outcome = match outcome {
-            soda_windows::cow::CloneOutcome::BlockCloned { .. } => CowCloneOutcome::BlockCloned,
-            soda_windows::cow::CloneOutcome::CopiedResident { .. } => {
-                CowCloneOutcome::ResidentCopied
+            soda_windows::cow::CloneOutcome::BlockCloned {
+                bytes,
+                cluster_size,
+            } => CowCloneOutcome::BlockCloned {
+                bytes,
+                cluster_size,
+            },
+            soda_windows::cow::CloneOutcome::CopiedResident { bytes } => {
+                CowCloneOutcome::ResidentCopied { bytes }
             }
             soda_windows::cow::CloneOutcome::Empty => CowCloneOutcome::EmptyCreated,
         };
@@ -281,18 +309,19 @@ impl From<git2::Error> for WorktreeCowError {
 /// so libgit2 does not redundantly inflate tracked files before CoW runs.
 /// When `sparse_paths` is `Some(paths)`, only files inside the cone are materialized and
 /// unselected index entries receive `SKIP_WORKTREE`.
-pub fn materialize_worktree_with_backend<B, F>(
+pub fn materialize_worktree_with_backend<B, F, R>(
     source_repo: &Repository,
     linked_repo: &Repository,
     worktree_path: &Path,
     target: Oid,
     sparse_paths: Option<&[&str]>,
-    expected_worktree_bytes: F,
+    create_expected_reader: F,
     backend: &B,
 ) -> Result<WorktreeCowReport, WorktreeCowError>
 where
     B: CowBackend,
-    F: Fn(Oid, &Path) -> Result<Vec<u8>, String>,
+    F: Fn() -> Result<R, String> + Sync,
+    R: Fn(Oid, &Path) -> Result<Vec<u8>, String>,
 {
     let commit = linked_repo.find_commit(target)?;
     let target_tree = commit.tree()?;
@@ -344,7 +373,7 @@ where
                 &selected_indices,
                 sparse_paths,
                 donor,
-                expected_worktree_bytes,
+                &create_expected_reader,
                 backend,
             )?,
             DonorSelection::Unavailable(reason) => {
@@ -379,6 +408,7 @@ struct SelectedDonor<D> {
     root_handle: D,
     index_entries: HashMap<Vec<u8>, IndexEntry>,
     index_mtime: Option<(i32, u32)>,
+    has_eol_conversion_config: bool,
 }
 
 fn select_donor<B: CowBackend>(
@@ -473,6 +503,7 @@ fn try_open_compatible_donor<B: CowBackend>(
 
     let root_handle = backend.open_directory_locked(donor_path).ok()?;
     let index_mtime = file_mtime_unix(&donor_repo.path().join("index"));
+    let has_eol_conversion_config = donor_has_eol_conversion_config(&donor_repo);
     let head_tree_id = donor_head_tree.id();
     drop(donor_head_tree);
     drop(donor_index);
@@ -484,11 +515,34 @@ fn try_open_compatible_donor<B: CowBackend>(
         root_handle,
         index_entries,
         index_mtime,
+        has_eol_conversion_config,
     })
 }
 
+struct CowWorkItem {
+    entry_idx: usize,
+    rel_path: PathBuf,
+    destination: PathBuf,
+    blob_oid: Oid,
+    donor_file_size: u32,
+    donor_mtime_seconds: i32,
+    donor_mtime_nanoseconds: u32,
+    require_byte_verification: bool,
+}
+
+fn cow_worker_count(item_count: usize) -> usize {
+    if item_count < PARALLEL_COW_MIN_FILES {
+        return 1;
+    }
+    let available = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1);
+    let max_useful = item_count.div_ceil(COW_WORKER_CHUNK_SIZE).max(1);
+    available.clamp(1, MAX_PARALLEL_COW_WORKERS).min(max_useful)
+}
+
 #[allow(clippy::too_many_arguments)]
-fn materialize_from_donor<B, F>(
+fn materialize_from_donor<B, F, R>(
     linked_repo: &Repository,
     worktree_path: &Path,
     index: &mut git2::Index,
@@ -496,44 +550,82 @@ fn materialize_from_donor<B, F>(
     selected_indices: &[usize],
     sparse_paths: Option<&[&str]>,
     donor: SelectedDonor<B::DirHandle>,
-    expected_worktree_bytes: F,
+    create_expected_reader: &F,
     backend: &B,
 ) -> Result<WorktreeCowReport, WorktreeCowError>
 where
     B: CowBackend,
-    F: Fn(Oid, &Path) -> Result<Vec<u8>, String>,
+    F: Fn() -> Result<R, String> + Sync,
+    R: Fn(Oid, &Path) -> Result<Vec<u8>, String>,
 {
     let donor_head_tree = donor.repo.find_tree(donor.head_tree_id)?;
     let mut created_dirs: HashSet<PathBuf> = HashSet::new();
     let mut fallback_indices: Vec<usize> = Vec::new();
-    let mut cloned_files = 0usize;
-    let mut resident_files = 0usize;
-    let mut empty_files = 0usize;
+    let mut work_items: Vec<CowWorkItem> = Vec::with_capacity(selected_indices.len());
 
     for &entry_idx in selected_indices {
-        let entry = &mut all_entries[entry_idx];
-        match try_clone_single_entry(
+        let entry = &all_entries[entry_idx];
+        match prepare_cow_work_item(
             &donor,
             &donor_head_tree,
             worktree_path,
+            entry_idx,
             entry,
             &mut created_dirs,
-            &expected_worktree_bytes,
-            backend,
         ) {
+            Some(item) => work_items.push(item),
+            None => fallback_indices.push(entry_idx),
+        }
+    }
+
+    let resolved = execute_cow_work_items(
+        &work_items,
+        &donor.root_handle,
+        donor.index_mtime,
+        create_expected_reader,
+        backend,
+    );
+
+    let mut cloned_files = 0usize;
+    let mut resident_files = 0usize;
+    let mut empty_files = 0usize;
+    let mut cluster_size_bytes: Option<u32> = None;
+    let mut cloned_bytes = 0u64;
+    let mut shared_bytes = 0u64;
+    let mut resident_bytes = 0u64;
+
+    for (item, result) in work_items.iter().zip(resolved) {
+        match result {
             Some((outcome, dest_stat)) => {
+                let entry = &mut all_entries[item.entry_idx];
                 entry.ctime = IndexTime::new(dest_stat.ctime_seconds, dest_stat.ctime_nanoseconds);
                 entry.mtime = IndexTime::new(dest_stat.mtime_seconds, dest_stat.mtime_nanoseconds);
                 entry.file_size = dest_stat.file_size as u32;
                 match outcome {
-                    CowCloneOutcome::BlockCloned => cloned_files += 1,
-                    CowCloneOutcome::ResidentCopied => resident_files += 1,
+                    CowCloneOutcome::BlockCloned {
+                        bytes,
+                        cluster_size,
+                    } => {
+                        cloned_files += 1;
+                        if cluster_size > 0 {
+                            cluster_size_bytes = Some(cluster_size);
+                        }
+                        cloned_bytes = cloned_bytes.saturating_add(bytes);
+                        shared_bytes = shared_bytes.saturating_add(
+                            soda_windows::cow::shared_bytes_for_file(bytes, cluster_size),
+                        );
+                    }
+                    CowCloneOutcome::ResidentCopied { bytes } => {
+                        resident_files += 1;
+                        resident_bytes = resident_bytes.saturating_add(bytes);
+                    }
                     CowCloneOutcome::EmptyCreated => empty_files += 1,
                 }
             }
-            None => fallback_indices.push(entry_idx),
+            None => fallback_indices.push(item.entry_idx),
         }
     }
+    fallback_indices.sort_unstable();
 
     stage_index_entries(index, all_entries, sparse_paths)?;
     if fallback_indices.is_empty() {
@@ -554,23 +646,22 @@ where
         resident_files,
         empty_files,
         fallback_files: fallback_indices.len(),
+        cluster_size_bytes,
+        cloned_bytes,
+        shared_bytes,
+        resident_bytes,
         donor_path: active.then(|| donor.path.to_string_lossy().into_owned()),
     })
 }
 
-fn try_clone_single_entry<B, F>(
-    donor: &SelectedDonor<B::DirHandle>,
+fn prepare_cow_work_item<D>(
+    donor: &SelectedDonor<D>,
     donor_head_tree: &Tree<'_>,
     worktree_path: &Path,
+    entry_idx: usize,
     entry: &IndexEntry,
     created_dirs: &mut HashSet<PathBuf>,
-    expected_worktree_bytes: &F,
-    backend: &B,
-) -> Option<(CowCloneOutcome, CowFileStat)>
-where
-    B: CowBackend,
-    F: Fn(Oid, &Path) -> Result<Vec<u8>, String>,
-{
+) -> Option<CowWorkItem> {
     if entry.mode != REGULAR_FILE_MODE && entry.mode != EXECUTABLE_FILE_MODE {
         return None;
     }
@@ -593,23 +684,8 @@ where
         return None;
     }
 
-    let donor_file = backend
-        .open_relative_regular_file_locked(&donor.root_handle, &rel_path)
-        .ok()?;
-    let donor_stat = backend.stat_open_file(&donor_file).ok()?;
-
-    if !donor_file_is_clean(
-        &donor_file,
-        donor_stat,
-        donor_index_entry,
-        donor.index_mtime,
-        entry.id,
-        &rel_path,
-        expected_worktree_bytes,
-        backend,
-    ) {
-        return None;
-    }
+    let require_byte_verification =
+        donor.has_eol_conversion_config || has_content_conversion_attribute(&donor.repo, &rel_path);
 
     let destination = worktree_path.join(&rel_path);
     if let Some(parent) = destination.parent() {
@@ -618,42 +694,176 @@ where
         }
     }
 
-    backend.clone_open_file(&donor_file, &destination).ok()
+    Some(CowWorkItem {
+        entry_idx,
+        rel_path,
+        destination,
+        blob_oid: entry.id,
+        donor_file_size: donor_index_entry.file_size,
+        donor_mtime_seconds: donor_index_entry.mtime.seconds(),
+        donor_mtime_nanoseconds: donor_index_entry.mtime.nanoseconds(),
+        require_byte_verification,
+    })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn donor_file_is_clean<B, F>(
+fn execute_cow_work_items<B, F, R>(
+    work_items: &[CowWorkItem],
+    donor_root_handle: &B::DirHandle,
+    donor_index_mtime: Option<(i32, u32)>,
+    create_expected_reader: &F,
+    backend: &B,
+) -> Vec<Option<(CowCloneOutcome, CowFileStat)>>
+where
+    B: CowBackend,
+    F: Fn() -> Result<R, String> + Sync,
+    R: Fn(Oid, &Path) -> Result<Vec<u8>, String>,
+{
+    let mut resolved = vec![None; work_items.len()];
+    let worker_count = cow_worker_count(work_items.len());
+    if worker_count <= 1 {
+        let mut expected_reader: Option<Result<R, String>> = None;
+        for (idx, item) in work_items.iter().enumerate() {
+            resolved[idx] = clone_prepared_item(
+                item,
+                donor_root_handle,
+                donor_index_mtime,
+                &mut expected_reader,
+                create_expected_reader,
+                backend,
+            );
+        }
+        return resolved;
+    }
+
+    let next_index = AtomicUsize::new(0);
+    let worker_outputs = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            handles.push(scope.spawn(|| {
+                let mut local_results: Vec<(usize, (CowCloneOutcome, CowFileStat))> = Vec::new();
+                let mut expected_reader: Option<Result<R, String>> = None;
+                loop {
+                    let start = next_index.fetch_add(COW_WORKER_CHUNK_SIZE, Ordering::Relaxed);
+                    if start >= work_items.len() {
+                        break;
+                    }
+                    let end = (start + COW_WORKER_CHUNK_SIZE).min(work_items.len());
+                    for (offset, item) in work_items[start..end].iter().enumerate() {
+                        if let Some(outcome) = clone_prepared_item(
+                            item,
+                            donor_root_handle,
+                            donor_index_mtime,
+                            &mut expected_reader,
+                            create_expected_reader,
+                            backend,
+                        ) {
+                            local_results.push((start + offset, outcome));
+                        }
+                    }
+                }
+                local_results
+            }));
+        }
+
+        let mut all_outputs = Vec::with_capacity(handles.len());
+        for handle in handles {
+            if let Ok(local_results) = handle.join() {
+                all_outputs.push(local_results);
+            }
+        }
+        all_outputs
+    });
+
+    for local_results in worker_outputs {
+        for (idx, outcome) in local_results {
+            resolved[idx] = Some(outcome);
+        }
+    }
+    resolved
+}
+
+fn clone_prepared_item<B, F, R>(
+    item: &CowWorkItem,
+    donor_root_handle: &B::DirHandle,
+    donor_index_mtime: Option<(i32, u32)>,
+    expected_reader: &mut Option<Result<R, String>>,
+    create_expected_reader: &F,
+    backend: &B,
+) -> Option<(CowCloneOutcome, CowFileStat)>
+where
+    B: CowBackend,
+    F: Fn() -> Result<R, String>,
+    R: Fn(Oid, &Path) -> Result<Vec<u8>, String>,
+{
+    let donor_file = backend
+        .open_relative_regular_file_locked(donor_root_handle, &item.rel_path)
+        .ok()?;
+    let donor_stat = backend.stat_open_file(&donor_file).ok()?;
+
+    if !donor_file_is_clean(
+        &donor_file,
+        donor_stat,
+        item,
+        donor_index_mtime,
+        expected_reader,
+        create_expected_reader,
+        backend,
+    ) {
+        return None;
+    }
+
+    backend.clone_open_file(&donor_file, &item.destination).ok()
+}
+
+fn donor_file_is_clean<B, F, R>(
     donor_file: &B::FileHandle,
     donor_stat: CowFileStat,
-    donor_index_entry: &IndexEntry,
+    item: &CowWorkItem,
     donor_index_mtime: Option<(i32, u32)>,
-    blob_oid: Oid,
-    rel_path: &Path,
-    expected_worktree_bytes: &F,
+    expected_reader: &mut Option<Result<R, String>>,
+    create_expected_reader: &F,
     backend: &B,
 ) -> bool
 where
     B: CowBackend,
-    F: Fn(Oid, &Path) -> Result<Vec<u8>, String>,
+    F: Fn() -> Result<R, String>,
+    R: Fn(Oid, &Path) -> Result<Vec<u8>, String>,
 {
-    let size_matches = (donor_stat.file_size as u32) == donor_index_entry.file_size;
-    let mtime_sec_matches = donor_stat.mtime_seconds == donor_index_entry.mtime.seconds();
-    if !size_matches || !mtime_sec_matches {
-        return false;
-    }
+    // WHY: Operations like sd submit and git read-tree write zeroed stat fields into .git/index.
+    // When stat metadata is unpopulated, skip stat comparison and verify locked bytes directly.
+    let index_stat_unpopulated = item.donor_file_size == 0
+        && item.donor_mtime_seconds == 0
+        && item.donor_mtime_nanoseconds == 0;
+    if !index_stat_unpopulated {
+        let size_matches = (donor_stat.file_size as u32) == item.donor_file_size;
+        let mtime_sec_matches = donor_stat.mtime_seconds == item.donor_mtime_seconds;
+        if !size_matches || !mtime_sec_matches {
+            return false;
+        }
 
-    let mtime_nsec_matches = donor_stat.mtime_nanoseconds == donor_index_entry.mtime.nanoseconds();
-    let strictly_older_than_index = donor_index_mtime.is_some_and(|(idx_sec, idx_nsec)| {
-        (donor_stat.mtime_seconds, donor_stat.mtime_nanoseconds) < (idx_sec, idx_nsec)
-    });
-    if mtime_nsec_matches && strictly_older_than_index && donor_stat.file_size < u64::from(u32::MAX)
-    {
-        return true;
+        let mtime_nsec_matches = donor_stat.mtime_nanoseconds == item.donor_mtime_nanoseconds;
+        let strictly_older_than_index = donor_index_mtime.is_some_and(|(idx_sec, idx_nsec)| {
+            (donor_stat.mtime_seconds, donor_stat.mtime_nanoseconds) < (idx_sec, idx_nsec)
+        });
+        // WHY: When EOL conversion rules apply (text, eol, or core.autocrlf), a donor file
+        // committed without re-checkout can have a matching index stat while holding unconverted
+        // line endings on disk. Always verify locked bytes against expected checkout output.
+        if !item.require_byte_verification
+            && mtime_nsec_matches
+            && strictly_older_than_index
+            && donor_stat.file_size < u64::from(u32::MAX)
+        {
+            return true;
+        }
     }
 
     // Racy-clean or sub-second truncated index entry: verify exact working-tree
     // bytes while holding the donor's non-write-shared handle.
-    let Ok(expected) = expected_worktree_bytes(blob_oid, rel_path) else {
+    let reader = expected_reader.get_or_insert_with(create_expected_reader);
+    let Ok(read_expected) = reader.as_ref() else {
+        return false;
+    };
+    let Ok(expected) = read_expected(item.blob_oid, &item.rel_path) else {
         return false;
     };
     if expected.len() as u64 != donor_stat.file_size {
@@ -783,9 +993,39 @@ fn donor_gitattributes_clean(
     true
 }
 
+fn donor_has_eol_conversion_config(repo: &Repository) -> bool {
+    let Ok(config) = repo.config() else {
+        return true;
+    };
+    match config.get_string("core.autocrlf") {
+        Ok(value) => !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "false" | "no" | "off" | "0" | ""
+        ),
+        Err(error) if error.code() == git2::ErrorCode::NotFound => false,
+        Err(_) => true,
+    }
+}
+
 fn has_disqualifying_attribute(repo: &Repository, rel_path: &Path) -> bool {
+    // WHY: text, eol, ident, and working-tree-encoding are verified against expected checkout
+    // bytes instead of disqualified, while custom filter drivers and legacy crlf fall back.
     let flags = AttrCheckFlags::INDEX_ONLY;
-    for attr in ["filter", "ident", "working-tree-encoding", "text", "eol"] {
+    for attr in ["filter", "crlf"] {
+        match repo.get_attr_bytes(rel_path, attr, flags) {
+            Ok(raw) => match AttrValue::from_bytes(raw) {
+                AttrValue::Unspecified | AttrValue::False => {}
+                AttrValue::True | AttrValue::String(_) | AttrValue::Bytes(_) => return true,
+            },
+            Err(_) => return true,
+        }
+    }
+    false
+}
+
+fn has_content_conversion_attribute(repo: &Repository, rel_path: &Path) -> bool {
+    let flags = AttrCheckFlags::INDEX_ONLY;
+    for attr in ["text", "eol", "working-tree-encoding", "ident"] {
         match repo.get_attr_bytes(rel_path, attr, flags) {
             Ok(raw) => match AttrValue::from_bytes(raw) {
                 AttrValue::Unspecified | AttrValue::False => {}
@@ -951,555 +1191,5 @@ fn canonical_or_normalized(path: &Path) -> PathBuf {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::cell::RefCell;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-    struct TestDir(PathBuf);
-
-    impl TestDir {
-        fn new(label: &str) -> TestResult<Self> {
-            static COUNTER: AtomicU64 = AtomicU64::new(0);
-            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let dir =
-                std::env::temp_dir().join(format!("soda-cow-{label}-{}-{n}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir)?;
-            Ok(Self(dir))
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    struct FakeRefsBackend {
-        supported_platform: bool,
-        volumes: HashMap<PathBuf, CowVolumeInfo>,
-        cluster_size: u64,
-        fail_clone_paths: HashSet<PathBuf>,
-        cloned_destinations: RefCell<Vec<PathBuf>>,
-    }
-
-    impl FakeRefsBackend {
-        fn new_refs(roots: &[(&Path, u32, bool)]) -> Self {
-            let mut volumes = HashMap::new();
-            for (root, serial, supports) in roots {
-                volumes.insert(
-                    canonical_or_normalized(root),
-                    CowVolumeInfo {
-                        volume_serial: *serial,
-                        supports_block_cloning: *supports,
-                    },
-                );
-            }
-            Self {
-                supported_platform: true,
-                volumes,
-                cluster_size: 4096,
-                fail_clone_paths: HashSet::new(),
-                cloned_destinations: RefCell::new(Vec::new()),
-            }
-        }
-
-        fn volume_for(&self, path: &Path) -> io::Result<CowVolumeInfo> {
-            let candidate = canonical_or_normalized(path);
-            let mut best: Option<(usize, CowVolumeInfo)> = None;
-            for (root, info) in &self.volumes {
-                if candidate.starts_with(root) {
-                    let depth = root.components().count();
-                    if best.is_none_or(|(best_depth, _)| depth > best_depth) {
-                        best = Some((depth, *info));
-                    }
-                }
-            }
-            best.map(|(_, info)| info)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unmapped fake volume"))
-        }
-    }
-
-    impl CowBackend for FakeRefsBackend {
-        type DirHandle = PathBuf;
-        type FileHandle = PathBuf;
-
-        fn is_supported_platform(&self) -> bool {
-            self.supported_platform
-        }
-
-        fn probe_volume(&self, path: &Path) -> io::Result<CowVolumeInfo> {
-            self.volume_for(path)
-        }
-
-        fn open_directory_locked(&self, path: &Path) -> io::Result<Self::DirHandle> {
-            if !path.is_dir() {
-                return Err(io::Error::new(io::ErrorKind::NotFound, "not a directory"));
-            }
-            Ok(path.to_path_buf())
-        }
-
-        fn open_relative_regular_file_locked(
-            &self,
-            root: &Self::DirHandle,
-            relative_path: &Path,
-        ) -> io::Result<Self::FileHandle> {
-            let full = root.join(relative_path);
-            let meta = fs::symlink_metadata(&full)?;
-            if !meta.file_type().is_file() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "not regular file",
-                ));
-            }
-            Ok(full)
-        }
-
-        fn stat_open_file(&self, file: &Self::FileHandle) -> io::Result<CowFileStat> {
-            let meta = fs::metadata(file)?;
-            let (mtime_seconds, mtime_nanoseconds) = file_mtime_unix(file).unwrap_or((0, 0));
-            Ok(CowFileStat {
-                file_size: meta.len(),
-                ctime_seconds: mtime_seconds,
-                ctime_nanoseconds: mtime_nanoseconds,
-                mtime_seconds,
-                mtime_nanoseconds,
-            })
-        }
-
-        fn open_file_matches_bytes(
-            &self,
-            file: &Self::FileHandle,
-            expected: &[u8],
-        ) -> io::Result<bool> {
-            use std::io::Read;
-            let mut reader = fs::File::open(file)?;
-            let mut buf = [0u8; 64 * 1024];
-            let mut offset = 0usize;
-            while offset < expected.len() {
-                let want = (expected.len() - offset).min(buf.len());
-                let read = reader.read(&mut buf[..want])?;
-                if read == 0 {
-                    return Ok(false);
-                }
-                if buf[..read] != expected[offset..offset + read] {
-                    return Ok(false);
-                }
-                offset += read;
-            }
-            let mut extra = [0u8; 1];
-            Ok(reader.read(&mut extra)? == 0)
-        }
-
-        fn clone_open_file(
-            &self,
-            source: &Self::FileHandle,
-            destination: &Path,
-        ) -> io::Result<(CowCloneOutcome, CowFileStat)> {
-            if self
-                .fail_clone_paths
-                .iter()
-                .any(|suffix| destination.ends_with(suffix))
-            {
-                return Err(io::Error::other("simulated clone failure"));
-            }
-            let bytes = fs::read(source)?;
-            fs::write(destination, &bytes)?;
-            self.cloned_destinations
-                .borrow_mut()
-                .push(destination.to_path_buf());
-            let outcome = if bytes.is_empty() {
-                CowCloneOutcome::EmptyCreated
-            } else if (bytes.len() as u64) < self.cluster_size {
-                CowCloneOutcome::ResidentCopied
-            } else {
-                CowCloneOutcome::BlockCloned
-            };
-            let stat = self.stat_open_file(&destination.to_path_buf())?;
-            Ok((outcome, stat))
-        }
-    }
-
-    fn init_repo_with_files(files: &[(&str, &[u8])]) -> TestResult<(TestDir, Repository, Oid)> {
-        let dir = TestDir::new("repo")?;
-        let repo = Repository::init(dir.path())?;
-        repo.config()?.set_bool("core.autocrlf", false)?;
-        for (rel, content) in files {
-            let full = dir.path().join(rel);
-            if let Some(parent) = full.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(&full, content)?;
-        }
-        let mut index = repo.index()?;
-        index.add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)?;
-        index.write()?;
-        let tree_id = index.write_tree()?;
-        let tree = repo.find_tree(tree_id)?;
-        let sig = git2::Signature::now("Marcus Markiewicz", "supermem613@example.com")?;
-        let commit_id = repo.commit(Some("HEAD"), &sig, &sig, "initial", &tree, &[])?;
-        drop(tree);
-        drop(index);
-        Ok((dir, repo, commit_id))
-    }
-
-    fn register_empty_worktree(
-        repo: &Repository,
-        name: &str,
-        dest: &Path,
-    ) -> TestResult<Repository> {
-        let mut opts = git2::WorktreeAddOptions::new();
-        opts.checkout_none(true);
-        let _wt = repo.worktree(name, dest, Some(&opts))?;
-        Ok(Repository::open(dest)?)
-    }
-
-    fn blob_bytes(repo: &Repository, oid: Oid) -> Result<Vec<u8>, String> {
-        repo.find_blob(oid)
-            .map(|blob| blob.content().to_vec())
-            .map_err(|error| error.to_string())
-    }
-
-    #[test]
-    fn clones_large_resident_and_empty_files_and_falls_back_on_dirty_donor_file() -> TestResult {
-        let large = vec![b'A'; 8192];
-        let small = b"hello refs\n".to_vec();
-        let dirty = b"committed version\n".to_vec();
-        let (root_dir, repo, commit_id) = init_repo_with_files(&[
-            ("large.bin", &large),
-            ("sub/small.txt", &small),
-            ("empty.txt", b""),
-            ("dirty.txt", &dirty),
-        ])?;
-        // Mutate dirty.txt in the donor worktree with the SAME length to exercise
-        // racy-clean byte verification as well as dirty fallback.
-        fs::write(root_dir.path().join("dirty.txt"), b"MUTATED!! version\n")?;
-
-        let wt_parent = TestDir::new("wt-one")?;
-        let wt_path = wt_parent.path().join("sq-one");
-        let linked = register_empty_worktree(&repo, "sq-one", &wt_path)?;
-
-        let backend = FakeRefsBackend::new_refs(&[
-            (root_dir.path(), 0x1111, true),
-            (wt_parent.path(), 0x1111, true),
-        ]);
-
-        let report = materialize_worktree_with_backend(
-            &repo,
-            &linked,
-            &wt_path,
-            commit_id,
-            None,
-            |oid, _| blob_bytes(&linked, oid),
-            &backend,
-        )?;
-
-        assert!(report.active);
-        assert_eq!(report.reason, COW_REASON_REFS_BLOCK_CLONE);
-        assert_eq!(report.cloned_files, 1);
-        assert_eq!(report.resident_files, 1);
-        assert_eq!(report.empty_files, 1);
-        assert_eq!(report.fallback_files, 1);
-        assert!(report.donor_path.is_some());
-
-        assert_eq!(fs::read(wt_path.join("large.bin"))?, large);
-        assert_eq!(fs::read(wt_path.join("sub/small.txt"))?, small);
-        assert_eq!(fs::read(wt_path.join("empty.txt"))?, b"");
-        assert_eq!(
-            fs::read(wt_path.join("dirty.txt"))?,
-            dirty,
-            "dirty donor file must fall back to committed Git blob"
-        );
-        assert!(linked.statuses(None)?.is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn reports_cross_volume_when_donor_is_refs_and_destination_is_ntfs() -> TestResult {
-        let (root_dir, repo, commit_id) = init_repo_with_files(&[("a.txt", b"alpha\n")])?;
-        let wt_parent = TestDir::new("wt-xvol")?;
-        let wt_path = wt_parent.path().join("sq-xvol");
-        let linked = register_empty_worktree(&repo, "sq-xvol", &wt_path)?;
-
-        let backend = FakeRefsBackend::new_refs(&[
-            (root_dir.path(), 0xAAAA, true),
-            (wt_parent.path(), 0xBBBB, false),
-        ]);
-
-        let report = materialize_worktree_with_backend(
-            &repo,
-            &linked,
-            &wt_path,
-            commit_id,
-            None,
-            |oid, _| blob_bytes(&linked, oid),
-            &backend,
-        )?;
-
-        assert!(!report.active);
-        assert_eq!(report.reason, COW_REASON_CROSS_VOLUME);
-        assert_eq!(report.fallback_files, 1);
-        assert_eq!(fs::read(wt_path.join("a.txt"))?, b"alpha\n");
-        Ok(())
-    }
-
-    #[test]
-    fn reports_unsupported_filesystem_when_neither_volume_supports_refs() -> TestResult {
-        let (root_dir, repo, commit_id) = init_repo_with_files(&[("a.txt", b"alpha\n")])?;
-        let wt_parent = TestDir::new("wt-ntfs")?;
-        let wt_path = wt_parent.path().join("sq-ntfs");
-        let linked = register_empty_worktree(&repo, "sq-ntfs", &wt_path)?;
-
-        let backend = FakeRefsBackend::new_refs(&[
-            (root_dir.path(), 0x1111, false),
-            (wt_parent.path(), 0x1111, false),
-        ]);
-
-        let report = materialize_worktree_with_backend(
-            &repo,
-            &linked,
-            &wt_path,
-            commit_id,
-            None,
-            |oid, _| blob_bytes(&linked, oid),
-            &backend,
-        )?;
-
-        assert!(!report.active);
-        assert_eq!(report.reason, COW_REASON_UNSUPPORTED_FILESYSTEM);
-        assert_eq!(report.fallback_files, 1);
-        Ok(())
-    }
-
-    #[test]
-    fn skips_donor_with_worktree_local_config_or_dirty_gitattributes() -> TestResult {
-        let (root_dir, repo, commit_id) = init_repo_with_files(&[("a.txt", b"alpha\n")])?;
-        fs::write(root_dir.path().join(".gitattributes"), "* text=auto\n")?;
-
-        let wt_parent = TestDir::new("wt-attr")?;
-        let wt_path = wt_parent.path().join("sq-attr");
-        let linked = register_empty_worktree(&repo, "sq-attr", &wt_path)?;
-
-        let backend = FakeRefsBackend::new_refs(&[
-            (root_dir.path(), 0x1111, true),
-            (wt_parent.path(), 0x1111, true),
-        ]);
-
-        let report = materialize_worktree_with_backend(
-            &repo,
-            &linked,
-            &wt_path,
-            commit_id,
-            None,
-            |oid, _| blob_bytes(&linked, oid),
-            &backend,
-        )?;
-
-        assert!(!report.active);
-        assert_eq!(report.reason, COW_REASON_NO_MATCHING_DONOR);
-        assert_eq!(report.fallback_files, 1);
-        Ok(())
-    }
-
-    #[test]
-    fn falls_back_only_for_failed_clone_and_preserves_other_cloned_files() -> TestResult {
-        let large_a = vec![b'A'; 8192];
-        let large_b = vec![b'B'; 8192];
-        let (root_dir, repo, commit_id) =
-            init_repo_with_files(&[("keep.bin", &large_a), ("fail.bin", &large_b)])?;
-        let wt_parent = TestDir::new("wt-partial")?;
-        let wt_path = wt_parent.path().join("sq-partial");
-        let linked = register_empty_worktree(&repo, "sq-partial", &wt_path)?;
-
-        let mut backend = FakeRefsBackend::new_refs(&[
-            (root_dir.path(), 0x1111, true),
-            (wt_parent.path(), 0x1111, true),
-        ]);
-        backend.fail_clone_paths.insert(PathBuf::from("fail.bin"));
-
-        let report = materialize_worktree_with_backend(
-            &repo,
-            &linked,
-            &wt_path,
-            commit_id,
-            None,
-            |oid, _| blob_bytes(&linked, oid),
-            &backend,
-        )?;
-
-        assert!(report.active);
-        assert_eq!(report.cloned_files, 1);
-        assert_eq!(report.fallback_files, 1);
-        assert_eq!(fs::read(wt_path.join("keep.bin"))?, large_a);
-        assert_eq!(fs::read(wt_path.join("fail.bin"))?, large_b);
-        assert!(linked.statuses(None)?.is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn materializes_only_selected_cone_entries_for_sparse_sidequests() -> TestResult {
-        let large = vec![b'X'; 8192];
-        let (root_dir, repo, commit_id) = init_repo_with_files(&[
-            ("root.txt", b"root\n"),
-            ("pkg-a/big.bin", &large),
-            ("pkg-b/ignored.bin", &large),
-        ])?;
-        let wt_parent = TestDir::new("wt-sparse")?;
-        let wt_path = wt_parent.path().join("sq-sparse");
-        let linked = register_empty_worktree(&repo, "sq-sparse", &wt_path)?;
-
-        let backend = FakeRefsBackend::new_refs(&[
-            (root_dir.path(), 0x1111, true),
-            (wt_parent.path(), 0x1111, true),
-        ]);
-
-        let report = materialize_worktree_with_backend(
-            &repo,
-            &linked,
-            &wt_path,
-            commit_id,
-            Some(&["pkg-a"]),
-            |oid, _| blob_bytes(&linked, oid),
-            &backend,
-        )?;
-
-        assert!(report.active);
-        assert_eq!(report.cloned_files, 1);
-        assert_eq!(report.resident_files, 1);
-        assert_eq!(report.fallback_files, 0);
-        assert_eq!(
-            collect_worktree_files(&wt_path)?,
-            vec!["pkg-a/big.bin".to_owned(), "root.txt".to_owned()]
-        );
-        let index = linked.index()?;
-        let root_entry = index
-            .get_path(Path::new("root.txt"), 0)
-            .ok_or("root entry missing from index")?;
-        assert_eq!(
-            root_entry.flags_extended & IndexEntryExtendedFlag::SKIP_WORKTREE.bits(),
-            0
-        );
-        let selected_entry = index
-            .get_path(Path::new("pkg-a/big.bin"), 0)
-            .ok_or("selected entry missing from index")?;
-        assert_eq!(
-            selected_entry.flags_extended & IndexEntryExtendedFlag::SKIP_WORKTREE.bits(),
-            0
-        );
-        let skipped = index
-            .get_path(Path::new("pkg-b/ignored.bin"), 0)
-            .ok_or("sparse entry missing from index")?;
-        assert_ne!(
-            skipped.flags_extended & IndexEntryExtendedFlag::SKIP_WORKTREE.bits(),
-            0,
-            "unselected sparse entry must carry SKIP_WORKTREE in index"
-        );
-        let sparse_patterns =
-            fs::read_to_string(linked.path().join("info").join("sparse-checkout"))?;
-        assert!(sparse_patterns.contains("/pkg-a/\n"));
-        // libgit2's raw statuses() does not filter SKIP_WORKTREE entries; verify every
-        // non-skipped entry is clean while skipped entries remain omitted from disk.
-        let non_skipped_dirty: Vec<(String, Status)> = linked
-            .statuses(None)?
-            .iter()
-            .filter_map(|entry| {
-                let path = entry.path().ok()?.to_owned();
-                let is_skipped = index
-                    .get_path(Path::new(&path), 0)
-                    .is_some_and(|idx_entry| {
-                        idx_entry.flags_extended & IndexEntryExtendedFlag::SKIP_WORKTREE.bits() != 0
-                    });
-                (!is_skipped).then_some((path, entry.status()))
-            })
-            .collect();
-        assert_eq!(
-            non_skipped_dirty,
-            Vec::new(),
-            "materialized sparse entries must be clean"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn skips_cow_clone_when_gitattributes_requires_eol_conversion() -> TestResult {
-        let root_dir = TestDir::new("eol-disqualify")?;
-        let mut options = git2::RepositoryInitOptions::new();
-        options.initial_head("main");
-        let repo = Repository::init_opts(root_dir.path(), &options)?;
-        let mut config = repo.config()?;
-        config.set_str("user.name", "Soda CoW Test")?;
-        config.set_str("user.email", "soda-cow@example.invalid")?;
-        config.set_bool("core.autocrlf", false)?;
-
-        let file_path = root_dir.path().join("file.txt");
-        fs::write(&file_path, b"base\0\n")?;
-        fs::write(root_dir.path().join(".gitattributes"), b"* text eol=crlf\n")?;
-        let older = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&file_path)?
-            .set_modified(older)?;
-
-        let mut index = repo.index()?;
-        index.add_all(["*"], git2::IndexAddOption::DEFAULT, None)?;
-        index.write()?;
-        let tree_id = index.write_tree()?;
-        let tree = repo.find_tree(tree_id)?;
-        let sig = git2::Signature::now("Soda CoW Test", "soda-cow@example.invalid")?;
-        let head_oid = repo.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])?;
-
-        let wt_dir = TestDir::new("eol-disqualify-wt")?;
-        let wt_path = wt_dir.path().join("child");
-        let linked = register_empty_worktree(&repo, "eol-disqualify-wt", &wt_path)?;
-        let backend = FakeRefsBackend::new_refs(&[(root_dir.path(), 7, true), (&wt_path, 7, true)]);
-
-        let _report = materialize_worktree_with_backend(
-            &repo,
-            &linked,
-            &wt_path,
-            head_oid,
-            None,
-            |oid, _rel| blob_bytes(&repo, oid),
-            &backend,
-        )?;
-
-        assert_eq!(
-            fs::read(wt_path.join("file.txt"))?,
-            b"base\0\r\n",
-            "worktree_cow must not bypass .gitattributes text/eol conversion by cloning unconverted donor bytes"
-        );
-        Ok(())
-    }
-
-    fn collect_worktree_files(root: &Path) -> TestResult<Vec<String>> {
-        let mut files = Vec::new();
-        let mut stack = vec![root.to_path_buf()];
-        while let Some(dir) = stack.pop() {
-            for entry in fs::read_dir(&dir)? {
-                let entry = entry?;
-                let path = entry.path();
-                if path.file_name().and_then(|name| name.to_str()) == Some(".git") {
-                    continue;
-                }
-                if path.is_dir() {
-                    stack.push(path);
-                } else {
-                    let rel = path
-                        .strip_prefix(root)?
-                        .to_string_lossy()
-                        .replace('\\', "/");
-                    files.push(rel);
-                }
-            }
-        }
-        files.sort();
-        Ok(files)
-    }
-}
+#[path = "worktree_cow_tests.rs"]
+mod tests;

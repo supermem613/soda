@@ -40,6 +40,95 @@ pub enum CloneOutcome {
     Empty,
 }
 
+/// Allocated physical cluster run reported by `FSCTL_GET_RETRIEVAL_POINTERS`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileExtent {
+    pub vcn: i64,
+    pub lcn: i64,
+    pub cluster_count: u64,
+}
+
+/// Cluster-sharing comparison between two files' physical retrieval extents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SharedExtentsSummary {
+    pub shared_clusters: u64,
+    pub source_clusters: u64,
+    pub destination_clusters: u64,
+}
+
+/// Returns the full-cluster byte count eligible for ReFS extent sharing.
+///
+/// ReFS shares full clusters via `FSCTL_DUPLICATE_EXTENTS_TO_FILE` and keeps
+/// any partial trailing cluster private to each file.
+pub const fn shared_bytes_for_file(bytes: u64, cluster_size: u32) -> u64 {
+    if cluster_size == 0 {
+        return 0;
+    }
+    let cluster = cluster_size as u64;
+    (bytes / cluster) * cluster
+}
+
+/// Computes the count of physical clusters (LCNs) shared between two extent lists.
+pub fn count_shared_extents(
+    source: &[FileExtent],
+    destination: &[FileExtent],
+) -> SharedExtentsSummary {
+    fn allocated_ranges(extents: &[FileExtent]) -> (Vec<(i64, i64)>, u64) {
+        let mut ranges = Vec::new();
+        let mut total = 0u64;
+        for extent in extents {
+            if extent.lcn < 0 || extent.cluster_count == 0 {
+                continue;
+            }
+            let Ok(count_i64) = i64::try_from(extent.cluster_count) else {
+                continue;
+            };
+            let end = extent.lcn.saturating_add(count_i64);
+            if end > extent.lcn {
+                ranges.push((extent.lcn, end));
+                total = total.saturating_add((end - extent.lcn) as u64);
+            }
+        }
+        ranges.sort_unstable();
+        let mut merged: Vec<(i64, i64)> = Vec::with_capacity(ranges.len());
+        for (start, end) in ranges {
+            if let Some(last) = merged.last_mut() {
+                if start <= last.1 {
+                    last.1 = last.1.max(end);
+                    continue;
+                }
+            }
+            merged.push((start, end));
+        }
+        (merged, total)
+    }
+
+    let (src_ranges, source_clusters) = allocated_ranges(source);
+    let (dst_ranges, destination_clusters) = allocated_ranges(destination);
+    let mut shared_clusters = 0u64;
+    let mut i = 0usize;
+    let mut j = 0usize;
+    while i < src_ranges.len() && j < dst_ranges.len() {
+        let (s0, s1) = src_ranges[i];
+        let (d0, d1) = dst_ranges[j];
+        let start = s0.max(d0);
+        let end = s1.min(d1);
+        if start < end {
+            shared_clusters = shared_clusters.saturating_add((end - start) as u64);
+        }
+        if s1 < d1 {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    SharedExtentsSummary {
+        shared_clusters,
+        source_clusters,
+        destination_clusters,
+    }
+}
+
 /// Converts a Windows `FILETIME` (100 ns ticks since 1601-01-01) into Git's Unix
 /// timestamp representation.
 pub const fn unix_time_from_filetime(filetime: u64) -> (i32, u32) {
@@ -84,7 +173,8 @@ pub fn plan_duplicate_chunks(length: u64, cluster_size: u32) -> io::Result<Vec<(
 #[cfg(windows)]
 mod platform {
     use super::{
-        plan_duplicate_chunks, unix_time_from_filetime, CloneOutcome, FileStat, VolumeInfo,
+        plan_duplicate_chunks, unix_time_from_filetime, CloneOutcome, FileExtent, FileStat,
+        VolumeInfo,
     };
     use std::ffi::{c_void, OsString};
     use std::fs::{self, File, OpenOptions};
@@ -95,7 +185,7 @@ mod platform {
     use std::os::windows::io::AsRawHandle;
     use std::path::{Component, Path, PathBuf};
     use std::ptr::{null, null_mut};
-    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::Foundation::{ERROR_HANDLE_EOF, ERROR_MORE_DATA, FILETIME};
     use windows_sys::Win32::Storage::FileSystem::{
         FileEndOfFileInfo, GetFileInformationByHandle, GetFinalPathNameByHandleW,
         GetVolumeInformationByHandleW, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
@@ -106,7 +196,9 @@ mod platform {
     use windows_sys::Win32::System::Ioctl::{
         CHECKSUM_TYPE_NONE, DUPLICATE_EXTENTS_DATA, FSCTL_DUPLICATE_EXTENTS_TO_FILE,
         FSCTL_GET_INTEGRITY_INFORMATION, FSCTL_GET_INTEGRITY_INFORMATION_BUFFER,
-        FSCTL_SET_INTEGRITY_INFORMATION, FSCTL_SET_INTEGRITY_INFORMATION_BUFFER, FSCTL_SET_SPARSE,
+        FSCTL_GET_RETRIEVAL_POINTERS, FSCTL_SET_INTEGRITY_INFORMATION,
+        FSCTL_SET_INTEGRITY_INFORMATION_BUFFER, FSCTL_SET_SPARSE, RETRIEVAL_POINTERS_BUFFER,
+        STARTING_VCN_INPUT_BUFFER,
     };
     use windows_sys::Win32::System::SystemServices::FILE_SUPPORTS_BLOCK_REFCOUNTING;
     use windows_sys::Win32::System::IO::DeviceIoControl;
@@ -493,6 +585,71 @@ mod platform {
         Ok(())
     }
 
+    pub fn file_extents(file: &File) -> io::Result<Vec<FileExtent>> {
+        // WHY: 64 extents per ioctl covers typical files in one call while looping on ERROR_MORE_DATA.
+        const EXTENTS_PER_CALL: usize = 64;
+        const EXTENT_STRIDE_U64: usize = 2;
+        const HEADER_U64: usize = 2;
+        let mut raw_buf = vec![0u64; HEADER_U64 + EXTENTS_PER_CALL * EXTENT_STRIDE_U64];
+        let out_bytes = (raw_buf.len() * size_of::<u64>()) as u32;
+        let mut extents = Vec::new();
+        let mut starting_vcn = 0i64;
+
+        loop {
+            let input = STARTING_VCN_INPUT_BUFFER {
+                StartingVcn: starting_vcn,
+            };
+            let mut returned = 0u32;
+            // SAFETY: raw_buf is 8-byte aligned and sized for RETRIEVAL_POINTERS_BUFFER plus EXTENTS_PER_CALL entries.
+            let ok = unsafe {
+                DeviceIoControl(
+                    file.as_raw_handle(),
+                    FSCTL_GET_RETRIEVAL_POINTERS,
+                    (&raw const input).cast::<c_void>(),
+                    size_of::<STARTING_VCN_INPUT_BUFFER>() as u32,
+                    raw_buf.as_mut_ptr().cast::<c_void>(),
+                    out_bytes,
+                    &mut returned,
+                    null_mut(),
+                )
+            };
+            let more_data = if ok != 0 {
+                false
+            } else {
+                let err = io::Error::last_os_error();
+                match err.raw_os_error().map(|code| code as u32) {
+                    Some(code) if code == ERROR_MORE_DATA => true,
+                    Some(code) if code == ERROR_HANDLE_EOF => break,
+                    _ => return Err(err),
+                }
+            };
+
+            // SAFETY: DeviceIoControl populated RETRIEVAL_POINTERS_BUFFER header and ExtentCount i64 pairs in raw_buf.
+            let header = unsafe { &*(raw_buf.as_ptr().cast::<RETRIEVAL_POINTERS_BUFFER>()) };
+            let count = (header.ExtentCount as usize).min(EXTENTS_PER_CALL);
+            let mut cur_vcn = header.StartingVcn;
+            let entries_ptr = (&raw const header.Extents).cast::<i64>();
+            for idx in 0..count {
+                // SAFETY: Each entry is two i64s (NextVcn, Lcn) within raw_buf's EXTENTS_PER_CALL allocation.
+                let next_vcn = unsafe { *entries_ptr.add(idx * 2) };
+                let lcn = unsafe { *entries_ptr.add(idx * 2 + 1) };
+                if next_vcn > cur_vcn && lcn >= 0 {
+                    extents.push(FileExtent {
+                        vcn: cur_vcn,
+                        lcn,
+                        cluster_count: (next_vcn - cur_vcn) as u64,
+                    });
+                }
+                cur_vcn = next_vcn;
+            }
+            if !more_data || count == 0 || cur_vcn <= starting_vcn {
+                break;
+            }
+            starting_vcn = cur_vcn;
+        }
+        Ok(extents)
+    }
+
     const fn filetime_to_u64(time: FILETIME) -> u64 {
         (time.dwHighDateTime as u64) << 32 | time.dwLowDateTime as u64
     }
@@ -500,7 +657,7 @@ mod platform {
 
 #[cfg(not(windows))]
 mod platform {
-    use super::{CloneOutcome, FileStat, VolumeInfo};
+    use super::{CloneOutcome, FileExtent, FileStat, VolumeInfo};
     use std::fs::File;
     use std::io;
     use std::path::Path;
@@ -542,6 +699,10 @@ mod platform {
     pub fn open_file_matches_bytes(_file: &File, _expected: &[u8]) -> io::Result<bool> {
         Err(unsupported())
     }
+
+    pub fn file_extents(_file: &File) -> io::Result<Vec<FileExtent>> {
+        Err(unsupported())
+    }
 }
 
 /// Probes the volume backing `path` (following mount points) for block-cloning support and serial.
@@ -577,6 +738,18 @@ pub fn read_open_file_all(file: &File, expected_length: u64) -> io::Result<Vec<u
 /// Compares an open file handle against `expected` in fixed 64 KiB chunks, stopping on first mismatch.
 pub fn open_file_matches_bytes(file: &File, expected: &[u8]) -> io::Result<bool> {
     platform::open_file_matches_bytes(file, expected)
+}
+
+/// Queries allocated physical extents for an open file handle via `FSCTL_GET_RETRIEVAL_POINTERS`.
+pub fn file_extents(file: &File) -> io::Result<Vec<FileExtent>> {
+    platform::file_extents(file)
+}
+
+/// Compares the physical extents of two open files to measure actual ReFS cluster sharing.
+pub fn compare_file_extents(source: &File, destination: &File) -> io::Result<SharedExtentsSummary> {
+    let source_extents = file_extents(source)?;
+    let destination_extents = file_extents(destination)?;
+    Ok(count_shared_extents(&source_extents, &destination_extents))
 }
 
 #[cfg(test)]
@@ -616,6 +789,65 @@ mod tests {
     fn rejects_non_power_of_two_cluster_sizes() {
         assert!(plan_duplicate_chunks(10_000, 0).is_err());
         assert!(plan_duplicate_chunks(10_000, 3_000).is_err());
+    }
+
+    #[test]
+    fn counts_shared_physical_extents_and_tail_cluster_bytes() {
+        assert_eq!(shared_bytes_for_file(70_001, 65_536), 65_536);
+        assert_eq!(shared_bytes_for_file(131_072, 65_536), 131_072);
+        assert_eq!(shared_bytes_for_file(4_096, 65_536), 0);
+
+        let source = vec![
+            FileExtent {
+                vcn: 0,
+                lcn: 100,
+                cluster_count: 10,
+            },
+            FileExtent {
+                vcn: 10,
+                lcn: 200,
+                cluster_count: 5,
+            },
+        ];
+        let cloned_with_private_tail = vec![
+            FileExtent {
+                vcn: 0,
+                lcn: 100,
+                cluster_count: 10,
+            },
+            FileExtent {
+                vcn: 10,
+                lcn: 200,
+                cluster_count: 4,
+            },
+            FileExtent {
+                vcn: 14,
+                lcn: 900,
+                cluster_count: 1,
+            },
+        ];
+        assert_eq!(
+            count_shared_extents(&source, &cloned_with_private_tail),
+            SharedExtentsSummary {
+                shared_clusters: 14,
+                source_clusters: 15,
+                destination_clusters: 15,
+            }
+        );
+
+        let disjoint = vec![FileExtent {
+            vcn: 0,
+            lcn: 500,
+            cluster_count: 15,
+        }];
+        assert_eq!(
+            count_shared_extents(&source, &disjoint),
+            SharedExtentsSummary {
+                shared_clusters: 0,
+                source_clusters: 15,
+                destination_clusters: 15,
+            }
+        );
     }
 
     #[cfg(windows)]
@@ -671,6 +903,21 @@ mod tests {
                 assert!(matches!(outcome, CloneOutcome::BlockCloned { .. }));
                 assert_eq!(dest_stat.file_size, payload.len() as u64);
                 assert_eq!(fs::read(&dest_path).expect("read clone"), payload);
+                let cloned_handle = File::open(&dest_path).expect("open cloned file");
+                let shared = compare_file_extents(&source_handle, &cloned_handle)
+                    .expect("compare cloned extents");
+                assert!(
+                    shared.shared_clusters > 0,
+                    "expected ReFS block clone to share clusters: {shared:?}"
+                );
+                drop(cloned_handle);
+                let copy_path = dir.join("plain-copy.bin");
+                fs::write(&copy_path, &payload).expect("write plain copy");
+                let copy_handle = File::open(&copy_path).expect("open plain copy");
+                let disjoint = compare_file_extents(&source_handle, &copy_handle)
+                    .expect("compare plain copy extents");
+                assert_eq!(disjoint.shared_clusters, 0);
+                drop(copy_handle);
                 fs::write(&dest_path, b"mutated").expect("private write");
                 assert_eq!(fs::read(&source_path).expect("source intact"), payload);
             }

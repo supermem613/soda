@@ -1484,13 +1484,14 @@ impl GitRepository {
         &self,
         path: P,
     ) -> Result<CheckoutFormPolicy, GitRepositoryError> {
-        self.checkout_form_policy_with_flags(path.as_ref(), AttrCheckFlags::default())
+        self.checkout_form_policy_with_flags(path.as_ref(), AttrCheckFlags::default(), true)
     }
 
     fn checkout_form_policy_with_flags(
         &self,
         path: &Path,
         flags: AttrCheckFlags,
+        local_only: bool,
     ) -> Result<CheckoutFormPolicy, GitRepositoryError> {
         validate_checkout_form_path(path)?;
 
@@ -1513,7 +1514,7 @@ impl GitRepository {
             }
         }
 
-        let inputs = self.checkout_eol_inputs(path, flags, true)?;
+        let inputs = self.checkout_eol_inputs(path, flags, local_only)?;
         Ok(inputs.resolve_checkout_form_policy(encoding))
     }
 
