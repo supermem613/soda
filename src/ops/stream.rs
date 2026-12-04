@@ -8,7 +8,7 @@ use git2::Oid;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::git_engine::{GitReference, GitRepository};
+use crate::git_engine::{GitReference, GitRepository, GitRepositoryError};
 use crate::sidecar;
 use crate::workspace::validate_changelist_name;
 use crate::workspace_init::{cli_workspace, worktree_name, WorkspaceContext};
@@ -314,11 +314,43 @@ fn load_state(
             changed = true;
         }
     }
+    if let Some(entry) = state.streams.get_mut(DEFAULT_STREAM) {
+        if entry.remote.is_none() && entry.remote_branch.is_none() {
+            if let Some((remote, branch)) =
+                default_remote_binding(&context.repository, state.default_branch.as_deref())
+                    .map_err(|error| StreamError::Failed(error.to_string()))?
+            {
+                entry.remote = Some(remote);
+                entry.remote_branch = Some(branch);
+                changed = true;
+            }
+        }
+    }
     Ok(LoadedState {
         state,
         path,
         changed,
     })
+}
+
+pub(crate) fn default_remote_binding(
+    repository: &GitRepository,
+    branch: Option<&str>,
+) -> Result<Option<(String, String)>, GitRepositoryError> {
+    let Some(branch) = branch else {
+        return Ok(None);
+    };
+    let remote = repository
+        .local_config_value(&format!("branch.{branch}.remote"))?
+        .filter(|remote| !remote.is_empty() && remote != ".");
+    let Some(remote) = remote else {
+        return Ok(None);
+    };
+    let remote_branch = repository
+        .local_config_value(&format!("branch.{branch}.merge"))?
+        .and_then(|reference| reference.strip_prefix("refs/heads/").map(str::to_owned))
+        .filter(|branch| !branch.is_empty());
+    Ok(remote_branch.map(|branch| (remote, branch)))
 }
 
 fn current_stream<'a>(state: &'a StreamsState, worktree: &str) -> Result<&'a str, StreamError> {

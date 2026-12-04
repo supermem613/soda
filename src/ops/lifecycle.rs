@@ -276,10 +276,15 @@ pub fn uninit(invocation_root: &Path, args: &[String]) -> Result<Value, Lifecycl
 }
 
 fn initialize(repository_root: &Path) -> Result<RepoMeta, LifecycleError> {
-    let metadata = initialize_or_adopt(repository_root, timestamp_now()?)
+    let timestamp = timestamp_now()?;
+    let metadata = initialize_or_adopt(repository_root, timestamp.clone())
         .map_err(|error| failed(format!("could not initialize workspace: {error}")))?;
     crate::interlock::install_git_interlock(repository_root)
         .map_err(|error| failed(format!("could not install git interlock: {error}")))?;
+    let context = crate::workspace_init::cli_workspace(repository_root, timestamp.clone())
+        .map_err(|error| failed(format!("could not load initialized workspace: {error}")))?;
+    crate::stream::current_binding(&context, &timestamp)
+        .map_err(|error| failed(format!("could not initialize stream binding: {error}")))?;
     Ok(metadata)
 }
 
