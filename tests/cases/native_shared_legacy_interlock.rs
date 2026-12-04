@@ -753,3 +753,284 @@ fn legacy_origin_refusals_preserve_exact_policy() -> TestResult {
     }
     Ok(())
 }
+
+fn legacy_flat_hook_body_with_disabled(blocked_verb: &str, guidance: &str) -> String {
+    [
+        "#!/bin/sh",
+        "",
+        "hook_dir=$(CDPATH= cd -- \"$(dirname \"$0\")\" && pwd)",
+        "hook_path=$0",
+        "prior_dir_file=\"$hook_dir/prior.path\"",
+        "prior_hook_path=",
+        "if [ -f \"$prior_dir_file\" ]; then",
+        "  IFS= read -r prior_dir < \"$prior_dir_file\" || true",
+        "  prior_hook_path=\"$prior_dir/$(basename \"$hook_path\")\"",
+        "fi",
+        "guard_path=\"$hook_dir/.dispatching-$(basename \"$hook_path\")\"",
+        "",
+        "if [ -f \"$guard_path\" ]; then",
+        "  echo 'soda: managed hook recursion detected' >&2",
+        "  exit 1",
+        "fi",
+        "",
+        "if [ \"${SODA_GIT_INTERLOCK_ALLOW-}\" = \"1\" ] || [ \"$(git config --bool --get soda.gitInterlock.allow 2>/dev/null)\" = \"true\" ]; then",
+        "  if [ -n \"$prior_hook_path\" ] && [ -f \"$prior_hook_path\" ]; then",
+        "    : > \"$guard_path\"",
+        "    \"$prior_hook_path\" \"$@\"",
+        "    status=$?",
+        "    rm -f \"$guard_path\"",
+        "    exit \"$status\"",
+        "  fi",
+        "  exit 0",
+        "fi",
+        "",
+        "if [ -f \"$hook_dir/.developer-disabled\" ] || [ -f \"$hook_dir/.disabled\" ]; then",
+        "  exit 0",
+        "fi",
+        "",
+        &format!("echo 'soda: raw git {blocked_verb} blocked in this sd-powered repo' >&2"),
+        &format!("echo 'Use \"{guidance}\" instead.' >&2"),
+        "exit 1",
+        "",
+    ]
+    .join("\n")
+}
+
+fn replace_with_legacy_flat_managed_hooks(root: &Path) -> TestResult {
+    let hooks_root = root.join(".sd").join("git-hooks");
+    if hooks_root.exists() {
+        fs::remove_dir_all(&hooks_root)?;
+    }
+    fs::create_dir_all(&hooks_root)?;
+    for (name, blocked_verb, guidance) in [
+        ("pre-commit", "commit", "sd submit"),
+        ("reference-transaction", "commit", "sd submit"),
+        ("pre-push", "push", "sd push"),
+    ] {
+        fs::write(
+            hooks_root.join(name),
+            legacy_flat_hook_body_with_disabled(blocked_verb, guidance),
+        )?;
+    }
+    let metadata_path = Fixture::interlock_metadata_path(root);
+    if metadata_path.exists() {
+        fs::remove_file(&metadata_path)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn doctor_fix_migrates_legacy_flat_hooks_without_provenance_when_hooks_path_is_dev_null_or_unset(
+) -> TestResult {
+    for configured_hooks_path in [Some("/dev/null"), None] {
+        let label = configured_hooks_path.unwrap_or("<unset>");
+        let fixture = Fixture::new()?;
+        replace_with_legacy_flat_managed_hooks(&fixture.origin)?;
+        {
+            let repository = Repository::open(&fixture.origin)?;
+            let mut config = repository.config()?;
+            match configured_hooks_path {
+                Some(value) => config.set_str("core.hooksPath", value)?,
+                None => config.remove("core.hooksPath")?,
+            }
+        }
+
+        let pre_status = fixture.output(&fixture.origin, &["hooks", "status"])?;
+        assert_eq!(
+            pre_status.status.code(),
+            Some(1),
+            "{label}: normal hooks status must refuse unmigrated legacy hooks:\n{}",
+            output_text(&pre_status)
+        );
+        assert!(
+            output_text(&pre_status).contains("sd doctor fix"),
+            "{label}: hooks status must point at `sd doctor fix` instead of manual provenance recovery:\n{}",
+            output_text(&pre_status)
+        );
+
+        let config_before_doctor = fs::read(fixture.shared_git_config())?;
+        let pre_doctor_output = fixture.output(&fixture.origin, &["doctor"])?;
+        assert_eq!(
+            pre_doctor_output.status.code(),
+            Some(1),
+            "{label}: read-only doctor must exit non-zero while legacy issue is unfixed:\n{}",
+            output_text(&pre_doctor_output)
+        );
+        let pre_doctor: Value = serde_json::from_slice(&pre_doctor_output.stdout)?;
+        assert_eq!(pre_doctor["ok"], true, "{label}: {pre_doctor}");
+        let pre_issues = pre_doctor["data"].as_array().ok_or("doctor records")?;
+        assert!(
+            pre_issues
+                .iter()
+                .any(|item| item["issueKind"] == "legacy-git-interlock"),
+            "{label}: read-only doctor must report legacy-git-interlock: {pre_doctor}"
+        );
+        assert_eq!(
+            fs::read(fixture.shared_git_config())?,
+            config_before_doctor,
+            "{label}: read-only doctor must not mutate .git/config"
+        );
+
+        let repaired = fixture.cli(&fixture.origin, &["doctor", "fix"])?;
+        let repair_records = repaired.as_array().ok_or("doctor fix records")?;
+        assert!(
+            repair_records.iter().all(|item| item["ok"] != false),
+            "{label}: doctor fix must repair provenance-less legacy hooks automatically without -p/-o: {repaired}"
+        );
+
+        let post_doctor = fixture.cli(&fixture.origin, &["doctor"])?;
+        assert_eq!(
+            post_doctor.as_array().map(Vec::len),
+            Some(0),
+            "{label}: doctor must be clean after automatic migration: {post_doctor}"
+        );
+
+        let hooks_status = fixture.cli(&fixture.origin, &["hooks", "status"])?;
+        assert_eq!(
+            hooks_status["healthy"], true,
+            "{label}: hooks status must report healthy after migration: {hooks_status}"
+        );
+        assert_eq!(
+            hooks_status["protected"], true,
+            "{label}: hooks status must report protected after migration: {hooks_status}"
+        );
+        assert_eq!(
+            hooks_status["isManaged"], true,
+            "{label}: hooks status must report managed after migration: {hooks_status}"
+        );
+
+        let metadata: Value = serde_json::from_slice(&fs::read(
+            Fixture::interlock_metadata_path(&fixture.origin),
+        )?)?;
+        assert_eq!(
+            metadata["priorHooksPath"], "",
+            "{label}: migrated metadata must record empty priorHooksPath (never /dev/null): {metadata}"
+        );
+        let active_dir = Fixture::managed_hooks_dir(&fixture.origin);
+        assert!(
+            !active_dir.join("prior.path").exists(),
+            "{label}: empty prior policy must not write prior.path at {}",
+            active_dir.display()
+        );
+
+        let repeat = fixture.cli(&fixture.origin, &["doctor", "fix"])?;
+        assert_eq!(
+            repeat.as_array().map(Vec::len),
+            Some(0),
+            "{label}: repeat doctor fix must be an idempotent no-op: {repeat}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn doctor_fix_migrates_no_prior_generation_hooks_when_hooks_path_is_dev_null_or_user_dir(
+) -> TestResult {
+    // WHY: Case A covers modern gen-* directories missing git-hooks-meta.json with /dev/null hooksPath.
+    {
+        let fixture = Fixture::new()?;
+        {
+            let repository = Repository::open(&fixture.origin)?;
+            repository
+                .config()?
+                .set_str("core.hooksPath", "/dev/null")?;
+        }
+        let repaired = fixture.cli(&fixture.origin, &["doctor", "fix"])?;
+        let repair_records = repaired.as_array().ok_or("doctor fix records")?;
+        assert!(
+            repair_records.iter().all(|item| item["ok"] != false),
+            "dev/null generation case: doctor fix must repair automatically without -p/-o: {repaired}"
+        );
+        let hooks_status = fixture.cli(&fixture.origin, &["hooks", "status"])?;
+        assert_eq!(hooks_status["healthy"], true, "{hooks_status}");
+        assert_eq!(hooks_status["protected"], true, "{hooks_status}");
+        let metadata: Value = serde_json::from_slice(&fs::read(
+            Fixture::interlock_metadata_path(&fixture.origin),
+        )?)?;
+        assert_eq!(metadata["priorHooksPath"], "", "{metadata}");
+        let post_doctor = fixture.cli(&fixture.origin, &["doctor"])?;
+        assert_eq!(
+            post_doctor.as_array().map(Vec::len),
+            Some(0),
+            "{post_doctor}"
+        );
+    }
+
+    // WHY: Case B covers non-managed user hooks directory so doctor fix adopts instead of discarding it.
+    {
+        let fixture = Fixture::new()?;
+        replace_with_legacy_flat_managed_hooks(&fixture.origin)?;
+        let user_hooks_dir = fixture.origin.join(".githooks");
+        fs::create_dir_all(&user_hooks_dir)?;
+        fs::write(user_hooks_dir.join("pre-commit"), "#!/bin/sh\nexit 0\n")?;
+        {
+            let repository = Repository::open(&fixture.origin)?;
+            repository
+                .config()?
+                .set_str("core.hooksPath", ".githooks")?;
+        }
+
+        let repaired = fixture.cli(&fixture.origin, &["doctor", "fix"])?;
+        let repair_records = repaired.as_array().ok_or("doctor fix records")?;
+        assert!(
+            repair_records.iter().all(|item| item["ok"] != false),
+            "user hooks dir case: doctor fix must migrate automatically and adopt .githooks: {repaired}"
+        );
+        let metadata: Value = serde_json::from_slice(&fs::read(
+            Fixture::interlock_metadata_path(&fixture.origin),
+        )?)?;
+        assert_eq!(
+            metadata["priorHooksPath"],
+            slash_path(&user_hooks_dir),
+            "{metadata}"
+        );
+        let active_dir = Fixture::managed_hooks_dir(&fixture.origin);
+        assert!(
+            active_dir.join("prior.path").is_file(),
+            "adopted user hooks dir must record prior.path"
+        );
+        let hooks_status = fixture.cli(&fixture.origin, &["hooks", "status"])?;
+        assert_eq!(hooks_status["healthy"], true, "{hooks_status}");
+        assert_eq!(hooks_status["protected"], true, "{hooks_status}");
+        let linked_status = fixture.cli(&fixture.linked, &["hooks", "status"])?;
+        assert_eq!(
+            linked_status["healthy"], true,
+            "linked worktree must stay healthy after relative user hooks adoption: {linked_status}"
+        );
+        assert_eq!(
+            linked_status["protected"], true,
+            "linked worktree must stay protected after relative user hooks adoption: {linked_status}"
+        );
+        let post_doctor = fixture.cli(&fixture.origin, &["doctor"])?;
+        assert_eq!(
+            post_doctor.as_array().map(Vec::len),
+            Some(0),
+            "{post_doctor}"
+        );
+    }
+
+    // WHY: Case C verifies refusal when core.hooksPath points at .sd/git-hooks with missing flat guards.
+    {
+        let fixture = Fixture::new()?;
+        let hooks_root = fixture.origin.join(".sd").join("git-hooks");
+        {
+            let repository = Repository::open(&fixture.origin)?;
+            repository
+                .config()?
+                .set_str("core.hooksPath", &slash_path(&hooks_root))?;
+        }
+        let refused = fixture.output(&fixture.origin, &["doctor", "fix"])?;
+        assert_eq!(
+            refused.status.code(),
+            Some(1),
+            "missing flat guards at configured .sd/git-hooks must be refused:\n{}",
+            output_text(&refused)
+        );
+        assert!(
+            output_text(&refused).contains("missing Git interlock provenance"),
+            "expected missing provenance refusal:\n{}",
+            output_text(&refused)
+        );
+    }
+    Ok(())
+}
