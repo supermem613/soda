@@ -667,14 +667,15 @@ fn checkout_path_replaces_a_directory_from_the_target_tree() {
             .join("nested"),
     )
     .required("create checkout path directory");
-    commit_file(&repository, "nested/one.txt", "base-one");
+    commit_file(&repository, ".gitignore", "nested/\n");
+    commit_file(&repository, "nested/one[1].txt", "base-one");
     commit_file(&repository, "nested/two.txt", "base-two");
     let base = repository
         .head()
         .required("read checkout directory base HEAD")
         .target()
         .required("checkout directory base HEAD has a target");
-    commit_file(&repository, "nested/one.txt", "target-one");
+    commit_file(&repository, "nested/one[1].txt", "target-one");
     commit_file(&repository, "nested/two.txt", "target-two");
     let target = repository
         .head()
@@ -682,7 +683,7 @@ fn checkout_path_replaces_a_directory_from_the_target_tree() {
         .target()
         .required("checkout directory target HEAD has a target");
     fs::write(
-        test_repository.path().join("nested").join("one.txt"),
+        test_repository.path().join("nested").join("one[1].txt"),
         "working-one",
     )
     .required("write checkout directory first worktree change");
@@ -705,7 +706,7 @@ fn checkout_path_replaces_a_directory_from_the_target_tree() {
         Some(target)
     );
     assert_eq!(
-        fs::read_to_string(test_repository.path().join("nested").join("one.txt"))
+        fs::read_to_string(test_repository.path().join("nested").join("one[1].txt"))
             .required("read checkout directory first file"),
         "base-one"
     );
@@ -723,7 +724,9 @@ fn checkout_path_replaces_a_directory_from_the_target_tree() {
         .required("rediscover checkout directory repository")
         .list_index_entries()
         .required("read checkout directory refreshed index");
-    for path in ["nested/one.txt", "nested/two.txt"] {
+    let published_index = git2::Index::open(&test_repository.path().join(".git").join("index"))
+        .required("read published checkout directory index");
+    for path in ["nested/one[1].txt", "nested/two.txt"] {
         assert_eq!(
             refreshed_index
                 .iter()
@@ -734,6 +737,17 @@ fn checkout_path_replaces_a_directory_from_the_target_tree() {
                 .get_path(Path::new(path))
                 .required("read checkout directory base file")
                 .id()
+        );
+        assert_eq!(
+            u64::from(
+                published_index
+                    .get_path(Path::new(path), 0)
+                    .required("published checkout directory index has file")
+                    .file_size
+            ),
+            fs::metadata(test_repository.path().join(path))
+                .required("read checked out file metadata")
+                .len()
         );
     }
 }

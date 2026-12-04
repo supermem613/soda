@@ -1354,10 +1354,13 @@ impl GitRepository {
                     .clear()
                     .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
                 let mut options = CheckoutBuilder::new();
+                // WHY: Removed directory and gitlink blockers must not be compared to HEAD.
                 options
                     .force()
+                    .baseline(&empty_tree)
                     .disable_filters(true)
-                    .update_index(false)
+                    .update_index(true)
+                    .write_index(false)
                     .refresh(false)
                     .disable_pathspec_match(true);
                 for (path, _, entry) in batch.iter() {
@@ -1366,15 +1369,11 @@ impl GitRepository {
                         .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
                     options.path(path);
                 }
-                writer
+                // WHY: Target-backed capabilities preserve modes when core.filemode is false.
+                metadata
                     .checkout_index(Some(scratch), Some(&mut options))
                     .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
                 for (path, canonical, _) in batch.drain(..) {
-                    // Keep native index capabilities (notably core.filemode), on a
-                    // target-backed handle distinct from the original-index writer.
-                    metadata_index
-                        .add_path(&path)
-                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
                     let mut entry = metadata_index
                         .get_path(&path, 0)
                         .ok_or_else(|| index_input_error("native checkout metadata is missing"))?;
@@ -1413,7 +1412,7 @@ impl GitRepository {
                 let mut entry = leaf.entry;
                 let canonical = entry.id;
                 if let Some(bytes) = leaf.converted {
-                    entry.id = writer_odb
+                    entry.id = metadata_odb
                         .write(git2::ObjectType::Blob, &bytes)
                         .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
                 }

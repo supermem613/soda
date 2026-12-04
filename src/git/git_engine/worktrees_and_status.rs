@@ -481,6 +481,7 @@ impl GitRepository {
         let Ok(head_tree) = self._repository.head().and_then(|head| head.peel_to_tree()) else {
             return Ok(None);
         };
+        let mut head_directories = HashMap::new();
 
         /* WHY: Filter by HEAD parity and ODB blob length so staged entries and smudged LFS or size-changed files are never hashed or marked VALID. */
         let odb = self
@@ -491,12 +492,27 @@ impl GitRepository {
             .into_iter()
             .filter(|&(idx, disk_len)| {
                 let entry = &entries[idx];
-                let matches_head = std::str::from_utf8(&entry.path)
-                    .ok()
-                    .and_then(|rel| head_tree.get_path(Path::new(rel)).ok())
-                    .is_some_and(|tree_entry| {
-                        tree_entry.id() == entry.id && tree_entry.filemode() as u32 == entry.mode
-                    });
+                let matches_head = std::str::from_utf8(&entry.path).ok().is_some_and(|rel| {
+                    let (parent, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+                    let tree = if parent.is_empty() {
+                        Some(&head_tree)
+                    } else {
+                        head_directories
+                            .entry(parent.to_owned())
+                            .or_insert_with(|| {
+                                head_tree
+                                    .get_path(Path::new(parent))
+                                    .ok()
+                                    .and_then(|entry| self._repository.find_tree(entry.id()).ok())
+                            })
+                            .as_ref()
+                    };
+                    tree.and_then(|tree| tree.get_name(name))
+                        .is_some_and(|tree_entry| {
+                            tree_entry.id() == entry.id
+                                && tree_entry.filemode() as u32 == entry.mode
+                        })
+                });
                 matches_head
                     && odb
                         .read_header(entry.id)
@@ -506,6 +522,7 @@ impl GitRepository {
                         })
             })
             .collect();
+        drop(head_directories);
         drop(head_tree);
         drop(odb);
 

@@ -90,10 +90,17 @@ pub(super) fn provenance_record_missing(path: &Path) -> Result<bool, GitInterloc
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum LegacyHookDirExpectation<'a> {
+    Optional,
+    FlatOwner,
+    ActiveGeneration(&'a Path),
+    DetachedOwner,
+}
+
 pub(super) fn legacy_hook_directory_healthy(
     hooks_dir: &Path,
-    owner: bool,
-    active_generation: Option<&Path>,
+    expectation: LegacyHookDirExpectation<'_>,
 ) -> Result<Option<bool>, GitInterlockError> {
     if !non_redirected_directory(hooks_dir, true)? {
         return Ok(None);
@@ -103,6 +110,7 @@ pub(super) fn legacy_hook_directory_healthy(
     let mut eligible = true;
     let mut matching_bodies = true;
     let mut saw_active_generation = false;
+    let mut saw_healthy_generation = false;
     for entry in fs::read_dir(hooks_dir).map_err(|source| io_error(hooks_dir, source))? {
         let entry = entry.map_err(|source| io_error(hooks_dir, source))?;
         let path = entry.path();
@@ -120,12 +128,23 @@ pub(super) fn legacy_hook_directory_healthy(
             continue;
         };
         if file_type.is_dir() && is_generation_dir_name(&name) {
-            let is_active =
-                active_generation.is_some_and(|active| paths_equal(&normalize_path(&path), active));
-            if is_active {
-                saw_active_generation = true;
-            }
-            if !legacy_hook_directory_healthy(&path, is_active, None)?.unwrap_or(false) {
+            let child_expectation = match expectation {
+                LegacyHookDirExpectation::ActiveGeneration(active) => {
+                    if paths_equal(&normalize_path(&path), active) {
+                        saw_active_generation = true;
+                        LegacyHookDirExpectation::FlatOwner
+                    } else {
+                        LegacyHookDirExpectation::Optional
+                    }
+                }
+                LegacyHookDirExpectation::DetachedOwner => LegacyHookDirExpectation::FlatOwner,
+                LegacyHookDirExpectation::FlatOwner | LegacyHookDirExpectation::Optional => {
+                    LegacyHookDirExpectation::Optional
+                }
+            };
+            if legacy_hook_directory_healthy(&path, child_expectation)?.unwrap_or(false) {
+                saw_healthy_generation = true;
+            } else {
                 eligible = false;
             }
             continue;
@@ -160,12 +179,15 @@ pub(super) fn legacy_hook_directory_healthy(
         .count();
     let all_hooks = hook_count == REQUIRED_HOOKS.len() && matching_bodies;
     let healthy = eligible
-        && if active_generation.is_some() {
-            saw_active_generation && (hook_count == 0 || all_hooks)
-        } else if owner {
-            all_hooks
-        } else {
-            hook_count == 0 || all_hooks
+        && match expectation {
+            LegacyHookDirExpectation::ActiveGeneration(_) => {
+                saw_active_generation && (hook_count == 0 || all_hooks)
+            }
+            LegacyHookDirExpectation::FlatOwner => all_hooks,
+            LegacyHookDirExpectation::DetachedOwner => {
+                all_hooks || (hook_count == 0 && saw_healthy_generation)
+            }
+            LegacyHookDirExpectation::Optional => hook_count == 0 || all_hooks,
         };
     Ok(Some(healthy))
 }

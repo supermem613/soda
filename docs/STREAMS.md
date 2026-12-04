@@ -47,11 +47,17 @@ worktree. `sd stream switch default` returns to the base stream.
 - `sd push -b <remote>/<branch>` verifies that the stream binding matches the
   supplied remote and branch before fetch/push.
 - `sd clone -b <branch> <remote> [path]` starts on the selected branch and binds
-  the default stream to it. Omit `-b` to retain remote-default clone behavior.
+  the default stream to it. Without `-b`, clone records the checked-out branch
+  and its Git upstream as the default stream's baseline and remote binding.
+  `sd init` and `sd connect` also adopt an existing default branch's upstream
+  when no Soda remote binding is recorded. Explicit Soda bindings take priority.
 - `sd status` and `sd history` always report the current stream identity first.
   On `default`, `sd status` shows three identities: `branch` (attached git
   branch), `remote`/`remoteBranch` (soda bind), and `upstream` (the bound remote
   tip). `ahead` and `behind` compare the current tip with that bound upstream.
+  For older workspaces without a default binding, status reads the default
+  branch's Git upstream without changing workspace metadata. Stream operations
+  that save this binding use the same target. Named local streams stay unbound.
   Full `sd status` also reports `data.sidequests` with repository-scoped `name`,
   `state`, and `path` records. `sd status -s` keeps its summary-only shape and
   skips this registry read. Un-adopted repositories fall back to Git `@{u}` and
