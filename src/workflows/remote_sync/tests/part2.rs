@@ -544,7 +544,7 @@ fn native_https_clone_reports_compatibility_refusals(
     for (behavior, expected_error) in [
         (
             HttpsAuthBehavior::Reject,
-            "authentication compatibility request was not accepted",
+            "remote rejected HTTPS Basic credentials for user 'soda'",
         ),
         (HttpsAuthBehavior::Redirect, "redirect"),
     ] {
@@ -651,7 +651,7 @@ fn native_https_reports_rejected_compatibility_credentials(
             HttpsAuthBehavior::Reject,
             true,
             true,
-            Some("authentication compatibility request was not accepted"),
+            Some("remote rejected HTTPS Basic credentials for user 'soda'"),
         )?;
     }
     Ok(())
