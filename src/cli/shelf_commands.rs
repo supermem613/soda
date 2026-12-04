@@ -302,17 +302,22 @@ pub(super) fn build_shelf_archive(
                 (Some(changed), Some(original))
             }
             "delete" => {
-                let original = context
-                    .repository
-                    .read_blob_at_head(Path::new(&relative))
-                    .map_err(|error| error.to_string())?
-                    .ok_or_else(|| {
-                        format!(
-                            "{} - cannot read HEAD blob for shelf original",
-                            file.depot_path
-                        )
-                    })?;
-                (None, Some(original))
+                if matches!(file_type, ShelfFileType::Binary) {
+                    // WHY: DPK binary delete records require OCD `___` (no `original` facet payload).
+                    (None, None)
+                } else {
+                    let original = context
+                        .repository
+                        .read_blob_at_head(Path::new(&relative))
+                        .map_err(|error| error.to_string())?
+                        .ok_or_else(|| {
+                            format!(
+                                "{} - cannot read HEAD blob for shelf original",
+                                file.depot_path
+                            )
+                        })?;
+                    (None, Some(original))
+                }
             }
             action => {
                 return Err(format!(
@@ -354,39 +359,57 @@ pub(super) fn run_shelf_save_with_lock_options(
             ));
         }
     };
+    if let Some(raw) = explicit {
+        validate_changelist_name(raw.trim())
+            .map_err(|error| CliCommandError::Invalid(error.to_string()))?;
+    }
     let context = workspace_context(repo_root)?;
     let timestamp = timestamp_now()?;
-    let initial_state = context
-        .store
-        .read(timestamp.clone())
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    let (source_cl, inferred) = resolve_shelf_changelist(&initial_state, explicit)?;
     let paths = WorkspacePaths::new(context.store.workspace_root());
     let resources = [
         crate::locks::LockResource::worktree(context.store.workspace_root(), &context.worktree),
         crate::locks::LockResource::repo_shelves(context.store.workspace_root()),
     ];
+    let needs_auto_discover =
+        explicit.is_none() || explicit.map(str::trim) == Some(DEFAULT_CHANGELIST);
     let publication = crate::locks::run_guarded_resources(
         &resources,
         lock_options,
-        || -> Result<(String, ShelfArchive), String> {
-            let state = context
+        || -> Result<(String, bool, String, ShelfArchive), CliCommandError> {
+            let mut state = context
                 .store
                 .read(timestamp.clone())
-                .map_err(|error| error.to_string())?;
-            crate::snapshot::assert_native_ownership_supported(&state)?;
-            let archive = build_shelf_archive(&context, &state, &source_cl)?;
-            if archive.files.is_empty() {
-                return Err(format!("changelist '{source_cl}' has no opened files"));
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            let before_default_count = state
+                .changelists
+                .get(DEFAULT_CHANGELIST)
+                .map_or(0, |changelist| changelist.files.len());
+            if needs_auto_discover {
+                reconcile_auto_discovered_files(&context, &mut state, &timestamp)?;
             }
-            let manifest =
-                shelf_manifest::read_manifest(&paths).map_err(|error| error.to_string())?;
+            let reconciled_auto_discovered = state
+                .changelists
+                .get(DEFAULT_CHANGELIST)
+                .map_or(0, |changelist| changelist.files.len())
+                > before_default_count;
+            let (source_cl, inferred) = resolve_shelf_changelist(&state, explicit)?;
+            crate::snapshot::assert_native_ownership_supported(&state)
+                .map_err(CliCommandError::Failed)?;
+            let archive = build_shelf_archive(&context, &state, &source_cl)
+                .map_err(CliCommandError::Failed)?;
+            if archive.files.is_empty() {
+                return Err(CliCommandError::Invalid(format!(
+                    "changelist '{source_cl}' has no opened files"
+                )));
+            }
+            let manifest = shelf_manifest::read_manifest(&paths)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
             let shelf_id = shelf::mint_shelf_id(|candidate| {
                 manifest.shelves.contains_key(candidate)
                     || paths.shelf_archive_path(candidate).exists()
             });
             shelf::write_shelf_archive(&paths, &shelf_id, &archive)
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
             shelf_manifest::upsert_manifest_entry(
                 &paths,
                 ShelfManifestEntry {
@@ -397,12 +420,26 @@ pub(super) fn run_shelf_save_with_lock_options(
                     extra: BTreeMap::new(),
                 },
             )
-            .map_err(|error| error.to_string())?;
-            Ok((shelf_id, archive))
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            if reconciled_auto_discovered && source_cl == DEFAULT_CHANGELIST {
+                // WHY: Persist reconciled `default` entries after archive/manifest writes so `revert_shelved_files` sees matching targets without mutating `pending.json` on DPK failure.
+                crate::sidecar::write_pending(&context.store.pending_path(), &state)
+                    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            }
+            Ok((source_cl, inferred, shelf_id, archive))
         },
     )
-    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    let (shelf_id, archive) = publication;
+    .map_err(|error| match error {
+        crate::locks::GuardedError::Operation(command_error) => command_error,
+        crate::locks::GuardedError::Acquire(lock_error)
+        | crate::locks::GuardedError::Compromised(lock_error) => {
+            CliCommandError::Failed(lock_error.to_string())
+        }
+        crate::locks::GuardedError::Release(release_error) => {
+            CliCommandError::Failed(release_error.to_string())
+        }
+    })?;
+    let (source_cl, inferred, shelf_id, archive) = publication;
 
     let targets = context
         .store

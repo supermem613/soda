@@ -1067,6 +1067,213 @@ fn shelf_save_list_show_delete_command_lifecycle() {
 }
 
 #[test]
+fn shelf_save_inferred_reconciles_auto_discovered_default_changes() {
+    let repository = TestRepository::new();
+    let root = repository.path.as_path();
+    assert_success(&render_at(root, ["init"]), "init");
+
+    fs::write(root.join("src/main.rs"), b"a\nauto-edited\nc\n").required("edit tracked file");
+    fs::write(root.join("added.txt"), b"auto-added\n").required("create untracked file");
+
+    let saved = assert_success(&render_at(root, ["shelf", "save"]), "shelf save");
+    let record = &saved["data"][0];
+    assert_eq!(record["action"], "shelved");
+    assert_eq!(record["sourceCl"], DEFAULT_CHANGELIST);
+    assert_eq!(record["inferred"], true);
+    assert_eq!(record["fileCount"], 2);
+    let shelf_id = record["id"].as_str().required("read saved shelf id");
+
+    assert_eq!(
+        fs::read(root.join("src/main.rs")).required("read restored tracked file"),
+        b"a\nb\nc\n"
+    );
+    assert!(!root.join("added.txt").exists());
+
+    let shown = assert_success(&render_at(root, ["shelf", "show", shelf_id]), "shelf show");
+    let paths: Vec<(&str, &str)> = shown["data"]
+        .as_array()
+        .required("read shelf show files")
+        .iter()
+        .map(|entry| {
+            (
+                entry["path"].as_str().required("read shelf entry path"),
+                entry["action"].as_str().required("read shelf entry action"),
+            )
+        })
+        .collect();
+    assert_eq!(paths, vec![("added.txt", "add"), ("src/main.rs", "edit")]);
+}
+
+#[test]
+fn shelf_save_explicit_default_reconciles_auto_discovered_changes() {
+    let repository = TestRepository::new();
+    let root = repository.path.as_path();
+    assert_success(&render_at(root, ["init"]), "init");
+
+    fs::write(root.join("src/main.rs"), b"a\nexplicit-default\nc\n").required("edit tracked file");
+    fs::write(root.join("added.txt"), b"explicit-added\n").required("create untracked file");
+
+    let saved = assert_success(
+        &render_at(root, ["shelf", "save", DEFAULT_CHANGELIST]),
+        "shelf save",
+    );
+    let record = &saved["data"][0];
+    assert_eq!(record["action"], "shelved");
+    assert_eq!(record["sourceCl"], DEFAULT_CHANGELIST);
+    assert_eq!(record["inferred"], false);
+    assert_eq!(record["fileCount"], 2);
+
+    assert_eq!(
+        fs::read(root.join("src/main.rs")).required("read restored tracked file"),
+        b"a\nb\nc\n"
+    );
+    assert!(!root.join("added.txt").exists());
+}
+
+#[test]
+fn shelf_save_inferred_prefers_auto_discovered_default_over_named_changelist() {
+    let repository = TestRepository::new();
+    let root = repository.path.as_path();
+    assert_success(&render_at(root, ["init"]), "init");
+
+    fs::write(root.join("other.txt"), b"named-cl-file\n").required("create named CL file");
+    assert_success(&render_at(root, ["change", "other"]), "change");
+    assert_success(
+        &render_at(root, ["assign", "-c", "other", "other.txt"]),
+        "assign",
+    );
+
+    fs::write(root.join("src/main.rs"), b"a\ndefault-edit\nc\n")
+        .required("edit default tracked file");
+
+    let saved = assert_success(&render_at(root, ["shelf", "save"]), "shelf save");
+    let record = &saved["data"][0];
+    assert_eq!(record["action"], "shelved");
+    assert_eq!(record["sourceCl"], DEFAULT_CHANGELIST);
+    assert_eq!(record["inferred"], true);
+    assert_eq!(record["fileCount"], 1);
+
+    assert_eq!(
+        fs::read(root.join("src/main.rs")).required("read restored default file"),
+        b"a\nb\nc\n"
+    );
+    assert_eq!(
+        fs::read(root.join("other.txt")).required("read preserved named CL file"),
+        b"named-cl-file\n"
+    );
+}
+
+#[test]
+fn shelf_save_reconciles_deleted_binary_file_with_binary_type_and_restores() {
+    let repository = TestRepository::new();
+    let root = repository.path.as_path();
+    assert_success(&render_at(root, ["init"]), "init");
+
+    let binary_bytes = [0x00u8, 0x01, 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A];
+    fs::write(root.join("icon.bin"), binary_bytes).required("write binary file");
+    assert_success(
+        &render_at(root, ["submit", "-d", "Seed binary file"]),
+        "submit",
+    );
+
+    fs::remove_file(root.join("icon.bin")).required("delete tracked binary file");
+
+    let saved = assert_success(&render_at(root, ["shelf", "save"]), "shelf save");
+    let record = &saved["data"][0];
+    assert_eq!(record["action"], "shelved");
+    assert_eq!(record["sourceCl"], DEFAULT_CHANGELIST);
+    assert_eq!(record["inferred"], true);
+    assert_eq!(record["fileCount"], 1);
+    let shelf_id = record["id"].as_str().required("shelf id");
+
+    assert_eq!(
+        fs::read(root.join("icon.bin")).required("restored deleted binary file"),
+        binary_bytes
+    );
+
+    let shown = assert_success(&render_at(root, ["shelf", "show", shelf_id]), "shelf show");
+    let files = shown["data"].as_array().required("shelf show files");
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["path"], "icon.bin");
+    assert_eq!(files[0]["action"], "delete");
+    assert_eq!(files[0]["type"], "binary");
+
+    assert_success(
+        &render_at(root, ["shelf", "restore", shelf_id]),
+        "shelf restore",
+    );
+    assert!(!root.join("icon.bin").exists());
+}
+
+#[test]
+fn shelf_save_reconciles_chunk_split_default_without_touching_named_changelist() {
+    let repository = TestRepository::new();
+    let root = repository.path.as_path();
+    assert_success(&render_at(root, ["init"]), "init");
+
+    let base = "line-1\nline-2\nline-3\nline-4\nline-5\nline-6\nline-7\nline-8\nline-9\nline-10\n";
+    fs::write(root.join("notes.txt"), base).required("write base notes");
+    assert_success(&render_at(root, ["submit", "-d", "Seed notes"]), "submit");
+
+    let feature_only =
+        "feature-1\nline-2\nline-3\nline-4\nline-5\nline-6\nline-7\nline-8\nline-9\nline-10\n";
+    let both =
+        "feature-1\nline-2\nline-3\nline-4\nline-5\nline-6\nline-7\nline-8\nline-9\ndefault-10\n";
+    fs::write(root.join("notes.txt"), feature_only).required("write feature edit");
+    assert_success(&render_at(root, ["change", "feature"]), "change");
+    assert_success(
+        &render_at(root, ["chunk", "-c", "feature", "notes.txt:1-1"]),
+        "chunk",
+    );
+    fs::write(root.join("notes.txt"), both).required("add unowned default edit");
+
+    let saved = assert_success(&render_at(root, ["shelf", "save"]), "shelf save");
+    let record = &saved["data"][0];
+    assert_eq!(record["action"], "shelved");
+    assert_eq!(record["sourceCl"], DEFAULT_CHANGELIST);
+    assert_eq!(record["inferred"], true);
+    assert_eq!(record["fileCount"], 1);
+
+    assert_eq!(
+        fs::read_to_string(root.join("notes.txt")).required("read preserved feature chunk"),
+        feature_only
+    );
+    let context = super::workspace_context(root).required("resolve context");
+    let state = context.store.read("verify").required("read pending state");
+    assert!(state.changelists[DEFAULT_CHANGELIST].files.is_empty());
+    assert_eq!(state.changelists["feature"].files.len(), 1);
+}
+
+#[test]
+fn shelf_save_reconciles_partial_opened_and_new_auto_discovered_default_files() {
+    let repository = TestRepository::new();
+    let root = repository.path.as_path();
+    assert_success(&render_at(root, ["init"]), "init");
+
+    fs::write(root.join("opened.txt"), b"opened-in-default\n").required("write opened file");
+    assert_success(
+        &render_at(root, ["assign", "-c", DEFAULT_CHANGELIST, "opened.txt"]),
+        "assign",
+    );
+    fs::write(root.join("src/main.rs"), b"a\nauto-edit\nc\n").required("edit tracked file");
+    fs::write(root.join("auto_new.txt"), b"auto-added\n").required("write untracked file");
+
+    let saved = assert_success(&render_at(root, ["shelf", "save"]), "shelf save");
+    let record = &saved["data"][0];
+    assert_eq!(record["action"], "shelved");
+    assert_eq!(record["sourceCl"], DEFAULT_CHANGELIST);
+    assert_eq!(record["inferred"], true);
+    assert_eq!(record["fileCount"], 3);
+
+    assert!(!root.join("opened.txt").exists());
+    assert!(!root.join("auto_new.txt").exists());
+    assert_eq!(
+        fs::read(root.join("src/main.rs")).required("read restored tracked file"),
+        b"a\nb\nc\n"
+    );
+}
+
+#[test]
 fn history_command_returns_newest_first_submitted_commits_and_rejects_invalid_arity() {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)

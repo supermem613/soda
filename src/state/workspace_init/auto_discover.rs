@@ -1,6 +1,8 @@
 use super::WorkspaceContext;
 use crate::sidecar::{OpenedFile, PendingState};
-use crate::workspace::{classify_workspace_file, normalize_workspace_path, DEFAULT_CHANGELIST};
+use crate::workspace::{
+    classify_workspace_bytes, classify_workspace_file, normalize_workspace_path, DEFAULT_CHANGELIST,
+};
 use crate::CliCommandError;
 use git2::{Status, StatusOptions};
 use std::collections::BTreeSet;
@@ -139,8 +141,21 @@ pub(crate) fn reconcile_auto_discovered_submit_files_forced(
             }
         }
 
+        let head_entry = if action == "add" {
+            None
+        } else {
+            head_tree
+                .as_ref()
+                .and_then(|tree| tree.get_path(Path::new(&workspace_path)).ok())
+        };
         let file_type = if action == "delete" {
-            "text".to_owned()
+            head_entry
+                .as_ref()
+                .and_then(|entry| repository.find_blob(entry.id()).ok())
+                .map(|blob| classify_workspace_bytes(Path::new(&workspace_path), blob.content()))
+                .unwrap_or_else(|| classify_workspace_bytes(Path::new(&workspace_path), &[]))
+                .as_str()
+                .to_owned()
         } else {
             classify_workspace_file(context.repo_root.join(&workspace_path))
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?
@@ -150,9 +165,8 @@ pub(crate) fn reconcile_auto_discovered_submit_files_forced(
         let have_rev = if action == "add" {
             "0".to_owned()
         } else {
-            head_tree
+            head_entry
                 .as_ref()
-                .and_then(|tree| tree.get_path(Path::new(&workspace_path)).ok())
                 .map(|entry| entry.id().to_string())
                 .unwrap_or_else(|| "head".to_owned())
         };
