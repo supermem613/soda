@@ -202,11 +202,35 @@ fn run_internal(
         .as_deref()
         .and_then(|name| name.strip_prefix("refs/heads/"))
         .map(str::to_owned);
+    let default_branch = streams
+        .default_branch
+        .as_deref()
+        .or(attached_ref.as_deref());
+    let inherited_binding = if initialized
+        && stream == crate::stream::DEFAULT_STREAM
+        && binding.is_none_or(|entry| entry.remote.is_none() && entry.remote_branch.is_none())
+    {
+        crate::stream::default_remote_binding(&discovered, default_branch)
+            .map_err(|error| StatusError::Failed(error.to_string()))?
+    } else {
+        None
+    };
+    let default_branch = default_branch.unwrap_or("main");
     let remote = binding
         .and_then(|entry| entry.remote.as_deref())
+        .or_else(|| {
+            inherited_binding
+                .as_ref()
+                .map(|(remote, _)| remote.as_str())
+        })
         .unwrap_or("");
     let remote_branch = binding
         .and_then(|entry| entry.remote_branch.as_deref())
+        .or_else(|| {
+            inherited_binding
+                .as_ref()
+                .map(|(_, branch)| branch.as_str())
+        })
         .unwrap_or("");
     let remote_info = read_remote_info(
         repository,
@@ -300,7 +324,6 @@ fn run_internal(
         "repository": remote_info.repository.clone(),
         "remoteUrl": remote_info.remote_url.clone(),
     });
-    let default_branch = streams.default_branch.as_deref().unwrap_or("main");
     let summary = json!({
         "repoRoot": display_repo_root,
         "worktree": worktree,

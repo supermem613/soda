@@ -137,6 +137,142 @@ fn clone_selects_and_binds_the_requested_branch() -> TestResult {
 }
 
 #[test]
+fn default_upstream_after_plain_clone() -> TestResult {
+    let fixture = Fixture::new()?;
+    let origin = Repository::open(&fixture.origin)?;
+    origin
+        .find_branch("main", git2::BranchType::Local)?
+        .rename("master", false)?;
+    origin.set_head("refs/heads/master")?;
+    let client = fixture.root.join("plain-clone");
+    fixture.cli(
+        &fixture.root,
+        &[
+            "clone",
+            fixture.origin.to_str().ok_or("origin path")?,
+            client.to_str().ok_or("client path")?,
+        ],
+    )?;
+    assert_default_upstream(&fixture, &client, "master")?;
+    let state: Value = serde_json::from_slice(&fs::read(client.join(".sd").join("streams.json"))?)?;
+    assert_eq!(state["defaultBranch"], "master");
+    assert_eq!(state["streams"]["default"]["remote"], "origin");
+    assert_eq!(state["streams"]["default"]["remoteBranch"], "master");
+    Ok(())
+}
+
+#[test]
+fn default_upstream_after_git_clone_and_init() -> TestResult {
+    let fixture = Fixture::new()?;
+    let client = fixture.root.join("adopted-clone");
+    Repository::clone(fixture.origin.to_str().ok_or("origin path")?, &client)?;
+    fixture.cli(&client, &["init"])?;
+    assert_default_upstream(&fixture, &client, "main")
+}
+
+#[test]
+fn default_upstream_after_legacy_adoption_is_read_only() -> TestResult {
+    let fixture = Fixture::new()?;
+    let client = fixture.client()?;
+    let repository = Repository::open(&client)?;
+    repository.remote("upstream", fixture.origin.to_str().ok_or("origin path")?)?;
+    repository
+        .config()?
+        .set_str("branch.main.remote", "upstream")?;
+    repository.reference(
+        "refs/remotes/upstream/main",
+        fixture.main,
+        false,
+        "fixture upstream",
+    )?;
+    let path = client.join(".sd").join("streams.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let entry = state["streams"]["default"]
+        .as_object_mut()
+        .ok_or("default stream")?;
+    entry.remove("remote");
+    entry.remove("remoteBranch");
+    let legacy = serde_json::to_vec(&state)?;
+    fs::write(&path, &legacy)?;
+    assert_default_upstream(&fixture, &client, "main")?;
+    assert_eq!(fs::read(&path)?, legacy);
+    fixture.cli(&client, &["stream", "create", "local"])?;
+    let persisted: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    assert_eq!(persisted["streams"]["default"]["remote"], "upstream");
+    assert_eq!(persisted["streams"]["default"]["remoteBranch"], "main");
+    Ok(())
+}
+
+#[test]
+fn default_upstream_after_detached_adoption_requires_a_recorded_baseline() -> TestResult {
+    let fixture = Fixture::new()?;
+    let client = fixture.client()?;
+    Repository::open(&client)?.set_head_detached(fixture.main)?;
+    let path = client.join(".sd").join("streams.json");
+    fs::remove_file(&path)?;
+    let status = fixture.cli(&client, &["status", "-s"])?;
+    let summary = &status["data"]["summary"];
+    assert_eq!(
+        serde_json::json!([
+            summary["stream"],
+            summary["head"],
+            summary["attachedRef"],
+            summary["remote"],
+            summary["remoteBranch"],
+            summary["remoteUrl"],
+            summary["upstream"]
+        ]),
+        serde_json::json!(["default", fixture.main.to_string(), null, "", "", null, ""]),
+        "{status}"
+    );
+    fs::write(
+        &path,
+        serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": 4,
+            "streams": {"default": {"name": "default", "createdAt": "fixture"}},
+            "current": {"main": "default"},
+            "defaultBranch": "main"
+        }))?,
+    )?;
+    assert_default_upstream(&fixture, &client, "main")
+}
+
+fn assert_default_upstream(fixture: &Fixture, client: &Path, branch: &str) -> TestResult {
+    let repository = Repository::open(client)?;
+    let remote = repository.branch_upstream_remote(&format!("refs/heads/{branch}"))?;
+    let remote = remote.as_str()?;
+    let url = repository.find_remote(remote)?.url()?.to_owned();
+    commit(&repository, "HEAD", b"local change", &[fixture.main])?;
+    repository.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))?;
+    let status = fixture.cli(client, &["status", "-s"])?;
+    let summary = &status["data"]["summary"];
+    assert_eq!(
+        serde_json::json!([
+            summary["defaultBranch"],
+            summary["remote"],
+            summary["remoteBranch"],
+            summary["remoteUrl"],
+            summary["mainRepo"]["remoteUrl"],
+            summary["upstream"],
+            summary["ahead"],
+            summary["behind"]
+        ]),
+        serde_json::json!([
+            branch,
+            remote,
+            branch,
+            url,
+            url,
+            fixture.main.to_string(),
+            1,
+            0
+        ]),
+        "{status}"
+    );
+    Ok(())
+}
+
+#[test]
 fn bind_only_changes_the_remote_target() -> TestResult {
     for named in [false, true] {
         let fixture = Fixture::new()?;
