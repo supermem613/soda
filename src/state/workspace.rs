@@ -46,6 +46,28 @@ impl fmt::Display for WorkspaceFileType {
     }
 }
 
+pub fn classify_workspace_bytes(path: impl AsRef<Path>, bytes: &[u8]) -> WorkspaceFileType {
+    let sample = &bytes[..bytes.len().min(FILE_TYPE_SAMPLE_BYTES)];
+    if sample.contains(&0) || std::str::from_utf8(sample).is_err() {
+        return WorkspaceFileType::Binary;
+    }
+
+    if path
+        .as_ref()
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            KNOWN_BINARY_EXTENSIONS
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        })
+    {
+        return WorkspaceFileType::Binary;
+    }
+
+    WorkspaceFileType::Text
+}
+
 pub fn classify_workspace_file(path: impl AsRef<Path>) -> io::Result<WorkspaceFileType> {
     let path = path.as_ref();
     if fs::symlink_metadata(path)?.file_type().is_symlink() {
@@ -57,23 +79,7 @@ pub fn classify_workspace_file(path: impl AsRef<Path>) -> io::Result<WorkspaceFi
         .take(FILE_TYPE_SAMPLE_BYTES as u64)
         .read_to_end(&mut sample)?;
 
-    if sample.contains(&0) || std::str::from_utf8(&sample).is_err() {
-        return Ok(WorkspaceFileType::Binary);
-    }
-
-    if path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            KNOWN_BINARY_EXTENSIONS
-                .iter()
-                .any(|known| extension.eq_ignore_ascii_case(known))
-        })
-    {
-        return Ok(WorkspaceFileType::Binary);
-    }
-
-    Ok(WorkspaceFileType::Text)
+    Ok(classify_workspace_bytes(path, &sample))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
