@@ -95,7 +95,10 @@ pub(crate) fn reconcile_auto_discovered_submit_files_forced(
         ) {
             continue;
         }
-        if state.changelists[DEFAULT_CHANGELIST]
+        let default_changelist = state.changelists.get(DEFAULT_CHANGELIST).ok_or_else(|| {
+            CliCommandError::Failed("default changelist does not exist".to_owned())
+        })?;
+        if default_changelist
             .files
             .iter()
             .any(|file| normalize_workspace_path(&file.workspace_path) == normalized_path)

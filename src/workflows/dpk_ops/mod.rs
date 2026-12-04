@@ -116,7 +116,7 @@ fn run_pack(
         context.store.lock_path(),
         crate::locks::LockOptions::default(),
         || {
-    let pending = context
+    let mut pending = context
         .store
         .read(timestamp.clone())
         .map_err(store_failed)?;
@@ -128,6 +128,19 @@ fn run_pack(
         .map(|operand| operand.trim_matches(crate::review_file_navigation::is_ecmascript_whitespace))
         .filter(|operand| !operand.is_empty());
     let inferred = requested.is_none();
+    if requested.is_none() || requested == Some(DEFAULT_CHANGELIST) {
+        // WHY: `sd pack` is read-only with respect to workspace state, so reconcile auto-discovered `default` changes in memory without mutating `pending.json`.
+        crate::reconcile_auto_discovered_files(&context, &mut pending, &timestamp).map_err(
+            |error| match error {
+                crate::CliCommandError::Invalid(message) => DpkOpsError::Invalid(message),
+                crate::CliCommandError::Failed(message) => DpkOpsError::Failed(message),
+                crate::CliCommandError::FailedWithHint { error, hint }
+                | crate::CliCommandError::FailedWithDetail { error, hint, .. } => {
+                    DpkOpsError::Failed(format!("{error} {hint}"))
+                }
+            },
+        )?;
+    }
     let (changelist, description, mut records) = match requested {
         Some(operand)
             if operand != DEFAULT_CHANGELIST

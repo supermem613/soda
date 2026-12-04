@@ -1274,6 +1274,198 @@ fn shelf_save_reconciles_partial_opened_and_new_auto_discovered_default_files() 
 }
 
 #[test]
+fn pack_inferred_and_explicit_default_reconcile_auto_discovered_changes_read_only() {
+    let repository = TestRepository::new();
+    let root = repository.path.as_path();
+    assert_success(&render_at(root, ["init"]), "init");
+
+    let binary_bytes = [0x00u8, 0x01, 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A];
+    fs::write(root.join("icon.bin"), binary_bytes).required("write binary file");
+    assert_success(&render_at(root, ["submit", "-d", "Seed binary"]), "submit");
+
+    fs::write(root.join("src/main.rs"), b"a\npacked-edit\nc\n").required("edit tracked file");
+    fs::write(root.join("added.txt"), b"packed-add\n").required("create untracked file");
+    fs::remove_file(root.join("icon.bin")).required("delete tracked binary file");
+
+    let context = super::workspace_context(root).required("resolve context");
+    let pending_before = fs::read(context.store.pending_path()).ok();
+
+    let out_dir = std::env::temp_dir().join(format!("soda-pack-default-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&out_dir).required("create pack output dir");
+    let inferred_dpk = out_dir.join("inferred.dpk");
+    let explicit_dpk = out_dir.join("explicit.dpk");
+    let inferred_dpk_str = inferred_dpk.to_string_lossy().into_owned();
+    let explicit_dpk_str = explicit_dpk.to_string_lossy().into_owned();
+
+    let inferred = assert_success(
+        &render_at(root, ["pack", "-o", inferred_dpk_str.as_str()]),
+        "pack",
+    );
+    assert_eq!(inferred["data"][0]["cl"], DEFAULT_CHANGELIST);
+    assert_eq!(inferred["data"][0]["inferred"], true);
+    assert_eq!(inferred["data"][0]["fileCount"], 3);
+
+    let explicit = assert_success(
+        &render_at(
+            root,
+            ["pack", DEFAULT_CHANGELIST, "-o", explicit_dpk_str.as_str()],
+        ),
+        "pack",
+    );
+    assert_eq!(explicit["data"][0]["cl"], DEFAULT_CHANGELIST);
+    assert_eq!(explicit["data"][0]["inferred"], false);
+    assert_eq!(explicit["data"][0]["fileCount"], 3);
+
+    let decoded = crate::dpk::decode_archive(&fs::read(&inferred_dpk).required("read dpk"))
+        .required("decode dpk");
+    let summary: Vec<(&str, &str, &str)> = decoded
+        .manifest
+        .records
+        .iter()
+        .map(|record| {
+            (
+                record.depot_path.as_str(),
+                record.action.as_str(),
+                record.file_type.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("//depot/added.txt", "add", "text"),
+            ("//depot/icon.bin", "delete", "binary"),
+            ("//depot/src/main.rs", "edit", "text"),
+        ]
+    );
+
+    let pending_after = fs::read(context.store.pending_path()).ok();
+    assert_eq!(pending_after, pending_before);
+
+    let _ = fs::remove_dir_all(&out_dir);
+}
+
+#[test]
+fn pack_inferred_prefers_auto_discovered_default_over_named_changelist() {
+    let repository = TestRepository::new();
+    let root = repository.path.as_path();
+    assert_success(&render_at(root, ["init"]), "init");
+
+    fs::write(root.join("other.txt"), b"named-cl-file\n").required("create named CL file");
+    assert_success(&render_at(root, ["change", "other"]), "change");
+    assert_success(
+        &render_at(root, ["assign", "-c", "other", "other.txt"]),
+        "assign",
+    );
+    fs::write(root.join("src/main.rs"), b"a\ndefault-edit\nc\n").required("edit default file");
+
+    let out_dir = std::env::temp_dir().join(format!("soda-pack-prefer-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&out_dir).required("create pack output dir");
+    let dpk_path = out_dir.join("prefer.dpk");
+    let dpk_str = dpk_path.to_string_lossy().into_owned();
+
+    let packed = assert_success(&render_at(root, ["pack", "-o", dpk_str.as_str()]), "pack");
+    assert_eq!(packed["data"][0]["cl"], DEFAULT_CHANGELIST);
+    assert_eq!(packed["data"][0]["inferred"], true);
+    assert_eq!(packed["data"][0]["fileCount"], 1);
+
+    let _ = fs::remove_dir_all(&out_dir);
+}
+
+#[test]
+fn pack_reconciles_chunk_split_default_without_including_named_changelist_chunks() {
+    let repository = TestRepository::new();
+    let root = repository.path.as_path();
+    assert_success(&render_at(root, ["init"]), "init");
+
+    let base = "line-1\nline-2\nline-3\nline-4\nline-5\nline-6\nline-7\nline-8\nline-9\nline-10\n";
+    fs::write(root.join("notes.txt"), base).required("write base notes");
+    assert_success(&render_at(root, ["submit", "-d", "Seed notes"]), "submit");
+
+    let feature_only =
+        "feature-1\nline-2\nline-3\nline-4\nline-5\nline-6\nline-7\nline-8\nline-9\nline-10\n";
+    let both =
+        "feature-1\nline-2\nline-3\nline-4\nline-5\nline-6\nline-7\nline-8\nline-9\ndefault-10\n";
+    let default_only =
+        "line-1\nline-2\nline-3\nline-4\nline-5\nline-6\nline-7\nline-8\nline-9\ndefault-10\n";
+    fs::write(root.join("notes.txt"), feature_only).required("write feature edit");
+    assert_success(&render_at(root, ["change", "feature"]), "change");
+    assert_success(
+        &render_at(root, ["chunk", "-c", "feature", "notes.txt:1-1"]),
+        "chunk",
+    );
+    fs::write(root.join("notes.txt"), both).required("add unowned default edit");
+
+    let out_dir = std::env::temp_dir().join(format!("soda-pack-chunk-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&out_dir).required("create pack output dir");
+    let dpk_path = out_dir.join("chunk.dpk");
+    let dpk_str = dpk_path.to_string_lossy().into_owned();
+
+    let packed = assert_success(
+        &render_at(root, ["pack", DEFAULT_CHANGELIST, "-o", dpk_str.as_str()]),
+        "pack",
+    );
+    assert_eq!(packed["data"][0]["cl"], DEFAULT_CHANGELIST);
+    assert_eq!(packed["data"][0]["fileCount"], 1);
+
+    let decoded = crate::dpk::decode_archive(&fs::read(&dpk_path).required("read dpk"))
+        .required("decode dpk");
+    assert_eq!(decoded.manifest.records.len(), 1);
+    assert_eq!(
+        decoded.manifest.records[0].changed.as_deref(),
+        Some(default_only.as_bytes())
+    );
+
+    let _ = fs::remove_dir_all(&out_dir);
+}
+
+#[test]
+fn auto_discover_missing_default_changelist_returns_error_instead_of_panicking() {
+    let repository = TestRepository::new();
+    let root = repository.path.as_path();
+    assert_success(&render_at(root, ["init"]), "init");
+    assert_success(&render_at(root, ["change", "other"]), "change");
+    fs::write(root.join("src/main.rs"), "changed\n").required("modify tracked file");
+
+    let pending_path = crate::workspace_init::cli_workspace(root, "seed")
+        .required("open workspace")
+        .store
+        .pending_path();
+    let mut pending: Value =
+        serde_json::from_str(&fs::read_to_string(&pending_path).required("read pending.json"))
+            .required("parse pending.json");
+    pending["changelists"]
+        .as_object_mut()
+        .required("changelists object")
+        .remove(DEFAULT_CHANGELIST);
+    fs::write(
+        &pending_path,
+        serde_json::to_string_pretty(&pending).required("serialize pending.json"),
+    )
+    .required("write pending.json without default");
+
+    let pack_out = render_at(root, ["pack"]);
+    assert_eq!(pack_out.exit_code, 1);
+    assert!(
+        pack_out
+            .stdout
+            .contains("default changelist does not exist"),
+        "expected clean error from pack, got: {}",
+        pack_out.stdout
+    );
+
+    let shelf_out = render_at(root, ["shelf", "save"]);
+    assert_eq!(shelf_out.exit_code, 1);
+    assert!(
+        shelf_out
+            .stdout
+            .contains("default changelist does not exist"),
+        "expected clean error from shelf save, got: {}",
+        shelf_out.stdout
+    );
+}
+
+#[test]
 fn history_command_returns_newest_first_submitted_commits_and_rejects_invalid_arity() {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
