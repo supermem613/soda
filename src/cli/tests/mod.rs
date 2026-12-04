@@ -85,6 +85,16 @@ impl TestRepository {
         let path = std::env::temp_dir().join(format!("soda-cli-workspace-{unique}"));
         fs::create_dir_all(path.join("src")).required("create test repository");
         let repository = Repository::init(&path).required("initialize test repository");
+        {
+            let mut config = repository.config().required("open test repository config");
+            // WHY: CI run 47348077353 exposed missing fixture identity hidden by developer Git config.
+            config
+                .set_str("user.name", "")
+                .required("mask inherited test author name");
+            config
+                .set_str("user.email", "")
+                .required("mask inherited test author email");
+        }
         fs::write(path.join("src/main.rs"), b"a\nb\nc\n").required("write test file");
         let mut index = repository.index().required("read test index");
         index
@@ -106,6 +116,19 @@ impl TestRepository {
             )
             .required("create test commit");
         Self { path }
+    }
+
+    fn with_submit_identity() -> Self {
+        let repository = Self::new();
+        let git = Repository::open(&repository.path).required("open submit test repository");
+        let mut config = git.config().required("open submit test config");
+        config
+            .set_str("user.name", "Soda Test")
+            .required("configure submit test author name");
+        config
+            .set_str("user.email", "soda-test@example.invalid")
+            .required("configure submit test author email");
+        repository
     }
 
     fn commit_main_file_mode(&self, mode: u32, contents: &[u8]) -> String {
@@ -1165,7 +1188,7 @@ fn shelf_save_inferred_prefers_auto_discovered_default_over_named_changelist() {
 
 #[test]
 fn shelf_save_reconciles_deleted_binary_file_with_binary_type_and_restores() {
-    let repository = TestRepository::new();
+    let repository = TestRepository::with_submit_identity();
     let root = repository.path.as_path();
     assert_success(&render_at(root, ["init"]), "init");
 
@@ -1207,7 +1230,7 @@ fn shelf_save_reconciles_deleted_binary_file_with_binary_type_and_restores() {
 
 #[test]
 fn shelf_save_reconciles_chunk_split_default_without_touching_named_changelist() {
-    let repository = TestRepository::new();
+    let repository = TestRepository::with_submit_identity();
     let root = repository.path.as_path();
     assert_success(&render_at(root, ["init"]), "init");
 
@@ -1275,7 +1298,7 @@ fn shelf_save_reconciles_partial_opened_and_new_auto_discovered_default_files() 
 
 #[test]
 fn pack_inferred_and_explicit_default_reconcile_auto_discovered_changes_read_only() {
-    let repository = TestRepository::new();
+    let repository = TestRepository::with_submit_identity();
     let root = repository.path.as_path();
     assert_success(&render_at(root, ["init"]), "init");
 
@@ -1374,7 +1397,7 @@ fn pack_inferred_prefers_auto_discovered_default_over_named_changelist() {
 
 #[test]
 fn pack_reconciles_chunk_split_default_without_including_named_changelist_chunks() {
-    let repository = TestRepository::new();
+    let repository = TestRepository::with_submit_identity();
     let root = repository.path.as_path();
     assert_success(&render_at(root, ["init"]), "init");
 
