@@ -127,11 +127,25 @@ fn fast_clean_status_repository_preserves_stat_mismatched_staged_entries() {
     let (test_repository, repository) = committed_test_repository("fast-clean-staged-stat-miss");
     commit_file(&repository, "clean.txt", "clean lf line\n");
     commit_file(&repository, "staged_mod.txt", "before\n");
+    fs::create_dir_all(test_repository.path().join("nested")).required("create nested directory");
+    fs::create_dir_all(test_repository.path().join("newdir")).required("create new directory");
+    commit_file(&repository, "nested/clean.txt", "clean nested lf line\n");
+    commit_file(&repository, "nested/staged_mod.txt", "before\n");
 
     fs::write(test_repository.path().join("staged_new.txt"), "staged\n")
         .required("write staged_new");
     fs::write(test_repository.path().join("staged_mod.txt"), "after\n")
         .required("write staged_mod");
+    fs::write(
+        test_repository.path().join("nested/staged_mod.txt"),
+        "after\n",
+    )
+    .required("write nested staged_mod");
+    fs::write(
+        test_repository.path().join("newdir/staged_new.txt"),
+        "staged\n",
+    )
+    .required("write new-directory staged file");
 
     let mut index = repository.index().required("open index");
     index
@@ -140,6 +154,12 @@ fn fast_clean_status_repository_preserves_stat_mismatched_staged_entries() {
     index
         .add_path(Path::new("staged_mod.txt"))
         .required("stage mod");
+    index
+        .add_path(Path::new("nested/staged_mod.txt"))
+        .required("stage nested mod");
+    index
+        .add_path(Path::new("newdir/staged_new.txt"))
+        .required("stage file under missing HEAD parent");
     // WHY: Force stat misses on every index entry (matching Linux where btime != st_ctime or
     // Windows after mtime touch) so fast clean status inspects staged entries as well as clean ones.
     let zeroed_entries: Vec<git2::IndexEntry> = index
@@ -156,6 +176,8 @@ fn fast_clean_status_repository_preserves_stat_mismatched_staged_entries() {
     }
     index.write().required("write zeroed staged index");
     drop(index);
+    let index_path = repository.path().join("index");
+    let index_bytes_before = fs::read(&index_path).required("read staged index before status");
 
     let discovered = GitRepository::discover(test_repository.path()).required("discover");
     let fast_repo = discovered
@@ -164,11 +186,22 @@ fn fast_clean_status_repository_preserves_stat_mismatched_staged_entries() {
         .required("fast clean repo should activate on clean.txt");
 
     let fast_index = fast_repo.index().required("open fast index");
-    let clean_entry = fast_index
-        .get_path(Path::new("clean.txt"), 0)
-        .required("clean.txt");
-    assert_ne!(clean_entry.flags & git2::IndexEntryFlag::VALID.bits(), 0);
-    for staged in ["staged_new.txt", "staged_mod.txt"] {
+    for clean in ["clean.txt", "nested/clean.txt"] {
+        let entry = fast_index
+            .get_path(Path::new(clean), 0)
+            .required("clean index entry");
+        assert_ne!(
+            entry.flags & git2::IndexEntryFlag::VALID.bits(),
+            0,
+            "{clean}"
+        );
+    }
+    for staged in [
+        "staged_new.txt",
+        "staged_mod.txt",
+        "nested/staged_mod.txt",
+        "newdir/staged_new.txt",
+    ] {
         let entry = fast_index
             .get_path(Path::new(staged), 0)
             .required("staged entry");
@@ -205,7 +238,21 @@ fn fast_clean_status_repository_preserves_stat_mismatched_staged_entries() {
         reported.get("staged_mod.txt").copied(),
         Some(LibgitStatus::INDEX_MODIFIED)
     );
+    assert_eq!(
+        reported.get("nested/staged_mod.txt").copied(),
+        Some(LibgitStatus::INDEX_MODIFIED)
+    );
+    assert_eq!(
+        reported.get("newdir/staged_new.txt").copied(),
+        Some(LibgitStatus::INDEX_NEW)
+    );
     assert!(!reported.contains_key("clean.txt"));
+    assert!(!reported.contains_key("nested/clean.txt"));
+    assert_eq!(
+        fs::read(&index_path).required("read staged index after status"),
+        index_bytes_before,
+        "nested HEAD lookups must not change the on-disk index"
+    );
     drop(repository);
 }
 

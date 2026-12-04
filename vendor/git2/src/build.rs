@@ -84,6 +84,7 @@ pub struct CheckoutBuilder<'cb> {
     our_label: Option<CString>,
     ancestor_label: Option<CString>,
     target_dir: Option<CString>,
+    baseline: Option<&'cb Tree<'cb>>,
     paths: Vec<CString>,
     path_ptrs: Vec<*const c_char>,
     file_perm: Option<i32>,
@@ -335,6 +336,7 @@ impl<'cb> CheckoutBuilder<'cb> {
             path_ptrs: Vec::new(),
             paths: Vec::new(),
             target_dir: None,
+            baseline: None,
             ancestor_label: None,
             our_label: None,
             their_label: None,
@@ -436,6 +438,20 @@ impl<'cb> CheckoutBuilder<'cb> {
     /// Defaults to true.
     pub fn update_index(&mut self, update: bool) -> &mut CheckoutBuilder<'cb> {
         self.flag(raw::GIT_CHECKOUT_DONT_UPDATE_INDEX, !update)
+    }
+
+    /// Set whether checkout writes index updates to disk.
+    ///
+    /// Defaults to true. Disabling writes does not disable in-memory updates.
+    pub fn write_index(&mut self, write: bool) -> &mut CheckoutBuilder<'cb> {
+        // WHY: libgit2-sys omits the native GIT_CHECKOUT_DONT_WRITE_INDEX binding.
+        const DONT_WRITE_INDEX: u32 = 1 << 23;
+        if write {
+            self.checkout_opts &= !DONT_WRITE_INDEX;
+        } else {
+            self.checkout_opts |= DONT_WRITE_INDEX;
+        }
+        self
     }
 
     /// Indicate whether the index and git attributes should be refreshed from
@@ -547,6 +563,15 @@ impl<'cb> CheckoutBuilder<'cb> {
         self
     }
 
+    /// Set the tree to compare against when planning checkout changes.
+    ///
+    /// Defaults to HEAD when the repository has an index on disk, or an empty
+    /// tree otherwise.
+    pub fn baseline(&mut self, tree: &'cb Tree<'cb>) -> &mut CheckoutBuilder<'cb> {
+        self.baseline = Some(tree);
+        self
+    }
+
     /// Set the directory to check out to
     pub fn target_dir(&mut self, dst: &Path) -> &mut CheckoutBuilder<'cb> {
         // Normal file path OK (does not need Windows conversion).
@@ -609,6 +634,7 @@ impl<'cb> CheckoutBuilder<'cb> {
         opts.disable_filters = self.disable_filters as c_int;
         opts.dir_mode = self.dir_perm.unwrap_or(0) as c_uint;
         opts.file_mode = self.file_perm.unwrap_or(0) as c_uint;
+        opts.baseline = self.baseline.map_or(ptr::null_mut(), |tree| tree.raw());
 
         if !self.path_ptrs.is_empty() {
             opts.paths.strings = self.path_ptrs.as_ptr() as *mut _;
