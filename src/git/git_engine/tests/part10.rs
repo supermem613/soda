@@ -1279,6 +1279,71 @@ fn checkout_reference_cas_skips_unchanged_smudged_filtered_files_and_updates_cha
 }
 
 #[test]
+fn native_checkout_updates_metadata_without_publishing_a_locked_index() {
+    let (test_repository, repository) = committed_test_repository("checkout-memory-metadata");
+    commit_file(&repository, "literal[1].txt", "base");
+    repository
+        .config()
+        .required("open config")
+        .set_bool("core.filemode", false)
+        .required("disable filemode");
+    drop(repository);
+    let repository = Repository::open(test_repository.path()).required("reopen repository");
+    let mut metadata = repository.index().required("open metadata index");
+    let mut entry = metadata
+        .get_path(Path::new("literal[1].txt"), 0)
+        .required("read base entry");
+    let base_id = entry.id;
+    let bytes = b"longer target contents\n";
+    entry.id = repository.blob(bytes).required("write target blob");
+    entry.mode = 0o100755;
+    entry.file_size = 0;
+    metadata.add(&entry).required("set target-backed metadata");
+    let mut target = git2::Index::new().required("create target index");
+    target.add(&entry).required("add target entry");
+    let lock_path = repository.path().join("index.lock");
+    fs::write(&lock_path, b"held by transaction").required("hold index lock");
+    let mut options = git2::build::CheckoutBuilder::new();
+    options
+        .force()
+        .disable_filters(true)
+        .update_index(true)
+        .write_index(false)
+        .refresh(false)
+        .disable_pathspec_match(true)
+        .path("literal[1].txt");
+
+    repository
+        .checkout_index(Some(&mut target), Some(&mut options))
+        .required("checkout must collect metadata without publishing the locked index");
+
+    let updated = metadata
+        .get_path(Path::new("literal[1].txt"), 0)
+        .required("read updated metadata");
+    assert_eq!(
+        (updated.id, updated.mode, u64::from(updated.file_size)),
+        (entry.id, entry.mode, bytes.len() as u64)
+    );
+    let published =
+        git2::Index::open(&repository.path().join("index")).required("read published index");
+    assert_eq!(
+        published
+            .get_path(Path::new("literal[1].txt"), 0)
+            .required("read published entry")
+            .id,
+        base_id
+    );
+    assert_eq!(
+        fs::read(test_repository.path().join("literal[1].txt")).required("read worktree file"),
+        bytes
+    );
+    assert_eq!(
+        fs::read(&lock_path).required("read held index lock"),
+        b"held by transaction"
+    );
+}
+
+#[test]
 fn ahead_behind_reports_counts_for_equal_linear_diverged_and_unrelated_histories() {
     let test_repository = TestRepository::new("ahead-behind");
     let repo = Repository::init(test_repository.path()).required("init repo");
