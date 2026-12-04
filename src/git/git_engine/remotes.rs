@@ -1100,7 +1100,11 @@ pub(super) fn map_fetch_error(error: git2::Error) -> GitRepositoryError {
     }
 }
 
-#[cfg(windows)]
+pub(super) struct WinHttpCompatibilityHeader {
+    pub(super) header: String,
+    pub(super) username: String,
+}
+
 pub(super) fn is_winhttp_auth_scheme_error(error: &git2::Error) -> bool {
     error.class() == git2::ErrorClass::Os
         && error
@@ -1108,10 +1112,43 @@ pub(super) fn is_winhttp_auth_scheme_error(error: &git2::Error) -> bool {
             .starts_with("failed to parse supported auth schemes:")
 }
 
-#[cfg(windows)]
+pub(super) fn format_winhttp_rejection_message(username: &str, remote_url: Option<&str>) -> String {
+    let sanitized_user = username.trim();
+    let sanitized_url = remote_url.and_then(|raw| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        match url::Url::parse(trimmed) {
+            Ok(mut parsed) if !parsed.username().is_empty() || parsed.password().is_some() => {
+                let _ = parsed.set_username("");
+                let _ = parsed.set_password(None);
+                Some(parsed.to_string())
+            }
+            _ => Some(trimmed.to_owned()),
+        }
+    });
+    match (sanitized_user.is_empty(), sanitized_url.as_deref()) {
+        (false, Some(url)) => format!(
+            "remote rejected HTTPS Basic credentials for user '{sanitized_user}' at '{url}'; check the configured Git credential helper"
+        ),
+        (false, None) => format!(
+            "remote rejected HTTPS Basic credentials for user '{sanitized_user}'; check the configured Git credential helper"
+        ),
+        (true, Some(url)) => format!(
+            "remote rejected HTTPS Basic credentials at '{url}'; check the configured Git credential helper"
+        ),
+        (true, None) => {
+            "HTTPS authentication compatibility request was not accepted".to_owned()
+        }
+    }
+}
+
 pub(super) fn map_winhttp_compatibility_result(
     result: Result<(), git2::Error>,
     failure: Rc<RefCell<Option<GitErrorDetails>>>,
+    username: &str,
+    remote_url: Option<&str>,
     map_remote: fn(git2::Error) -> GitRepositoryError,
 ) -> Result<(), GitRepositoryError> {
     match result {
@@ -1119,20 +1156,19 @@ pub(super) fn map_winhttp_compatibility_result(
         Err(error) if failure.borrow().is_none() && is_winhttp_auth_scheme_error(&error) => {
             Err(GitRepositoryError::Authentication(GitErrorDetails {
                 code: "WinHttpAuthentication".to_owned(),
-                message: "HTTPS authentication compatibility request was not accepted".to_owned(),
+                message: format_winhttp_rejection_message(username, remote_url),
             }))
         }
         other => map_authentication_result(other, failure, map_remote),
     }
 }
 
-#[cfg(windows)]
 pub(super) fn winhttp_compatibility_header(
     result: &Result<(), git2::Error>,
     remote_url: Option<&str>,
     provider: &Rc<RefCell<GitCredentialProvider>>,
     failure: &Rc<RefCell<Option<GitErrorDetails>>>,
-) -> Result<Option<String>, GitRepositoryError> {
+) -> Result<Option<WinHttpCompatibilityHeader>, GitRepositoryError> {
     let Err(error) = result else {
         return Ok(None);
     };
@@ -1169,10 +1205,13 @@ pub(super) fn winhttp_compatibility_header(
             "Basic authentication requires a username without a colon",
         ));
     }
-    // WinHTTP rejects some enterprise Basic challenges before calling the provider.
-    // This header must remain operation-scoped and must never follow a redirect.
+    // WHY: WinHTTP rejects some enterprise Basic challenges before calling the provider.
+    // INVARIANT: This header must remain operation-scoped and must never follow a redirect.
     let encoded = crate::sidecar::encode_base64(format!("{username}:{password}").as_bytes());
-    Ok(Some(format!("Authorization: Basic {encoded}")))
+    Ok(Some(WinHttpCompatibilityHeader {
+        header: format!("Authorization: Basic {encoded}"),
+        username,
+    }))
 }
 
 pub(super) fn run_remote_operation_with_winhttp_retry<F>(
@@ -1188,25 +1227,27 @@ where
     F: FnMut(&mut git2::Remote<'_>, Option<&str>) -> Result<(), git2::Error>,
 {
     let result = attempt(remote, None);
-    #[cfg(windows)]
-    if let Some(provider) = provider {
-        if let Some(header) = winhttp_compatibility_header(&result, remote_url, provider, &failure)?
-        {
-            if let Some(trace) = trace {
-                trace.winhttp_retry(remote_url);
+    if cfg!(windows) {
+        if let Some(provider) = provider {
+            if let Some(compatibility) =
+                winhttp_compatibility_header(&result, remote_url, provider, &failure)?
+            {
+                if let Some(trace) = trace {
+                    trace.winhttp_retry(remote_url);
+                }
+                remote
+                    .disconnect()
+                    .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+                return map_winhttp_compatibility_result(
+                    attempt(remote, Some(compatibility.header.as_str())),
+                    failure,
+                    &compatibility.username,
+                    remote_url,
+                    map_remote,
+                );
             }
-            remote
-                .disconnect()
-                .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
-            return map_winhttp_compatibility_result(
-                attempt(remote, Some(header.as_str())),
-                failure,
-                map_remote,
-            );
         }
     }
-    #[cfg(not(windows))]
-    let _ = (remote_url, provider, trace);
     map_authentication_result(result, failure, map_remote)
 }
 

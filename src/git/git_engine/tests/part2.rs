@@ -1234,3 +1234,100 @@ fn is_ancestor_returns_expected_relationships_without_changing_head_or_reference
     drop(root_commit);
     drop(repository);
 }
+
+#[cfg(windows)]
+#[test]
+fn winhttp_compatibility_rejection_reports_rejected_username_and_remote_url_without_secret() {
+    let test_repository = TestRepository::new("winhttp-auth-rejection-diagnostic");
+    let repository = Repository::init(test_repository.path())
+        .required("initialize WinHTTP auth rejection test repository");
+    let remote_url = "https://github.com/scim-microsoft/ignition";
+    let mut remote = repository
+        .remote("origin", remote_url)
+        .required("configure HTTPS origin remote");
+    let provider = Rc::new(RefCell::new(GitCredentialProvider::new(|_, _, _| {
+        Ok(GitCredential::UsernamePassword {
+            username: "supermem613".to_owned(),
+            password: "secret-token-value".to_owned(),
+        })
+    })));
+    let failure = Rc::new(RefCell::new(None));
+    let mut observed_headers: Vec<Option<String>> = Vec::new();
+
+    let error = run_remote_operation_with_winhttp_retry(
+        &mut remote,
+        Some(remote_url),
+        Some(&provider),
+        Rc::clone(&failure),
+        None,
+        |_remote, header| {
+            observed_headers.push(header.map(str::to_owned));
+            Err(git2::Error::new(
+                ErrorCode::GenericError,
+                git2::ErrorClass::Os,
+                "failed to parse supported auth schemes: Basic realm=\"GitHub\" enterprise_hint=\"microsoft\" domain_hint=\"microsoft\"",
+            ))
+        },
+        |error| GitRepositoryError::Remote(error_details(error)),
+    )
+    .required_err("rejected WinHTTP compatibility retry must fail");
+
+    assert_eq!(observed_headers.len(), 2);
+    assert!(observed_headers[0].is_none());
+    assert!(observed_headers[1]
+        .as_deref()
+        .is_some_and(|header| header.starts_with("Authorization: Basic ")));
+
+    match error {
+        GitRepositoryError::Authentication(details) => {
+            assert_eq!(details.code, "WinHttpAuthentication");
+            assert!(
+                details.message.contains("supermem613"),
+                "expected rejected username in diagnostic message, got: {}",
+                details.message
+            );
+            assert!(
+                details.message.contains(remote_url),
+                "expected remote URL in diagnostic message, got: {}",
+                details.message
+            );
+            assert!(
+                !details.message.contains("secret-token-value"),
+                "diagnostic message must not expose credential password"
+            );
+            assert!(
+                !details
+                    .message
+                    .contains("c3VwZXJtZW02MTM6c2VjcmV0LXRva2VuLXZhbHVl"),
+                "diagnostic message must not expose base64 Basic auth payload"
+            );
+        }
+        other => panic!("expected WinHttpAuthentication error, got {other:?}"),
+    }
+
+    drop(remote);
+    drop(repository);
+}
+
+#[test]
+fn winhttp_rejection_message_redacts_url_credentials_and_handles_missing_fields() {
+    let redacted = format_winhttp_rejection_message(
+        "supermem613",
+        Some("https://embedded-user:embedded-secret@github.com/scim-microsoft/ignition"),
+    );
+    assert!(redacted.contains("supermem613"));
+    assert!(redacted.contains("https://github.com/scim-microsoft/ignition"));
+    assert!(!redacted.contains("embedded-user"));
+    assert!(!redacted.contains("embedded-secret"));
+
+    let blank_user =
+        format_winhttp_rejection_message("   ", Some("https://github.com/scim-microsoft/ignition"));
+    assert!(blank_user.contains("https://github.com/scim-microsoft/ignition"));
+    assert!(!blank_user.contains("for user"));
+
+    let fallback = format_winhttp_rejection_message("", None);
+    assert_eq!(
+        fallback,
+        "HTTPS authentication compatibility request was not accepted"
+    );
+}
