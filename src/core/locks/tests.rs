@@ -421,9 +421,14 @@ fn reference_lock_recovery_preserves_live_owners_and_changed_files() {
         };
         fs::write(&lock_path, []).required("seed empty reference lock");
         age_file(&lock_path, modified);
-        let (metadata, expected) = reference_lock_snapshot(&lock_path)
+        let snapshot = reference_lock_snapshot(&root, Path::new("main.lock"))
             .required("capture lock metadata and identity together");
-        let modified = metadata.modified().required("read stored last-write time");
+        let expected = snapshot.file_id;
+        assert!(matches!(snapshot.ownership, GitLockOwnership::Foreign));
+        let modified = snapshot
+            .metadata
+            .modified()
+            .required("read stored last-write time");
         match case {
             "live" | "other-host" | "dead" => {
                 let mut owner = write_git_lock_owner(&lock_path).required("record lock owner");
@@ -437,6 +442,25 @@ fn reference_lock_recovery_preserves_live_owners_and_changed_files() {
                     serde_json::to_vec(&owner).required("serialize owner"),
                 )
                 .required("persist owner");
+                let classified = reference_lock_snapshot(&root, Path::new("main.lock"))
+                    .required("classify pinned lock owner");
+                match case {
+                    "live" => assert!(matches!(
+                        classified.ownership,
+                        GitLockOwnership::SodaLive(_)
+                    )),
+                    "other-host" => {
+                        assert!(matches!(
+                            classified.ownership,
+                            GitLockOwnership::HostMismatch(_)
+                        ))
+                    }
+                    "dead" => assert!(matches!(
+                        classified.ownership,
+                        GitLockOwnership::SodaDead(_)
+                    )),
+                    _ => {}
+                }
             }
             "replaced" => {
                 fs::rename(&lock_path, root.join("original.lock")).required("retain original file");
@@ -448,7 +472,8 @@ fn reference_lock_recovery_preserves_live_owners_and_changed_files() {
         }
         let retained = lock_file_identity(&lock_path).required("capture current file identity");
         let result = reclaim_stale_reference_lock(
-            &lock_path,
+            &root,
+            Path::new("main.lock"),
             &expected,
             modified,
             Duration::from_secs(24 * 60 * 60),

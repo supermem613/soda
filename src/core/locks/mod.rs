@@ -673,20 +673,66 @@ fn delete_git_lock_if_identity_matches(
     }
 }
 
-/// Captures reference-lock metadata and identity from the same Windows file handle.
-pub fn reference_lock_snapshot(lock_path: &Path) -> io::Result<(fs::Metadata, LockFileIdentity)> {
+/// Snapshot of a reference lock captured under one pinned handle.
+pub struct ReferenceLockSnapshot {
+    pub metadata: fs::Metadata,
+    pub file_id: LockFileIdentity,
+    pub ownership: GitLockOwnership,
+}
+
+fn classify_pinned_git_lock_owner(
+    pinned_lock_path: &Path,
+    metadata: &fs::Metadata,
+    file_id: &LockFileIdentity,
+) -> GitLockOwnership {
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return GitLockOwnership::Foreign;
+    }
+    let owner_path = git_lock_owner_path(pinned_lock_path);
+    let Some(owner) = read_owner_record(&owner_path) else {
+        return GitLockOwnership::Foreign;
+    };
+    classify_git_lock_owner_record(owner, file_id)
+}
+
+/// Captures reference-lock metadata, identity, and owner classification from the same pinned handle.
+pub fn reference_lock_snapshot(
+    anchor_dir: &Path,
+    relative_lock: &Path,
+) -> io::Result<ReferenceLockSnapshot> {
     #[cfg(windows)]
     {
-        let handle = soda_windows::file_id::open_reference_lock_no_follow(lock_path)?;
+        let handle =
+            soda_windows::file_id::open_reference_lock_no_follow(anchor_dir, relative_lock)?;
+        let leaf_name = relative_lock.file_name().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "reference lock relative path has no file name",
+            )
+        })?;
         let file = handle.file();
-        Ok((file.metadata()?, lock_file_identity_from_file(file)?))
+        let metadata = file.metadata()?;
+        let file_id = lock_file_identity_from_file(file)?;
+        // INVARIANT: Classify the sidecar through the resolved physical parent while ancestors stay pinned.
+        let pinned_lock_path = handle.parent_final_path().join(leaf_name);
+        let ownership = classify_pinned_git_lock_owner(&pinned_lock_path, &metadata, &file_id);
+        Ok(ReferenceLockSnapshot {
+            metadata,
+            file_id,
+            ownership,
+        })
     }
     #[cfg(not(windows))]
     {
-        Ok((
-            fs::symlink_metadata(lock_path)?,
-            lock_file_identity(lock_path)?,
-        ))
+        let lock_path = anchor_dir.join(relative_lock);
+        let metadata = fs::symlink_metadata(&lock_path)?;
+        let file_id = lock_file_identity(&lock_path)?;
+        let ownership = classify_pinned_git_lock_owner(&lock_path, &metadata, &file_id);
+        Ok(ReferenceLockSnapshot {
+            metadata,
+            file_id,
+            ownership,
+        })
     }
 }
 
@@ -743,7 +789,8 @@ fn classify_git_lock_owner_record(
 /// Reclaims only an expired empty reference lock pinned without an open owner.
 #[cfg(windows)]
 pub fn reclaim_stale_reference_lock(
-    lock_path: &Path,
+    anchor_dir: &Path,
+    relative_lock: &Path,
     expected: &LockFileIdentity,
     expected_modified: SystemTime,
     stale_after: Duration,
@@ -752,11 +799,21 @@ pub fn reclaim_stale_reference_lock(
         volume_serial: expected.device_id,
         file_id: expected.file_id.clone(),
     };
-    let Some(handle) =
-        soda_windows::file_id::open_exclusive_if_identity_matches(lock_path, &expected)?
+    let Some(handle) = soda_windows::file_id::open_exclusive_if_identity_matches(
+        anchor_dir,
+        relative_lock,
+        &expected,
+    )?
     else {
         return Ok(false);
     };
+    let leaf_name = relative_lock.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "reference lock relative path has no file name",
+        )
+    })?;
+    let pinned_lock_path = handle.parent_final_path().join(leaf_name);
     let file = handle.file();
     let metadata = file.metadata()?;
     let modified = metadata.modified()?;
@@ -771,7 +828,8 @@ pub fn reclaim_stale_reference_lock(
         return Ok(false);
     }
     let file_id = lock_file_identity_from_file(file)?;
-    let owner = read_owner_record(&git_lock_owner_path(lock_path));
+    let owner_path = git_lock_owner_path(&pinned_lock_path);
+    let owner = read_owner_record(&owner_path);
     let dead_owner = match owner.map(|owner| classify_git_lock_owner_record(owner, &file_id)) {
         Some(GitLockOwnership::SodaLive(_) | GitLockOwnership::HostMismatch(_)) => {
             return Ok(false)
@@ -784,9 +842,8 @@ pub fn reclaim_stale_reference_lock(
     }
     // INVARIANT: Keep the exclusive reference handle until its old owner metadata is removed.
     if let Some(owner) = dead_owner {
-        let owner_path = git_lock_owner_path(lock_path);
         if read_owner_record(&owner_path).is_some_and(|current| current.token == owner.token) {
-            fs::remove_file(owner_path)?;
+            fs::remove_file(&owner_path)?;
         }
     }
     Ok(true)
@@ -794,7 +851,8 @@ pub fn reclaim_stale_reference_lock(
 
 #[cfg(not(windows))]
 pub fn reclaim_stale_reference_lock(
-    _lock_path: &Path,
+    _anchor_dir: &Path,
+    _relative_lock: &Path,
     _expected: &LockFileIdentity,
     _expected_modified: SystemTime,
     _stale_after: Duration,

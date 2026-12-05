@@ -542,6 +542,122 @@ fn doctor_fix_preserves_reference_locks_below_redirected_directories() {
 }
 
 #[test]
+#[cfg(windows)]
+fn doctor_fix_recovers_stale_reference_locks_below_workspace_parent_junction() {
+    struct JunctionGuard {
+        junction: PathBuf,
+        root: PathBuf,
+    }
+
+    impl Drop for JunctionGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir(&self.junction);
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    let fixture = DoctorRepo::new();
+    let alias_root =
+        std::env::temp_dir().join(format!("soda-doctor-junction-alias-{}", Uuid::new_v4()));
+    fs::create_dir_all(&alias_root).expect("create junction parent container");
+    let alias_repos = alias_root.join("repos");
+    let _guard = JunctionGuard {
+        junction: alias_repos.clone(),
+        root: alias_root,
+    };
+    let status = std::process::Command::new("cmd.exe")
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(&alias_repos)
+        .arg(&fixture.root)
+        .status()
+        .expect("create workspace-parent Windows junction");
+    assert!(
+        status.success(),
+        "could not create workspace-parent junction"
+    );
+
+    let aliased_main = alias_repos.join("main");
+    let meta_path = fixture.main.join(".sd").join("meta.json");
+    let mut meta: Value =
+        serde_json::from_slice(&fs::read(&meta_path).expect("read fixture metadata"))
+            .expect("parse fixture metadata");
+    meta["repoPath"] = json!(&aliased_main);
+    fs::write(
+        meta_path,
+        serde_json::to_vec(&meta).expect("serialize aliased fixture metadata"),
+    )
+    .expect("write aliased fixture metadata");
+
+    let physical_locks = [
+        fixture.main.join(".git").join("HEAD.lock"),
+        fixture.main.join(".git").join("refs/heads/main.lock"),
+    ];
+    let aliased_locks = [
+        aliased_main.join(".git").join("HEAD.lock"),
+        aliased_main.join(".git").join("refs/heads/main.lock"),
+    ];
+    for path in &physical_locks {
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .expect("seed stale empty reference lock");
+        file.set_times(
+            FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(48 * 60 * 60)),
+        )
+        .expect("age stale reference lock");
+    }
+
+    fs::write(aliased_main.join(TRACKED), b"{\"setting\": false}\n")
+        .expect("modify tracked file through workspace junction");
+    let blocked_submit = fixture.run_sd(&aliased_main, &["submit", "-d", "por"]);
+    assert!(
+        !blocked_submit.status.success(),
+        "stale main.lock must block submit before doctor fix"
+    );
+    let blocked_result = envelope(&blocked_submit);
+    let submit_error = blocked_result["error"]
+        .as_str()
+        .expect("submit CAS error string");
+    assert!(
+        submit_error.contains("reference-transaction CAS update failed")
+            && submit_error.contains("main.lock"),
+        "submit must fail on main.lock CAS before recovery: {blocked_result}"
+    );
+
+    let output = fixture.run_sd(&aliased_main, &["doctor", "fix"]);
+    let result = envelope(&output);
+    let records = result["data"].as_array().expect("doctor repair records");
+    assert!(
+        aliased_locks.iter().all(|path| records.iter().any(|record| {
+            record["recordType"] == "fix"
+                && record["name"] == "git-reference-lock"
+                && record["ok"] == true
+                && record["fixStatus"] == "removed"
+                && record["path"]
+                    .as_str()
+                    .is_some_and(|value| Path::new(value) == path)
+        })),
+        "doctor fix must recover stale reference locks reached through a workspace-parent junction: {result}"
+    );
+    require_ok(output);
+    for path in &physical_locks {
+        assert!(
+            !path.exists(),
+            "stale physical reference lock must be removed: {}",
+            path.display()
+        );
+    }
+
+    let healthy = require_ok(fixture.run_sd(&aliased_main, &["doctor"]));
+    assert_eq!(healthy["data"], json!([]));
+    require_ok(fixture.run_sd(
+        &aliased_main,
+        &["submit", "-d", "Submit after junction lock recovery"],
+    ));
+}
+
+#[test]
 fn doctor_fix_reclaims_safe_stale_lock_and_temp_residue() {
     let fixture = DoctorRepo::new();
     let git_dir = fixture.main.join(".git");
