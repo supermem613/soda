@@ -605,6 +605,27 @@ pub(super) fn git_reference_locks_check(repo_root: &Path, fix: bool) -> Vec<Chec
     checks
 }
 
+fn reference_lock_anchor<'a>(
+    git_dir: &'a Path,
+    common_git_dir: &'a Path,
+    reference: &str,
+) -> (&'a Path, PathBuf) {
+    let leaf = PathBuf::from(format!("{reference}.lock"));
+    if reference != "HEAD" {
+        return (common_git_dir, leaf);
+    }
+    let git_components: PathBuf = git_dir.components().collect();
+    let common_components: PathBuf = common_git_dir.components().collect();
+    if let Some(relative_git_dir) = git_components
+        .strip_prefix(&common_components)
+        .ok()
+        .filter(|relative| !relative.as_os_str().is_empty())
+    {
+        return (common_git_dir, relative_git_dir.join(leaf));
+    }
+    (git_dir, leaf)
+}
+
 fn git_reference_lock_check(
     repo_root: &Path,
     context: &RepoContext,
@@ -618,6 +639,8 @@ fn git_reference_lock_check(
         ));
     }
     let info = context.repository.info();
+    let (anchor_dir, relative_lock) =
+        reference_lock_anchor(&info.git_dir, &info.common_git_dir, reference);
     let directory = if reference == "HEAD" {
         &info.git_dir
     } else {
@@ -645,7 +668,7 @@ fn git_reference_lock_check(
             ),
         ))
     };
-    let (metadata, file_id) = match crate::locks::reference_lock_snapshot(&lock_path) {
+    let snapshot = match crate::locks::reference_lock_snapshot(anchor_dir, &relative_lock) {
         Ok(snapshot) => snapshot,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
         Err(error) => {
@@ -655,13 +678,15 @@ fn git_reference_lock_check(
             )
         }
     };
+    let metadata = snapshot.metadata;
+    let file_id = snapshot.file_id;
     if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() != 0 {
         return issue(
             "reference lock is not an empty, non-redirected regular file; preserved",
             "inspect `sd journal -t error` and the lock content before manual recovery",
         );
     }
-    match crate::locks::classify_git_lock_owner(&lock_path) {
+    match snapshot.ownership {
         crate::locks::GitLockOwnership::SodaLive(owner) => {
             return issue(
                 &format!("reference lock belongs to a live Soda owner ({})", owner.format_summary(crate::locks::current_unix_millis())),
@@ -720,7 +745,13 @@ fn git_reference_lock_check(
             "run `sd doctor fix` to verify that no live owner holds this stale reference lock and recover it safely",
         );
     }
-    match crate::locks::reclaim_stale_reference_lock(&lock_path, &file_id, modified, stale_after) {
+    match crate::locks::reclaim_stale_reference_lock(
+        anchor_dir,
+        &relative_lock,
+        &file_id,
+        modified,
+        stale_after,
+    ) {
         Ok(true) => Some(Check {
             name: "git-reference-lock",
             ok: true,
