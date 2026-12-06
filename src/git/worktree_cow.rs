@@ -354,7 +354,9 @@ where
         })
         .collect();
 
-    stage_index_entries(&mut index, &mut all_entries, sparse_paths)?;
+    if sparse_paths.is_some() {
+        stage_index_entries(&mut index, &mut all_entries, sparse_paths)?;
+    }
     let has_target_gitattributes = all_entries
         .iter()
         .any(|entry| is_gitattributes_path(&entry.path));
@@ -1082,8 +1084,11 @@ fn checkout_selected_entries(
         .force()
         .disable_pathspec_match(true)
         .update_index(true);
-    for &idx in indices {
-        checkout.path(&all_entries[idx].path);
+    // WHY: Pushing every path in a full checkout forces libgit2 into O(N^2) pathspec matching.
+    if indices.len() < all_entries.len() {
+        for &idx in indices {
+            checkout.path(&all_entries[idx].path);
+        }
     }
     linked_repo.checkout_index(Some(index), Some(&mut checkout))?;
     index.write()
