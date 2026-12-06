@@ -431,6 +431,13 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
     } else {
         None
     };
+    let pre_staging_fingerprint = if staging_managed && !staging_read_only {
+        discovered_repository
+            .as_ref()
+            .and_then(StagedIndexFingerprint::capture)
+    } else {
+        None
+    };
     let status_repository = if status_defers_staged_scan {
         discovered_repository
     } else {
@@ -684,7 +691,12 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
         output.stderr.push_str(message);
         output.stderr.push('\n');
     }
-    if staging_managed && !staging_read_only {
+    if staging_managed
+        && !staging_read_only
+        && !pre_staging_fingerprint
+            .as_ref()
+            .is_some_and(StagedIndexFingerprint::matches_current)
+    {
         match prepare_staged_index(repo_root.as_ref(), &args, false) {
             Ok((Some(message), _)) if Some(&message) != staging_message.as_ref() => {
                 output.stderr.push_str("soda: ");
@@ -796,6 +808,94 @@ fn manages_staged_index(args: &[String], read_only: bool) -> bool {
         ("apply", _) => read_only,
         _ => true,
     }
+}
+
+struct StagedIndexFingerprint {
+    git_dir: PathBuf,
+    head_bytes: Vec<u8>,
+    loose_ref: Option<(PathBuf, Vec<u8>)>,
+    index_len: u64,
+    index_tail: [u8; 32],
+}
+
+impl StagedIndexFingerprint {
+    /// Captures the exact HEAD target and trailing `.git/index` checksum bytes
+    /// after a clean pre-command staged-index check.
+    fn capture(repository: &GitRepository) -> Option<Self> {
+        let info = repository.info();
+        let git_dir = info.git_dir.clone();
+        let (index_len, index_tail) = read_index_tail(&git_dir.join("index"))?;
+        let head_bytes = std::fs::read(git_dir.join("HEAD")).ok()?;
+        let trimmed = trim_ascii_line(&head_bytes);
+        let loose_ref = if let Some(rest) = trimmed.strip_prefix(b"ref: ") {
+            let ref_name = std::str::from_utf8(rest).ok()?;
+            if !ref_name.starts_with("refs/heads/") || ref_name.contains("..") {
+                return None;
+            }
+            let ref_path = info.common_git_dir.join(ref_name);
+            let ref_bytes = std::fs::read(&ref_path).ok()?;
+            Some((ref_path, ref_bytes))
+        } else {
+            None
+        };
+        Some(Self {
+            git_dir,
+            head_bytes,
+            loose_ref,
+            index_len,
+            index_tail,
+        })
+    }
+
+    /// Returns `true` only when `.git/index` length plus trailing checksum bytes
+    /// and the resolved `HEAD` ref bytes match the pre-command snapshot.
+    fn matches_current(&self) -> bool {
+        let Some((index_len, index_tail)) = read_index_tail(&self.git_dir.join("index")) else {
+            return false;
+        };
+        if index_len != self.index_len || index_tail != self.index_tail {
+            return false;
+        }
+        let Ok(head_bytes) = std::fs::read(self.git_dir.join("HEAD")) else {
+            return false;
+        };
+        if head_bytes != self.head_bytes {
+            return false;
+        }
+        if let Some((ref_path, expected_bytes)) = &self.loose_ref {
+            let Ok(current_bytes) = std::fs::read(ref_path) else {
+                return false;
+            };
+            if current_bytes != *expected_bytes {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+fn read_index_tail(index_path: &Path) -> Option<(u64, [u8; 32])> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = std::fs::File::open(index_path).ok()?;
+    let len = file.metadata().ok()?.len();
+    // WHY: Every valid Git index ends with a 20-byte SHA-1 or 32-byte SHA-256
+    // checksum over the entire file, and has at least a 12-byte header.
+    if len < 32 {
+        return None;
+    }
+    file.seek(SeekFrom::End(-32)).ok()?;
+    let mut tail = [0u8; 32];
+    file.read_exact(&mut tail).ok()?;
+    Some((len, tail))
+}
+
+fn trim_ascii_line(bytes: &[u8]) -> &[u8] {
+    let mut end = bytes.len();
+    while end > 0 && matches!(bytes[end - 1], b'\n' | b'\r') {
+        end -= 1;
+    }
+    &bytes[..end]
 }
 
 fn staged_index_warning_for_repository(repository: &GitRepository) -> Option<String> {

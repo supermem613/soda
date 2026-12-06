@@ -72,6 +72,41 @@ fn staged_index_failure_preserves_existing_non_owner_hint() {
     assert_eq!(envelope["hint"], "Run `sd doctor` to inspect the index.");
 }
 
+#[test]
+fn staged_index_fingerprint_detects_index_and_head_changes() {
+    let repo = TestRepository::new();
+    let discovered = GitRepository::discover(&repo.path).required("discover repository");
+    let fingerprint = super::StagedIndexFingerprint::capture(&discovered)
+        .required("capture initial staged index fingerprint");
+    assert!(fingerprint.matches_current());
+
+    fs::write(repo.path.join("src/main.rs"), b"changed\n").required("edit tracked file");
+    let raw = Repository::open(&repo.path).required("open raw repository");
+    let mut index = raw.index().required("open index");
+    index
+        .add_path(Path::new("src/main.rs"))
+        .required("stage modified file");
+    index.write().required("write staged index");
+    assert!(!fingerprint.matches_current());
+
+    let head = raw
+        .head()
+        .required("read HEAD")
+        .peel_to_commit()
+        .required("peel HEAD");
+    let head_tree = head.tree().required("read HEAD tree");
+    index
+        .read_tree(&head_tree)
+        .required("reset index to HEAD tree");
+    index.write().required("write reset index");
+    let reset_fingerprint = super::StagedIndexFingerprint::capture(&discovered)
+        .required("capture post-reset fingerprint");
+    assert!(reset_fingerprint.matches_current());
+
+    raw.set_head_detached(head.id()).required("detach HEAD");
+    assert!(!reset_fingerprint.matches_current());
+}
+
 struct TestRepository {
     path: PathBuf,
 }
