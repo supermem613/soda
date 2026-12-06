@@ -1515,6 +1515,7 @@ impl GitRepository {
                 continue;
             }
 
+            remove_worktree_contents_parallel(worktree.path());
             let mut prune_options = git2::WorktreePruneOptions::new();
             prune_options.valid(true).locked(true).working_tree(true);
             worktree
@@ -1650,5 +1651,133 @@ fn index_stat_matches_metadata(
         };
         ctime.as_secs() as i32 == entry.ctime.seconds()
             && (entry.ctime.nanoseconds() == 0 || ctime.subsec_nanos() == entry.ctime.nanoseconds())
+    }
+}
+
+/// Removes non-`.git` entries inside a verified worktree directory in parallel before `libgit2`
+/// prunes the empty worktree root and admin directory.
+fn remove_worktree_contents_parallel(worktree_root: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(worktree_root) else {
+        return;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return;
+    }
+    let Ok(read_dir) = std::fs::read_dir(worktree_root) else {
+        return;
+    };
+
+    let mut top_dirs: Vec<PathBuf> = Vec::new();
+    let mut work_items: Vec<(PathBuf, bool)> = Vec::new();
+    for entry in read_dir.flatten() {
+        if entry.file_name() == ".git" {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let is_real_dir = file_type.is_dir() && !file_type.is_symlink();
+        if is_real_dir {
+            top_dirs.push(entry.path());
+        } else {
+            work_items.push((entry.path(), false));
+        }
+    }
+
+    // WHY: Repos with a single root directory (e.g., `src/`) still parallelize by expanding one level.
+    let mut deferred_parents: Vec<PathBuf> = Vec::new();
+    if top_dirs.len() < 8 {
+        for dir in top_dirs {
+            if let Ok(sub_entries) = std::fs::read_dir(&dir) {
+                for sub in sub_entries.flatten() {
+                    if let Ok(ft) = sub.file_type() {
+                        work_items.push((sub.path(), ft.is_dir() && !ft.is_symlink()));
+                    }
+                }
+                deferred_parents.push(dir);
+            } else {
+                work_items.push((dir, true));
+            }
+        }
+    } else {
+        for dir in top_dirs {
+            work_items.push((dir, true));
+        }
+    }
+
+    if work_items.len() < 4 {
+        return;
+    }
+
+    let worker_count = std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(4)
+        .clamp(1, 8)
+        .min(work_items.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            let work_items = &work_items;
+            let next = &next;
+            scope.spawn(move || loop {
+                let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if idx >= work_items.len() {
+                    break;
+                }
+                let (path, is_dir) = &work_items[idx];
+                remove_entry_best_effort(path, *is_dir);
+            });
+        }
+    });
+
+    for dir in deferred_parents {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+fn remove_entry_best_effort(path: &Path, is_dir: bool) {
+    let result = if is_dir {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
+    if let Err(error) = result {
+        if error.kind() == std::io::ErrorKind::PermissionDenied {
+            clear_readonly_recursive(path);
+            let _ = if is_dir {
+                std::fs::remove_dir_all(path)
+            } else {
+                std::fs::remove_file(path)
+            };
+        }
+    }
+}
+
+fn clear_readonly_recursive(path: &Path) {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if metadata.file_type().is_symlink() {
+        return;
+    }
+    let mut permissions = metadata.permissions();
+    if permissions.readonly() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(permissions.mode() | 0o200);
+        }
+        #[cfg(not(unix))]
+        {
+            permissions.set_readonly(!permissions.readonly());
+        }
+        let _ = std::fs::set_permissions(path, permissions);
+    }
+    if metadata.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(path) {
+            for entry in entries.flatten() {
+                clear_readonly_recursive(&entry.path());
+            }
+        }
     }
 }
