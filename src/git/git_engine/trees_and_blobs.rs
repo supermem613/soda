@@ -8,6 +8,8 @@ pub(crate) struct WorktreeCleanSession<'a> {
     clean_drivers: HashMap<String, crate::checkout_filter::Driver>,
     local_eol_config: Option<(AutoCrlfPolicy, Option<CoreEolPolicy>)>,
     effective_clean_config: Option<(AutoCrlfPolicy, bool)>,
+    index: Option<git2::Index>,
+    scratch_repo: Option<git2::Repository>,
     ephemeral_blob_writer: bool,
 }
 
@@ -19,6 +21,8 @@ impl<'a> WorktreeCleanSession<'a> {
             clean_drivers: HashMap::new(),
             local_eol_config: None,
             effective_clean_config: None,
+            index: None,
+            scratch_repo: None,
             ephemeral_blob_writer: false,
         }
     }
@@ -28,6 +32,51 @@ impl<'a> WorktreeCleanSession<'a> {
             ephemeral_blob_writer: true,
             ..Self::new(repo)
         }
+    }
+
+    fn index_blob_has_cr(&mut self, path: &Path) -> Result<bool, GitRepositoryError> {
+        if self.index.is_none() {
+            let index = self
+                .repo
+                ._repository
+                .index()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            self.index = Some(index);
+        }
+        let Some(entry) = self
+            .index
+            .as_ref()
+            .and_then(|index| index.get_path(path, 0))
+        else {
+            return Ok(false);
+        };
+        let blob = match self.repo._repository.find_blob(entry.id) {
+            Ok(blob) => blob,
+            Err(_) => return Ok(true),
+        };
+        Ok(blob.content().contains(&b'\r'))
+    }
+
+    fn cached_scratch_repo(&mut self) -> Result<&git2::Repository, GitRepositoryError> {
+        if self.scratch_repo.is_none() {
+            let scratch = open_native_repository(&self.repo.info.git_dir)
+                .map_err(|error| GitRepositoryError::Discover(error_details(error)))?;
+            {
+                let odb = scratch
+                    .odb()
+                    .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+                let _memory = odb
+                    .add_new_mempack_backend(3)
+                    .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            }
+            self.scratch_repo = Some(scratch);
+        }
+        self.scratch_repo.as_ref().ok_or_else(|| {
+            GitRepositoryError::Reference(GitErrorDetails {
+                code: "MissingScratchRepo".to_owned(),
+                message: "scratch repository could not be initialized".to_owned(),
+            })
+        })
     }
 
     fn cached_local_eol_config(
@@ -216,33 +265,37 @@ impl<'a> WorktreeCleanSession<'a> {
             AttrValue::True
         );
         /* WHY: When `ident` is unset, libgit2's blob_writer only runs CRLF-to-LF cleaning and
-        safecrlf checks. Skip the loose object write + readback whenever cleaning is a no-op. */
+        safecrlf checks. Handle no-op and plain-text CRLF-to-LF in memory to avoid loose object
+        writes, readbacks, and scratch repository opens on every Windows CRLF file. */
         if !ident_set {
             if text == CheckoutTextAttr::Unset {
                 return Ok(bytes);
             }
             let (effective_autocrlf, safecrlf_fatal) = self.cached_effective_clean_config()?;
-            if !safecrlf_fatal
-                && (!bytes.contains(&b'\r')
+            if !safecrlf_fatal {
+                if !bytes.contains(&b'\r')
                     || (effective_autocrlf == AutoCrlfPolicy::Disabled
                         && text == CheckoutTextAttr::Unspecified
-                        && eol == CheckoutEolAttr::Unspecified))
-            {
-                return Ok(bytes);
+                        && eol == CheckoutEolAttr::Unspecified)
+                {
+                    return Ok(bytes);
+                }
+                let converts_crlf = effective_autocrlf != AutoCrlfPolicy::Disabled
+                    || matches!(text, CheckoutTextAttr::Set | CheckoutTextAttr::Auto)
+                    || matches!(eol, CheckoutEolAttr::Lf | CheckoutEolAttr::Crlf);
+                if converts_crlf
+                    && is_definitely_text_with_crlf_only(&bytes)
+                    && !self.index_blob_has_cr(path)?
+                {
+                    return Ok(strip_crlf(&bytes));
+                }
             }
         }
 
         if self.ephemeral_blob_writer {
             // INVARIANT: Read-only callers must not write loose blobs into `.git/objects/`.
-            let scratch = open_native_repository(&self.repo.info.git_dir)
-                .map_err(|error| GitRepositoryError::Discover(error_details(error)))?;
-            let odb = scratch
-                .odb()
-                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-            let _memory = odb
-                .add_new_mempack_backend(3)
-                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-            blob_writer_clean(&scratch, path, &bytes)
+            let scratch = self.cached_scratch_repo()?;
+            blob_writer_clean(scratch, path, &bytes)
         } else {
             blob_writer_clean(&self.repo._repository, path, &bytes)
         }
@@ -253,6 +306,36 @@ impl<'a> WorktreeCleanSession<'a> {
             .finish()
             .map_err(GitRepositoryError::CheckoutForm)
     }
+}
+
+fn is_definitely_text_with_crlf_only(bytes: &[u8]) -> bool {
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'\r' {
+            if bytes.get(index + 1) != Some(&b'\n') {
+                return false;
+            }
+        } else if byte == 0x7f || (byte < 0x20 && !matches!(byte, b'\t' | b'\n' | 0x0c | 0x1b)) {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+fn strip_crlf(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\r' && bytes.get(index + 1) == Some(&b'\n') {
+            index += 1;
+            continue;
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    out
 }
 
 fn checkout_eol_form_with_inputs(

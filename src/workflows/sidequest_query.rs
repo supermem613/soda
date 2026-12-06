@@ -85,6 +85,9 @@ pub(crate) fn list_for_repo(
     home_dir: &Path,
 ) -> Result<Vec<Value>, SidequestQueryError> {
     let registry = read_global_sidequests(home_dir)?;
+    if registry.sidequests.is_empty() {
+        return Ok(Vec::new());
+    }
     let scope = caller_scope(Some(repo_root))?;
     Ok(registry
         .sidequests

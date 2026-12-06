@@ -734,23 +734,14 @@ impl GitRepository {
     }
 
     pub(crate) fn staged_index_paths(&self) -> Result<Vec<String>, GitRepositoryError> {
-        let mut options = StatusOptions::new();
-        options
-            .show(git2::StatusShow::Index)
-            .include_untracked(false)
-            .update_index(false);
-        let statuses = self
-            ._repository
-            .statuses(Some(&mut options))
-            .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
-        statuses
-            .iter()
-            .map(|entry| {
-                std::str::from_utf8(entry.path_bytes())
-                    .map(str::to_owned)
-                    .map_err(|_| GitRepositoryError::NonUtf8Path)
-            })
-            .collect()
+        let mut paths = self
+            .staged_index_entries()?
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect::<Vec<_>>();
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
     }
 
     pub(crate) fn worktree_diff_paths_scoped(
