@@ -1479,3 +1479,110 @@ fn origin_footprint_is_clean_checks_exact_descendant_and_staged_collisions() {
         .origin_footprint_is_clean(&["dir/staged.txt".to_owned()])
         .required("staged file at footprint path should report dirty"));
 }
+
+#[test]
+fn staged_index_paths_fast_path_matches_clean_and_detects_mutations() {
+    let fixture = TestRepository::new("staged-fast-path");
+    let repo = Repository::init(fixture.path()).required("init repo");
+    let sdk = GitRepository::discover(fixture.path()).required("discover empty unborn repo");
+    assert!(sdk
+        .staged_index_paths()
+        .required("unborn empty index has no staged paths")
+        .is_empty());
+
+    fs::create_dir_all(fixture.path().join("nested/sub")).required("create nested dirs");
+    fs::write(fixture.path().join("root.txt"), "one\n").required("write root.txt");
+    fs::write(fixture.path().join("nested/sub/leaf.txt"), "two\n").required("write leaf.txt");
+
+    let mut index = repo.index().required("open index");
+    index
+        .add_path(Path::new("root.txt"))
+        .required("stage root.txt on unborn");
+    index.write().required("write unborn staged index");
+    assert_eq!(
+        sdk.staged_index_paths().required("unborn staged file"),
+        vec!["root.txt".to_owned()]
+    );
+
+    index
+        .add_path(Path::new("nested/sub/leaf.txt"))
+        .required("stage leaf.txt");
+    index.write().required("write index");
+    let tree_id = index.write_tree().required("write initial tree");
+    let tree = repo.find_tree(tree_id).required("find initial tree");
+    let sig = Signature::now("Marcus Markiewicz", "marcusm@example.invalid").required("sig");
+    repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
+        .required("initial commit");
+
+    let sdk = GitRepository::discover(fixture.path()).required("rediscover repo");
+    assert!(sdk
+        .staged_index_paths()
+        .required("clean index matching HEAD tree")
+        .is_empty());
+
+    fs::write(fixture.path().join("nested/sub/leaf.txt"), "changed\n").required("modify leaf");
+    index
+        .add_path(Path::new("nested/sub/leaf.txt"))
+        .required("stage modified leaf");
+    index.write().required("write modified index");
+    assert_eq!(
+        sdk.staged_index_paths().required("staged modification"),
+        vec!["nested/sub/leaf.txt".to_owned()]
+    );
+
+    fs::write(fixture.path().join("nested/sub/leaf.txt"), "two\n").required("restore leaf");
+    index
+        .add_path(Path::new("nested/sub/leaf.txt"))
+        .required("restage original leaf");
+    index.write().required("write restored index");
+    assert!(sdk
+        .staged_index_paths()
+        .required("restored index matches HEAD again")
+        .is_empty());
+
+    let mut mode_entry = index
+        .get_path(Path::new("root.txt"), 0)
+        .required("get root.txt entry");
+    mode_entry.mode = 0o100755;
+    index.add(&mode_entry).required("stage mode change");
+    index.write().required("write mode change index");
+    assert_eq!(
+        sdk.staged_index_paths().required("staged mode change"),
+        vec!["root.txt".to_owned()]
+    );
+
+    mode_entry.mode = 0o100644;
+    index.add(&mode_entry).required("restore mode");
+    let ita_entry = git2::IndexEntry {
+        ctime: git2::IndexTime::new(0, 0),
+        mtime: git2::IndexTime::new(0, 0),
+        dev: 0,
+        ino: 0,
+        mode: 0o100644,
+        uid: 0,
+        gid: 0,
+        file_size: 0,
+        id: repo.blob(b"").required("empty blob"),
+        flags: 0,
+        flags_extended: git2::IndexEntryExtendedFlag::INTENT_TO_ADD.bits(),
+        path: b"intent.txt".to_vec(),
+    };
+    index.add(&ita_entry).required("add intent-to-add entry");
+    index.write().required("write intent-to-add index");
+    assert_eq!(
+        sdk.staged_index_paths().required("intent-to-add detected"),
+        vec!["intent.txt".to_owned()]
+    );
+
+    index
+        .remove_path(Path::new("intent.txt"))
+        .required("remove intent.txt");
+    index
+        .remove_path(Path::new("root.txt"))
+        .required("stage deletion of root.txt");
+    index.write().required("write deletion index");
+    assert_eq!(
+        sdk.staged_index_paths().required("staged deletion"),
+        vec!["root.txt".to_owned()]
+    );
+}

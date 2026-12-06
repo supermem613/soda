@@ -785,20 +785,22 @@ impl GitRepository {
             .read(false)
             .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
         let mut conflicted = BTreeSet::new();
-        let conflicts = index
-            .conflicts()
-            .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
-        for conflict in conflicts {
-            let conflict =
-                conflict.map_err(|error| GitRepositoryError::Status(error_details(error)))?;
-            for side in [conflict.ancestor, conflict.our, conflict.their]
-                .into_iter()
-                .flatten()
-            {
-                let path = std::str::from_utf8(&side.path)
-                    .map(str::to_owned)
-                    .map_err(|_| GitRepositoryError::NonUtf8Path)?;
-                conflicted.insert(path);
+        if index.has_conflicts() {
+            let conflicts = index
+                .conflicts()
+                .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
+            for conflict in conflicts {
+                let conflict =
+                    conflict.map_err(|error| GitRepositoryError::Status(error_details(error)))?;
+                for side in [conflict.ancestor, conflict.our, conflict.their]
+                    .into_iter()
+                    .flatten()
+                {
+                    let path = std::str::from_utf8(&side.path)
+                        .map(str::to_owned)
+                        .map_err(|_| GitRepositoryError::NonUtf8Path)?;
+                    conflicted.insert(path);
+                }
             }
         }
         let head_tree = match self.optional_head_commit()? {
@@ -810,6 +812,21 @@ impl GitRepository {
             ),
             None => None,
         };
+        if conflicted.is_empty() {
+            match head_tree.as_ref() {
+                None if index.is_empty() => return Ok(Vec::new()),
+                Some(tree)
+                    if trees_and_blobs::index_matches_tree_exact(
+                        &self._repository,
+                        tree,
+                        &index,
+                    )? =>
+                {
+                    return Ok(Vec::new());
+                }
+                _ => {}
+            }
+        }
         let mut diff_options = git2::DiffOptions::new();
         diff_options.include_typechange(true);
         let diff = self

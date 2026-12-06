@@ -1404,3 +1404,58 @@ impl GitRepository {
         Ok(blobs)
     }
 }
+
+pub(super) fn index_matches_tree_exact(
+    repository: &Repository,
+    head_tree: &git2::Tree<'_>,
+    index: &git2::Index,
+) -> Result<bool, GitRepositoryError> {
+    if index.has_conflicts() {
+        return Ok(false);
+    }
+    let intent_to_add = git2::IndexEntryExtendedFlag::INTENT_TO_ADD.bits();
+    let mut index_entries: HashMap<Vec<u8>, (Oid, u32)> = HashMap::with_capacity(index.len());
+    for entry in index.iter() {
+        if entry.flags & 0x3000 != 0 || entry.flags_extended & intent_to_add != 0 {
+            return Ok(false);
+        }
+        if index_entries
+            .insert(entry.path, (entry.id, entry.mode))
+            .is_some()
+        {
+            return Ok(false);
+        }
+    }
+    let mut matched = 0usize;
+    let mut stack: Vec<(git2::Tree<'_>, Vec<u8>)> = vec![(head_tree.clone(), Vec::new())];
+    let mut path_buf: Vec<u8> = Vec::new();
+    while let Some((tree, prefix)) = stack.pop() {
+        for tree_entry in tree.iter() {
+            path_buf.clear();
+            path_buf.extend_from_slice(&prefix);
+            if !path_buf.is_empty() {
+                path_buf.push(b'/');
+            }
+            path_buf.extend_from_slice(tree_entry.name_bytes());
+            match tree_entry.kind() {
+                Some(git2::ObjectType::Tree) => {
+                    let subtree = repository
+                        .find_tree(tree_entry.id())
+                        .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
+                    stack.push((subtree, path_buf.clone()));
+                }
+                Some(git2::ObjectType::Blob | git2::ObjectType::Commit) => {
+                    let expected_mode = tree_entry.filemode() as u32;
+                    match index_entries.get(path_buf.as_slice()) {
+                        Some(&(oid, mode)) if oid == tree_entry.id() && mode == expected_mode => {
+                            matched += 1;
+                        }
+                        _ => return Ok(false),
+                    }
+                }
+                _ => return Ok(false),
+            }
+        }
+    }
+    Ok(matched == index_entries.len())
+}
