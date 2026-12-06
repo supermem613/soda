@@ -13,7 +13,10 @@ use crate::merge::{self, MergeTransaction};
 use crate::sidecar;
 use crate::sidecar::PendingState;
 use crate::stream::{self, DEFAULT_STREAM};
-use crate::workspace_init::{cli_workspace_for_transaction_recovery, WorkspaceContext};
+use crate::workspace_init::{
+    cli_workspace_from_repository, cli_workspace_from_repository_with_transaction_barrier,
+    WorkspaceContext, WorkspaceInitError,
+};
 use crate::workspace_paths::WorkspacePaths;
 
 #[derive(Debug)]
@@ -360,6 +363,17 @@ pub fn run_with_hook_journal(
     requested_root: &Path,
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<Value, RemoteSyncError> {
+    run_with_hook_journal_with_repository(command, args, requested_root, hook_journal, None, false)
+}
+
+pub(crate) fn run_with_hook_journal_with_repository(
+    command: &str,
+    args: &[String],
+    requested_root: &Path,
+    hook_journal: &mut Vec<JournalLifecycleHook>,
+    provided_repository: Option<GitRepository>,
+    enforce_transaction_barrier: bool,
+) -> Result<Value, RemoteSyncError> {
     let operation = match command {
         "pull" => Operation::Pull,
         "push" => Operation::Push,
@@ -370,14 +384,24 @@ pub fn run_with_hook_journal(
             )))
         }
     };
+    let repository = match provided_repository {
+        Some(repository) => repository,
+        None => GitRepository::discover(requested_root).map_err(|error| {
+            RemoteSyncError::Failed(WorkspaceInitError::Discovery(error).to_string())
+        })?,
+    };
     if matches!(operation, Operation::Pull | Operation::Sync) {
-        crate::snapshot::assert_native_ownership_before_context(requested_root)
+        crate::snapshot::assert_native_ownership_for_repository(&repository)
             .map_err(RemoteSyncError::Failed)?;
     }
     crate::progress::phase("Inspecting workspace");
     let timestamp = timestamp_now()?;
-    let context = cli_workspace_for_transaction_recovery(requested_root, timestamp.clone())
-        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    let context = if enforce_transaction_barrier {
+        cli_workspace_from_repository_with_transaction_barrier(repository, timestamp.clone())
+    } else {
+        cli_workspace_from_repository(repository, timestamp.clone())
+    }
+    .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
     if matches!(operation, Operation::Push | Operation::Sync) {
         crate::config::require_push_allowed(&context.repository.info().common_git_dir)
             .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
@@ -715,8 +739,6 @@ fn pull_core(
     timestamp: &str,
     options: &PullOptions,
 ) -> Result<(Outcome, Option<PrefetchedRemoteTip>), RemoteSyncError> {
-    crate::snapshot::assert_workspace_ownership_supported(&context.store.workspace_root())
-        .map_err(RemoteSyncError::Failed)?;
     let binding = stream::current_binding(context, timestamp)
         .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
     if binding.name != DEFAULT_STREAM
@@ -727,9 +749,9 @@ fn pull_core(
         return pull_unbound_named_stream(context, timestamp, &binding, options);
     }
 
-    let target = resolve_target(
+    let target = resolve_target_with_binding(
         context,
-        timestamp,
+        binding.clone(),
         options.remote.as_deref(),
         options.branch.as_deref(),
         options.branch.is_some(),
@@ -779,6 +801,8 @@ fn pull_core(
         remote: target.remote.clone(),
         branch: target.branch.clone(),
         tip: remote_tip,
+        binding: Some(binding),
+        remote_validated: true,
     });
     let Some(theirs) = remote_tip else {
         let remote_name = target.remote.clone();
@@ -982,6 +1006,8 @@ fn pull_unbound_named_stream(
         remote: remote.to_owned(),
         branch: branch.to_owned(),
         tip: remote_tip,
+        binding: None,
+        remote_validated: true,
     });
     let remote_name = remote.unwrap_or("local").to_owned();
 

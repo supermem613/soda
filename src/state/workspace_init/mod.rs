@@ -614,6 +614,15 @@ pub fn cli_workspace_with_transaction_barrier(
     Ok(context)
 }
 
+pub(crate) fn cli_workspace_from_repository_with_transaction_barrier(
+    repository: GitRepository,
+    timestamp: impl Into<String>,
+) -> Result<WorkspaceContext, WorkspaceInitError> {
+    let context = cli_workspace_from_repository(repository, timestamp)?;
+    reject_incomplete_transactions(&context)?;
+    Ok(context)
+}
+
 pub fn transaction_barrier(
     repo_root: impl AsRef<Path>,
     timestamp: impl Into<String>,

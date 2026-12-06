@@ -135,6 +135,15 @@ pub(crate) fn assert_native_ownership_before_context(repo_root: &Path) -> Result
     Ok(())
 }
 
+pub(crate) fn assert_native_ownership_for_repository(
+    repository: &crate::git_engine::GitRepository,
+) -> Result<(), String> {
+    let context =
+        crate::workspace_init::resolve_diagnostic_repository_context_with_repository(repository)
+            .map_err(|error| error.to_string())?;
+    assert_workspace_ownership_supported(context.paths.root())
+}
+
 pub(crate) fn assert_workspace_typed_snapshot_supported(
     workspace_root: &Path,
 ) -> Result<(), String> {

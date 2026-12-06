@@ -560,6 +560,8 @@ pub(super) struct PrefetchedRemoteTip {
     pub(super) remote: String,
     pub(super) branch: String,
     pub(super) tip: Option<Oid>,
+    pub(super) binding: Option<stream::StreamBinding>,
+    pub(super) remote_validated: bool,
 }
 
 pub(super) fn push_core(
@@ -569,14 +571,24 @@ pub(super) fn push_core(
     prefetched_remote: Option<&PrefetchedRemoteTip>,
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<Outcome, RemoteSyncError> {
-    let target = resolve_target(
-        context,
-        timestamp,
-        options.remote.as_deref(),
-        options.branch.as_deref(),
-        options.branch.is_some(),
-        false,
-    )?;
+    let target = match prefetched_remote.and_then(|entry| entry.binding.clone()) {
+        Some(binding) => resolve_target_with_binding(
+            context,
+            binding,
+            options.remote.as_deref(),
+            options.branch.as_deref(),
+            options.branch.is_some(),
+            false,
+        )?,
+        None => resolve_target(
+            context,
+            timestamp,
+            options.remote.as_deref(),
+            options.branch.as_deref(),
+            options.branch.is_some(),
+            false,
+        )?,
+    };
     if let Some((ref expected_remote, ref expected_branch)) = options.expected_binding {
         if target.remote != *expected_remote || target.branch != *expected_branch {
             return Err(RemoteSyncError::Failed(format!(
@@ -595,7 +607,11 @@ pub(super) fn push_core(
             "'-t' is only valid for a named stream".to_owned(),
         ));
     }
-    validate_remote(context, &target.remote)?;
+    let remote_already_validated = prefetched_remote
+        .is_some_and(|entry| entry.remote_validated && entry.remote == target.remote);
+    if !remote_already_validated {
+        validate_remote(context, &target.remote)?;
+    }
     let remote_tip = match prefetched_remote
         .filter(|entry| entry.remote == target.remote && entry.branch == target.branch)
     {
@@ -828,6 +844,24 @@ pub(super) fn resolve_target(
 ) -> Result<StreamTarget, RemoteSyncError> {
     let binding = stream::current_binding(context, timestamp)
         .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    resolve_target_with_binding(
+        context,
+        binding,
+        remote_override,
+        branch_override,
+        allow_branch_override,
+        restrict_named_target,
+    )
+}
+
+pub(super) fn resolve_target_with_binding(
+    context: &WorkspaceContext,
+    binding: stream::StreamBinding,
+    remote_override: Option<&str>,
+    branch_override: Option<&str>,
+    allow_branch_override: bool,
+    restrict_named_target: bool,
+) -> Result<StreamTarget, RemoteSyncError> {
     let info = context.repository.info();
     let source_ref = if binding.name == DEFAULT_STREAM {
         info.head_name.clone().ok_or_else(|| {
@@ -1045,8 +1079,6 @@ pub(super) fn merge_remote(
     ahead: usize,
     behind: usize,
 ) -> Result<Outcome, RemoteSyncError> {
-    crate::snapshot::assert_workspace_ownership_supported(&context.store.workspace_root())
-        .map_err(RemoteSyncError::Failed)?;
     crate::progress::phase("Merging remote changes");
     let base = context
         .repository

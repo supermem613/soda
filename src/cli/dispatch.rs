@@ -493,6 +493,7 @@ pub(super) fn run_workspace_command(
     repo_root: &Path,
     journal_event_id: Option<&str>,
     hook_journal: &mut Vec<JournalLifecycleHook>,
+    discovered_repository: Option<crate::git_engine::GitRepository>,
 ) -> Result<Value, CliCommandError> {
     if !matches!(
         command,
@@ -521,6 +522,9 @@ pub(super) fn run_workspace_command(
             | "remove"
             | "status"
             | "update"
+            | "pull"
+            | "push"
+            | "sync"
     ) {
         crate::workspace_init::transaction_barrier(repo_root, timestamp_now()?)
             .map_err(|error| CliCommandError::Failed(error.to_string()))?;
@@ -669,24 +673,29 @@ pub(super) fn run_workspace_command(
             }
             crate::stream_ops::StreamOpsError::Failed(message) => CliCommandError::Failed(message),
         }),
-        "pull" | "push" | "sync" => {
-            crate::remote_sync::run_with_hook_journal(command, args, repo_root, hook_journal)
-                .map_err(|error| match error {
-                    crate::remote_sync::RemoteSyncError::Invalid(message) => {
-                        CliCommandError::Invalid(message)
-                    }
-                    crate::remote_sync::RemoteSyncError::Failed(message) => {
-                        CliCommandError::Failed(message)
-                    }
-                    crate::remote_sync::RemoteSyncError::SidequestsDisabled => {
-                        CliCommandError::FailedWithDetail {
-                            error: crate::config::SIDEQUEST_DISABLED_MESSAGE.to_owned(),
-                            hint: crate::config::SIDEQUEST_DISABLED_HINT,
-                            detail: crate::config::SIDEQUEST_DISABLED_DETAIL.to_owned(),
-                        }
-                    }
-                })
-        }
+        "pull" | "push" | "sync" => crate::remote_sync::run_with_hook_journal_with_repository(
+            command,
+            args,
+            repo_root,
+            hook_journal,
+            discovered_repository,
+            true,
+        )
+        .map_err(|error| match error {
+            crate::remote_sync::RemoteSyncError::Invalid(message) => {
+                CliCommandError::Invalid(message)
+            }
+            crate::remote_sync::RemoteSyncError::Failed(message) => {
+                CliCommandError::Failed(message)
+            }
+            crate::remote_sync::RemoteSyncError::SidequestsDisabled => {
+                CliCommandError::FailedWithDetail {
+                    error: crate::config::SIDEQUEST_DISABLED_MESSAGE.to_owned(),
+                    hint: crate::config::SIDEQUEST_DISABLED_HINT,
+                    detail: crate::config::SIDEQUEST_DISABLED_DETAIL.to_owned(),
+                }
+            }
+        }),
         "rewind" | "clean" => {
             crate::stream_ops::run(command, args, repo_root).map_err(|error| match error {
                 crate::stream_ops::StreamOpsError::Invalid(message) => {

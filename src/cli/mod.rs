@@ -328,21 +328,43 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
             };
         }
     }
-    if lifecycle_requires_typed_ownership_guard(&args) {
-        if let Err(error) =
-            crate::snapshot::assert_native_ownership_before_context(repo_root.as_ref())
-        {
-            let command = args.first().map_or("", String::as_str);
-            return CliOutput {
-                stdout: error_envelope(
-                    command,
-                    &format!("soda: {error}"),
-                    Some(USAGE_HINT),
-                    started_at.elapsed().as_millis(),
-                ),
-                stderr: String::new(),
-                exit_code: COMMAND_ERROR_EXIT_CODE,
-            };
+    let early_repository = if lifecycle_requires_typed_ownership_guard(&args) {
+        let discovered = match crate::git_engine::GitRepository::discover(repo_root.as_ref()) {
+            Ok(repository) => Some(repository),
+            Err(crate::git_engine::GitRepositoryError::Discover(ref details))
+                if details.code == "NotFound" =>
+            {
+                None
+            }
+            Err(error) => {
+                let command = args.first().map_or("", String::as_str);
+                return CliOutput {
+                    stdout: error_envelope(
+                        command,
+                        &format!("soda: {error}"),
+                        Some(USAGE_HINT),
+                        started_at.elapsed().as_millis(),
+                    ),
+                    stderr: String::new(),
+                    exit_code: COMMAND_ERROR_EXIT_CODE,
+                };
+            }
+        };
+        if let Some(repository) = discovered.as_ref() {
+            if let Err(error) = crate::snapshot::assert_native_ownership_for_repository(repository)
+            {
+                let command = args.first().map_or("", String::as_str);
+                return CliOutput {
+                    stdout: error_envelope(
+                        command,
+                        &format!("soda: {error}"),
+                        Some(USAGE_HINT),
+                        started_at.elapsed().as_millis(),
+                    ),
+                    stderr: String::new(),
+                    exit_code: COMMAND_ERROR_EXIT_CODE,
+                };
+            }
         }
         if let Err(error) = reject_history_target_typed_ownership(repo_root.as_ref(), &args) {
             let command = args.first().map_or("", String::as_str);
@@ -363,7 +385,10 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
                 exit_code: COMMAND_ERROR_EXIT_CODE,
             };
         }
-    }
+        discovered
+    } else {
+        None
+    };
     let staging_read_only = match staging_is_read_only(&args) {
         Ok(read_only) => read_only,
         Err(error) => {
@@ -380,22 +405,30 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
     let (mut staging_message, discovered_repository) = if status_defers_staged_scan {
         // WHY: `sd status` already computes HEAD-to-index status inside its own libgit2 status
         // pass; discovering once here avoids both a second discover and a duplicate diff_tree_to_index.
-        match crate::git_engine::GitRepository::discover(repo_root.as_ref()) {
-            Ok(repository) => (None, Some(repository)),
-            Err(crate::git_engine::GitRepositoryError::Discover(ref details))
-                if details.code == "NotFound" =>
-            {
-                (None, None)
-            }
-            Err(error) => (
-                Some(format!(
-                    "warning: could not inspect staged index content: {error}"
-                )),
-                None,
-            ),
+        match early_repository {
+            Some(repository) => (None, Some(repository)),
+            None => match crate::git_engine::GitRepository::discover(repo_root.as_ref()) {
+                Ok(repository) => (None, Some(repository)),
+                Err(crate::git_engine::GitRepositoryError::Discover(ref details))
+                    if details.code == "NotFound" =>
+                {
+                    (None, None)
+                }
+                Err(error) => (
+                    Some(format!(
+                        "warning: could not inspect staged index content: {error}"
+                    )),
+                    None,
+                ),
+            },
         }
     } else if staging_managed {
-        match prepare_staged_index(repo_root.as_ref(), &args, staging_read_only) {
+        match prepare_staged_index_with_repository(
+            repo_root.as_ref(),
+            &args,
+            staging_read_only,
+            early_repository,
+        ) {
             Ok((message, repository)) => (message, repository),
             Err(error) if staging_read_only => (
                 Some(format!(
@@ -412,7 +445,7 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
             }
         }
     } else {
-        (None, None)
+        (None, early_repository)
     };
     let mut hook_journal = Vec::new();
     let mut start_diagnostics = Vec::new();
@@ -438,12 +471,19 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
     } else {
         None
     };
-    let status_repository = if status_defers_staged_scan {
-        discovered_repository
+    let command_takes_repository = matches!(
+        args.first().map(String::as_str),
+        Some("pull" | "push" | "sync")
+    );
+    let (status_repository, mut command_repository) = if status_defers_staged_scan {
+        (discovered_repository, None)
+    } else if command_takes_repository {
+        (None, discovered_repository)
     } else {
         drop(discovered_repository);
-        None
+        (None, None)
     };
+    let mut post_fingerprint_unchanged: Option<bool> = None;
     let mut output = (|| -> CliOutput {
         match args.as_slice() {
             [] => CliOutput {
@@ -531,8 +571,12 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
                 run_sidequest_command(rest, repo_root.as_ref(), started_at)
             }
             [command, rest @ ..] if is_workspace_command(command) => {
-                let lifecycle = match prepare_lifecycle_dispatch(command, rest, repo_root.as_ref())
-                {
+                let lifecycle = match prepare_lifecycle_dispatch(
+                    command,
+                    rest,
+                    repo_root.as_ref(),
+                    command_repository.as_ref(),
+                ) {
                     Ok(lifecycle) => lifecycle,
                     Err(error) => {
                         return CliOutput {
@@ -598,13 +642,23 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
                             .as_ref()
                             .map(|capture| capture.event_id.as_str()),
                         &mut hook_journal,
+                        command_repository.take(),
                     )
                 };
                 match command_result {
                     Ok(data) => {
-                        let after_head = lifecycle
-                            .as_ref()
-                            .and_then(|_| read_repository_head(repo_root.as_ref()));
+                        let after_head = lifecycle.as_ref().and_then(|dispatch| {
+                            let unchanged = *post_fingerprint_unchanged.get_or_insert_with(|| {
+                                pre_staging_fingerprint
+                                    .as_ref()
+                                    .is_some_and(StagedIndexFingerprint::matches_current)
+                            });
+                            if unchanged {
+                                dispatch.before_head.clone()
+                            } else {
+                                read_repository_head(repo_root.as_ref())
+                            }
+                        });
                         match attach_lifecycle_hook(
                             command,
                             &data,
@@ -693,9 +747,11 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
     }
     if staging_managed
         && !staging_read_only
-        && !pre_staging_fingerprint
-            .as_ref()
-            .is_some_and(StagedIndexFingerprint::matches_current)
+        && !post_fingerprint_unchanged.unwrap_or_else(|| {
+            pre_staging_fingerprint
+                .as_ref()
+                .is_some_and(StagedIndexFingerprint::matches_current)
+        })
     {
         match prepare_staged_index(repo_root.as_ref(), &args, false) {
             Ok((Some(message), _)) if Some(&message) != staging_message.as_ref() => {
@@ -916,6 +972,15 @@ fn prepare_staged_index(
     args: &[String],
     read_only: bool,
 ) -> Result<(Option<String>, Option<GitRepository>), crate::git_engine::GitRepositoryError> {
+    prepare_staged_index_with_repository(repo_root, args, read_only, None)
+}
+
+fn prepare_staged_index_with_repository(
+    repo_root: &Path,
+    args: &[String],
+    read_only: bool,
+    provided_repository: Option<GitRepository>,
+) -> Result<(Option<String>, Option<GitRepository>), crate::git_engine::GitRepositoryError> {
     if args.is_empty()
         || matches!(args[0].as_str(), "-h" | "-V" | "help" | "schema" | "clone")
         || (args[0] == "init" && args.len() > 1)
@@ -923,14 +988,17 @@ fn prepare_staged_index(
     {
         return Ok((None, None));
     }
-    let repository = match crate::git_engine::GitRepository::discover(repo_root) {
-        Ok(repository) => repository,
-        Err(crate::git_engine::GitRepositoryError::Discover(ref details))
-            if details.code == "NotFound" =>
-        {
-            return Ok((None, None));
-        }
-        Err(error) => return Err(error),
+    let repository = match provided_repository {
+        Some(repository) => repository,
+        None => match crate::git_engine::GitRepository::discover(repo_root) {
+            Ok(repository) => repository,
+            Err(crate::git_engine::GitRepositoryError::Discover(ref details))
+                if details.code == "NotFound" =>
+            {
+                return Ok((None, None));
+            }
+            Err(error) => return Err(error),
+        },
     };
     let paths = repository.staged_index_paths()?;
     if paths.is_empty() {
@@ -1181,6 +1249,7 @@ fn prepare_lifecycle_dispatch(
     command: &str,
     args: &[String],
     repo_root: &Path,
+    discovered_repository: Option<&GitRepository>,
 ) -> Result<Option<LifecycleDispatch>, String> {
     if !matches!(command, "pull" | "sync" | "stream") {
         return Ok(None);
@@ -1192,11 +1261,15 @@ fn prepare_lifecycle_dispatch(
         .filter(|argument| argument.as_str() != "-k")
         .cloned()
         .collect();
+    let before_head = match discovered_repository {
+        Some(repository) => repository.head_commit().ok().map(|head| head.to_string()),
+        None => read_repository_head(repo_root),
+    };
     Ok(Some(LifecycleDispatch {
         dispatch_args,
         no_hooks,
         preview,
-        before_head: read_repository_head(repo_root),
+        before_head,
     }))
 }
 
