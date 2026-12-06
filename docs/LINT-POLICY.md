@@ -79,8 +79,11 @@ cargo run --quiet --manifest-path tools\soda-lints\Cargo.toml -- check src
   references to Windows-only (`soda_windows`, `soda_native_test_support`,
   `self_replace`, `windows_spawn`, `windows_sys`, `std::os::windows`) or
   Unix-only (`rustix`, `signal_hook`, `std::os::unix`) crates and modules
-  outside matching `#[cfg(windows)]` / `#[cfg(unix)]` scopes so cross-platform
-  compile breaks surface locally before push.
+  outside matching `#[cfg(windows)]` / `#[cfg(unix)]` scopes, and
+  `cross-platform-dead-code`, which rejects private functions, constants, and
+  statics compiled on both Windows and Unix/Linux whose only callers live inside
+  single-platform `#[cfg(...)]` scopes, so cross-platform compile and
+  `-D dead-code` breaks surface locally before push.
 - CI also runs `check-env` across `src`, `tests`, `windows`,
   and `xtask` to block any direct environment-variable configuration,
   enumeration, mutation, or removal outside the linter's explicit test fixtures.

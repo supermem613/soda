@@ -1078,7 +1078,13 @@ struct ModuleGraphNode {
     canonical: PathBuf,
     is_test: bool,
     own_platform: crate::platform_guard::PlatformContext,
-    edges: Vec<(PathBuf, bool, crate::platform_guard::PlatformContext)>,
+    own_cfg: crate::platform_guard::CfgMatrix,
+    edges: Vec<(
+        PathBuf,
+        bool,
+        crate::platform_guard::PlatformContext,
+        crate::platform_guard::CfgMatrix,
+    )>,
 }
 
 struct ParsedSourceFile {
@@ -1096,7 +1102,7 @@ fn compute_test_files(graph: &[ModuleGraphNode]) -> HashSet<PathBuf> {
         .map(|node| node.canonical.clone())
         .collect();
     for node in graph {
-        for (child, unconditional_test, _) in &node.edges {
+        for (child, unconditional_test, _, _) in &node.edges {
             if *unconditional_test {
                 test_files.insert(child.clone());
             }
@@ -1106,7 +1112,7 @@ fn compute_test_files(graph: &[ModuleGraphNode]) -> HashSet<PathBuf> {
         let before = test_files.len();
         for node in graph {
             if test_files.contains(&node.canonical) {
-                for (child, _, _) in &node.edges {
+                for (child, _, _, _) in &node.edges {
                     test_files.insert(child.clone());
                 }
             }
@@ -1129,17 +1135,40 @@ fn compute_platform_contexts(
             edges: node
                 .edges
                 .iter()
-                .map(|(child, _, platform)| (child.clone(), *platform))
+                .map(|(child, _, platform, _)| (child.clone(), *platform))
                 .collect(),
         })
         .collect();
     crate::platform_guard::compute_inherited_platforms(&nodes)
 }
 
+fn compute_cfg_matrices(
+    graph: &[ModuleGraphNode],
+) -> HashMap<PathBuf, crate::platform_guard::CfgMatrix> {
+    let nodes: Vec<crate::platform_guard::CfgGraphNode> = graph
+        .iter()
+        .map(|node| crate::platform_guard::CfgGraphNode {
+            canonical: node.canonical.clone(),
+            own_cfg: node.own_cfg,
+            edges: node
+                .edges
+                .iter()
+                .map(|(child, _, _, cfg)| (child.clone(), *cfg))
+                .collect(),
+        })
+        .collect();
+    crate::platform_guard::compute_inherited_cfg_matrices(&nodes)
+}
+
 fn collect_external_module_edges_for_file(
     path: &Path,
     syntax: &syn::File,
-) -> Vec<(PathBuf, bool, crate::platform_guard::PlatformContext)> {
+) -> Vec<(
+    PathBuf,
+    bool,
+    crate::platform_guard::PlatformContext,
+    crate::platform_guard::CfgMatrix,
+)> {
     let parent = path.parent().unwrap_or_else(|| Path::new(""));
     let root_file = matches!(
         path.file_name().and_then(|name| name.to_str()),
@@ -1155,6 +1184,7 @@ fn collect_external_module_edges_for_file(
         &syntax.items,
         false,
         crate::platform_guard::PlatformContext::default(),
+        crate::platform_guard::CfgMatrix::ALL,
         &directory,
         parent,
         &mut edges,
@@ -1182,10 +1212,14 @@ fn collect_findings_with_mode(
     let next_job = AtomicUsize::new(0);
     let graph = Mutex::new(Vec::<ModuleGraphNode>::with_capacity(sources.len()));
     let per_file = Mutex::new(Vec::<(usize, Vec<super::Finding>)>::new());
+    let platform_usage = Mutex::new(
+        Vec::<crate::platform_guard::PlatformUsageSummary>::with_capacity(sources.len()),
+    );
     let errors = Mutex::new(Vec::<(usize, String)>::new());
     let resolved_test_files = OnceLock::<HashSet<PathBuf>>::new();
     let resolved_platforms =
         OnceLock::<HashMap<PathBuf, crate::platform_guard::PlatformContext>>::new();
+    let resolved_cfgs = OnceLock::<HashMap<PathBuf, crate::platform_guard::CfgMatrix>>::new();
     let barrier = Barrier::new(workers);
 
     // WHY: Keep syn::File (!Send because of proc_macro2::Span) thread-local across both phases so phase 1 parses and records sendable edges, the barrier leader computes inherited test membership, and phase 2 lints parsed ASTs.
@@ -1262,9 +1296,15 @@ fn collect_findings_with_mode(
                             continue;
                         }
                     };
-                    let is_test = path.components().any(|part| part.as_os_str() == "tests")
-                        || test_attributes(&syntax.attrs);
+                    let in_tests_dir = path.components().any(|part| part.as_os_str() == "tests");
+                    let is_test = in_tests_dir || test_attributes(&syntax.attrs);
                     let own_platform = crate::platform_guard::platform_from_attrs(&syntax.attrs);
+                    let own_cfg = if in_tests_dir {
+                        crate::platform_guard::CfgMatrix::TEST_ONLY
+                            .and(crate::platform_guard::cfg_matrix_from_attrs(&syntax.attrs))
+                    } else {
+                        crate::platform_guard::cfg_matrix_from_attrs(&syntax.attrs)
+                    };
                     let edges = collect_external_module_edges_for_file(path, &syntax);
                     graph
                         .lock()
@@ -1273,6 +1313,7 @@ fn collect_findings_with_mode(
                             canonical: canonical.clone(),
                             is_test,
                             own_platform,
+                            own_cfg,
                             edges,
                         });
                     local_parsed.push(ParsedSourceFile {
@@ -1296,6 +1337,7 @@ fn collect_findings_with_mode(
                             .unwrap_or_else(|poisoned| poisoned.into_inner());
                         let _ = resolved_test_files.set(compute_test_files(&nodes));
                         let _ = resolved_platforms.set(compute_platform_contexts(&nodes));
+                        let _ = resolved_cfgs.set(compute_cfg_matrices(&nodes));
                     }
                 }
                 barrier.wait();
@@ -1304,6 +1346,7 @@ fn collect_findings_with_mode(
                     return;
                 };
                 let platform_contexts = resolved_platforms.get();
+                let cfg_matrices = resolved_cfgs.get();
                 for parsed in local_parsed {
                     let normalized = super::normalized_path(&parsed.path);
                     let inherited_test = test_files.contains(&parsed.canonical);
@@ -1333,6 +1376,19 @@ fn collect_findings_with_mode(
                             &parsed.syntax,
                             inherited_platform,
                         ));
+                        let inherited_cfg = cfg_matrices
+                            .and_then(|matrices| matrices.get(&parsed.canonical).copied())
+                            .unwrap_or(crate::platform_guard::CfgMatrix::ALL);
+                        let summary = crate::platform_guard::collect_usage_summary(
+                            parsed.canonical.clone(),
+                            normalized.clone(),
+                            &parsed.syntax,
+                            inherited_cfg,
+                        );
+                        platform_usage
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .push(summary);
                     }
                     if !diagnostics.is_empty() {
                         let file_findings = diagnostics
@@ -1367,6 +1423,29 @@ fn collect_findings_with_mode(
     let mut findings = Vec::new();
     for (_, file_findings) in per_file {
         findings.extend(file_findings);
+    }
+    if all_rules {
+        let graph_nodes = graph
+            .into_inner()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let cfg_nodes: Vec<crate::platform_guard::CfgGraphNode> = graph_nodes
+            .into_iter()
+            .map(|node| crate::platform_guard::CfgGraphNode {
+                canonical: node.canonical,
+                own_cfg: node.own_cfg,
+                edges: node
+                    .edges
+                    .into_iter()
+                    .map(|(child, _, _, cfg)| (child, cfg))
+                    .collect(),
+            })
+            .collect();
+        let summaries = platform_usage
+            .into_inner()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        findings.extend(crate::platform_guard::lint_cross_platform_dead_code(
+            &cfg_nodes, &summaries,
+        ));
     }
     if all_rules {
         findings.sort_by(|left, right| {
@@ -1425,9 +1504,15 @@ fn collect_external_module_edges(
     items: &[syn::Item],
     in_test: bool,
     platform: crate::platform_guard::PlatformContext,
+    cfg: crate::platform_guard::CfgMatrix,
     directory: &Path,
     attribute_directory: &Path,
-    edges: &mut Vec<(PathBuf, bool, crate::platform_guard::PlatformContext)>,
+    edges: &mut Vec<(
+        PathBuf,
+        bool,
+        crate::platform_guard::PlatformContext,
+        crate::platform_guard::CfgMatrix,
+    )>,
 ) {
     for item in items {
         let syn::Item::Mod(module) = item else {
@@ -1435,9 +1520,10 @@ fn collect_external_module_edges(
         };
         let in_test = in_test || test_attributes(&module.attrs);
         let platform = platform.union(crate::platform_guard::platform_from_attrs(&module.attrs));
+        let cfg = cfg.and(crate::platform_guard::cfg_matrix_from_attrs(&module.attrs));
         let nested = directory.join(module.ident.to_string());
         if let Some((_, items)) = &module.content {
-            collect_external_module_edges(items, in_test, platform, &nested, &nested, edges);
+            collect_external_module_edges(items, in_test, platform, cfg, &nested, &nested, edges);
         } else {
             let override_path = module.attrs.iter().find_map(|attribute| {
                 if !attribute.path().is_ident("path") {
@@ -1470,7 +1556,7 @@ fn collect_external_module_edges(
                     }
                 }
                 if let Ok(canonical) = std::fs::canonicalize(normalized) {
-                    edges.push((canonical, in_test, platform));
+                    edges.push((canonical, in_test, platform, cfg));
                 }
             }
         }

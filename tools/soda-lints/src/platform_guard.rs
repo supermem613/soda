@@ -33,6 +33,157 @@ impl PlatformContext {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct CfgMatrix {
+    pub(crate) win_prod: bool,
+    pub(crate) unix_prod: bool,
+    pub(crate) win_test: bool,
+    pub(crate) unix_test: bool,
+}
+
+impl CfgMatrix {
+    pub(crate) const ALL: Self = Self {
+        win_prod: true,
+        unix_prod: true,
+        win_test: true,
+        unix_test: true,
+    };
+
+    pub(crate) const EMPTY: Self = Self {
+        win_prod: false,
+        unix_prod: false,
+        win_test: false,
+        unix_test: false,
+    };
+
+    pub(crate) const TEST_ONLY: Self = Self {
+        win_prod: false,
+        unix_prod: false,
+        win_test: true,
+        unix_test: true,
+    };
+
+    pub(crate) fn and(self, other: Self) -> Self {
+        Self {
+            win_prod: self.win_prod && other.win_prod,
+            unix_prod: self.unix_prod && other.unix_prod,
+            win_test: self.win_test && other.win_test,
+            unix_test: self.unix_test && other.unix_test,
+        }
+    }
+
+    pub(crate) fn or(self, other: Self) -> Self {
+        Self {
+            win_prod: self.win_prod || other.win_prod,
+            unix_prod: self.unix_prod || other.unix_prod,
+            win_test: self.win_test || other.win_test,
+            unix_test: self.unix_test || other.unix_test,
+        }
+    }
+}
+
+pub(crate) fn cfg_matrix_from_attrs(attrs: &[syn::Attribute]) -> CfgMatrix {
+    let mut matrix = CfgMatrix::ALL;
+    for attr in attrs {
+        if has_test_fn_attr(std::slice::from_ref(attr)) {
+            matrix = matrix.and(CfgMatrix::TEST_ONLY);
+            continue;
+        }
+        if !attr.path().is_ident("cfg") {
+            continue;
+        }
+        let Ok(meta) = attr.parse_args::<syn::Meta>() else {
+            continue;
+        };
+        matrix = matrix.and(CfgMatrix {
+            win_prod: eval_cfg_cell(&meta, true, false).unwrap_or(true),
+            unix_prod: eval_cfg_cell(&meta, false, false).unwrap_or(true),
+            win_test: eval_cfg_cell(&meta, true, true).unwrap_or(true),
+            unix_test: eval_cfg_cell(&meta, false, true).unwrap_or(true),
+        });
+    }
+    matrix
+}
+
+fn eval_cfg_cell(meta: &syn::Meta, is_windows: bool, is_test: bool) -> Option<bool> {
+    match meta {
+        syn::Meta::Path(path) => {
+            if path.is_ident("windows") {
+                Some(is_windows)
+            } else if path.is_ident("unix") {
+                Some(!is_windows)
+            } else if path.is_ident("test") {
+                Some(is_test)
+            } else {
+                None
+            }
+        }
+        syn::Meta::NameValue(nv) => {
+            if nv.path.is_ident("target_os") {
+                let value = meta_str_value(&nv.value)?;
+                match value.as_str() {
+                    "windows" => Some(is_windows),
+                    "linux" => Some(!is_windows),
+                    _ => Some(false),
+                }
+            } else if nv.path.is_ident("target_family") {
+                let value = meta_str_value(&nv.value)?;
+                match value.as_str() {
+                    "windows" => Some(is_windows),
+                    "unix" => Some(!is_windows),
+                    _ => Some(false),
+                }
+            } else {
+                None
+            }
+        }
+        syn::Meta::List(list) => {
+            let Ok(items) = list.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            ) else {
+                return None;
+            };
+            if list.path.is_ident("not") {
+                if items.len() == 1 {
+                    eval_cfg_cell(&items[0], is_windows, is_test).map(|value| !value)
+                } else {
+                    None
+                }
+            } else if list.path.is_ident("all") {
+                let mut all_true = true;
+                for item in &items {
+                    match eval_cfg_cell(item, is_windows, is_test) {
+                        Some(false) => return Some(false),
+                        Some(true) => {}
+                        None => all_true = false,
+                    }
+                }
+                if all_true {
+                    Some(true)
+                } else {
+                    None
+                }
+            } else if list.path.is_ident("any") {
+                let mut all_false = true;
+                for item in &items {
+                    match eval_cfg_cell(item, is_windows, is_test) {
+                        Some(true) => return Some(true),
+                        Some(false) => {}
+                        None => all_false = false,
+                    }
+                }
+                if all_false {
+                    Some(false)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+    }
+}
+
 pub(crate) fn platform_from_attrs(attrs: &[syn::Attribute]) -> PlatformContext {
     let mut ctx = PlatformContext::default();
     for attr in attrs {
@@ -206,6 +357,61 @@ pub(crate) fn compute_inherited_platforms(
         let windows = node.own_platform.windows || !non_windows_reachable.contains(&node.canonical);
         let unix = node.own_platform.unix || !non_unix_reachable.contains(&node.canonical);
         resolved.insert(node.canonical.clone(), PlatformContext { windows, unix });
+    }
+    resolved
+}
+
+pub(crate) struct CfgGraphNode {
+    pub(crate) canonical: PathBuf,
+    pub(crate) own_cfg: CfgMatrix,
+    pub(crate) edges: Vec<(PathBuf, CfgMatrix)>,
+}
+
+pub(crate) fn compute_inherited_cfg_matrices(
+    graph: &[CfgGraphNode],
+) -> HashMap<PathBuf, CfgMatrix> {
+    let mut node_index = HashMap::with_capacity(graph.len());
+    let mut has_incoming = HashSet::new();
+    for (index, node) in graph.iter().enumerate() {
+        node_index.insert(node.canonical.clone(), index);
+        for (child, _) in &node.edges {
+            has_incoming.insert(child.clone());
+        }
+    }
+
+    let mut resolved = HashMap::with_capacity(graph.len());
+    let mut queue = Vec::new();
+    for node in graph {
+        if has_incoming.contains(&node.canonical) {
+            continue;
+        }
+        resolved.insert(node.canonical.clone(), node.own_cfg);
+        queue.push(node.canonical.clone());
+    }
+
+    while let Some(current) = queue.pop() {
+        let Some(&index) = node_index.get(&current) else {
+            continue;
+        };
+        let current_cfg = resolved.get(&current).copied().unwrap_or(CfgMatrix::EMPTY);
+        for (child, edge_cfg) in &graph[index].edges {
+            let child_own = node_index
+                .get(child)
+                .map_or(CfgMatrix::ALL, |&idx| graph[idx].own_cfg);
+            let propagated = current_cfg.and(*edge_cfg).and(child_own);
+            let existing = resolved.get(child).copied().unwrap_or(CfgMatrix::EMPTY);
+            let merged = existing.or(propagated);
+            if merged != existing {
+                resolved.insert(child.clone(), merged);
+                queue.push(child.clone());
+            }
+        }
+    }
+
+    for node in graph {
+        resolved
+            .entry(node.canonical.clone())
+            .or_insert(node.own_cfg);
     }
     resolved
 }
@@ -460,4 +666,455 @@ fn expr_attrs(expr: &syn::Expr) -> &[syn::Attribute] {
         syn::Expr::Yield(node) => &node.attrs,
         _ => &[],
     }
+}
+
+pub(crate) struct PrivateItemDecl {
+    name: String,
+    kind: &'static str,
+    line: usize,
+    column: usize,
+    inline_mod_path: Vec<String>,
+    fn_id: Option<usize>,
+    cfg: CfgMatrix,
+}
+
+pub(crate) struct IdentRef {
+    name: String,
+    inline_mod_path: Vec<String>,
+    enclosing_fn: Option<usize>,
+    cfg: CfgMatrix,
+}
+
+pub(crate) struct PlatformUsageSummary {
+    pub(crate) canonical: PathBuf,
+    pub(crate) normalized: String,
+    decls: Vec<PrivateItemDecl>,
+    refs: Vec<IdentRef>,
+}
+
+pub(crate) fn collect_usage_summary(
+    canonical: PathBuf,
+    normalized: String,
+    syntax: &syn::File,
+    inherited_cfg: CfgMatrix,
+) -> PlatformUsageSummary {
+    let initial_cfg = inherited_cfg.and(cfg_matrix_from_attrs(&syntax.attrs));
+    let initial_allow_dead_code = has_allow_dead_code_attr(&syntax.attrs);
+    let mut collector = UsageCollector {
+        cfg: initial_cfg,
+        allow_dead_code: initial_allow_dead_code,
+        inline_mod_path: Vec::new(),
+        enclosing_fn: None,
+        next_fn_id: 1,
+        decls: Vec::new(),
+        refs: Vec::new(),
+    };
+    collector.visit_module_items(&syntax.items);
+    PlatformUsageSummary {
+        canonical,
+        normalized,
+        decls: collector.decls,
+        refs: collector.refs,
+    }
+}
+
+pub(crate) fn lint_cross_platform_dead_code(
+    graph: &[CfgGraphNode],
+    summaries: &[PlatformUsageSummary],
+) -> Vec<crate::Finding> {
+    let mut children_by_parent: HashMap<&PathBuf, Vec<&PathBuf>> = HashMap::new();
+    for node in graph {
+        let entry = children_by_parent.entry(&node.canonical).or_default();
+        for (child, _) in &node.edges {
+            entry.push(child);
+        }
+    }
+
+    let mut summary_by_canonical: HashMap<&PathBuf, &PlatformUsageSummary> =
+        HashMap::with_capacity(summaries.len());
+    for summary in summaries {
+        summary_by_canonical.insert(&summary.canonical, summary);
+    }
+
+    let mut findings = Vec::new();
+    for summary in summaries {
+        if summary.decls.is_empty() {
+            continue;
+        }
+        let mut descendants = HashSet::new();
+        let mut queue = Vec::new();
+        if let Some(children) = children_by_parent.get(&summary.canonical) {
+            for &child in children {
+                if descendants.insert(child) {
+                    queue.push(child);
+                }
+            }
+        }
+        while let Some(current) = queue.pop() {
+            if let Some(children) = children_by_parent.get(current) {
+                for &child in children {
+                    if descendants.insert(child) {
+                        queue.push(child);
+                    }
+                }
+            }
+        }
+
+        for decl in &summary.decls {
+            let mut refs_cfg = CfgMatrix::EMPTY;
+
+            for ident_ref in &summary.refs {
+                if ident_ref.name != decl.name {
+                    continue;
+                }
+                if !ident_ref.inline_mod_path.starts_with(&decl.inline_mod_path) {
+                    continue;
+                }
+                if decl.fn_id.is_some() && ident_ref.enclosing_fn == decl.fn_id {
+                    continue;
+                }
+                refs_cfg = refs_cfg.or(ident_ref.cfg);
+            }
+
+            for desc in &descendants {
+                let Some(desc_summary) = summary_by_canonical.get(desc) else {
+                    continue;
+                };
+                for ident_ref in &desc_summary.refs {
+                    if ident_ref.name != decl.name {
+                        continue;
+                    }
+                    refs_cfg = refs_cfg.or(ident_ref.cfg);
+                }
+            }
+
+            let prod_pair = decl.cfg.win_prod && decl.cfg.unix_prod;
+            let test_pair = decl.cfg.win_test && decl.cfg.unix_test;
+
+            let dead_unix_prod = prod_pair && refs_cfg.win_prod && !refs_cfg.unix_prod;
+            let dead_win_prod = prod_pair && refs_cfg.unix_prod && !refs_cfg.win_prod;
+            let dead_unix_test = test_pair && refs_cfg.win_test && !refs_cfg.unix_test;
+            let dead_win_test = test_pair && refs_cfg.unix_test && !refs_cfg.win_test;
+
+            if dead_unix_prod || dead_unix_test {
+                let hint = if dead_unix_prod && !dead_unix_test {
+                    "gate it with #[cfg(any(windows, test))] or inline it"
+                } else {
+                    "gate it with #[cfg(windows)] or inline it"
+                };
+                findings.push(crate::Finding {
+                    path: summary.normalized.clone(),
+                    diagnostic: Diagnostic {
+                        rule: "cross-platform-dead-code",
+                        message: std::borrow::Cow::Owned(format!(
+                            "private {} `{}` is compiled on Unix/Linux but only referenced inside Windows-only cfg code; {}",
+                            decl.kind, decl.name, hint
+                        )),
+                        line: decl.line,
+                        column: decl.column,
+                    },
+                });
+            } else if dead_win_prod || dead_win_test {
+                let hint = if dead_win_prod && !dead_win_test {
+                    "gate it with #[cfg(any(unix, test))] or inline it"
+                } else {
+                    "gate it with #[cfg(unix)] or inline it"
+                };
+                findings.push(crate::Finding {
+                    path: summary.normalized.clone(),
+                    diagnostic: Diagnostic {
+                        rule: "cross-platform-dead-code",
+                        message: std::borrow::Cow::Owned(format!(
+                            "private {} `{}` is compiled on Windows but only referenced inside Unix-only cfg code; {}",
+                            decl.kind, decl.name, hint
+                        )),
+                        line: decl.line,
+                        column: decl.column,
+                    },
+                });
+            }
+        }
+    }
+    findings
+}
+
+struct UsageCollector {
+    cfg: CfgMatrix,
+    allow_dead_code: bool,
+    inline_mod_path: Vec<String>,
+    enclosing_fn: Option<usize>,
+    next_fn_id: usize,
+    decls: Vec<PrivateItemDecl>,
+    refs: Vec<IdentRef>,
+}
+
+impl UsageCollector {
+    fn with_scope<F>(&mut self, attrs: &[syn::Attribute], f: F)
+    where
+        F: FnOnce(&mut Self),
+    {
+        let prev_cfg = self.cfg;
+        let prev_allow = self.allow_dead_code;
+        self.cfg = self.cfg.and(cfg_matrix_from_attrs(attrs));
+        self.allow_dead_code = self.allow_dead_code || has_allow_dead_code_attr(attrs);
+        f(self);
+        self.cfg = prev_cfg;
+        self.allow_dead_code = prev_allow;
+    }
+
+    fn record_ident(&mut self, name: String) {
+        self.refs.push(IdentRef {
+            name,
+            inline_mod_path: self.inline_mod_path.clone(),
+            enclosing_fn: self.enclosing_fn,
+            cfg: self.cfg,
+        });
+    }
+
+    fn record_token_stream(&mut self, tokens: proc_macro2::TokenStream) {
+        for tree in tokens {
+            match tree {
+                proc_macro2::TokenTree::Ident(ident) => {
+                    self.record_ident(ident.to_string());
+                }
+                proc_macro2::TokenTree::Group(group) => {
+                    self.record_token_stream(group.stream());
+                }
+                proc_macro2::TokenTree::Punct(_) | proc_macro2::TokenTree::Literal(_) => {}
+            }
+        }
+    }
+
+    fn record_reexported_use_tree(&mut self, tree: &syn::UseTree) {
+        match tree {
+            syn::UseTree::Path(node) => self.record_reexported_use_tree(&node.tree),
+            syn::UseTree::Name(node) => self.record_ident(node.ident.to_string()),
+            syn::UseTree::Rename(node) => self.record_ident(node.ident.to_string()),
+            syn::UseTree::Group(node) => {
+                for item in &node.items {
+                    self.record_reexported_use_tree(item);
+                }
+            }
+            syn::UseTree::Glob(_) => {}
+        }
+    }
+
+    fn visit_module_items(&mut self, items: &[syn::Item]) {
+        for item in items {
+            match item {
+                syn::Item::Fn(func) => {
+                    let fn_id = self.next_fn_id;
+                    self.next_fn_id += 1;
+                    self.with_scope(&func.attrs, |this| {
+                        let name = func.sig.ident.to_string();
+                        let is_private = matches!(func.vis, syn::Visibility::Inherited);
+                        let is_cross_platform = (this.cfg.win_prod && this.cfg.unix_prod)
+                            || (this.cfg.win_test && this.cfg.unix_test);
+                        if is_private
+                            && is_cross_platform
+                            && !this.allow_dead_code
+                            && !has_test_fn_attr(&func.attrs)
+                            && !has_export_attr(&func.attrs)
+                            && name != "main"
+                            && !name.starts_with('_')
+                        {
+                            let start = func.sig.ident.span().start();
+                            this.decls.push(PrivateItemDecl {
+                                name,
+                                kind: "function",
+                                line: start.line,
+                                column: start.column + 1,
+                                inline_mod_path: this.inline_mod_path.clone(),
+                                fn_id: Some(fn_id),
+                                cfg: this.cfg,
+                            });
+                        }
+                        let prev_fn = this.enclosing_fn;
+                        this.enclosing_fn = Some(fn_id);
+                        visit::visit_item_fn(this, func);
+                        this.enclosing_fn = prev_fn;
+                    });
+                }
+                syn::Item::Const(item_const) => {
+                    self.with_scope(&item_const.attrs, |this| {
+                        let name = item_const.ident.to_string();
+                        let is_private = matches!(item_const.vis, syn::Visibility::Inherited);
+                        let is_cross_platform = (this.cfg.win_prod && this.cfg.unix_prod)
+                            || (this.cfg.win_test && this.cfg.unix_test);
+                        if is_private
+                            && is_cross_platform
+                            && !this.allow_dead_code
+                            && !name.starts_with('_')
+                        {
+                            let start = item_const.ident.span().start();
+                            this.decls.push(PrivateItemDecl {
+                                name,
+                                kind: "constant",
+                                line: start.line,
+                                column: start.column + 1,
+                                inline_mod_path: this.inline_mod_path.clone(),
+                                fn_id: None,
+                                cfg: this.cfg,
+                            });
+                        }
+                        visit::visit_item_const(this, item_const);
+                    });
+                }
+                syn::Item::Static(item_static) => {
+                    self.with_scope(&item_static.attrs, |this| {
+                        let name = item_static.ident.to_string();
+                        let is_private = matches!(item_static.vis, syn::Visibility::Inherited);
+                        let is_cross_platform = (this.cfg.win_prod && this.cfg.unix_prod)
+                            || (this.cfg.win_test && this.cfg.unix_test);
+                        if is_private
+                            && is_cross_platform
+                            && !this.allow_dead_code
+                            && !has_export_attr(&item_static.attrs)
+                            && !name.starts_with('_')
+                        {
+                            let start = item_static.ident.span().start();
+                            this.decls.push(PrivateItemDecl {
+                                name,
+                                kind: "static",
+                                line: start.line,
+                                column: start.column + 1,
+                                inline_mod_path: this.inline_mod_path.clone(),
+                                fn_id: None,
+                                cfg: this.cfg,
+                            });
+                        }
+                        visit::visit_item_static(this, item_static);
+                    });
+                }
+                syn::Item::Mod(module) => {
+                    self.with_scope(&module.attrs, |this| {
+                        if let Some((_, nested_items)) = &module.content {
+                            this.inline_mod_path.push(module.ident.to_string());
+                            this.visit_module_items(nested_items);
+                            this.inline_mod_path.pop();
+                        }
+                    });
+                }
+                syn::Item::Use(item_use) => {
+                    self.with_scope(&item_use.attrs, |this| {
+                        if !matches!(item_use.vis, syn::Visibility::Inherited) {
+                            this.record_reexported_use_tree(&item_use.tree);
+                        }
+                    });
+                }
+                other => {
+                    let attrs = item_attrs(other);
+                    self.with_scope(attrs, |this| visit::visit_item(this, other));
+                }
+            }
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for UsageCollector {
+    fn visit_item(&mut self, node: &'ast syn::Item) {
+        let attrs = item_attrs(node);
+        self.with_scope(attrs, |this| {
+            if let syn::Item::Use(item_use) = node {
+                if !matches!(item_use.vis, syn::Visibility::Inherited) {
+                    this.record_reexported_use_tree(&item_use.tree);
+                }
+                return;
+            }
+            visit::visit_item(this, node);
+        });
+    }
+
+    fn visit_impl_item(&mut self, node: &'ast syn::ImplItem) {
+        let attrs = impl_item_attrs(node);
+        self.with_scope(attrs, |this| visit::visit_impl_item(this, node));
+    }
+
+    fn visit_trait_item(&mut self, node: &'ast syn::TraitItem) {
+        let attrs = trait_item_attrs(node);
+        self.with_scope(attrs, |this| visit::visit_trait_item(this, node));
+    }
+
+    fn visit_arm(&mut self, node: &'ast syn::Arm) {
+        self.with_scope(&node.attrs, |this| visit::visit_arm(this, node));
+    }
+
+    fn visit_stmt(&mut self, node: &'ast syn::Stmt) {
+        match node {
+            syn::Stmt::Local(local) => {
+                self.with_scope(&local.attrs, |this| visit::visit_local(this, local));
+            }
+            syn::Stmt::Expr(expr, _) => self.visit_expr(expr),
+            syn::Stmt::Item(item) => self.visit_item(item),
+            syn::Stmt::Macro(stmt_macro) => {
+                self.with_scope(&stmt_macro.attrs, |this| {
+                    this.record_token_stream(stmt_macro.mac.tokens.clone());
+                    visit::visit_stmt_macro(this, stmt_macro);
+                });
+            }
+        }
+    }
+
+    fn visit_expr(&mut self, node: &'ast syn::Expr) {
+        let attrs = expr_attrs(node);
+        self.with_scope(attrs, |this| visit::visit_expr(this, node));
+    }
+
+    fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        self.record_token_stream(node.tokens.clone());
+        visit::visit_macro(self, node);
+    }
+
+    fn visit_expr_path(&mut self, node: &'ast syn::ExprPath) {
+        if let Some(last) = node.path.segments.last() {
+            self.record_ident(last.ident.to_string());
+        }
+        visit::visit_expr_path(self, node);
+    }
+
+    fn visit_pat_ident(&mut self, node: &'ast syn::PatIdent) {
+        // WHY: Unit constants in match arms (e.g. `MY_CONST => ...`) parse as PatIdent when unqualified.
+        let name = node.ident.to_string();
+        if name.bytes().any(|b| b.is_ascii_uppercase()) {
+            self.record_ident(name);
+        }
+        visit::visit_pat_ident(self, node);
+    }
+}
+
+fn has_test_fn_attr(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path()
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "test")
+    })
+}
+
+fn has_export_attr(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("no_mangle")
+            || attr.path().is_ident("export_name")
+            || attr.path().is_ident("used")
+    })
+}
+
+fn has_allow_dead_code_attr(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        if !(attr.path().is_ident("allow") || attr.path().is_ident("expect")) {
+            return false;
+        }
+        let Ok(items) = attr.parse_args_with(
+            syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+        ) else {
+            return false;
+        };
+        items.iter().any(|item| {
+            matches!(
+                item,
+                syn::Meta::Path(path)
+                    if path.is_ident("dead_code") || path.is_ident("unused")
+            )
+        })
+    })
 }

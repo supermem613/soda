@@ -1114,16 +1114,6 @@ fn pack_record(
     ))
 }
 
-#[cfg(test)]
-fn resolve_pack_path(
-    context: &WorkspaceContext,
-    requested_path: &str,
-) -> Result<String, DpkOpsError> {
-    let requested = [requested_path.to_owned()];
-    PackPathResolver::build(context.repository.native_repository(), &requested)?
-        .resolve(requested_path)
-}
-
 fn preflight_apply(
     context: &WorkspaceContext,
     pending: &PendingState,

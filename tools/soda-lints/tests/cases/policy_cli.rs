@@ -583,6 +583,113 @@ pub fn ok_sys() { let _ = windows_sys::Win32::Foundation::FALSE; }
 }
 
 #[test]
+fn cross_platform_dead_code_flags_items_only_used_in_platform_gated_scopes() {
+    // WHY: Guards against Linux CI run 47695238638 where a #[cfg(test)] helper in mod.rs was only called by a #[cfg(windows)] test in tests.rs and failed -D dead-code on Linux.
+    let fixture = Fixture::new(
+        r#"mod dpk;
+
+fn unix_only_helper() -> usize {
+    1
+}
+
+fn prod_win_and_all_test_helper() -> usize {
+    2
+}
+
+#[cfg(any(windows, test))]
+fn properly_gated_win_or_test() -> usize {
+    3
+}
+
+fn paired_platform_helper() -> usize {
+    4
+}
+
+fn recursive_win_helper(depth: usize) -> usize {
+    if depth == 0 {
+        0
+    } else {
+        recursive_win_helper(depth - 1)
+    }
+}
+
+fn macro_called_helper() -> usize {
+    5
+}
+
+#[allow(dead_code)]
+fn allowed_win_helper() -> usize {
+    6
+}
+
+pub fn entry() -> usize {
+    #[cfg(unix)]
+    let a = unix_only_helper();
+    #[cfg(not(unix))]
+    let a = 0;
+
+    #[cfg(windows)]
+    let b = prod_win_and_all_test_helper()
+        + properly_gated_win_or_test()
+        + paired_platform_helper()
+        + recursive_win_helper(1)
+        + allowed_win_helper();
+    #[cfg(not(windows))]
+    let b = paired_platform_helper();
+
+    let c = format!("{}", macro_called_helper()).len();
+    a + b + c
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn exercises_shared_helpers() {
+        assert_eq!(prod_win_and_all_test_helper(), 2);
+        assert_eq!(properly_gated_win_or_test(), 3);
+    }
+}
+"#,
+    );
+    fs::create_dir_all(fixture.0.join("src").join("dpk")).unwrap();
+    fs::write(
+        fixture.0.join("src").join("dpk").join("mod.rs"),
+        r#"#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+fn resolve_pack_path() -> usize {
+    1
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.join("src").join("dpk").join("tests.rs"),
+        r#"use super::resolve_pack_path;
+
+#[cfg(windows)]
+#[test]
+fn windows_only_case_check() {
+    assert_eq!(resolve_pack_path(), 1);
+}
+"#,
+    )
+    .unwrap();
+    fixture.assert_findings_in(
+        &["src"],
+        &[
+            ("src/dpk/mod.rs", 5, 4, "cross-platform-dead-code"),
+            ("src/lib.rs", 3, 4, "cross-platform-dead-code"),
+            ("src/lib.rs", 7, 4, "cross-platform-dead-code"),
+            ("src/lib.rs", 20, 4, "cross-platform-dead-code"),
+        ],
+    );
+}
+
+#[test]
 fn fixture_same_timestamp_allocations_stay_isolated() {
     // WHY: Guards against Windows CI run 47587008481 where parallel tests received the same SystemTime tick and collided on one fixture directory.
     let first = Fixture::new_at_timestamp("fn first() {}", 42);

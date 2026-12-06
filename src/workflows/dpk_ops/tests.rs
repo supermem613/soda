@@ -117,7 +117,10 @@ fn pack_refuses_case_equivalent_head_file_and_directory() -> Result<(), Box<dyn 
         &[&original_commit],
     )?;
 
-    let resolved = resolve_pack_path(&context, "case.txt").map_err(|error| error.to_string());
+    let requested = ["case.txt".to_owned()];
+    let resolved = PackPathResolver::build(context.repository.native_repository(), &requested)
+        .and_then(|resolver| resolver.resolve("case.txt"))
+        .map_err(|error| error.to_string());
     let head_commit_id = git.head()?.peel_to_commit()?.id();
     let filesystem_bytes = std::fs::read(&canonical_absolute)?;
     assert_eq!(
