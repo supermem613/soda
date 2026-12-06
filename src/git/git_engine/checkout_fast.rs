@@ -216,11 +216,20 @@ impl GitRepository {
         &self,
         root: &Path,
         original: &git2::Index,
+        target: Oid,
         tree: &git2::Tree<'_>,
         attribute_commit: Option<Oid>,
     ) -> Result<bool, GitRepositoryError> {
         let native = &self._repository;
-        let Ok(head_tree) = native.head().and_then(|head| head.peel_to_tree()) else {
+        let Ok(head) = native.head() else {
+            return Ok(false);
+        };
+        /* WHY: If HEAD already points to `target` (for example after an attached branch ref
+        advanced before checkout), `head_tree` no longer describes the pre-checkout index. */
+        if head.target() == Some(target) {
+            return Ok(false);
+        }
+        let Ok(head_tree) = head.peel_to_tree() else {
             return Ok(false);
         };
         if head_tree.get_name(".sd").is_some() {
@@ -582,6 +591,206 @@ impl GitRepository {
                     .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
             }
         }
+
+        let mut index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        for path in &deletions {
+            if index.get_path(path, 0).is_some() {
+                index
+                    .remove_path(path)
+                    .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            }
+        }
+        for entry in &updated_entries {
+            index
+                .add(entry)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        }
+        index
+            .write()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        Ok(true)
+    }
+
+    /// Fast path for `checkout_paths_at` that updates only the requested regular/deleted paths
+    /// in worktree and `.git/index` without reading or scanning the full target tree.
+    /// Returns `Ok(true)` when handled, or `Ok(false)` to fall back to per-path checkout.
+    pub(super) fn try_materialize_scoped_paths_locked(
+        &self,
+        root: &Path,
+        original: &git2::Index,
+        tree: &git2::Tree<'_>,
+        paths: &[&Path],
+    ) -> Result<bool, GitRepositoryError> {
+        if paths.is_empty() || paths.len() > CLEAN_DIFF_FAST_PATH_MAX_PATHS {
+            return Ok(false);
+        }
+        let native = &self._repository;
+
+        let mut changed_entries: Vec<(PathBuf, git2::IndexEntry)> = Vec::new();
+        let mut deletions: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut touched_folded: HashMap<String, Vec<u8>> = HashMap::new();
+        let mut touched_exact: HashSet<Vec<u8>> = HashSet::new();
+        let mut touched_ascii_paths: Vec<Vec<u8>> = Vec::new();
+        let mut has_non_ascii_touched = false;
+
+        for &path in paths {
+            if path_has_reserved_soda_component(path) {
+                return Ok(false);
+            }
+            let Some(path_str) = path.to_str() else {
+                return Ok(false);
+            };
+            let normalized = path_str.replace('\\', "/");
+            let path_bytes = normalized.as_bytes();
+            if is_gitattributes_path(path_bytes) {
+                return Ok(false);
+            }
+            let path_buf = PathBuf::from(&normalized);
+            let folded = fold_path_for_collision(&normalized);
+            if let Some(existing) = touched_folded.insert(folded, path_bytes.to_vec()) {
+                if existing != path_bytes {
+                    return Ok(false);
+                }
+            }
+            if !touched_exact.insert(path_bytes.to_vec()) {
+                continue;
+            }
+            if normalized.is_ascii() {
+                touched_ascii_paths.push(path_bytes.to_vec());
+            } else {
+                has_non_ascii_touched = true;
+            }
+
+            match tree.get_path(Path::new(&normalized)) {
+                Ok(entry) => {
+                    let mode = u32::try_from(entry.filemode()).unwrap_or(0);
+                    if !matches!(mode, 0o100644 | 0o100755)
+                        || entry.kind() != Some(git2::ObjectType::Blob)
+                    {
+                        return Ok(false);
+                    }
+                    if !is_direct_regular_target(root, &path_buf, mode)? {
+                        return Ok(false);
+                    }
+                    let index_entry = git2::IndexEntry {
+                        ctime: git2::IndexTime::new(0, 0),
+                        mtime: git2::IndexTime::new(0, 0),
+                        dev: 0,
+                        ino: 0,
+                        mode,
+                        uid: 0,
+                        gid: 0,
+                        file_size: 0,
+                        id: entry.id(),
+                        flags: 0,
+                        flags_extended: 0,
+                        path: path_bytes.to_vec(),
+                    };
+                    changed_entries.push((path_buf, index_entry));
+                }
+                Err(error) if error.code() == ErrorCode::NotFound => {
+                    deletions.insert(path_buf);
+                }
+                Err(error) => {
+                    return Err(GitRepositoryError::Reference(error_details(error)));
+                }
+            }
+        }
+
+        /* WHY: Reject case collisions, directory/file prefix overlaps, and conflicted or
+        SKIP_WORKTREE index entries on any touched path before mutating the worktree. */
+        for entry in original.iter() {
+            if touched_exact.contains(&entry.path) {
+                if entry.flags & (0x3000 | git2::IndexEntryFlag::VALID.bits()) != 0
+                    || entry.flags_extended & git2::IndexEntryExtendedFlag::SKIP_WORKTREE.bits()
+                        != 0
+                {
+                    return Ok(false);
+                }
+                continue;
+            }
+            if entry.path.is_ascii() {
+                for touched in &touched_ascii_paths {
+                    if entry.path.len() == touched.len() && entry.path.eq_ignore_ascii_case(touched)
+                    {
+                        return Ok(false);
+                    }
+                    if (entry.path.len() > touched.len()
+                        && entry.path[touched.len()] == b'/'
+                        && entry.path[..touched.len()].eq_ignore_ascii_case(touched))
+                        || (touched.len() > entry.path.len()
+                            && touched[entry.path.len()] == b'/'
+                            && touched[..entry.path.len()].eq_ignore_ascii_case(&entry.path))
+                    {
+                        return Ok(false);
+                    }
+                }
+            } else if has_non_ascii_touched {
+                if let Ok(path_str) = std::str::from_utf8(&entry.path) {
+                    let folded = path_str.to_lowercase();
+                    if let Some(touched) = touched_folded.get(&folded) {
+                        if *touched != entry.path {
+                            return Ok(false);
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut conversion_cache = CheckoutConversionCache::load(self)?;
+        let mut prepared = Vec::with_capacity(changed_entries.len());
+        let mut filter_pool = crate::checkout_filter::FilterSessionPool::new();
+        for (path, entry) in changed_entries {
+            let conversion = self.checkout_conversion_cached(
+                &path,
+                AttrCheckFlags::default(),
+                &mut conversion_cache,
+            )?;
+            let blob = native
+                .find_blob(entry.id)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let converted = conversion.apply_with_pool(
+                root,
+                &path,
+                entry.id,
+                blob.content(),
+                &mut filter_pool,
+            )?;
+            prepared.push((path, entry, converted));
+        }
+        filter_pool
+            .finish()
+            .map_err(GitRepositoryError::CheckoutForm)?;
+
+        let leaf_ancestors =
+            collect_path_ancestors(prepared.iter().map(|(path, _, _)| path.clone()));
+        if !deletions.is_empty() {
+            let mut empty_index = git2::Index::new()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            for path in &deletions {
+                if leaf_ancestors.contains(path) {
+                    continue;
+                }
+                native
+                    .checkout_index(
+                        Some(&mut empty_index),
+                        Some(&mut materialization_options(path)),
+                    )
+                    .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+            }
+        }
+
+        let updated_entries = if prepared.is_empty() {
+            Vec::new()
+        } else {
+            let Some(entries) = try_direct_write_prepared(root, &prepared) else {
+                return Ok(false);
+            };
+            entries
+        };
 
         let mut index = self
             ._repository

@@ -744,6 +744,59 @@ impl GitRepository {
         Ok(())
     }
 
+    /// Checks out a detached commit when the caller has already verified the worktree is clean,
+    /// allowing `materialize_checkout_locked` to take the O(changed files) clean-diff fast path.
+    pub fn checkout_detached_verified_clean(&self, target: Oid) -> Result<(), GitRepositoryError> {
+        self.commit_start(target)?;
+        self.with_index_transaction(|| {
+            self.materialize_checkout_locked(target, Path::new(""), Some(target), None, true)
+        })?;
+        self._repository
+            .set_head_detached(target)
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        Ok(())
+    }
+
+    /// Checks out a batch of repository-relative paths at `target` in one index transaction.
+    pub fn checkout_paths_at<P: AsRef<Path>>(
+        &self,
+        target: Oid,
+        paths: &[P],
+    ) -> Result<(), GitRepositoryError> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let mut validated = Vec::with_capacity(paths.len());
+        for path in paths {
+            let path = path.as_ref();
+            validate_repository_relative_path(path)?;
+            validated.push(path);
+        }
+        self.commit_start(target)?;
+        self.with_index_transaction(|| {
+            let root = self
+                .info
+                .worktree
+                .as_deref()
+                .ok_or_else(|| index_input_error("checkout requires a working tree"))?;
+            let native = &self._repository;
+            let original = native
+                .index()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            let tree = native
+                .find_commit(target)
+                .and_then(|commit| commit.tree())
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            if self.try_materialize_scoped_paths_locked(root, &original, &tree, &validated)? {
+                return Ok(());
+            }
+            for path in &validated {
+                self.materialize_checkout_locked(target, path, None, None, false)?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn set_head_detached(&self, target: Oid) -> Result<(), GitRepositoryError> {
         self.commit_start(target)?;
         self._repository
@@ -977,7 +1030,13 @@ impl GitRepository {
         if worktree_verified_clean
             && sparse.is_none()
             && scope.as_os_str().is_empty()
-            && self.try_materialize_clean_diff_locked(root, &original, &tree, attribute_commit)?
+            && self.try_materialize_clean_diff_locked(
+                root,
+                &original,
+                target,
+                &tree,
+                attribute_commit,
+            )?
         {
             return Ok(());
         }

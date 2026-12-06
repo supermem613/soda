@@ -147,7 +147,7 @@ fn refresh(
 
     if stream_tip.to_string() == entry.base_sha {
         repository.update_reference_cas(&stream_ref, origin_tip, Some(stream_tip))?;
-        sidequest_repository.checkout_detached(origin_tip)?;
+        sidequest_repository.checkout_detached_verified_clean(origin_tip)?;
         record_refresh(home_dir, &name, &origin_tip.to_string())?;
         return Ok(json!({
             "baseSha": origin_tip.to_string(),
@@ -194,7 +194,7 @@ fn refresh(
         &signature,
     )?;
     repository.update_reference_cas(&stream_ref, refreshed_tip, Some(stream_tip))?;
-    sidequest_repository.checkout_detached(refreshed_tip)?;
+    sidequest_repository.checkout_detached_verified_clean(refreshed_tip)?;
     record_refresh(home_dir, &name, &origin_tip.to_string())?;
 
     Ok(json!({
@@ -374,14 +374,8 @@ fn finish(
         &signature,
     )?;
     repository.update_reference_cas(&entry.origin_ref, merged_commit, Some(origin_tip))?;
-    if from_inside {
-        repository.checkout_detached(merged_commit)?;
-    } else {
-        for path in &merge.touched_paths {
-            repository.checkout_path_at(merged_commit, path)?;
-        }
-        repository.set_head_detached(merged_commit)?;
-    }
+    repository.checkout_paths_at(merged_commit, &merge.touched_paths)?;
+    repository.set_head_detached(merged_commit)?;
     if let Some(branch) = entry.origin_ref.strip_prefix("refs/heads/") {
         repository.attach_branch(branch, merged_commit)?;
     }
