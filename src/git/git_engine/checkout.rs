@@ -828,68 +828,30 @@ impl GitRepository {
         cache: &mut CheckoutConversionCache,
     ) -> Result<CheckoutConversion, GitRepositoryError> {
         validate_checkout_form_path(path)?;
-        let encoding = self.checkout_encoding_with_flags(path, flags)?;
-        match checkout_form_attribute(&self._repository, path, "diff", flags)? {
-            AttrValue::Unspecified | AttrValue::False | AttrValue::True | AttrValue::String(_) => {}
-            AttrValue::Bytes(diff) => {
-                return Err(malformed_checkout_attribute_bytes("diff", diff));
-            }
-        }
-        let filter_name = match checkout_form_attribute(&self._repository, path, "filter", flags)? {
-            AttrValue::String(name) => Some(name.to_owned()),
-            AttrValue::Bytes(bytes) => {
-                return Err(malformed_checkout_attribute_bytes("filter", bytes));
-            }
-            AttrValue::Unspecified | AttrValue::False | AttrValue::True => None,
-        };
-        let eol_attr = match checkout_form_attribute(&self._repository, path, "eol", flags)? {
-            AttrValue::Unspecified => CheckoutEolAttr::Unspecified,
-            AttrValue::False => CheckoutEolAttr::Unset,
-            AttrValue::True => return Err(malformed_checkout_attribute("eol", "true")),
-            AttrValue::String(value) => {
-                CheckoutEolAttr::parse_value(value).map_err(GitRepositoryError::CheckoutForm)?
-            }
-            AttrValue::Bytes(value) => {
-                return Err(malformed_checkout_attribute_bytes("eol", value));
-            }
-        };
-        let text_attr = match checkout_form_attribute(&self._repository, path, "text", flags)? {
-            AttrValue::Unspecified => CheckoutTextAttr::Unspecified,
-            AttrValue::True => CheckoutTextAttr::Set,
-            AttrValue::False => CheckoutTextAttr::Unset,
-            AttrValue::String(value) => {
-                CheckoutTextAttr::parse_value(value).map_err(GitRepositoryError::CheckoutForm)?
-            }
-            AttrValue::Bytes(value) => {
-                return Err(malformed_checkout_attribute_bytes("text", value));
-            }
-        };
+        let attrs = read_checkout_form_attributes(&self._repository, path, flags)?;
         let _policy = CheckoutEolInputs {
-            text: text_attr,
-            eol: eol_attr,
+            text: attrs.text,
+            eol: attrs.eol,
             autocrlf: cache.local_autocrlf,
             core_eol: cache.local_core_eol,
         }
-        .resolve_checkout_form_policy(encoding);
+        .resolve_checkout_form_policy(attrs.encoding);
         let (eol, eol_config) = CheckoutEolInputs {
-            text: text_attr,
-            eol: eol_attr,
+            text: attrs.text,
+            eol: attrs.eol,
             autocrlf: cache.effective_autocrlf,
             core_eol: cache.effective_core_eol,
         }
         .resolve_gix_eol();
-        let driver = match filter_name {
+        let driver = match attrs.filter_name {
             Some(name) => Some(cache.smudge_driver(self, &name)?),
             None => None,
         };
         Ok(CheckoutConversion {
-            ident: matches!(
-                checkout_form_attribute(&self._repository, path, "ident", flags)?,
-                AttrValue::True
-            ),
+            ident: attrs.ident,
             eol,
             eol_config,
-            encoding,
+            encoding: attrs.encoding,
             driver,
         })
     }

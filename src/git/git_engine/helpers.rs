@@ -1335,6 +1335,98 @@ pub(super) fn automatic_checkout_preserves(bytes: &[u8]) -> bool {
     crate::checkout_form::automatic_checkout_preserves_bytes(bytes)
 }
 
+pub(super) struct CheckoutFormAttributes {
+    pub(super) encoding: Option<CheckoutEncoding>,
+    pub(super) filter_name: Option<String>,
+    pub(super) eol: CheckoutEolAttr,
+    pub(super) text: CheckoutTextAttr,
+    pub(super) ident: bool,
+}
+
+pub(super) fn parse_checkout_encoding_attr(
+    value: AttrValue<'_>,
+) -> Result<Option<CheckoutEncoding>, GitRepositoryError> {
+    match value {
+        AttrValue::Unspecified | AttrValue::False => Ok(None),
+        AttrValue::True => Err(GitRepositoryError::CheckoutForm(
+            CheckoutFormError::UnsupportedAttribute {
+                attribute: "working-tree-encoding".to_owned(),
+                value: "true".to_owned(),
+            },
+        )),
+        AttrValue::String(label) => {
+            CheckoutEncoding::from_label(label)
+                .map(Some)
+                .ok_or_else(|| {
+                    GitRepositoryError::CheckoutForm(CheckoutFormError::UnsupportedAttribute {
+                        attribute: "working-tree-encoding".to_owned(),
+                        value: label.to_owned(),
+                    })
+                })
+        }
+        AttrValue::Bytes(label) => Err(malformed_checkout_attribute_bytes(
+            "working-tree-encoding",
+            label,
+        )),
+    }
+}
+
+pub(super) fn read_checkout_form_attributes(
+    repository: &Repository,
+    path: &Path,
+    flags: AttrCheckFlags,
+) -> Result<CheckoutFormAttributes, GitRepositoryError> {
+    const NAMES: [&str; 6] = [
+        "working-tree-encoding",
+        "diff",
+        "filter",
+        "eol",
+        "text",
+        "ident",
+    ];
+    let values = repository
+        .get_attr_many_bytes(path, &NAMES, flags)
+        .map_err(|error| GitRepositoryError::Attributes(error_details(error)))?;
+    let attr = |idx: usize| AttrValue::from_bytes(values.get(idx).copied().flatten());
+    let encoding = parse_checkout_encoding_attr(attr(0))?;
+    if let AttrValue::Bytes(diff) = attr(1) {
+        return Err(malformed_checkout_attribute_bytes("diff", diff));
+    }
+    let filter_name = match attr(2) {
+        AttrValue::String(name) => Some(name.to_owned()),
+        AttrValue::Bytes(filter) => {
+            return Err(malformed_checkout_attribute_bytes("filter", filter));
+        }
+        AttrValue::Unspecified | AttrValue::False | AttrValue::True => None,
+    };
+    let eol = match attr(3) {
+        AttrValue::Unspecified => CheckoutEolAttr::Unspecified,
+        AttrValue::False => CheckoutEolAttr::Unset,
+        AttrValue::True => return Err(malformed_checkout_attribute("eol", "true")),
+        AttrValue::String(value) => {
+            CheckoutEolAttr::parse_value(value).map_err(GitRepositoryError::CheckoutForm)?
+        }
+        AttrValue::Bytes(value) => return Err(malformed_checkout_attribute_bytes("eol", value)),
+    };
+    let text = match attr(4) {
+        AttrValue::Unspecified => CheckoutTextAttr::Unspecified,
+        AttrValue::True => CheckoutTextAttr::Set,
+        AttrValue::False => CheckoutTextAttr::Unset,
+        AttrValue::String(value) => {
+            CheckoutTextAttr::parse_value(value).map_err(GitRepositoryError::CheckoutForm)?
+        }
+        AttrValue::Bytes(value) => return Err(malformed_checkout_attribute_bytes("text", value)),
+    };
+    let ident = matches!(attr(5), AttrValue::True);
+    Ok(CheckoutFormAttributes {
+        encoding,
+        filter_name,
+        eol,
+        text,
+        ident,
+    })
+}
+
 pub(super) fn checkout_form_attribute<'repo>(
     repository: &'repo Repository,
     path: &Path,

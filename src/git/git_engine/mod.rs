@@ -1504,29 +1504,20 @@ impl GitRepository {
         local_only: bool,
     ) -> Result<(CheckoutFormPolicy, CheckoutEolInputs, Option<String>), GitRepositoryError> {
         validate_checkout_form_path(path)?;
-
-        let encoding = self.checkout_encoding_with_flags(path, flags)?;
-
-        // A diff driver selects presentation only. It does not change the blob or the worktree bytes.
-        let diff = checkout_form_attribute(&self._repository, path, "diff", flags)?;
-        match diff {
-            AttrValue::Unspecified | AttrValue::False | AttrValue::True | AttrValue::String(_) => {}
-            AttrValue::Bytes(diff) => {
-                return Err(malformed_checkout_attribute_bytes("diff", diff));
-            }
-        }
-
-        let filter_name = match checkout_form_attribute(&self._repository, path, "filter", flags)? {
-            AttrValue::String(name) => Some(name.to_owned()),
-            AttrValue::Unspecified | AttrValue::False | AttrValue::True => None,
-            AttrValue::Bytes(filter) => {
-                return Err(malformed_checkout_attribute_bytes("filter", filter));
-            }
+        let attrs = read_checkout_form_attributes(&self._repository, path, flags)?;
+        let (autocrlf_raw, core_eol_raw) = self.checkout_eol_config_values(local_only)?;
+        let autocrlf = AutoCrlfPolicy::parse_config(autocrlf_raw.as_deref())
+            .map_err(GitRepositoryError::CheckoutForm)?;
+        let core_eol = CoreEolPolicy::parse_config(core_eol_raw.as_deref())
+            .map_err(GitRepositoryError::CheckoutForm)?;
+        let inputs = CheckoutEolInputs {
+            text: attrs.text,
+            eol: attrs.eol,
+            autocrlf,
+            core_eol,
         };
-
-        let inputs = self.checkout_eol_inputs(path, flags, local_only)?;
-        let policy = inputs.resolve_checkout_form_policy(encoding);
-        Ok((policy, inputs, filter_name))
+        let policy = inputs.resolve_checkout_form_policy(attrs.encoding);
+        Ok((policy, inputs, attrs.filter_name))
     }
 
     pub(super) fn checkout_eol_config_values(
@@ -1554,83 +1545,6 @@ impl GitRepository {
             }
         };
         Ok((read_optional("core.autocrlf")?, read_optional("core.eol")?))
-    }
-
-    fn checkout_eol_inputs(
-        &self,
-        path: &Path,
-        flags: AttrCheckFlags,
-        local_only: bool,
-    ) -> Result<CheckoutEolInputs, GitRepositoryError> {
-        let eol = match checkout_form_attribute(&self._repository, path, "eol", flags)? {
-            AttrValue::Unspecified => CheckoutEolAttr::Unspecified,
-            AttrValue::False => CheckoutEolAttr::Unset,
-            AttrValue::True => return Err(malformed_checkout_attribute("eol", "true")),
-            AttrValue::String(value) => {
-                CheckoutEolAttr::parse_value(value).map_err(GitRepositoryError::CheckoutForm)?
-            }
-            AttrValue::Bytes(value) => {
-                return Err(malformed_checkout_attribute_bytes("eol", value))
-            }
-        };
-
-        let text = match checkout_form_attribute(&self._repository, path, "text", flags)? {
-            AttrValue::Unspecified => CheckoutTextAttr::Unspecified,
-            AttrValue::True => CheckoutTextAttr::Set,
-            AttrValue::False => CheckoutTextAttr::Unset,
-            AttrValue::String(value) => {
-                CheckoutTextAttr::parse_value(value).map_err(GitRepositoryError::CheckoutForm)?
-            }
-            AttrValue::Bytes(value) => {
-                return Err(malformed_checkout_attribute_bytes("text", value));
-            }
-        };
-
-        let (autocrlf_raw, core_eol_raw) = self.checkout_eol_config_values(local_only)?;
-
-        let autocrlf = AutoCrlfPolicy::parse_config(autocrlf_raw.as_deref())
-            .map_err(GitRepositoryError::CheckoutForm)?;
-        let core_eol = CoreEolPolicy::parse_config(core_eol_raw.as_deref())
-            .map_err(GitRepositoryError::CheckoutForm)?;
-
-        Ok(CheckoutEolInputs {
-            text,
-            eol,
-            autocrlf,
-            core_eol,
-        })
-    }
-
-    fn checkout_encoding_with_flags(
-        &self,
-        path: &Path,
-        flags: AttrCheckFlags,
-    ) -> Result<Option<CheckoutEncoding>, GitRepositoryError> {
-        let value =
-            checkout_form_attribute(&self._repository, path, "working-tree-encoding", flags)?;
-        match value {
-            AttrValue::Unspecified | AttrValue::False => Ok(None),
-            AttrValue::True => Err(GitRepositoryError::CheckoutForm(
-                CheckoutFormError::UnsupportedAttribute {
-                    attribute: "working-tree-encoding".to_owned(),
-                    value: "true".to_owned(),
-                },
-            )),
-            AttrValue::String(label) => {
-                CheckoutEncoding::from_label(label)
-                    .map(Some)
-                    .ok_or_else(|| {
-                        GitRepositoryError::CheckoutForm(CheckoutFormError::UnsupportedAttribute {
-                            attribute: "working-tree-encoding".to_owned(),
-                            value: label.to_owned(),
-                        })
-                    })
-            }
-            AttrValue::Bytes(label) => Err(malformed_checkout_attribute_bytes(
-                "working-tree-encoding",
-                label,
-            )),
-        }
     }
 
     pub fn local_config_entry(

@@ -637,23 +637,25 @@ impl GitRepository {
         &self,
         path: &Path,
     ) -> Result<bool, GitRepositoryError> {
-        let encoding = self.checkout_encoding_with_flags(path, AttrCheckFlags::default())?;
-        if encoding.is_some() {
+        const NAMES: [&str; 4] = ["working-tree-encoding", "filter", "text", "eol"];
+        let values = self
+            ._repository
+            .get_attr_many_bytes(path, &NAMES, AttrCheckFlags::default())
+            .map_err(|error| GitRepositoryError::Attributes(error_details(error)))?;
+        let attr = |idx: usize| AttrValue::from_bytes(values.get(idx).copied().flatten());
+        if parse_checkout_encoding_attr(attr(0))?.is_some() {
             return Ok(true);
         }
-        let filter =
-            checkout_form_attribute(&self._repository, path, "filter", AttrCheckFlags::default())?;
-        if matches!(filter, AttrValue::String(_) | AttrValue::Bytes(_)) {
+        if matches!(attr(1), AttrValue::String(_) | AttrValue::Bytes(_)) {
             return Ok(true);
         }
-        let text =
-            checkout_form_attribute(&self._repository, path, "text", AttrCheckFlags::default())?;
-        if !matches!(text, AttrValue::Unspecified | AttrValue::False) {
+        if !matches!(attr(2), AttrValue::Unspecified | AttrValue::False) {
             return Ok(true);
         }
-        let eol =
-            checkout_form_attribute(&self._repository, path, "eol", AttrCheckFlags::default())?;
-        Ok(!matches!(eol, AttrValue::Unspecified | AttrValue::False))
+        Ok(!matches!(
+            attr(3),
+            AttrValue::Unspecified | AttrValue::False
+        ))
     }
 
     pub(crate) fn staged_index_entries(&self) -> Result<Vec<GitIndexEntry>, GitRepositoryError> {

@@ -182,45 +182,12 @@ impl<'a> WorktreeCleanSession<'a> {
     ) -> Result<Vec<u8>, GitRepositoryError> {
         let flags = AttrCheckFlags::default();
         validate_checkout_form_path(path)?;
-
-        let encoding = self.repo.checkout_encoding_with_flags(path, flags)?;
-        let diff = checkout_form_attribute(&self.repo._repository, path, "diff", flags)?;
-        if let AttrValue::Bytes(diff) = diff {
-            return Err(malformed_checkout_attribute_bytes("diff", diff));
-        }
-
-        let filter_name =
-            match checkout_form_attribute(&self.repo._repository, path, "filter", flags)? {
-                AttrValue::String(name) => Some(name.to_owned()),
-                AttrValue::Bytes(filter) => {
-                    return Err(malformed_checkout_attribute_bytes("filter", filter));
-                }
-                AttrValue::Unspecified | AttrValue::False | AttrValue::True => None,
-            };
-
-        let eol = match checkout_form_attribute(&self.repo._repository, path, "eol", flags)? {
-            AttrValue::Unspecified => CheckoutEolAttr::Unspecified,
-            AttrValue::False => CheckoutEolAttr::Unset,
-            AttrValue::True => return Err(malformed_checkout_attribute("eol", "true")),
-            AttrValue::String(value) => {
-                CheckoutEolAttr::parse_value(value).map_err(GitRepositoryError::CheckoutForm)?
-            }
-            AttrValue::Bytes(value) => {
-                return Err(malformed_checkout_attribute_bytes("eol", value))
-            }
-        };
-
-        let text = match checkout_form_attribute(&self.repo._repository, path, "text", flags)? {
-            AttrValue::Unspecified => CheckoutTextAttr::Unspecified,
-            AttrValue::True => CheckoutTextAttr::Set,
-            AttrValue::False => CheckoutTextAttr::Unset,
-            AttrValue::String(value) => {
-                CheckoutTextAttr::parse_value(value).map_err(GitRepositoryError::CheckoutForm)?
-            }
-            AttrValue::Bytes(value) => {
-                return Err(malformed_checkout_attribute_bytes("text", value))
-            }
-        };
+        let attrs = read_checkout_form_attributes(&self.repo._repository, path, flags)?;
+        let encoding = attrs.encoding;
+        let filter_name = attrs.filter_name;
+        let eol = attrs.eol;
+        let text = attrs.text;
+        let ident_set = attrs.ident;
 
         let (autocrlf, core_eol) = self.cached_local_eol_config()?;
         let policy = CheckoutEolInputs {
@@ -260,10 +227,6 @@ impl<'a> WorktreeCleanSession<'a> {
             bytes
         };
 
-        let ident_set = matches!(
-            checkout_form_attribute(&self.repo._repository, path, "ident", flags)?,
-            AttrValue::True
-        );
         /* WHY: When `ident` is unset, libgit2's blob_writer only runs CRLF-to-LF cleaning and
         safecrlf checks. Handle no-op and plain-text CRLF-to-LF in memory to avoid loose object
         writes, readbacks, and scratch repository opens on every Windows CRLF file. */

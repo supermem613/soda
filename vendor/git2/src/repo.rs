@@ -1150,6 +1150,46 @@ impl Repository {
         }
     }
 
+    /// Get the values of multiple git attributes for a path in a single lookup.
+    pub fn get_attr_many_bytes<'a>(
+        &'a self,
+        path: &Path,
+        names: &[&str],
+        flags: AttrCheckFlags,
+    ) -> Result<Vec<Option<&'a [u8]>>, Error> {
+        extern "C" {
+            fn git_attr_get_many(
+                values_out: *mut *const c_char,
+                repo: *mut raw::git_repository,
+                flags: u32,
+                path: *const c_char,
+                num_attr: size_t,
+                names: *mut *const c_char,
+            ) -> c_int;
+        }
+        let path = util::cstring_to_repo_path(path)?;
+        let c_names: Vec<CString> = names
+            .iter()
+            .map(|name| CString::new(*name))
+            .collect::<Result<_, _>>()?;
+        let mut name_ptrs: Vec<*const c_char> = c_names.iter().map(|name| name.as_ptr()).collect();
+        let mut values: Vec<*const c_char> = vec![ptr::null(); names.len()];
+        unsafe {
+            crate::call::c_try(git_attr_get_many(
+                values.as_mut_ptr(),
+                self.raw(),
+                flags.bits(),
+                path.as_ptr(),
+                names.len(),
+                name_ptrs.as_mut_ptr(),
+            ))?;
+            Ok(values
+                .into_iter()
+                .map(|ret| crate::opt_bytes(self, ret))
+                .collect())
+        }
+    }
+
     /// Write an in-memory buffer to the ODB as a blob.
     ///
     /// The Oid returned can in turn be passed to `find_blob` to get a handle to
