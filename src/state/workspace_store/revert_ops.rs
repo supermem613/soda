@@ -51,14 +51,15 @@ impl WorkspaceStore {
         )
     }
 
-    pub(crate) fn revert_shelved_files(
+    pub(crate) fn revert_shelved_files_with_repository(
         &self,
         repo_root: &Path,
         changelist: &str,
         archive: &ShelfArchive,
         timestamp: &str,
+        repository: &GitRepository,
     ) -> Result<Vec<workspace_ops::RevertResult>, WorkspaceStoreError> {
-        self.revert_opened_files_with_options(
+        self.revert_opened_files_with_options_and_repository(
             repo_root,
             &[],
             Some(changelist),
@@ -67,6 +68,7 @@ impl WorkspaceStore {
                 shelved_archive: Some(archive),
             },
             timestamp,
+            Some(repository),
             sidecar::write_pending,
         )
     }
@@ -103,6 +105,31 @@ impl WorkspaceStore {
         changelist: Option<&str>,
         options: PendingRevertOptions<'_>,
         timestamp: &str,
+        write_pending: F,
+    ) -> Result<Vec<workspace_ops::RevertResult>, WorkspaceStoreError>
+    where
+        F: FnOnce(&Path, &PendingState) -> Result<(), SidecarError>,
+    {
+        self.revert_opened_files_with_options_and_repository(
+            repo_root,
+            paths,
+            changelist,
+            options,
+            timestamp,
+            None,
+            write_pending,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn revert_opened_files_with_options_and_repository<F>(
+        &self,
+        repo_root: &Path,
+        paths: &[String],
+        changelist: Option<&str>,
+        options: PendingRevertOptions<'_>,
+        timestamp: &str,
+        provided_repository: Option<&GitRepository>,
         write_pending: F,
     ) -> Result<Vec<workspace_ops::RevertResult>, WorkspaceStoreError>
     where
@@ -170,10 +197,10 @@ impl WorkspaceStore {
                         )));
                     }
                 }
-                let repository = if targets
-                    .iter()
-                    .any(|target| matches!(target.file.action.as_str(), "edit" | "delete" | "move"))
-                {
+                let needs_repository = targets.iter().any(|target| {
+                    matches!(target.file.action.as_str(), "edit" | "delete" | "move")
+                });
+                let owned_repository = if needs_repository && provided_repository.is_none() {
                     Some(
                         GitRepository::discover(&repo_root)
                             .map_err(|error| MutationError::Git(error.to_string()))?,
@@ -181,6 +208,15 @@ impl WorkspaceStore {
                 } else {
                     None
                 };
+                let repository = if needs_repository {
+                    provided_repository.or(owned_repository.as_ref())
+                } else {
+                    None
+                };
+                let eol_policies = repository
+                    .map(GitRepository::local_checkout_eol_policies)
+                    .transpose()
+                    .map_err(|error| MutationError::Git(error.to_string()))?;
                 let mut original_files = std::collections::BTreeMap::new();
                 for target in &targets {
                     if target.file.action == crate::workspace::UNTRACK_ACTION {
@@ -224,7 +260,7 @@ impl WorkspaceStore {
                         target.file.workspace_path.replace('\\', "/")
                     };
                     if target.file.action == "delete" {
-                        let repository = repository.as_ref().ok_or_else(|| {
+                        let repository = repository.ok_or_else(|| {
                             MutationError::Git(
                                 "could not restore tracked delete without a repository.".to_owned(),
                             )
@@ -620,13 +656,23 @@ impl WorkspaceStore {
                                 target.file.workspace_path, target.file.have_rev
                             ))
                         })?;
-                        let repository = repository.as_ref().ok_or_else(|| {
+                        let repository = repository.ok_or_else(|| {
                             MutationError::Git(
                                 "could not restore tracked edit without a repository.".to_owned(),
                             )
                         })?;
+                        let (autocrlf, core_eol) = eol_policies.ok_or_else(|| {
+                            MutationError::Git(
+                                "could not resolve EOL policy for tracked revert.".to_owned(),
+                            )
+                        })?;
                         let replacement = repository
-                            .read_blob_worktree_form(revision, &repository_path)
+                            .read_blob_worktree_form_with_policies(
+                                revision,
+                                &repository_path,
+                                autocrlf,
+                                core_eol,
+                            )
                             .map_err(|error| {
                                 MutationError::Git(format!(
                                     "could not restore {} from recorded revision {}: {error}",

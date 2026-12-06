@@ -932,6 +932,54 @@ impl GitRepository {
         Ok(cleaned)
     }
 
+    pub(crate) fn tree_for_commit(
+        &self,
+        commit: Oid,
+    ) -> Result<git2::Tree<'_>, GitRepositoryError> {
+        let commit = self
+            ._repository
+            .find_commit(commit)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))
+    }
+
+    pub(crate) fn read_blob_from_tree(
+        &self,
+        tree: &git2::Tree<'_>,
+        path: &Path,
+    ) -> Result<Option<(Oid, Vec<u8>)>, GitRepositoryError> {
+        validate_repository_relative_path(path)?;
+        let entry = match tree.get_path(path) {
+            Ok(entry) => entry,
+            Err(error) if error.code() == ErrorCode::NotFound => return Ok(None),
+            Err(error) => return Err(GitRepositoryError::Reference(error_details(error))),
+        };
+        if entry.kind() != Some(git2::ObjectType::Blob) {
+            return Ok(None);
+        }
+        let oid = entry.id();
+        let blob = self
+            ._repository
+            .find_blob(oid)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        Ok(Some((oid, blob.content().to_vec())))
+    }
+
+    pub(crate) fn read_file_mode_from_tree(
+        tree: &git2::Tree<'_>,
+        path: &Path,
+    ) -> Result<GitFileMode, GitRepositoryError> {
+        validate_repository_relative_path(path)?;
+        let entry = match tree.get_path(path) {
+            Ok(entry) => entry,
+            Err(error) if error.code() == ErrorCode::NotFound => return Ok(GitFileMode::Missing),
+            Err(error) => return Err(GitRepositoryError::Reference(error_details(error))),
+        };
+        git_tree_file_mode(entry.filemode())
+    }
+
     pub fn read_blob_worktree_form<P: AsRef<Path>>(
         &self,
         oid: Oid,
@@ -941,19 +989,49 @@ impl GitRepository {
         self.worktree_form_from_bytes(path, &bytes)
     }
 
+    pub(crate) fn read_blob_worktree_form_with_policies<P: AsRef<Path>>(
+        &self,
+        oid: Oid,
+        path: P,
+        autocrlf: AutoCrlfPolicy,
+        core_eol: Option<CoreEolPolicy>,
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        let bytes = self.read_blob(oid)?;
+        self.worktree_form_from_bytes_with_policies(path, &bytes, autocrlf, core_eol)
+    }
+
     pub(crate) fn worktree_form_from_bytes<P: AsRef<Path>>(
         &self,
         path: P,
         bytes: &[u8],
     ) -> Result<Vec<u8>, GitRepositoryError> {
+        let (autocrlf, core_eol) = self.local_checkout_eol_policies()?;
+        self.worktree_form_from_bytes_with_policies(path, bytes, autocrlf, core_eol)
+    }
+
+    pub(crate) fn worktree_form_from_bytes_with_policies<P: AsRef<Path>>(
+        &self,
+        path: P,
+        bytes: &[u8],
+        autocrlf: AutoCrlfPolicy,
+        core_eol: Option<CoreEolPolicy>,
+    ) -> Result<Vec<u8>, GitRepositoryError> {
         let path = path.as_ref();
-        let (policy, inputs, filter_name) =
-            self.resolve_checkout_form_details(path, AttrCheckFlags::default(), true)?;
+        validate_checkout_form_path(path)?;
+        let attrs =
+            read_checkout_form_attributes(&self._repository, path, AttrCheckFlags::default())?;
+        let inputs = CheckoutEolInputs {
+            text: attrs.text,
+            eol: attrs.eol,
+            autocrlf,
+            core_eol,
+        };
+        let policy = inputs.resolve_checkout_form_policy(attrs.encoding);
         let bytes = self.checkout_builtin_form_with_inputs(bytes, policy, inputs)?;
         self.filter_checkout_bytes_with_name(
             path,
             &bytes,
-            filter_name.as_deref(),
+            attrs.filter_name.as_deref(),
             gix_filter::driver::Operation::Smudge,
         )
     }

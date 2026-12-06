@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -8,16 +8,21 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use git2::MergeFileInput;
 use serde_json::{json, Value};
 
+use crate::checkout_form::{AutoCrlfPolicy, CoreEolPolicy};
 use crate::chunks::DEFAULT_CL;
 use crate::conflicts::{depot_to_repo_relative, read_carried_conflicts, CarriedConflict};
 use crate::dpk::DpkAction;
+use crate::git_engine::GitRepository;
 use crate::shelf::{self, ShelfArchive, ShelfFileRecord};
 use crate::shelf_manifest::{self, ShelfManifest};
 use crate::sidecar::{
     self, OpenedFile, PendingChangelist, PendingChangelistBlock, PendingState, PENDING_VERSION,
 };
 use crate::workspace::{normalize_workspace_path, validate_changelist_name};
-use crate::workspace_init::{cli_workspace, WorkspaceContext};
+use crate::workspace_init::{
+    cli_workspace, cli_workspace_from_repository_with_transaction_barrier,
+    cli_workspace_with_transaction_barrier, WorkspaceContext,
+};
 use crate::workspace_paths::WorkspacePaths;
 
 const USAGE: &str = "usage: shelf restore [id] [-c <target-cl>] [-k] [-n] [-d <text>] [-f]";
@@ -113,10 +118,34 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, ShelfRestoreError
     run_with_lock_options(args, repo_root, crate::locks::LockOptions::default())
 }
 
+pub(crate) fn run_with_repository(
+    args: &[String],
+    repo_root: &Path,
+    discovered_repository: Option<GitRepository>,
+) -> Result<Value, ShelfRestoreError> {
+    run_with_lock_options_and_repository(
+        args,
+        repo_root,
+        crate::locks::LockOptions::default(),
+        discovered_repository,
+        true,
+    )
+}
+
 fn run_with_lock_options(
     args: &[String],
     repo_root: &Path,
     lock_options: crate::locks::LockOptions,
+) -> Result<Value, ShelfRestoreError> {
+    run_with_lock_options_and_repository(args, repo_root, lock_options, None, false)
+}
+
+fn run_with_lock_options_and_repository(
+    args: &[String],
+    repo_root: &Path,
+    lock_options: crate::locks::LockOptions,
+    discovered_repository: Option<GitRepository>,
+    enforce_barrier: bool,
 ) -> Result<Value, ShelfRestoreError> {
     let options = parse_options(args)?;
     if options.description.is_some() && !options.dry_run {
@@ -124,8 +153,25 @@ fn run_with_lock_options(
             "-d <text> requires -n.".to_owned(),
         ));
     }
-    crate::snapshot::assert_native_ownership_before_context(repo_root).map_err(failed)?;
-    let context = cli_workspace(repo_root, timestamp_now()).map_err(failed)?;
+    let context = if enforce_barrier {
+        match discovered_repository {
+            Some(repository) => {
+                crate::snapshot::assert_native_ownership_for_repository(&repository)
+                    .map_err(failed)?;
+                cli_workspace_from_repository_with_transaction_barrier(repository, timestamp_now())
+                    .map_err(failed)?
+            }
+            None => {
+                crate::snapshot::assert_native_ownership_before_context(repo_root)
+                    .map_err(failed)?;
+                cli_workspace_with_transaction_barrier(repo_root, timestamp_now())
+                    .map_err(failed)?
+            }
+        }
+    } else {
+        crate::snapshot::assert_native_ownership_before_context(repo_root).map_err(failed)?;
+        cli_workspace(repo_root, timestamp_now()).map_err(failed)?
+    };
     let paths = WorkspacePaths::new(context.store.workspace_root());
     let resources = [
         crate::locks::LockResource::worktree(context.store.workspace_root(), &context.worktree),
@@ -300,18 +346,44 @@ fn preflight(request: PreflightRequest<'_>) -> Result<RestorePlan, String> {
         .repository
         .head_commit()
         .map_err(|error| error.to_string())?;
+    let head_tree = context
+        .repository
+        .tree_for_commit(head)
+        .map_err(|error| error.to_string())?;
+    let (autocrlf, core_eol) = context
+        .repository
+        .local_checkout_eol_policies()
+        .map_err(|error| error.to_string())?;
+    let mut untracked_paths = HashSet::new();
+    let mut pending_paths = HashSet::new();
+    for cl in pending.changelists.values() {
+        for opened in &cl.files {
+            let normalized = normalize_workspace_path(&opened.workspace_path);
+            if opened.action == crate::remove_ops::UNTRACK_ACTION {
+                untracked_paths.insert(normalized.clone());
+            }
+            pending_paths.insert(normalized);
+        }
+    }
+    let conflict_paths = existing_conflicts
+        .iter()
+        .map(|entry| entry.path.as_str())
+        .collect::<HashSet<_>>();
+    let preflight_ctx = PreflightContext {
+        context,
+        head_tree: &head_tree,
+        autocrlf,
+        core_eol,
+        options,
+        conflict_paths: &conflict_paths,
+        untracked_paths: &untracked_paths,
+        pending_paths: &pending_paths,
+    };
     let mut files = archive.files.clone();
     files.sort_by(|left, right| left.depot_path.cmp(&right.depot_path));
     let mut planned = Vec::with_capacity(files.len());
     for file in files {
-        planned.push(preflight_file(
-            context,
-            head,
-            &file,
-            options,
-            existing_conflicts,
-            pending,
-        )?);
+        planned.push(preflight_file(&preflight_ctx, &file)?);
     }
     Ok(RestorePlan {
         shelf_id,
@@ -322,27 +394,28 @@ fn preflight(request: PreflightRequest<'_>) -> Result<RestorePlan, String> {
     })
 }
 
+struct PreflightContext<'a> {
+    context: &'a WorkspaceContext,
+    head_tree: &'a git2::Tree<'a>,
+    autocrlf: AutoCrlfPolicy,
+    core_eol: Option<CoreEolPolicy>,
+    options: &'a RestoreOptions,
+    conflict_paths: &'a HashSet<&'a str>,
+    untracked_paths: &'a HashSet<String>,
+    pending_paths: &'a HashSet<String>,
+}
+
 fn preflight_file(
-    context: &WorkspaceContext,
-    head: git2::Oid,
+    preflight_ctx: &PreflightContext<'_>,
     file: &ShelfFileRecord,
-    options: &RestoreOptions,
-    existing_conflicts: &[CarriedConflict],
-    pending: &PendingState,
 ) -> Result<PlannedFile, String> {
+    let context = preflight_ctx.context;
+    let options = preflight_ctx.options;
     let path = depot_to_repo_relative(&file.depot_path);
     validate_repo_relative_path(&path)?;
     crate::workspace_paths::ensure_no_symlink_ancestors(&context.repo_root, &path)?;
     let folded = normalize_workspace_path(&path);
-    if pending
-        .changelists
-        .values()
-        .flat_map(|cl| cl.files.iter())
-        .any(|opened| {
-            opened.action == crate::remove_ops::UNTRACK_ACTION
-                && normalize_workspace_path(&opened.workspace_path) == folded
-        })
-    {
+    if preflight_ctx.untracked_paths.contains(&folded) {
         return Err(format!(
             "{} - has a pending keep-local removal (untrack); submit or revert it before restoring a shelf",
             file.depot_path
@@ -351,15 +424,25 @@ fn preflight_file(
     let path_ref = Path::new(&path);
     let absolute = context.repo_root.join(path_ref);
     let current = read_current_file(&absolute)?;
-    let head_bytes = context
-        .repository
-        .read_head_worktree_form(path_ref)
-        .map_err(|error| error.to_string())?;
     let head_blob = context
         .repository
-        .lookup_blob_at(head, path_ref)
+        .read_blob_from_tree(preflight_ctx.head_tree, path_ref)
         .map_err(|error| error.to_string())?;
-    let have_rev = head_blob.map_or_else(|| "0".to_owned(), |oid| oid.to_string());
+    let have_rev = head_blob
+        .as_ref()
+        .map_or_else(|| "0".to_owned(), |(oid, _)| oid.to_string());
+    let head_bytes = head_blob
+        .as_ref()
+        .map(|(_, bytes)| {
+            context.repository.worktree_form_from_bytes_with_policies(
+                path_ref,
+                bytes,
+                preflight_ctx.autocrlf,
+                preflight_ctx.core_eol,
+            )
+        })
+        .transpose()
+        .map_err(|error| error.to_string())?;
     let file_type = file.file_type.as_str().to_owned();
     if matches!(file.action, DpkAction::Add | DpkAction::Edit) && file.changed.is_none() {
         return Err(format!(
@@ -419,12 +502,21 @@ fn preflight_file(
                     file.depot_path
                 )
             })?;
-            Some(
-                context
-                    .repository
-                    .worktree_form_from_bytes(path_ref, original)
-                    .map_err(|error| error.to_string())?,
-            )
+            if head_blob.as_ref().map(|(_, bytes)| bytes.as_slice()) == Some(original) {
+                head_bytes.clone()
+            } else {
+                Some(
+                    context
+                        .repository
+                        .worktree_form_from_bytes_with_policies(
+                            path_ref,
+                            original,
+                            preflight_ctx.autocrlf,
+                            preflight_ctx.core_eol,
+                        )
+                        .map_err(|error| error.to_string())?,
+                )
+            }
         }
         DpkAction::Add => None,
         DpkAction::Delete => None,
@@ -481,14 +573,9 @@ fn preflight_file(
         have_rev,
         content: Some(content),
         outcome: if conflict { "conflict" } else { "write" },
-        reason: if existing_conflicts.iter().any(|entry| entry.path == path) {
+        reason: if preflight_ctx.conflict_paths.contains(path.as_str()) {
             format!("{reason}; existing carried conflict preserved")
-        } else if pending
-            .changelists
-            .values()
-            .flat_map(|cl| cl.files.iter())
-            .any(|opened| normalize_workspace_path(&opened.workspace_path) == path)
-        {
+        } else if preflight_ctx.pending_paths.contains(&path) {
             format!("{reason}; existing pending record replaced")
         } else {
             reason
