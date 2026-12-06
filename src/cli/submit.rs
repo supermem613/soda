@@ -233,16 +233,15 @@ pub(super) fn run_submit(
                 .optional_head_commit()
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?
                 .is_some();
-            let already_at_head = has_committed_head && targets.iter().try_fold(
-                true,
-                |all_match, target| {
+            let mut already_at_head = has_committed_head;
+            if already_at_head {
+                for target in &targets {
                     let target_rel = git_relative_path(repo_root, &target.file.workspace_path);
                     let path = Path::new(&target_rel);
                     let head_bytes = context
                         .repository
                         .read_head_worktree_form(path)
-                        .map_err(|error| CliCommandError::Failed(error.to_string()))?
-                        ;
+                        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
                     let worktree_bytes = context
                         .repository
                         .read_worktree_bytes(path)
@@ -298,9 +297,12 @@ pub(super) fn run_submit(
                             _ => false,
                         },
                     };
-                    Ok::<bool, CliCommandError>(all_match && matches_head)
-                },
-            )?;
+                    if !matches_head {
+                        already_at_head = false;
+                        break;
+                    }
+                }
+            }
             if already_at_head {
                 crate::workspace_ops::remove_submitted_files_with_consumed_siblings(
                     state,
@@ -380,6 +382,7 @@ pub(super) fn run_submit(
             };
             let mut changes = Vec::new();
             let mut deleted_paths = Vec::new();
+            let mut clean_session = context.repository.worktree_clean_session();
             for target in &targets {
                 let path = PathBuf::from(git_relative_path(
                     repo_root,
@@ -532,8 +535,7 @@ pub(super) fn run_submit(
                         )));
                     }
                 };
-                let contents = context
-                    .repository
+                let contents = clean_session
                     .clean_worktree_form(&path, &contents)
                     .map_err(|error| CliCommandError::Failed(error.to_string()))?;
                 changes.push(crate::git_engine::GitCommitFile::Upsert {
@@ -542,6 +544,9 @@ pub(super) fn run_submit(
                     mode,
                 });
             }
+            clean_session
+                .finish()
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
             let before_snapshot_path = snapshot_path(
                 context.store.workspace_root(),
                 &event_id,

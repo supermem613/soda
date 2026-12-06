@@ -1493,6 +1493,16 @@ impl GitRepository {
         flags: AttrCheckFlags,
         local_only: bool,
     ) -> Result<CheckoutFormPolicy, GitRepositoryError> {
+        let (policy, _, _) = self.resolve_checkout_form_details(path, flags, local_only)?;
+        Ok(policy)
+    }
+
+    pub(super) fn resolve_checkout_form_details(
+        &self,
+        path: &Path,
+        flags: AttrCheckFlags,
+        local_only: bool,
+    ) -> Result<(CheckoutFormPolicy, CheckoutEolInputs, Option<String>), GitRepositoryError> {
         validate_checkout_form_path(path)?;
 
         let encoding = self.checkout_encoding_with_flags(path, flags)?;
@@ -1506,16 +1516,44 @@ impl GitRepository {
             }
         }
 
-        let filter = checkout_form_attribute(&self._repository, path, "filter", flags)?;
-        match filter {
-            AttrValue::Unspecified | AttrValue::False | AttrValue::True | AttrValue::String(_) => {}
+        let filter_name = match checkout_form_attribute(&self._repository, path, "filter", flags)? {
+            AttrValue::String(name) => Some(name.to_owned()),
+            AttrValue::Unspecified | AttrValue::False | AttrValue::True => None,
             AttrValue::Bytes(filter) => {
                 return Err(malformed_checkout_attribute_bytes("filter", filter));
             }
-        }
+        };
 
         let inputs = self.checkout_eol_inputs(path, flags, local_only)?;
-        Ok(inputs.resolve_checkout_form_policy(encoding))
+        let policy = inputs.resolve_checkout_form_policy(encoding);
+        Ok((policy, inputs, filter_name))
+    }
+
+    pub(super) fn checkout_eol_config_values(
+        &self,
+        local_only: bool,
+    ) -> Result<(Option<String>, Option<String>), GitRepositoryError> {
+        let config = if local_only {
+            let source_path = self._repository.commondir().join("config");
+            git2::Config::open(&source_path)
+                .map_err(|error| GitRepositoryError::Config(error_details(error)))?
+        } else {
+            self._repository
+                .config()
+                .map_err(|error| GitRepositoryError::Config(error_details(error)))?
+        };
+        let read_optional = |key: &str| -> Result<Option<String>, GitRepositoryError> {
+            match config.get_entry(key) {
+                Ok(entry) if entry.has_value() => entry
+                    .value()
+                    .map(|value| Some(value.to_owned()))
+                    .map_err(|error| GitRepositoryError::Config(error_details(error))),
+                Ok(_) => Ok(None),
+                Err(error) if error.code() == ErrorCode::NotFound => Ok(None),
+                Err(error) => Err(GitRepositoryError::Config(error_details(error))),
+            }
+        };
+        Ok((read_optional("core.autocrlf")?, read_optional("core.eol")?))
     }
 
     fn checkout_eol_inputs(
@@ -1548,16 +1586,7 @@ impl GitRepository {
             }
         };
 
-        let autocrlf_raw = if local_only {
-            self.local_config_value("core.autocrlf")?
-        } else {
-            self.config_value("core.autocrlf")?
-        };
-        let core_eol_raw = if local_only {
-            self.local_config_value("core.eol")?
-        } else {
-            self.config_value("core.eol")?
-        };
+        let (autocrlf_raw, core_eol_raw) = self.checkout_eol_config_values(local_only)?;
 
         let autocrlf = AutoCrlfPolicy::parse_config(autocrlf_raw.as_deref())
             .map_err(GitRepositoryError::CheckoutForm)?;

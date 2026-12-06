@@ -6,8 +6,8 @@ pub(crate) struct WorktreeCleanSession<'a> {
     repo: &'a GitRepository,
     filter_pool: crate::checkout_filter::FilterSessionPool,
     clean_drivers: HashMap<String, crate::checkout_filter::Driver>,
-    local_autocrlf: Option<AutoCrlfPolicy>,
-    local_core_eol: Option<Option<CoreEolPolicy>>,
+    local_eol_config: Option<(AutoCrlfPolicy, Option<CoreEolPolicy>)>,
+    effective_clean_config: Option<(AutoCrlfPolicy, bool)>,
     ephemeral_blob_writer: bool,
 }
 
@@ -17,8 +17,8 @@ impl<'a> WorktreeCleanSession<'a> {
             repo,
             filter_pool: crate::checkout_filter::FilterSessionPool::new(),
             clean_drivers: HashMap::new(),
-            local_autocrlf: None,
-            local_core_eol: None,
+            local_eol_config: None,
+            effective_clean_config: None,
             ephemeral_blob_writer: false,
         }
     }
@@ -33,29 +33,59 @@ impl<'a> WorktreeCleanSession<'a> {
     fn cached_local_eol_config(
         &mut self,
     ) -> Result<(AutoCrlfPolicy, Option<CoreEolPolicy>), GitRepositoryError> {
-        let autocrlf = match self.local_autocrlf {
-            Some(value) => value,
-            None => {
-                let parsed = AutoCrlfPolicy::parse_config(
-                    self.repo.local_config_value("core.autocrlf")?.as_deref(),
-                )
-                .map_err(GitRepositoryError::CheckoutForm)?;
-                self.local_autocrlf = Some(parsed);
-                parsed
-            }
+        if let Some(config) = self.local_eol_config {
+            return Ok(config);
+        }
+        let (autocrlf_raw, core_eol_raw) = self.repo.checkout_eol_config_values(true)?;
+        let autocrlf = AutoCrlfPolicy::parse_config(autocrlf_raw.as_deref())
+            .map_err(GitRepositoryError::CheckoutForm)?;
+        let core_eol = CoreEolPolicy::parse_config(core_eol_raw.as_deref())
+            .map_err(GitRepositoryError::CheckoutForm)?;
+        let parsed = (autocrlf, core_eol);
+        self.local_eol_config = Some(parsed);
+        Ok(parsed)
+    }
+
+    fn cached_effective_clean_config(
+        &mut self,
+    ) -> Result<(AutoCrlfPolicy, bool), GitRepositoryError> {
+        if let Some(config) = self.effective_clean_config {
+            return Ok(config);
+        }
+        let config = self
+            .repo
+            ._repository
+            .config()
+            .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+        let autocrlf_raw = match config.get_entry("core.autocrlf") {
+            Ok(entry) if entry.has_value() => Some(
+                entry
+                    .value()
+                    .map_err(|error| GitRepositoryError::Config(error_details(error)))?
+                    .to_owned(),
+            ),
+            Ok(_) => None,
+            Err(error) if error.code() == ErrorCode::NotFound => None,
+            Err(error) => return Err(GitRepositoryError::Config(error_details(error))),
         };
-        let core_eol = match self.local_core_eol {
-            Some(value) => value,
-            None => {
-                let parsed = CoreEolPolicy::parse_config(
-                    self.repo.local_config_value("core.eol")?.as_deref(),
-                )
-                .map_err(GitRepositoryError::CheckoutForm)?;
-                self.local_core_eol = Some(parsed);
-                parsed
+        let autocrlf = AutoCrlfPolicy::parse_config(autocrlf_raw.as_deref())
+            .unwrap_or(AutoCrlfPolicy::Enabled);
+        let safecrlf_fatal = match config.get_entry("core.safecrlf") {
+            Ok(entry) if entry.has_value() => {
+                let value = entry
+                    .value()
+                    .map_err(|error| GitRepositoryError::Config(error_details(error)))?
+                    .trim()
+                    .to_ascii_lowercase();
+                !matches!(value.as_str(), "" | "false" | "0" | "no" | "off" | "warn")
             }
+            Ok(_) => false,
+            Err(error) if error.code() == ErrorCode::NotFound => false,
+            Err(error) => return Err(GitRepositoryError::Config(error_details(error))),
         };
-        Ok((autocrlf, core_eol))
+        let parsed = (autocrlf, safecrlf_fatal);
+        self.effective_clean_config = Some(parsed);
+        Ok(parsed)
     }
 
     fn clean_driver(
@@ -181,15 +211,25 @@ impl<'a> WorktreeCleanSession<'a> {
             bytes
         };
 
-        /* WHY: `-text` disables Git EOL conversion; when `ident` is also unset, libgit2's
-        blob_writer performs no clean transformation, so return bytes without writing a loose object. */
-        if text == CheckoutTextAttr::Unset
-            && !matches!(
-                checkout_form_attribute(&self.repo._repository, path, "ident", flags)?,
-                AttrValue::True
-            )
-        {
-            return Ok(bytes);
+        let ident_set = matches!(
+            checkout_form_attribute(&self.repo._repository, path, "ident", flags)?,
+            AttrValue::True
+        );
+        /* WHY: When `ident` is unset, libgit2's blob_writer only runs CRLF-to-LF cleaning and
+        safecrlf checks. Skip the loose object write + readback whenever cleaning is a no-op. */
+        if !ident_set {
+            if text == CheckoutTextAttr::Unset {
+                return Ok(bytes);
+            }
+            let (effective_autocrlf, safecrlf_fatal) = self.cached_effective_clean_config()?;
+            if !safecrlf_fatal
+                && (!bytes.contains(&b'\r')
+                    || (effective_autocrlf == AutoCrlfPolicy::Disabled
+                        && text == CheckoutTextAttr::Unspecified
+                        && eol == CheckoutEolAttr::Unspecified))
+            {
+                return Ok(bytes);
+            }
         }
 
         if self.ephemeral_blob_writer {
@@ -213,6 +253,30 @@ impl<'a> WorktreeCleanSession<'a> {
             .finish()
             .map_err(GitRepositoryError::CheckoutForm)
     }
+}
+
+fn checkout_eol_form_with_inputs(
+    bytes: &[u8],
+    policy: CheckoutFormPolicy,
+    inputs: CheckoutEolInputs,
+) -> Result<Vec<u8>, GitRepositoryError> {
+    if matches!(policy, CheckoutFormPolicy::UnsupportedFilter { .. }) {
+        return Ok(bytes.to_vec());
+    }
+    match inputs.resolve_worktree_eol_mode() {
+        WorktreeEolMode::Preserve => return Ok(bytes.to_vec()),
+        WorktreeEolMode::CrlfAuto if automatic_checkout_preserves(bytes) => {
+            return Ok(bytes.to_vec());
+        }
+        WorktreeEolMode::CrlfAuto | WorktreeEolMode::CrlfExact => {}
+    }
+    let mut bytes = bytes.to_vec();
+    convert_checkout_eol(
+        &mut bytes,
+        gix_filter::eol::AttributesDigest::TextCrlf,
+        gix_filter::eol::Configuration::default(),
+    )?;
+    Ok(bytes)
 }
 
 fn blob_writer_clean(
@@ -755,17 +819,17 @@ impl GitRepository {
             .transpose()
     }
 
-    pub(super) fn filter_checkout_bytes(
+    pub(super) fn filter_checkout_bytes_with_name(
         &self,
         path: &Path,
         bytes: &[u8],
+        filter_name: Option<&str>,
         operation: gix_filter::driver::Operation,
     ) -> Result<Vec<u8>, GitRepositoryError> {
-        let Some(driver) =
-            self.checkout_filter_driver(path, AttrCheckFlags::default(), operation)?
-        else {
+        let Some(name) = filter_name else {
             return Ok(bytes.to_vec());
         };
+        let driver = self.checkout_filter_driver_for_name(name, operation)?;
         driver
             .apply(
                 self.info.worktree.as_deref().unwrap_or(&self.info.git_dir),
@@ -776,22 +840,11 @@ impl GitRepository {
             .map_err(GitRepositoryError::CheckoutForm)
     }
 
-    pub(super) fn checkout_filter_driver(
+    fn checkout_filter_driver_for_name(
         &self,
-        path: &Path,
-        flags: AttrCheckFlags,
+        name: &str,
         operation: gix_filter::driver::Operation,
-    ) -> Result<Option<crate::checkout_filter::Driver>, GitRepositoryError> {
-        let filter = checkout_form_attribute(&self._repository, path, "filter", flags)?;
-        let name = match filter {
-            AttrValue::String(name) => name,
-            AttrValue::Bytes(bytes) => {
-                return Err(malformed_checkout_attribute_bytes("filter", bytes));
-            }
-            AttrValue::Unspecified | AttrValue::False | AttrValue::True => {
-                return Ok(None);
-            }
-        };
+    ) -> Result<crate::checkout_filter::Driver, GitRepositoryError> {
         let process = self
             .config_value(&format!("filter.{name}.process"))?
             .filter(|command| !command.is_empty());
@@ -810,12 +863,16 @@ impl GitRepository {
             Err(error) if error.code() == ErrorCode::NotFound => false,
             Err(error) => return Err(GitRepositoryError::Config(error_details(error))),
         };
-        Ok(Some(crate::checkout_filter::Driver {
+        Ok(crate::checkout_filter::Driver {
             name: name.to_owned(),
             command,
             process: process.is_some(),
             required,
-        }))
+        })
+    }
+
+    pub(crate) fn worktree_clean_session(&self) -> WorktreeCleanSession<'_> {
+        WorktreeCleanSession::new(self)
     }
 
     pub fn clean_worktree_form<P: AsRef<Path>>(
@@ -823,34 +880,10 @@ impl GitRepository {
         path: P,
         bytes: &[u8],
     ) -> Result<Vec<u8>, GitRepositoryError> {
-        let path = path.as_ref();
-        let policy = self.checkout_form_policy(path)?;
-        let bytes =
-            self.filter_checkout_bytes(path, bytes, gix_filter::driver::Operation::Clean)?;
-        let bytes = if policy.has_encoding() {
-            policy
-                .clean(&bytes)
-                .map_err(GitRepositoryError::CheckoutForm)?
-        } else {
-            bytes
-        };
-        let bytes = bytes.as_slice();
-        // The supplied bytes can be a partial submit, not the file currently on disk.
-        // The path hint preserves Git's attribute and automatic binary-detection rules.
-        let mut writer = self
-            ._repository
-            .blob_writer(Some(path))
-            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        writer.write_all(bytes).map_err(|error| {
-            GitRepositoryError::Reference(GitErrorDetails {
-                code: format!("Io({:?})", error.kind()),
-                message: format!("could not clean {}: {error}", path.display()),
-            })
-        })?;
-        let oid = writer
-            .commit()
-            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        self.read_blob(oid)
+        let mut session = WorktreeCleanSession::new(self);
+        let cleaned = session.clean_worktree_form(path.as_ref(), bytes)?;
+        session.finish()?;
+        Ok(cleaned)
     }
 
     pub fn read_blob_worktree_form<P: AsRef<Path>>(
@@ -868,10 +901,15 @@ impl GitRepository {
         bytes: &[u8],
     ) -> Result<Vec<u8>, GitRepositoryError> {
         let path = path.as_ref();
-        let policy = self.checkout_form_policy(path)?;
-        let bytes =
-            self.checkout_builtin_form(path, bytes, policy, AttrCheckFlags::default(), true)?;
-        self.filter_checkout_bytes(path, &bytes, gix_filter::driver::Operation::Smudge)
+        let (policy, inputs, filter_name) =
+            self.resolve_checkout_form_details(path, AttrCheckFlags::default(), true)?;
+        let bytes = self.checkout_builtin_form_with_inputs(bytes, policy, inputs)?;
+        self.filter_checkout_bytes_with_name(
+            path,
+            &bytes,
+            filter_name.as_deref(),
+            gix_filter::driver::Operation::Smudge,
+        )
     }
 
     pub(crate) fn checkout_form_reader_at(&self, commit: Oid) -> Result<Self, GitRepositoryError> {
@@ -921,8 +959,8 @@ impl GitRepository {
         local_only: bool,
         expand_ident: bool,
     ) -> Result<Vec<u8>, GitRepositoryError> {
-        let policy =
-            self.checkout_form_policy_with_flags(path, AttrCheckFlags::INDEX_ONLY, local_only)?;
+        let (policy, inputs, _) =
+            self.resolve_checkout_form_details(path, AttrCheckFlags::INDEX_ONLY, local_only)?;
         let blob = self
             ._repository
             .find_blob(oid)
@@ -953,22 +991,14 @@ impl GitRepository {
         } else {
             blob.content()
         };
-        self.checkout_builtin_form(
-            path,
-            input_bytes,
-            policy,
-            AttrCheckFlags::INDEX_ONLY,
-            local_only,
-        )
+        self.checkout_builtin_form_with_inputs(input_bytes, policy, inputs)
     }
 
-    pub(super) fn checkout_builtin_form(
+    fn checkout_builtin_form_with_inputs(
         &self,
-        path: &Path,
         bytes: &[u8],
         policy: CheckoutFormPolicy,
-        flags: AttrCheckFlags,
-        local_only: bool,
+        inputs: CheckoutEolInputs,
     ) -> Result<Vec<u8>, GitRepositoryError> {
         let (encoding, policy) = match policy {
             CheckoutFormPolicy::Encoded { encoding, eol } => (
@@ -981,7 +1011,7 @@ impl GitRepository {
             ),
             policy => (None, policy),
         };
-        let bytes = self.checkout_eol_form(path, bytes, policy, flags, local_only)?;
+        let bytes = checkout_eol_form_with_inputs(bytes, policy, inputs)?;
         // Reads fail before smudge on malformed encoding. SDK mutation's diagnostic
         // and continue behavior must not be used for reads or public DPK apply.
         convert_checkout_form(
@@ -989,38 +1019,6 @@ impl GitRepository {
             &CheckoutFormPolicy::with_encoding(encoding, CheckoutFormPolicy::Preserve),
         )
         .map_err(GitRepositoryError::CheckoutForm)
-    }
-
-    pub(super) fn checkout_eol_form(
-        &self,
-        path: &Path,
-        bytes: &[u8],
-        policy: CheckoutFormPolicy,
-        flags: AttrCheckFlags,
-        local_only: bool,
-    ) -> Result<Vec<u8>, GitRepositoryError> {
-        if matches!(policy, CheckoutFormPolicy::UnsupportedFilter { .. }) {
-            return Ok(bytes.to_vec());
-        }
-        // Git checkout expands LF only for CRLF output. It never cleans stored CRLF.
-        // Automatic expansion preserves existing CR and full-buffer binary data.
-        match self
-            .checkout_eol_inputs(path, flags, local_only)?
-            .resolve_worktree_eol_mode()
-        {
-            WorktreeEolMode::Preserve => return Ok(bytes.to_vec()),
-            WorktreeEolMode::CrlfAuto if automatic_checkout_preserves(bytes) => {
-                return Ok(bytes.to_vec());
-            }
-            WorktreeEolMode::CrlfAuto | WorktreeEolMode::CrlfExact => {}
-        }
-        let mut bytes = bytes.to_vec();
-        convert_checkout_eol(
-            &mut bytes,
-            gix_filter::eol::AttributesDigest::TextCrlf,
-            gix_filter::eol::Configuration::default(),
-        )?;
-        Ok(bytes)
     }
 
     pub fn read_head_worktree_form<P: AsRef<Path>>(
