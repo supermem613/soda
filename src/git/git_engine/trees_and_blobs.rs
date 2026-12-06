@@ -354,6 +354,411 @@ fn blob_writer_clean(
     Ok(blob.content().to_vec())
 }
 
+pub(super) struct ExactTreeDelta {
+    pub(super) status: git2::Delta,
+    pub(super) path_bytes: Vec<u8>,
+    pub(super) old_oid: Option<Oid>,
+    pub(super) new_oid: Option<Oid>,
+    pub(super) old_mode: u32,
+    pub(super) new_mode: u32,
+}
+
+fn git_tree_entry_cmp(
+    left_name: &[u8],
+    left_is_tree: bool,
+    right_name: &[u8],
+    right_is_tree: bool,
+) -> std::cmp::Ordering {
+    let min_len = left_name.len().min(right_name.len());
+    match left_name[..min_len].cmp(&right_name[..min_len]) {
+        std::cmp::Ordering::Equal => {
+            let left_next = if left_name.len() > min_len {
+                Some(left_name[min_len])
+            } else if left_is_tree {
+                Some(b'/')
+            } else {
+                None
+            };
+            let right_next = if right_name.len() > min_len {
+                Some(right_name[min_len])
+            } else if right_is_tree {
+                Some(b'/')
+            } else {
+                None
+            };
+            left_next.cmp(&right_next)
+        }
+        ordering => ordering,
+    }
+}
+
+fn join_tree_path_bytes(prefix: &[u8], name: &[u8]) -> Vec<u8> {
+    if prefix.is_empty() {
+        name.to_vec()
+    } else {
+        let mut joined = Vec::with_capacity(prefix.len() + 1 + name.len());
+        joined.extend_from_slice(prefix);
+        joined.push(b'/');
+        joined.extend_from_slice(name);
+        joined
+    }
+}
+
+fn is_regular_blob_mode(mode: u32) -> bool {
+    matches!(mode, 0o100644 | 0o100664 | 0o100755)
+}
+
+fn push_tree_delta(
+    deltas: &mut Vec<ExactTreeDelta>,
+    delta: ExactTreeDelta,
+    max_deltas: Option<usize>,
+) -> bool {
+    if max_deltas.is_some_and(|limit| deltas.len() >= limit) {
+        return false;
+    }
+    deltas.push(delta);
+    true
+}
+
+fn collect_all_tree_leaves(
+    repository: &git2::Repository,
+    tree: &git2::Tree<'_>,
+    prefix: &[u8],
+    added: bool,
+    max_deltas: Option<usize>,
+    deltas: &mut Vec<ExactTreeDelta>,
+) -> Result<bool, GitRepositoryError> {
+    for entry in tree.iter() {
+        let path_bytes = join_tree_path_bytes(prefix, entry.name_bytes());
+        let mode = u32::try_from(entry.filemode()).unwrap_or(0);
+        if entry.kind() == Some(git2::ObjectType::Tree) {
+            let child = repository
+                .find_tree(entry.id())
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            if !collect_all_tree_leaves(repository, &child, &path_bytes, added, max_deltas, deltas)?
+            {
+                return Ok(false);
+            }
+        } else {
+            let delta = if added {
+                ExactTreeDelta {
+                    status: git2::Delta::Added,
+                    path_bytes,
+                    old_oid: None,
+                    new_oid: Some(entry.id()),
+                    old_mode: 0,
+                    new_mode: mode,
+                }
+            } else {
+                ExactTreeDelta {
+                    status: git2::Delta::Deleted,
+                    path_bytes,
+                    old_oid: Some(entry.id()),
+                    new_oid: None,
+                    old_mode: mode,
+                    new_mode: 0,
+                }
+            };
+            if !push_tree_delta(deltas, delta, max_deltas) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn diff_trees_recursive(
+    repository: &git2::Repository,
+    old_tree: &git2::Tree<'_>,
+    new_tree: &git2::Tree<'_>,
+    prefix: &[u8],
+    include_typechange: bool,
+    max_deltas: Option<usize>,
+    deltas: &mut Vec<ExactTreeDelta>,
+) -> Result<bool, GitRepositoryError> {
+    if old_tree.id() == new_tree.id() {
+        return Ok(true);
+    }
+    let mut old_iter = old_tree.iter().peekable();
+    let mut new_iter = new_tree.iter().peekable();
+    loop {
+        match (old_iter.peek(), new_iter.peek()) {
+            (Some(old_entry), Some(new_entry)) => {
+                let old_is_tree = old_entry.kind() == Some(git2::ObjectType::Tree);
+                let new_is_tree = new_entry.kind() == Some(git2::ObjectType::Tree);
+                match git_tree_entry_cmp(
+                    old_entry.name_bytes(),
+                    old_is_tree,
+                    new_entry.name_bytes(),
+                    new_is_tree,
+                ) {
+                    std::cmp::Ordering::Equal => {
+                        let Some(old_entry) = old_iter.next() else {
+                            break;
+                        };
+                        let Some(new_entry) = new_iter.next() else {
+                            break;
+                        };
+                        if old_entry.id() == new_entry.id()
+                            && old_entry.filemode() == new_entry.filemode()
+                        {
+                            continue;
+                        }
+                        let path_bytes = join_tree_path_bytes(prefix, old_entry.name_bytes());
+                        if old_is_tree && new_is_tree {
+                            let old_child =
+                                repository.find_tree(old_entry.id()).map_err(|error| {
+                                    GitRepositoryError::Reference(error_details(error))
+                                })?;
+                            let new_child =
+                                repository.find_tree(new_entry.id()).map_err(|error| {
+                                    GitRepositoryError::Reference(error_details(error))
+                                })?;
+                            if !diff_trees_recursive(
+                                repository,
+                                &old_child,
+                                &new_child,
+                                &path_bytes,
+                                include_typechange,
+                                max_deltas,
+                                deltas,
+                            )? {
+                                return Ok(false);
+                            }
+                        } else {
+                            let old_mode = u32::try_from(old_entry.filemode()).unwrap_or(0);
+                            let new_mode = u32::try_from(new_entry.filemode()).unwrap_or(0);
+                            let mode_kind_changed = old_mode != new_mode
+                                && !(is_regular_blob_mode(old_mode)
+                                    && is_regular_blob_mode(new_mode));
+                            if mode_kind_changed && !include_typechange {
+                                if !push_tree_delta(
+                                    deltas,
+                                    ExactTreeDelta {
+                                        status: git2::Delta::Deleted,
+                                        path_bytes: path_bytes.clone(),
+                                        old_oid: Some(old_entry.id()),
+                                        new_oid: None,
+                                        old_mode,
+                                        new_mode: 0,
+                                    },
+                                    max_deltas,
+                                ) || !push_tree_delta(
+                                    deltas,
+                                    ExactTreeDelta {
+                                        status: git2::Delta::Added,
+                                        path_bytes,
+                                        old_oid: None,
+                                        new_oid: Some(new_entry.id()),
+                                        old_mode: 0,
+                                        new_mode,
+                                    },
+                                    max_deltas,
+                                ) {
+                                    return Ok(false);
+                                }
+                            } else {
+                                let status = if mode_kind_changed {
+                                    git2::Delta::Typechange
+                                } else {
+                                    git2::Delta::Modified
+                                };
+                                if !push_tree_delta(
+                                    deltas,
+                                    ExactTreeDelta {
+                                        status,
+                                        path_bytes,
+                                        old_oid: Some(old_entry.id()),
+                                        new_oid: Some(new_entry.id()),
+                                        old_mode,
+                                        new_mode,
+                                    },
+                                    max_deltas,
+                                ) {
+                                    return Ok(false);
+                                }
+                            }
+                        }
+                    }
+                    std::cmp::Ordering::Less => {
+                        let Some(old_entry) = old_iter.next() else {
+                            break;
+                        };
+                        let path_bytes = join_tree_path_bytes(prefix, old_entry.name_bytes());
+                        if old_is_tree {
+                            let old_child =
+                                repository.find_tree(old_entry.id()).map_err(|error| {
+                                    GitRepositoryError::Reference(error_details(error))
+                                })?;
+                            if !collect_all_tree_leaves(
+                                repository,
+                                &old_child,
+                                &path_bytes,
+                                false,
+                                max_deltas,
+                                deltas,
+                            )? {
+                                return Ok(false);
+                            }
+                        } else if !push_tree_delta(
+                            deltas,
+                            ExactTreeDelta {
+                                status: git2::Delta::Deleted,
+                                path_bytes,
+                                old_oid: Some(old_entry.id()),
+                                new_oid: None,
+                                old_mode: u32::try_from(old_entry.filemode()).unwrap_or(0),
+                                new_mode: 0,
+                            },
+                            max_deltas,
+                        ) {
+                            return Ok(false);
+                        }
+                    }
+                    std::cmp::Ordering::Greater => {
+                        let Some(new_entry) = new_iter.next() else {
+                            break;
+                        };
+                        let path_bytes = join_tree_path_bytes(prefix, new_entry.name_bytes());
+                        if new_is_tree {
+                            let new_child =
+                                repository.find_tree(new_entry.id()).map_err(|error| {
+                                    GitRepositoryError::Reference(error_details(error))
+                                })?;
+                            if !collect_all_tree_leaves(
+                                repository,
+                                &new_child,
+                                &path_bytes,
+                                true,
+                                max_deltas,
+                                deltas,
+                            )? {
+                                return Ok(false);
+                            }
+                        } else if !push_tree_delta(
+                            deltas,
+                            ExactTreeDelta {
+                                status: git2::Delta::Added,
+                                path_bytes,
+                                old_oid: None,
+                                new_oid: Some(new_entry.id()),
+                                old_mode: 0,
+                                new_mode: u32::try_from(new_entry.filemode()).unwrap_or(0),
+                            },
+                            max_deltas,
+                        ) {
+                            return Ok(false);
+                        }
+                    }
+                }
+            }
+            (Some(_), None) => {
+                let Some(old_entry) = old_iter.next() else {
+                    break;
+                };
+                let old_is_tree = old_entry.kind() == Some(git2::ObjectType::Tree);
+                let path_bytes = join_tree_path_bytes(prefix, old_entry.name_bytes());
+                if old_is_tree {
+                    let old_child = repository
+                        .find_tree(old_entry.id())
+                        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+                    if !collect_all_tree_leaves(
+                        repository,
+                        &old_child,
+                        &path_bytes,
+                        false,
+                        max_deltas,
+                        deltas,
+                    )? {
+                        return Ok(false);
+                    }
+                } else if !push_tree_delta(
+                    deltas,
+                    ExactTreeDelta {
+                        status: git2::Delta::Deleted,
+                        path_bytes,
+                        old_oid: Some(old_entry.id()),
+                        new_oid: None,
+                        old_mode: u32::try_from(old_entry.filemode()).unwrap_or(0),
+                        new_mode: 0,
+                    },
+                    max_deltas,
+                ) {
+                    return Ok(false);
+                }
+            }
+            (None, Some(_)) => {
+                let Some(new_entry) = new_iter.next() else {
+                    break;
+                };
+                let new_is_tree = new_entry.kind() == Some(git2::ObjectType::Tree);
+                let path_bytes = join_tree_path_bytes(prefix, new_entry.name_bytes());
+                if new_is_tree {
+                    let new_child = repository
+                        .find_tree(new_entry.id())
+                        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+                    if !collect_all_tree_leaves(
+                        repository,
+                        &new_child,
+                        &path_bytes,
+                        true,
+                        max_deltas,
+                        deltas,
+                    )? {
+                        return Ok(false);
+                    }
+                } else if !push_tree_delta(
+                    deltas,
+                    ExactTreeDelta {
+                        status: git2::Delta::Added,
+                        path_bytes,
+                        old_oid: None,
+                        new_oid: Some(new_entry.id()),
+                        old_mode: 0,
+                        new_mode: u32::try_from(new_entry.filemode()).unwrap_or(0),
+                    },
+                    max_deltas,
+                ) {
+                    return Ok(false);
+                }
+            }
+            (None, None) => break,
+        }
+    }
+    Ok(true)
+}
+
+/// Computes exact case-sensitive deltas between two Git trees while skipping
+/// identical subtree OIDs in O(changed subtrees). Returns `Ok(None)` when
+/// `max_deltas` is exceeded.
+///
+/// WHY: On Windows (`core.ignorecase=true`), libgit2's `diff_tree_to_tree`
+/// disables subtree OID short-circuiting and scans every entry in unchanged
+/// subtrees.
+pub(super) fn diff_trees_exact(
+    repository: &git2::Repository,
+    old_tree: &git2::Tree<'_>,
+    new_tree: &git2::Tree<'_>,
+    include_typechange: bool,
+    max_deltas: Option<usize>,
+) -> Result<Option<Vec<ExactTreeDelta>>, GitRepositoryError> {
+    let mut deltas = Vec::new();
+    let within_limit = diff_trees_recursive(
+        repository,
+        old_tree,
+        new_tree,
+        &[],
+        include_typechange,
+        max_deltas,
+        &mut deltas,
+    )?;
+    if within_limit {
+        Ok(Some(deltas))
+    } else {
+        Ok(None)
+    }
+}
+
 impl GitRepository {
     pub fn list_tree(&self, commit: Oid) -> Result<Vec<GitTreeEntry>, GitRepositoryError> {
         let object = self
@@ -564,26 +969,25 @@ impl GitRepository {
         let new_tree = new_commit
             .tree()
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        let diff = self
-            ._repository
-            .diff_tree_to_tree(Some(&old_tree), Some(&new_tree), None)
-            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        let mut entries = diff
-            .deltas()
+        let deltas = diff_trees_exact(&self._repository, &old_tree, &new_tree, false, None)?
+            .unwrap_or_default();
+        let mut entries = deltas
+            .into_iter()
             .map(|delta| {
-                let old_path = diff_path(delta.old_file().path())?;
-                let new_path = diff_path(delta.new_file().path())?;
-                let (old_path, new_path) = match delta.status() {
-                    git2::Delta::Added => (None, new_path),
-                    git2::Delta::Deleted => (old_path, None),
-                    _ => (old_path, new_path),
+                let path = std::str::from_utf8(&delta.path_bytes)
+                    .map(str::to_owned)
+                    .map_err(|_| GitRepositoryError::NonUtf8Path)?;
+                let (old_path, new_path) = match delta.status {
+                    git2::Delta::Added => (None, Some(path)),
+                    git2::Delta::Deleted => (Some(path), None),
+                    _ => (Some(path.clone()), Some(path)),
                 };
                 Ok(GitDiffEntry {
-                    status: delta.status(),
+                    status: delta.status,
                     old_path,
                     new_path,
-                    old_oid: diff_oid(delta.old_file().id()),
-                    new_oid: diff_oid(delta.new_file().id()),
+                    old_oid: delta.old_oid,
+                    new_oid: delta.new_oid,
                 })
             })
             .collect::<Result<Vec<_>, GitRepositoryError>>()?;

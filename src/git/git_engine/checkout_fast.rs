@@ -21,19 +21,15 @@ fn empty_tree_on(repo: &Repository) -> Result<git2::Tree<'_>, GitRepositoryError
         .map_err(|error| GitRepositoryError::Reference(error_details(error)))
 }
 
-fn diff_file_index_entry(
-    file: &git2::DiffFile<'_>,
-) -> Result<Option<(PathBuf, git2::IndexEntry)>, GitRepositoryError> {
-    let mode = u32::from(file.mode());
+fn exact_delta_index_entry(
+    path_bytes: &[u8],
+    oid: Oid,
+    mode: u32,
+) -> Option<(PathBuf, git2::IndexEntry)> {
     if !matches!(mode, 0o100644 | 0o100755) {
-        return Ok(None);
+        return None;
     }
-    let Some(path_bytes) = file.path_bytes() else {
-        return Ok(None);
-    };
-    let Ok(path_str) = std::str::from_utf8(path_bytes) else {
-        return Ok(None);
-    };
+    let path_str = std::str::from_utf8(path_bytes).ok()?;
     let path = PathBuf::from(path_str);
     let entry = git2::IndexEntry {
         ctime: git2::IndexTime::new(0, 0),
@@ -44,12 +40,12 @@ fn diff_file_index_entry(
         uid: 0,
         gid: 0,
         file_size: 0,
-        id: file.id(),
+        id: oid,
         flags: 0,
         flags_extended: 0,
         path: path_bytes.to_vec(),
     };
-    Ok(Some((path, entry)))
+    Some((path, entry))
 }
 
 fn fold_path_for_collision(path: &str) -> String {
@@ -236,12 +232,16 @@ impl GitRepository {
             return Ok(false);
         }
 
-        let diff = native
-            .diff_tree_to_tree(Some(&head_tree), Some(tree), None)
-            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        if diff.deltas().len() > CLEAN_DIFF_FAST_PATH_MAX_PATHS {
+        let Some(deltas) = super::trees_and_blobs::diff_trees_exact(
+            native,
+            &head_tree,
+            tree,
+            true,
+            Some(CLEAN_DIFF_FAST_PATH_MAX_PATHS),
+        )?
+        else {
             return Ok(false);
-        }
+        };
 
         let mut changed_entries: Vec<(PathBuf, git2::IndexEntry)> = Vec::new();
         let mut deletions: BTreeSet<PathBuf> = BTreeSet::new();
@@ -249,20 +249,23 @@ impl GitRepository {
         let mut touched_ascii_paths: Vec<Vec<u8>> = Vec::new();
         let mut has_non_ascii_touched = false;
 
-        for delta in diff.deltas() {
-            match delta.status() {
+        for delta in deltas {
+            match delta.status {
                 git2::Delta::Added | git2::Delta::Modified | git2::Delta::Typechange => {
-                    let old_file = delta.old_file();
-                    if delta.status() != git2::Delta::Added
-                        && !matches!(u32::from(old_file.mode()), 0o100644 | 0o100755)
+                    if delta.status != git2::Delta::Added
+                        && !matches!(delta.old_mode, 0o100644 | 0o100755)
                     {
                         return Ok(false);
                     }
-                    let new_file = delta.new_file();
-                    if new_file.path_bytes().is_some_and(is_gitattributes_path) {
+                    if is_gitattributes_path(&delta.path_bytes) {
                         return Ok(false);
                     }
-                    let Some((path, entry)) = diff_file_index_entry(&new_file)? else {
+                    let Some(new_oid) = delta.new_oid else {
+                        return Ok(false);
+                    };
+                    let Some((path, entry)) =
+                        exact_delta_index_entry(&delta.path_bytes, new_oid, delta.new_mode)
+                    else {
                         return Ok(false);
                     };
                     if path_has_reserved_soda_component(&path) {
@@ -289,31 +292,29 @@ impl GitRepository {
                     changed_entries.push((path, entry));
                 }
                 git2::Delta::Deleted => {
-                    let old_file = delta.old_file();
-                    if !matches!(u32::from(old_file.mode()), 0o100644 | 0o100755) {
+                    if !matches!(delta.old_mode, 0o100644 | 0o100755) {
                         return Ok(false);
                     }
-                    let Some(path_bytes) = old_file.path_bytes() else {
-                        return Ok(false);
-                    };
-                    if is_gitattributes_path(path_bytes) {
+                    let path_bytes = delta.path_bytes;
+                    if is_gitattributes_path(&path_bytes) {
                         return Ok(false);
                     }
-                    let Ok(path_str) = std::str::from_utf8(path_bytes) else {
+                    let Ok(path_str) = std::str::from_utf8(&path_bytes) else {
                         return Ok(false);
                     };
                     let folded = fold_path_for_collision(path_str);
-                    if let Some(existing) = touched_folded.insert(folded, path_bytes.to_vec()) {
+                    if let Some(existing) = touched_folded.insert(folded, path_bytes.clone()) {
                         if existing != path_bytes {
                             return Ok(false);
                         }
                     }
+                    let path_buf = PathBuf::from(path_str);
                     if path_str.is_ascii() {
-                        touched_ascii_paths.push(path_bytes.to_vec());
+                        touched_ascii_paths.push(path_bytes);
                     } else {
                         has_non_ascii_touched = true;
                     }
-                    deletions.insert(PathBuf::from(path_str));
+                    deletions.insert(path_buf);
                 }
                 _ => return Ok(false),
             }

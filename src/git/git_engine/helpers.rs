@@ -48,6 +48,18 @@ pub(super) fn git_tree_file_mode(mode: i32) -> Result<GitFileMode, GitRepository
 
 type TreeMergeChanges = BTreeMap<String, Option<(Oid, git2::FileMode)>>;
 
+fn filemode_from_raw(mode: u32) -> git2::FileMode {
+    match mode {
+        0o040000 => git2::FileMode::Tree,
+        0o100644 => git2::FileMode::Blob,
+        0o100664 => git2::FileMode::BlobGroupWritable,
+        0o100755 => git2::FileMode::BlobExecutable,
+        0o120000 => git2::FileMode::Link,
+        0o160000 => git2::FileMode::Commit,
+        _ => git2::FileMode::Unreadable,
+    }
+}
+
 pub(super) fn collect_tree_merge_changes(
     repository: &git2::Repository,
     base_tree: &git2::Tree<'_>,
@@ -58,33 +70,31 @@ pub(super) fn collect_tree_merge_changes(
     if base_tree.id() == side_tree.id() {
         return Ok((changes, true));
     }
-    let mut options = git2::DiffOptions::new();
-    options.include_typechange(true);
-    let diff = repository
-        .diff_tree_to_tree(Some(base_tree), Some(side_tree), Some(&mut options))
-        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-    for delta in diff.deltas() {
-        let path_bytes = delta
-            .new_file()
-            .path_bytes()
-            .or_else(|| delta.old_file().path_bytes())
-            .ok_or(GitRepositoryError::NonUtf8Path)?;
-        let path = std::str::from_utf8(path_bytes)
+    let deltas =
+        super::trees_and_blobs::diff_trees_exact(repository, base_tree, side_tree, true, None)?
+            .unwrap_or_default();
+    for delta in deltas {
+        let path = std::str::from_utf8(&delta.path_bytes)
             .map(str::to_owned)
             .map_err(|_| GitRepositoryError::NonUtf8Path)?;
-        match delta.status() {
+        match delta.status {
             git2::Delta::Added | git2::Delta::Modified | git2::Delta::Typechange => {
-                let mode = delta.new_file().mode();
+                let mode = filemode_from_raw(delta.new_mode);
                 if !matches!(
                     mode,
                     git2::FileMode::Blob | git2::FileMode::BlobExecutable | git2::FileMode::Link
                 ) {
                     simple = false;
                 }
-                changes.insert(path, Some((delta.new_file().id(), mode)));
+                if let Some(new_oid) = delta.new_oid {
+                    changes.insert(path, Some((new_oid, mode)));
+                } else {
+                    simple = false;
+                    changes.insert(path, None);
+                }
             }
             git2::Delta::Deleted => {
-                let old_mode = delta.old_file().mode();
+                let old_mode = filemode_from_raw(delta.old_mode);
                 if !matches!(
                     old_mode,
                     git2::FileMode::Blob | git2::FileMode::BlobExecutable | git2::FileMode::Link

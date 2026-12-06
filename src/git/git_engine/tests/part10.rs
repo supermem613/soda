@@ -1586,3 +1586,126 @@ fn staged_index_paths_fast_path_matches_clean_and_detects_mutations() {
         vec!["root.txt".to_owned()]
     );
 }
+
+#[test]
+fn diff_trees_exact_covers_subtrees_ordering_typechange_and_limit() {
+    let fixture = TestRepository::new("diff-trees-exact");
+    let repo = Repository::init(fixture.path()).required("init diff-trees-exact repo");
+    let sig = Signature::now("Test", "test@example.com").required("sig");
+
+    let blob_a = repo.blob(b"alpha\n").required("blob a");
+    let blob_b = repo.blob(b"beta\n").required("blob b");
+    let blob_c = repo.blob(b"gamma\n").required("blob c");
+    let link_blob = repo.blob(b"target.txt").required("symlink blob");
+
+    let write_tree = |entries: &[(&str, Oid, git2::FileMode)]| -> Oid {
+        let mut builder = git2::build::TreeUpdateBuilder::new();
+        for (path, oid, mode) in entries {
+            builder.upsert(*path, *oid, *mode);
+        }
+        let empty_tree_id = repo
+            .treebuilder(None)
+            .required("empty builder")
+            .write()
+            .required("write empty tree");
+        let empty_tree = repo.find_tree(empty_tree_id).required("find empty tree");
+        builder
+            .create_updated(&repo, &empty_tree)
+            .required("build tree")
+    };
+
+    let base_tree_id = write_tree(&[
+        ("unchanged/keep.txt", blob_a, git2::FileMode::Blob),
+        ("foo", blob_a, git2::FileMode::Blob),
+        ("foo-bar", blob_a, git2::FileMode::Blob),
+        ("nested/edit.txt", blob_a, git2::FileMode::Blob),
+        ("nested/remove.txt", blob_a, git2::FileMode::Blob),
+        ("kind.txt", blob_a, git2::FileMode::Blob),
+        ("case/Same.txt", blob_a, git2::FileMode::Blob),
+    ]);
+    let next_tree_id = write_tree(&[
+        ("unchanged/keep.txt", blob_a, git2::FileMode::Blob),
+        ("foo/child.txt", blob_b, git2::FileMode::Blob),
+        ("foo-bar", blob_a, git2::FileMode::Blob),
+        ("nested/edit.txt", blob_b, git2::FileMode::BlobExecutable),
+        ("nested/added.txt", blob_c, git2::FileMode::Blob),
+        ("kind.txt", link_blob, git2::FileMode::Link),
+        ("case/same.txt", blob_a, git2::FileMode::Blob),
+    ]);
+
+    let base_tree = repo.find_tree(base_tree_id).required("find base tree");
+    let next_tree = repo.find_tree(next_tree_id).required("find next tree");
+    let base_commit = repo
+        .commit(Some("HEAD"), &sig, &sig, "base", &base_tree, &[])
+        .required("base commit");
+    let next_commit = repo
+        .commit(
+            Some("HEAD"),
+            &sig,
+            &sig,
+            "next",
+            &next_tree,
+            &[&repo.find_commit(base_commit).required("find base commit")],
+        )
+        .required("next commit");
+
+    let identical =
+        super::super::trees_and_blobs::diff_trees_exact(&repo, &base_tree, &base_tree, true, None)
+            .required("identical tree diff")
+            .required("identical tree within limit");
+    assert!(identical.is_empty());
+
+    let limited = super::super::trees_and_blobs::diff_trees_exact(
+        &repo,
+        &base_tree,
+        &next_tree,
+        true,
+        Some(2),
+    )
+    .required("limited tree diff");
+    assert!(limited.is_none());
+
+    let with_typechange =
+        super::super::trees_and_blobs::diff_trees_exact(&repo, &base_tree, &next_tree, true, None)
+            .required("typechange tree diff")
+            .required("within limit");
+    let summary: Vec<(String, git2::Delta)> = with_typechange
+        .iter()
+        .map(|delta| {
+            (
+                String::from_utf8(delta.path_bytes.clone()).required("utf8 path"),
+                delta.status,
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("case/Same.txt".to_owned(), git2::Delta::Deleted),
+            ("case/same.txt".to_owned(), git2::Delta::Added),
+            ("foo".to_owned(), git2::Delta::Deleted),
+            ("foo/child.txt".to_owned(), git2::Delta::Added),
+            ("kind.txt".to_owned(), git2::Delta::Typechange),
+            ("nested/added.txt".to_owned(), git2::Delta::Added),
+            ("nested/edit.txt".to_owned(), git2::Delta::Modified),
+            ("nested/remove.txt".to_owned(), git2::Delta::Deleted),
+        ]
+    );
+
+    let sdk = GitRepository::discover(fixture.path()).required("discover diff-trees-exact repo");
+    let commit_diff = sdk
+        .diff_commits(base_commit, next_commit)
+        .required("diff_commits");
+    assert!(commit_diff
+        .iter()
+        .any(|entry| entry.old_path.as_deref() == Some("kind.txt")
+            && entry.status == git2::Delta::Deleted));
+    assert!(commit_diff
+        .iter()
+        .any(|entry| entry.new_path.as_deref() == Some("kind.txt")
+            && entry.status == git2::Delta::Added));
+    assert!(!commit_diff.iter().any(|entry| {
+        entry.old_path.as_deref() == Some("unchanged/keep.txt")
+            || entry.new_path.as_deref() == Some("unchanged/keep.txt")
+    }));
+}
