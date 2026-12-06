@@ -1,74 +1,6 @@
 use super::*;
 use std::collections::{HashMap, HashSet};
 
-pub(super) struct CheckoutConversionCache {
-    local_autocrlf: AutoCrlfPolicy,
-    local_core_eol: Option<CoreEolPolicy>,
-    effective_autocrlf: AutoCrlfPolicy,
-    effective_core_eol: Option<CoreEolPolicy>,
-    filter_drivers: HashMap<String, crate::checkout_filter::Driver>,
-}
-
-impl CheckoutConversionCache {
-    pub(super) fn load(repo: &GitRepository) -> Result<Self, GitRepositoryError> {
-        let local_autocrlf =
-            AutoCrlfPolicy::parse_config(repo.local_config_value("core.autocrlf")?.as_deref())
-                .map_err(GitRepositoryError::CheckoutForm)?;
-        let local_core_eol =
-            CoreEolPolicy::parse_config(repo.local_config_value("core.eol")?.as_deref())
-                .map_err(GitRepositoryError::CheckoutForm)?;
-        let effective_autocrlf =
-            AutoCrlfPolicy::parse_config(repo.config_value("core.autocrlf")?.as_deref())
-                .map_err(GitRepositoryError::CheckoutForm)?;
-        let effective_core_eol =
-            CoreEolPolicy::parse_config(repo.config_value("core.eol")?.as_deref())
-                .map_err(GitRepositoryError::CheckoutForm)?;
-        Ok(Self {
-            local_autocrlf,
-            local_core_eol,
-            effective_autocrlf,
-            effective_core_eol,
-            filter_drivers: HashMap::new(),
-        })
-    }
-
-    fn smudge_driver(
-        &mut self,
-        repo: &GitRepository,
-        name: &str,
-    ) -> Result<crate::checkout_filter::Driver, GitRepositoryError> {
-        if let Some(driver) = self.filter_drivers.get(name) {
-            return Ok(driver.clone());
-        }
-        let process = repo
-            .config_value(&format!("filter.{name}.process"))?
-            .filter(|command| !command.is_empty());
-        let command = match &process {
-            Some(command) => Some(command.clone()),
-            None => repo
-                .config_value(&format!("filter.{name}.smudge"))?
-                .filter(|command| !command.is_empty()),
-        };
-        let config = repo
-            ._repository
-            .config()
-            .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
-        let required = match config.get_bool(&format!("filter.{name}.required")) {
-            Ok(value) => value,
-            Err(error) if error.code() == ErrorCode::NotFound => false,
-            Err(error) => return Err(GitRepositoryError::Config(error_details(error))),
-        };
-        let driver = crate::checkout_filter::Driver {
-            name: name.to_owned(),
-            command,
-            process: process.is_some(),
-            required,
-        };
-        self.filter_drivers.insert(name.to_owned(), driver.clone());
-        Ok(driver)
-    }
-}
-
 pub(super) fn collect_path_ancestors(paths: impl IntoIterator<Item = PathBuf>) -> HashSet<PathBuf> {
     let mut ancestors = HashSet::new();
     for path in paths {
@@ -870,7 +802,7 @@ impl GitRepository {
         path: &Path,
         flags: AttrCheckFlags,
     ) -> Result<CheckoutConversion, GitRepositoryError> {
-        let mut cache = CheckoutConversionCache::load(self)?;
+        let mut cache = CheckoutConversionCache::load(self, flags, false)?;
         self.checkout_conversion_cached(path, flags, &mut cache)
     }
 
@@ -880,33 +812,7 @@ impl GitRepository {
         flags: AttrCheckFlags,
         cache: &mut CheckoutConversionCache,
     ) -> Result<CheckoutConversion, GitRepositoryError> {
-        validate_checkout_form_path(path)?;
-        let attrs = read_checkout_form_attributes(&self._repository, path, flags)?;
-        let _policy = CheckoutEolInputs {
-            text: attrs.text,
-            eol: attrs.eol,
-            autocrlf: cache.local_autocrlf,
-            core_eol: cache.local_core_eol,
-        }
-        .resolve_checkout_form_policy(attrs.encoding);
-        let (eol, eol_config) = CheckoutEolInputs {
-            text: attrs.text,
-            eol: attrs.eol,
-            autocrlf: cache.effective_autocrlf,
-            core_eol: cache.effective_core_eol,
-        }
-        .resolve_gix_eol();
-        let driver = match attrs.filter_name {
-            Some(name) => Some(cache.smudge_driver(self, &name)?),
-            None => None,
-        };
-        Ok(CheckoutConversion {
-            ident: attrs.ident,
-            eol,
-            eol_config,
-            encoding: attrs.encoding,
-            driver,
-        })
+        cache.resolve_conversion(self, path, flags)
     }
 
     pub(super) fn checkout_clean_admission(&self) -> Result<(), GitRepositoryError> {
@@ -1064,7 +970,8 @@ impl GitRepository {
         } else {
             AttrCheckFlags::default()
         };
-        let mut conversion_cache = CheckoutConversionCache::load(attributes)?;
+        let mut conversion_cache =
+            CheckoutConversionCache::load(attributes, attribute_flags, false)?;
         // Resolve all source policies before a selected .gitattributes can change.
         let mut leaves = Vec::new();
         let mut blockers = BTreeSet::new();

@@ -1,6 +1,4 @@
-use super::checkout::{
-    collect_path_ancestors, materialization_remove_batch, CheckoutConversionCache,
-};
+use super::checkout::{collect_path_ancestors, materialization_remove_batch};
 use super::*;
 use std::collections::{HashMap, HashSet};
 
@@ -417,7 +415,8 @@ impl GitRepository {
         } else {
             AttrCheckFlags::default()
         };
-        let mut conversion_cache = CheckoutConversionCache::load(attributes)?;
+        let mut conversion_cache =
+            CheckoutConversionCache::load(attributes, attribute_flags, gitattr_entries.is_empty())?;
 
         let changed_count = changed_entries.len();
         let mut leaves = Vec::with_capacity(changed_count);
@@ -741,7 +740,8 @@ impl GitRepository {
             }
         }
 
-        let mut conversion_cache = CheckoutConversionCache::load(self)?;
+        let mut conversion_cache =
+            CheckoutConversionCache::load(self, AttrCheckFlags::default(), false)?;
         let mut prepared = Vec::with_capacity(changed_entries.len());
         let mut filter_pool = crate::checkout_filter::FilterSessionPool::new();
         for (path, entry) in changed_entries {

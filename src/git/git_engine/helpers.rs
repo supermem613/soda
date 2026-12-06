@@ -1479,6 +1479,7 @@ pub(super) fn parse_checkout_encoding_attr(
 pub(crate) struct CheckoutAttrCache {
     flags: AttrCheckFlags,
     pub(super) always_fallback: bool,
+    all_benign: bool,
     workdir: Option<PathBuf>,
     index: Option<git2::Index>,
     dir_has_attr: std::collections::HashMap<String, bool>,
@@ -1486,10 +1487,36 @@ pub(crate) struct CheckoutAttrCache {
 
 impl CheckoutAttrCache {
     pub(crate) fn new(repo: &GitRepository, flags: AttrCheckFlags) -> Self {
+        let config = repo._repository.config().ok();
+        Self::new_with_config(repo, config.as_ref(), flags, false)
+    }
+
+    pub(super) fn new_with_config(
+        repo: &GitRepository,
+        config: Option<&git2::Config>,
+        flags: AttrCheckFlags,
+        index_has_no_gitattributes: bool,
+    ) -> Self {
         let mut always_fallback = flags.contains(AttrCheckFlags::INDEX_THEN_FILE);
 
         if !always_fallback {
-            always_fallback = !global_and_repo_attr_sources_are_benign(repo, flags);
+            always_fallback = !config.is_some_and(|cfg| {
+                global_and_repo_attr_sources_are_benign_with_config(repo, cfg, flags)
+            });
+        }
+
+        if !always_fallback
+            && index_has_no_gitattributes
+            && flags.contains(AttrCheckFlags::INDEX_ONLY)
+        {
+            return Self {
+                flags,
+                always_fallback: false,
+                all_benign: true,
+                workdir: None,
+                index: None,
+                dir_has_attr: std::collections::HashMap::new(),
+            };
         }
 
         let workdir = if !always_fallback && !flags.contains(AttrCheckFlags::INDEX_ONLY) {
@@ -1498,7 +1525,7 @@ impl CheckoutAttrCache {
             None
         };
 
-        let index = if !always_fallback {
+        let index = if !always_fallback && !index_has_no_gitattributes {
             match repo._repository.index() {
                 Ok(index) => Some(index),
                 Err(_) => {
@@ -1513,6 +1540,7 @@ impl CheckoutAttrCache {
         Self {
             flags,
             always_fallback,
+            all_benign: false,
             workdir,
             index,
             dir_has_attr: std::collections::HashMap::new(),
@@ -1524,6 +1552,9 @@ impl CheckoutAttrCache {
         repository: &Repository,
         path: &Path,
     ) -> Result<CheckoutFormAttributes, GitRepositoryError> {
+        if self.all_benign {
+            return Ok(CheckoutFormAttributes::default());
+        }
         if self.always_fallback {
             return read_checkout_form_attributes(repository, path, self.flags);
         }
@@ -1590,11 +1621,11 @@ impl CheckoutAttrCache {
     }
 }
 
-fn global_and_repo_attr_sources_are_benign(repo: &GitRepository, flags: AttrCheckFlags) -> bool {
-    let config = match repo._repository.config() {
-        Ok(config) => config,
-        Err(_) => return false,
-    };
+fn global_and_repo_attr_sources_are_benign_with_config(
+    repo: &GitRepository,
+    config: &git2::Config,
+    flags: AttrCheckFlags,
+) -> bool {
     match config.get_entry("core.attributesfile") {
         Ok(_) => return false,
         Err(error) if error.code() == ErrorCode::NotFound => {}
@@ -1791,5 +1822,141 @@ pub(super) fn map_repository_state(state: LibgitRepositoryState) -> RepositorySt
         LibgitRepositoryState::RebaseMerge => RepositoryState::RebaseMerge,
         LibgitRepositoryState::ApplyMailbox => RepositoryState::ApplyMailbox,
         LibgitRepositoryState::ApplyMailboxOrRebase => RepositoryState::ApplyMailboxOrRebase,
+    }
+}
+
+pub(super) struct CheckoutConversionCache {
+    local_autocrlf: AutoCrlfPolicy,
+    local_core_eol: Option<CoreEolPolicy>,
+    effective_autocrlf: AutoCrlfPolicy,
+    effective_core_eol: Option<CoreEolPolicy>,
+    attr_flags: AttrCheckFlags,
+    attr_cache: CheckoutAttrCache,
+    filter_drivers: std::collections::HashMap<String, crate::checkout_filter::Driver>,
+}
+
+fn config_string_opt(
+    config: &git2::Config,
+    key: &str,
+) -> Result<Option<String>, GitRepositoryError> {
+    match config.get_string(key) {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.code() == ErrorCode::NotFound => Ok(None),
+        Err(error) => Err(GitRepositoryError::Config(error_details(error))),
+    }
+}
+
+impl CheckoutConversionCache {
+    pub(super) fn load(
+        repo: &GitRepository,
+        attr_flags: AttrCheckFlags,
+        index_has_no_gitattributes: bool,
+    ) -> Result<Self, GitRepositoryError> {
+        let (local_autocrlf_raw, local_core_eol_raw) =
+            repo.local_config_pair("core.autocrlf", "core.eol")?;
+        let local_autocrlf = AutoCrlfPolicy::parse_config(local_autocrlf_raw.as_deref())
+            .map_err(GitRepositoryError::CheckoutForm)?;
+        let local_core_eol = CoreEolPolicy::parse_config(local_core_eol_raw.as_deref())
+            .map_err(GitRepositoryError::CheckoutForm)?;
+        let config = repo
+            ._repository
+            .config()
+            .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+        let effective_autocrlf =
+            AutoCrlfPolicy::parse_config(config_string_opt(&config, "core.autocrlf")?.as_deref())
+                .map_err(GitRepositoryError::CheckoutForm)?;
+        let effective_core_eol =
+            CoreEolPolicy::parse_config(config_string_opt(&config, "core.eol")?.as_deref())
+                .map_err(GitRepositoryError::CheckoutForm)?;
+        let attr_cache = CheckoutAttrCache::new_with_config(
+            repo,
+            Some(&config),
+            attr_flags,
+            index_has_no_gitattributes,
+        );
+        Ok(Self {
+            local_autocrlf,
+            local_core_eol,
+            effective_autocrlf,
+            effective_core_eol,
+            attr_flags,
+            attr_cache,
+            filter_drivers: std::collections::HashMap::new(),
+        })
+    }
+
+    pub(super) fn resolve_conversion(
+        &mut self,
+        repo: &GitRepository,
+        path: &Path,
+        flags: AttrCheckFlags,
+    ) -> Result<CheckoutConversion, GitRepositoryError> {
+        validate_checkout_form_path(path)?;
+        let attrs = if flags == self.attr_flags {
+            self.attr_cache.resolve(&repo._repository, path)?
+        } else {
+            read_checkout_form_attributes(&repo._repository, path, flags)?
+        };
+        let _policy = CheckoutEolInputs {
+            text: attrs.text,
+            eol: attrs.eol,
+            autocrlf: self.local_autocrlf,
+            core_eol: self.local_core_eol,
+        }
+        .resolve_checkout_form_policy(attrs.encoding);
+        let (eol, eol_config) = CheckoutEolInputs {
+            text: attrs.text,
+            eol: attrs.eol,
+            autocrlf: self.effective_autocrlf,
+            core_eol: self.effective_core_eol,
+        }
+        .resolve_gix_eol();
+        let driver = match attrs.filter_name {
+            Some(name) => Some(self.smudge_driver(repo, &name)?),
+            None => None,
+        };
+        Ok(CheckoutConversion {
+            ident: attrs.ident,
+            eol,
+            eol_config,
+            encoding: attrs.encoding,
+            driver,
+        })
+    }
+
+    fn smudge_driver(
+        &mut self,
+        repo: &GitRepository,
+        name: &str,
+    ) -> Result<crate::checkout_filter::Driver, GitRepositoryError> {
+        if let Some(driver) = self.filter_drivers.get(name) {
+            return Ok(driver.clone());
+        }
+        let process = repo
+            .config_value(&format!("filter.{name}.process"))?
+            .filter(|command| !command.is_empty());
+        let command = match &process {
+            Some(command) => Some(command.clone()),
+            None => repo
+                .config_value(&format!("filter.{name}.smudge"))?
+                .filter(|command| !command.is_empty()),
+        };
+        let config = repo
+            ._repository
+            .config()
+            .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+        let required = match config.get_bool(&format!("filter.{name}.required")) {
+            Ok(value) => value,
+            Err(error) if error.code() == ErrorCode::NotFound => false,
+            Err(error) => return Err(GitRepositoryError::Config(error_details(error))),
+        };
+        let driver = crate::checkout_filter::Driver {
+            name: name.to_owned(),
+            command,
+            process: process.is_some(),
+            required,
+        };
+        self.filter_drivers.insert(name.to_owned(), driver.clone());
+        Ok(driver)
     }
 }
