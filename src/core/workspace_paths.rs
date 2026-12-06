@@ -177,52 +177,81 @@ pub(crate) fn is_safe_repo_path_component(component: &str) -> bool {
 
 /// Rejects any repository-relative target whose existing ancestor directories
 /// (or target leaf) are symlinks or resolve outside `repo_root` (including
-/// Windows NTFS directory junctions).
-pub(crate) fn ensure_no_symlink_ancestors(repo_root: &Path, rel_path: &str) -> Result<(), String> {
-    let normalized = rel_path.replace('\\', "/");
-    let components = normalized.split('/').collect::<Vec<_>>();
-    if components.is_empty()
-        || components
-            .iter()
-            .any(|component| !is_safe_repo_path_component(component))
-    {
-        return Err(format!("unsafe repository path {rel_path:?}"));
-    }
+/// Windows NTFS directory junctions), reusing verified directory state across a
+/// batch of paths.
+pub(crate) struct SymlinkAncestorGuard<'a> {
+    repo_root: &'a Path,
+    canonical_root: PathBuf,
+    verified_dirs: std::collections::HashSet<PathBuf>,
+}
 
-    let canonical_root = fs::canonicalize(repo_root)
-        .map(|path| strip_windows_verbatim_path(&path))
-        .unwrap_or_else(|_| normalize_path(repo_root));
-    let mut current = repo_root.to_path_buf();
-    for component in components {
-        current.push(component);
-        match fs::symlink_metadata(&current) {
-            Ok(metadata) => {
-                if metadata.file_type().is_symlink() {
-                    return Err(format!(
-                        "refusing to follow symlink along repository path {rel_path:?}"
-                    ));
-                }
-                if metadata.is_dir() {
-                    if let Ok(resolved) = fs::canonicalize(&current) {
-                        let resolved = strip_windows_verbatim_path(&resolved);
-                        if !path_starts_with_root(&resolved, &canonical_root) {
-                            return Err(format!(
-                                "refusing repository path {rel_path:?} that resolves outside repository root"
-                            ));
-                        }
-                    }
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
-            Err(error) => {
-                return Err(format!(
-                    "could not inspect path {}: {error}",
-                    current.display()
-                ));
-            }
+impl<'a> SymlinkAncestorGuard<'a> {
+    pub(crate) fn new(repo_root: &'a Path) -> Self {
+        let canonical_root = fs::canonicalize(repo_root)
+            .map(|path| strip_windows_verbatim_path(&path))
+            .unwrap_or_else(|_| normalize_path(repo_root));
+        Self {
+            repo_root,
+            canonical_root,
+            verified_dirs: std::collections::HashSet::new(),
         }
     }
-    Ok(())
+
+    pub(crate) fn check(&mut self, rel_path: &str) -> Result<(), String> {
+        let normalized = rel_path.replace('\\', "/");
+        let components = normalized.split('/').collect::<Vec<_>>();
+        if components.is_empty()
+            || components
+                .iter()
+                .any(|component| !is_safe_repo_path_component(component))
+        {
+            return Err(format!("unsafe repository path {rel_path:?}"));
+        }
+
+        let mut current = self.repo_root.to_path_buf();
+        for component in components {
+            current.push(component);
+            if self.verified_dirs.contains(&current) {
+                continue;
+            }
+            match fs::symlink_metadata(&current) {
+                Ok(metadata) => {
+                    if metadata.file_type().is_symlink() {
+                        return Err(format!(
+                            "refusing to follow symlink along repository path {rel_path:?}"
+                        ));
+                    }
+                    if metadata.is_dir() {
+                        if let Ok(resolved) = fs::canonicalize(&current) {
+                            let resolved = strip_windows_verbatim_path(&resolved);
+                            if !path_starts_with_root(&resolved, &self.canonical_root) {
+                                return Err(format!(
+                                    "refusing repository path {rel_path:?} that resolves outside repository root"
+                                ));
+                            }
+                        }
+                        self.verified_dirs.insert(current.clone());
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(error) => {
+                    return Err(format!(
+                        "could not inspect path {}: {error}",
+                        current.display()
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn is_verified_dir(&self, path: &Path) -> bool {
+        self.verified_dirs.contains(path)
+    }
+}
+
+pub(crate) fn ensure_no_symlink_ancestors(repo_root: &Path, rel_path: &str) -> Result<(), String> {
+    SymlinkAncestorGuard::new(repo_root).check(rel_path)
 }
 
 fn strip_windows_verbatim_path(path: &Path) -> PathBuf {
@@ -561,5 +590,42 @@ mod tests {
             assert!(is_safe_repo_path_component_for_os(allowed, false));
             assert!(is_safe_repo_path_component_for_os(allowed, true));
         }
+    }
+
+    #[test]
+    fn symlink_ancestor_guard_caches_verified_dirs_and_rejects_unsafe_components() {
+        use super::SymlinkAncestorGuard;
+        use crate::test_support::Required;
+        use std::fs;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        let root = std::env::temp_dir().join(format!(
+            "soda-symlink-guard-{}-{}",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        let nested = root.join("src").join("mod_a");
+        fs::create_dir_all(&nested).required("create nested dirs");
+        let file_a = nested.join("a.txt");
+        let file_b = nested.join("b.txt");
+        fs::write(&file_a, b"a").required("write file a");
+        fs::write(&file_b, b"b").required("write file b");
+
+        let mut guard = SymlinkAncestorGuard::new(&root);
+        guard
+            .check("src/mod_a/a.txt")
+            .required("first check passes");
+        assert!(guard.is_verified_dir(&root.join("src")));
+        assert!(guard.is_verified_dir(&nested));
+        assert!(!guard.is_verified_dir(&file_a));
+
+        guard
+            .check("src/mod_a/b.txt")
+            .required("second check reuses verified dirs");
+        assert!(guard.check("src/mod_a/../escape.txt").is_err());
+        assert!(guard.check("src/.git/config").is_err());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

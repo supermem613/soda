@@ -61,6 +61,7 @@ struct PlannedFile {
     file_type: String,
     have_rev: String,
     content: Option<Vec<u8>>,
+    snapshot_bytes: Option<Option<Vec<u8>>>,
     outcome: &'static str,
     reason: String,
     conflict: bool,
@@ -381,9 +382,10 @@ fn preflight(request: PreflightRequest<'_>) -> Result<RestorePlan, String> {
     };
     let mut files = archive.files.clone();
     files.sort_by(|left, right| left.depot_path.cmp(&right.depot_path));
+    let mut symlink_guard = crate::workspace_paths::SymlinkAncestorGuard::new(&context.repo_root);
     let mut planned = Vec::with_capacity(files.len());
     for file in files {
-        planned.push(preflight_file(&preflight_ctx, &file)?);
+        planned.push(preflight_file(&preflight_ctx, &mut symlink_guard, &file)?);
     }
     Ok(RestorePlan {
         shelf_id,
@@ -407,13 +409,14 @@ struct PreflightContext<'a> {
 
 fn preflight_file(
     preflight_ctx: &PreflightContext<'_>,
+    symlink_guard: &mut crate::workspace_paths::SymlinkAncestorGuard<'_>,
     file: &ShelfFileRecord,
 ) -> Result<PlannedFile, String> {
     let context = preflight_ctx.context;
     let options = preflight_ctx.options;
     let path = depot_to_repo_relative(&file.depot_path);
     validate_repo_relative_path(&path)?;
-    crate::workspace_paths::ensure_no_symlink_ancestors(&context.repo_root, &path)?;
+    symlink_guard.check(&path)?;
     let folded = normalize_workspace_path(&path);
     if preflight_ctx.untracked_paths.contains(&folded) {
         return Err(format!(
@@ -463,6 +466,7 @@ fn preflight_file(
         if current.is_some() && head_bytes.as_deref() != current.as_deref() {
             return Err(local_wip_refusal(&path));
         }
+        let current_absent = current.is_none();
         return Ok(PlannedFile {
             path,
             depot_path: file.depot_path.clone(),
@@ -470,8 +474,9 @@ fn preflight_file(
             file_type,
             have_rev,
             content: None,
+            snapshot_bytes: Some(current),
             outcome: "delete",
-            reason: if current.is_none() {
+            reason: if current_absent {
                 "already absent".to_owned()
             } else {
                 "clean delete".to_owned()
@@ -572,6 +577,7 @@ fn preflight_file(
         file_type,
         have_rev,
         content: Some(content),
+        snapshot_bytes: Some(current),
         outcome: if conflict { "conflict" } else { "write" },
         reason: if preflight_ctx.conflict_paths.contains(path.as_str()) {
             format!("{reason}; existing carried conflict preserved")
@@ -638,10 +644,11 @@ where
         .iter()
         .map(|file| {
             let path = context.repo_root.join(&file.path);
-            Ok(FileSnapshot {
-                bytes: read_current_file(&path)?,
-                path,
-            })
+            let bytes = match &file.snapshot_bytes {
+                Some(snapshot) => snapshot.clone(),
+                None => read_current_file(&path)?,
+            };
+            Ok(FileSnapshot { bytes, path })
         })
         .collect::<Result<Vec<_>, String>>()?;
     let conflicts_before = read_optional_bytes(conflicts_path)?;
@@ -869,19 +876,22 @@ fn add_provenance_blocks(
 }
 
 fn apply_worktree_files(context: &WorkspaceContext, files: &[PlannedFile]) -> Result<(), String> {
+    let mut symlink_guard = crate::workspace_paths::SymlinkAncestorGuard::new(&context.repo_root);
     for file in files {
         validate_repo_relative_path(&file.path)?;
-        crate::workspace_paths::ensure_no_symlink_ancestors(&context.repo_root, &file.path)?;
+        symlink_guard.check(&file.path)?;
         let path = context.repo_root.join(&file.path);
         match file.content.as_deref() {
             Some(bytes) => {
                 if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent).map_err(|error| {
-                        format!(
-                            "could not create parent directory {}: {error}",
-                            parent.display()
-                        )
-                    })?;
+                    if !symlink_guard.is_verified_dir(parent) {
+                        fs::create_dir_all(parent).map_err(|error| {
+                            format!(
+                                "could not create parent directory {}: {error}",
+                                parent.display()
+                            )
+                        })?;
+                    }
                 }
                 fs::write(&path, bytes)
                     .map_err(|error| format!("could not write {}: {error}", path.display()))?;
@@ -1415,6 +1425,7 @@ mod tests {
                 action: "edit".to_owned(),
                 file_type: "text".to_owned(),
                 have_rev: "0000000".to_owned(),
+                snapshot_bytes: None,
                 outcome: "conflict",
                 reason: "three-way conflict".to_owned(),
                 conflict: true,
@@ -1483,6 +1494,7 @@ mod tests {
                 action: "edit".to_owned(),
                 file_type: "text".to_owned(),
                 have_rev: "0000000".to_owned(),
+                snapshot_bytes: None,
                 outcome: "write",
                 reason: "clean apply".to_owned(),
                 conflict: false,
