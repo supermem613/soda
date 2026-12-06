@@ -988,6 +988,41 @@ impl GitRepository {
         self.read_blob_worktree_form_with_scope(oid, path, true, false)
     }
 
+    pub(crate) fn local_checkout_eol_policies(
+        &self,
+    ) -> Result<(AutoCrlfPolicy, Option<CoreEolPolicy>), GitRepositoryError> {
+        let (autocrlf_raw, core_eol_raw) = self.checkout_eol_config_values(true)?;
+        let autocrlf = AutoCrlfPolicy::parse_config(autocrlf_raw.as_deref())
+            .map_err(GitRepositoryError::CheckoutForm)?;
+        let core_eol = CoreEolPolicy::parse_config(core_eol_raw.as_deref())
+            .map_err(GitRepositoryError::CheckoutForm)?;
+        Ok((autocrlf, core_eol))
+    }
+
+    pub(crate) fn read_blob_index_worktree_form_with_policies(
+        &self,
+        oid: Oid,
+        path: &Path,
+        autocrlf: AutoCrlfPolicy,
+        core_eol: Option<CoreEolPolicy>,
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        validate_checkout_form_path(path)?;
+        let attrs =
+            read_checkout_form_attributes(&self._repository, path, AttrCheckFlags::INDEX_ONLY)?;
+        let inputs = CheckoutEolInputs {
+            text: attrs.text,
+            eol: attrs.eol,
+            autocrlf,
+            core_eol,
+        };
+        let policy = inputs.resolve_checkout_form_policy(attrs.encoding);
+        let blob = self
+            ._repository
+            .find_blob(oid)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        self.checkout_builtin_form_with_inputs(blob.content(), policy, inputs)
+    }
+
     pub(crate) fn read_blob_checkout_worktree_form(
         &self,
         oid: Oid,

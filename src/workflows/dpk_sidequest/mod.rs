@@ -4,10 +4,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use git2::{ObjectType, Oid, Repository, Status, StatusOptions};
+#[cfg(test)]
+use git2::Repository;
+use git2::{DiffOptions, ErrorCode, ObjectType, Oid, Status, StatusOptions};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::checkout_form::{AutoCrlfPolicy, CoreEolPolicy};
 use crate::dpk::{
     verify_archive_matches_manifest, write_archive_to_writer, DpkAction, DpkFileType, DpkManifest,
     DpkRecord,
@@ -22,7 +25,6 @@ use crate::workspace_init::{
 };
 
 type Result<T> = std::result::Result<T, DpkOpsError>;
-type TreeEntries = BTreeMap<String, (Oid, i32)>;
 
 #[derive(Debug, Eq, PartialEq)]
 struct Image {
@@ -312,40 +314,60 @@ fn output_path(caller: &Path, output: &Path, context: &WorkspaceContext) -> Resu
     Ok(resolved)
 }
 
-fn tree_entries(repo: &Repository, commit: Oid) -> Result<TreeEntries> {
-    let tree = repo
-        .find_commit(commit)
-        .and_then(|commit| commit.tree())
-        .map_err(failed)?;
-    let mut entries = BTreeMap::new();
-    let mut failure = None;
-    let walked = tree.walk(git2::TreeWalkMode::PreOrder, |prefix, entry| {
-        if entry.kind() == Some(ObjectType::Tree) {
-            return git2::TreeWalkResult::Ok;
-        }
-        match entry.name() {
-            Ok(name) => {
-                entries.insert(format!("{prefix}{name}"), (entry.id(), entry.filemode()));
-            }
-            Err(error) => {
-                failure = Some(failed(error));
-                return git2::TreeWalkResult::Abort;
-            }
-        }
-        git2::TreeWalkResult::Ok
-    });
-    if let Some(error) = failure {
-        return Err(error);
-    }
-    walked.map_err(failed)?;
-    Ok(entries)
+fn is_gitattributes_path(path: &str) -> bool {
+    path.rsplit('/').next() == Some(".gitattributes")
 }
 
-fn commit_image(engine: &GitRepository, path: &str, oid: Oid, mode: i32) -> Result<Image> {
+fn collect_diff_paths(
+    diff: &git2::Diff<'_>,
+    candidates: &mut BTreeSet<String>,
+    attributes_changed: &mut bool,
+) -> Result<()> {
+    for delta in diff.deltas() {
+        for raw_path in [delta.old_file().path(), delta.new_file().path()]
+            .into_iter()
+            .flatten()
+        {
+            let path = raw_path
+                .to_str()
+                .ok_or_else(|| invalid("non-UTF8 sidequest path"))?;
+            if is_gitattributes_path(path) {
+                *attributes_changed = true;
+            }
+            candidates.insert(path.to_owned());
+        }
+    }
+    Ok(())
+}
+
+fn tree_entry_at(tree: &git2::Tree<'_>, path: &str) -> Result<Option<(Oid, i32)>> {
+    match tree.get_path(Path::new(path)) {
+        Ok(entry) if entry.kind() != Some(ObjectType::Tree) => {
+            Ok(Some((entry.id(), entry.filemode())))
+        }
+        Ok(_) => Ok(None),
+        Err(error) if error.code() == ErrorCode::NotFound => Ok(None),
+        Err(error) => Err(failed(error)),
+    }
+}
+
+fn commit_image(
+    engine: &GitRepository,
+    path: &str,
+    oid: Oid,
+    mode: i32,
+    autocrlf: AutoCrlfPolicy,
+    core_eol: Option<CoreEolPolicy>,
+) -> Result<Image> {
     let bytes = match mode {
         0o100644 | 0o100755 => Some(
             engine
-                .read_blob_index_worktree_form(oid, Path::new(path))
+                .read_blob_index_worktree_form_with_policies(
+                    oid,
+                    Path::new(path),
+                    autocrlf,
+                    core_eol,
+                )
                 .map_err(failed)?,
         ),
         0o120000 => Some(engine.read_blob(oid).map_err(failed)?),
@@ -355,7 +377,7 @@ fn commit_image(engine: &GitRepository, path: &str, oid: Oid, mode: i32) -> Resu
     Ok(Image { mode, bytes })
 }
 
-fn safe_path(root: &Path, path: &str) -> Result<()> {
+fn safe_path_cached(root: &Path, path: &str, checked_parents: &mut BTreeSet<String>) -> Result<()> {
     let relative = Path::new(path);
     if relative.is_absolute()
         || relative
@@ -368,11 +390,20 @@ fn safe_path(root: &Path, path: &str) -> Result<()> {
         return Err(invalid(format!("unsafe sidequest path {path}")));
     }
     let mut parent = root.to_path_buf();
+    let mut prefix = String::new();
     for component in relative
         .components()
         .take(relative.components().count().saturating_sub(1))
     {
-        parent.push(component.as_os_str());
+        let part = component.as_os_str();
+        parent.push(part);
+        if !prefix.is_empty() {
+            prefix.push('/');
+        }
+        prefix.push_str(&part.to_string_lossy());
+        if checked_parents.contains(&prefix) {
+            continue;
+        }
         match fs::symlink_metadata(&parent) {
             Ok(metadata) => {
                 #[cfg(windows)]
@@ -387,6 +418,7 @@ fn safe_path(root: &Path, path: &str) -> Result<()> {
                 if metadata.file_type().is_symlink() {
                     return Err(invalid(format!("symlink parent of {path} is unsupported")));
                 }
+                checked_parents.insert(prefix.clone());
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(failed(error)),
@@ -434,43 +466,63 @@ fn capture(context: &WorkspaceContext, entry: &SidequestEntry, profile: &Path) -
         ));
     }
     let base = bases[0];
-    let base_tree = tree_entries(repo, base)?;
-    let head_tree = tree_entries(repo, head)?;
-    let base_reader = (!base_tree.is_empty())
-        .then(|| engine.checkout_form_reader_at(base))
-        .transpose()
+    let base_tree = repo
+        .find_commit(base)
+        .and_then(|commit| commit.tree())
         .map_err(failed)?;
-    let mut head_reader: Option<GitRepository> = None;
+    let head_tree = repo
+        .find_commit(head)
+        .and_then(|commit| commit.tree())
+        .map_err(failed)?;
     let mut index = repo.index().map_err(failed)?;
-    // Reload the index from disk so the second race-check capture observes concurrent staging.
+    // WHY: Reload the index from disk so the second race-check capture observes concurrent staging.
     index.read(true).map_err(failed)?;
     if index.has_conflicts() {
         return Err(invalid("sidequest index contains unresolved conflicts"));
     }
     let mut indexed = BTreeMap::new();
+    let mut candidates = BTreeSet::new();
     for entry in index.iter() {
         let path = String::from_utf8(entry.path).map_err(failed)?;
-        indexed.insert(path, (entry.id, entry.mode as i32, entry.flags_extended));
+        let mode = entry.mode as i32;
+        if entry.flags_extended & 0x4000 != 0
+            || entry.flags & 0x8000 != 0
+            || (mode != 0o100644 && mode != 0o100755)
+        {
+            candidates.insert(path.clone());
+        }
+        indexed.insert(path, (entry.id, mode, entry.flags_extended));
     }
+    let mut diff_opts = DiffOptions::new();
+    diff_opts
+        .include_typechange(true)
+        .include_typechange_trees(true)
+        .disable_pathspec_match(true);
+    let mut attributes_changed = false;
+    if base != head {
+        let base_to_head = repo
+            .diff_tree_to_tree(Some(&base_tree), Some(&head_tree), Some(&mut diff_opts))
+            .map_err(failed)?;
+        collect_diff_paths(&base_to_head, &mut candidates, &mut attributes_changed)?;
+    }
+    let head_to_index = repo
+        .diff_tree_to_index(Some(&head_tree), Some(&index), Some(&mut diff_opts))
+        .map_err(failed)?;
+    collect_diff_paths(&head_to_index, &mut candidates, &mut attributes_changed)?;
     let mut options = StatusOptions::new();
     options
         .include_untracked(true)
         .recurse_untracked_dirs(true)
         .include_ignored(false);
     let statuses = repo.statuses(Some(&mut options)).map_err(failed)?;
-    let mut candidates: BTreeSet<_> = base_tree
-        .keys()
-        .chain(head_tree.keys())
-        .chain(indexed.keys())
-        .cloned()
-        .collect();
     let mut dirty = BTreeSet::new();
     let mut dirty_attributes = false;
     for status in statuses.iter() {
         let path = status.path().map_err(failed)?;
         candidates.insert(path.to_owned());
-        if path.rsplit('/').next() == Some(".gitattributes") && status.status() != Status::CURRENT {
+        if is_gitattributes_path(path) && status.status() != Status::CURRENT {
             dirty_attributes = true;
+            attributes_changed = true;
         }
         if status
             .status()
@@ -478,112 +530,6 @@ fn capture(context: &WorkspaceContext, entry: &SidequestEntry, profile: &Path) -
         {
             dirty.insert(path.to_owned());
         }
-    }
-    let mut original = BTreeMap::new();
-    let mut final_state = BTreeMap::new();
-    for path in candidates {
-        safe_path(&context.repo_root, &path)?;
-        if let Some(&(oid, mode)) = base_tree.get(&path) {
-            let reader = base_reader
-                .as_ref()
-                .ok_or_else(|| failed("missing base checkout form reader"))?;
-            original.insert(path.clone(), commit_image(reader, &path, oid, mode)?);
-        }
-        let mode = engine.read_worktree_file_mode(&path).map_err(failed)?;
-        let image = match mode {
-            GitFileMode::Regular | GitFileMode::Executable => {
-                #[cfg(windows)]
-                {
-                    use std::os::windows::fs::MetadataExt;
-                    let metadata =
-                        fs::symlink_metadata(context.repo_root.join(&path)).map_err(failed)?;
-                    if metadata.file_attributes() & 0x400 != 0 {
-                        return Err(invalid(format!(
-                            "reparse-point file at {path} is unsupported"
-                        )));
-                    }
-                }
-                let executable = mode == GitFileMode::Executable;
-                #[cfg(windows)]
-                let executable =
-                    executable || indexed.get(&path).is_some_and(|entry| entry.1 == 0o100755);
-                Some(Image {
-                    mode: if executable { 0o100755 } else { 0o100644 },
-                    bytes: Some(fs::read(context.repo_root.join(&path)).map_err(failed)?),
-                })
-            }
-            GitFileMode::Missing => {
-                if let Some(&(oid, mode, flags)) = indexed
-                    .get(&path)
-                    .filter(|entry| entry.2 & 0x4000 != 0 || entry.1 == 0o160000)
-                {
-                    if dirty_attributes && flags & 0x4000 != 0 {
-                        return Err(invalid("cannot capture unmaterialized sparse files with pending attribute changes"));
-                    }
-                    let reader = match (head == base, base_reader.as_ref()) {
-                        (true, Some(reader)) => reader,
-                        _ => {
-                            if head_reader.is_none() {
-                                head_reader =
-                                    Some(engine.checkout_form_reader_at(head).map_err(failed)?);
-                            }
-                            head_reader
-                                .as_ref()
-                                .ok_or_else(|| failed("missing head checkout form reader"))?
-                        }
-                    };
-                    Some(commit_image(reader, &path, oid, mode)?)
-                } else {
-                    None
-                }
-            }
-            GitFileMode::Symlink => Some(Image {
-                mode: 0o120000,
-                bytes: Some(
-                    fs::read_link(context.repo_root.join(&path))
-                        .map_err(failed)?
-                        .into_os_string()
-                        .into_string()
-                        .map_err(|_| invalid("non-UTF8 symlink target"))?
-                        .into_bytes(),
-                ),
-            }),
-            GitFileMode::Directory => {
-                if let Some(&(oid, mode, _)) =
-                    indexed.get(&path).filter(|entry| entry.1 == 0o160000)
-                {
-                    Some(Image {
-                        mode: if dirty.contains(&path) {
-                            0o040000
-                        } else {
-                            mode
-                        },
-                        bytes: Some(oid.to_string().into_bytes()),
-                    })
-                } else {
-                    return Err(invalid(format!(
-                        "file/directory replacement at {path} is unsupported"
-                    )));
-                }
-            }
-        };
-        if let Some(image) = image {
-            final_state.insert(path, image);
-        }
-    }
-    let mut refs = BTreeMap::new();
-    for reference in repo.references().map_err(failed)? {
-        let reference = reference.map_err(failed)?;
-        let name = reference.name().map_err(failed)?;
-        let target = reference
-            .target()
-            .map(|oid| oid.to_string())
-            .or(reference
-                .symbolic_target()
-                .map_err(failed)?
-                .map(str::to_owned))
-            .ok_or_else(|| invalid("reference without a target"))?;
-        refs.insert(name.to_owned(), target);
     }
     let config_snapshot = repo
         .config()
@@ -601,6 +547,176 @@ fn capture(context: &WorkspaceContext, entry: &SidequestEntry, profile: &Path) -
                 None
             },
         ));
+    }
+    let check_worktree_mode = cfg!(unix)
+        && config
+            .iter()
+            .rev()
+            .find(|(key, _)| key.eq_ignore_ascii_case("core.filemode"))
+            .and_then(|(_, value)| value.as_deref())
+            .is_some_and(|value| value.eq_ignore_ascii_case("false") || value == "0");
+    if attributes_changed {
+        // WHY: Attribute changes can alter checkout form for files whose blob OID did not change.
+        candidates.extend(indexed.keys().cloned());
+    } else if check_worktree_mode {
+        for (path, &(_, mode, _)) in &indexed {
+            if candidates.contains(path) {
+                continue;
+            }
+            let expected = if mode == 0o100755 {
+                GitFileMode::Executable
+            } else {
+                GitFileMode::Regular
+            };
+            if engine.read_worktree_file_mode(path).map_err(failed)? != expected {
+                candidates.insert(path.clone());
+            }
+        }
+    }
+    let mut checked_parents = BTreeSet::new();
+    for path in indexed.keys() {
+        safe_path_cached(&context.repo_root, path, &mut checked_parents)?;
+    }
+    let (autocrlf, core_eol) = engine.local_checkout_eol_policies().map_err(failed)?;
+    let mut base_reader: Option<GitRepository> = None;
+    let mut head_reader: Option<GitRepository> = None;
+    let mut original = BTreeMap::new();
+    let mut final_state = BTreeMap::new();
+    for path in &candidates {
+        safe_path_cached(&context.repo_root, path, &mut checked_parents)?;
+        if let Some((oid, mode)) = tree_entry_at(&base_tree, path)? {
+            let reader = match base_reader.as_ref() {
+                Some(reader) => reader,
+                None => {
+                    base_reader = Some(engine.checkout_form_reader_at(base).map_err(failed)?);
+                    base_reader
+                        .as_ref()
+                        .ok_or_else(|| failed("missing base checkout form reader"))?
+                }
+            };
+            original.insert(
+                path.clone(),
+                commit_image(reader, path, oid, mode, autocrlf, core_eol)?,
+            );
+        }
+        let mode = engine.read_worktree_file_mode(path).map_err(failed)?;
+        let image = match mode {
+            GitFileMode::Regular | GitFileMode::Executable => {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    let metadata =
+                        fs::symlink_metadata(context.repo_root.join(path)).map_err(failed)?;
+                    if metadata.file_attributes() & 0x400 != 0 {
+                        return Err(invalid(format!(
+                            "reparse-point file at {path} is unsupported"
+                        )));
+                    }
+                }
+                let executable = mode == GitFileMode::Executable;
+                #[cfg(windows)]
+                let executable =
+                    executable || indexed.get(path).is_some_and(|entry| entry.1 == 0o100755);
+                Some(Image {
+                    mode: if executable { 0o100755 } else { 0o100644 },
+                    bytes: Some(fs::read(context.repo_root.join(path)).map_err(failed)?),
+                })
+            }
+            GitFileMode::Missing => {
+                if let Some(&(oid, mode, flags)) = indexed
+                    .get(path)
+                    .filter(|entry| entry.2 & 0x4000 != 0 || entry.1 == 0o160000)
+                {
+                    if dirty_attributes && flags & 0x4000 != 0 {
+                        return Err(invalid("cannot capture unmaterialized sparse files with pending attribute changes"));
+                    }
+                    let reader = if head == base {
+                        match base_reader.as_ref() {
+                            Some(reader) => reader,
+                            None => {
+                                base_reader =
+                                    Some(engine.checkout_form_reader_at(base).map_err(failed)?);
+                                base_reader
+                                    .as_ref()
+                                    .ok_or_else(|| failed("missing base checkout form reader"))?
+                            }
+                        }
+                    } else {
+                        match head_reader.as_ref() {
+                            Some(reader) => reader,
+                            None => {
+                                head_reader =
+                                    Some(engine.checkout_form_reader_at(head).map_err(failed)?);
+                                head_reader
+                                    .as_ref()
+                                    .ok_or_else(|| failed("missing head checkout form reader"))?
+                            }
+                        }
+                    };
+                    Some(commit_image(reader, path, oid, mode, autocrlf, core_eol)?)
+                } else {
+                    None
+                }
+            }
+            GitFileMode::Symlink => Some(Image {
+                mode: 0o120000,
+                bytes: Some(
+                    fs::read_link(context.repo_root.join(path))
+                        .map_err(failed)?
+                        .into_os_string()
+                        .into_string()
+                        .map_err(|_| invalid("non-UTF8 symlink target"))?
+                        .into_bytes(),
+                ),
+            }),
+            GitFileMode::Directory => {
+                if let Some(&(oid, mode, _)) = indexed.get(path).filter(|entry| entry.1 == 0o160000)
+                {
+                    Some(Image {
+                        mode: if dirty.contains(path) { 0o040000 } else { mode },
+                        bytes: Some(oid.to_string().into_bytes()),
+                    })
+                } else {
+                    return Err(invalid(format!(
+                        "file/directory replacement at {path} is unsupported"
+                    )));
+                }
+            }
+        };
+        if let Some(image) = image {
+            final_state.insert(path.clone(), image);
+        }
+    }
+    // INVARIANT: Unchanged tracked files omitted from original/final_state must still participate
+    // in case-collision validation against changed or added paths.
+    let mut identities = BTreeSet::new();
+    for path in indexed
+        .keys()
+        .filter(|path| !candidates.contains(*path))
+        .chain(original.keys())
+        .chain(
+            final_state
+                .keys()
+                .filter(|path| !original.contains_key(*path)),
+        )
+    {
+        if !identities.insert(normalize_workspace_path_preserving_case(path).to_lowercase()) {
+            return Err(invalid(format!("case-colliding sidequest path {path}")));
+        }
+    }
+    let mut refs = BTreeMap::new();
+    for reference in repo.references().map_err(failed)? {
+        let reference = reference.map_err(failed)?;
+        let name = reference.name().map_err(failed)?;
+        let target = reference
+            .target()
+            .map(|oid| oid.to_string())
+            .or(reference
+                .symbolic_target()
+                .map_err(failed)?
+                .map(str::to_owned))
+            .ok_or_else(|| invalid("reference without a target"))?;
+        refs.insert(name.to_owned(), target);
     }
     let info = engine.info();
     let mut controls = BTreeMap::new();
