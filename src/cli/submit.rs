@@ -382,6 +382,7 @@ pub(super) fn run_submit(
             };
             let mut changes = Vec::new();
             let mut deleted_paths = Vec::new();
+            let mut submitted_worktree_stats = std::collections::HashMap::new();
             let mut clean_session = context.repository.worktree_clean_session();
             for target in &targets {
                 let path = PathBuf::from(git_relative_path(
@@ -469,6 +470,11 @@ pub(super) fn run_submit(
                         .cloned()
                         .unwrap_or_default();
                     if assignments.is_empty() {
+                        if let Ok(meta) = fs::symlink_metadata(repo_root.join(&path)) {
+                            if meta.file_type().is_file() {
+                                submitted_worktree_stats.insert(path.clone(), meta);
+                            }
+                        }
                         context
                             .repository
                             .read_worktree_bytes(&path)
@@ -510,6 +516,11 @@ pub(super) fn run_submit(
                     }
                     }
                 } else {
+                    if let Ok(meta) = fs::symlink_metadata(repo_root.join(&path)) {
+                        if meta.file_type().is_file() {
+                            submitted_worktree_stats.insert(path.clone(), meta);
+                        }
+                    }
                     context
                         .repository
                         .read_worktree_bytes(&path)
@@ -713,9 +724,12 @@ pub(super) fn run_submit(
                     )),
                 }
             }
-            if let Err(error) =
-                synchronize_submitted_index(&context.repository, commit, &index_paths)
-            {
+            if let Err(error) = synchronize_submitted_index(
+                &context.repository,
+                commit,
+                &index_paths,
+                &submitted_worktree_stats,
+            ) {
                 post_commit_errors.push(format!("updating the Git index failed: {error}"));
             }
             if let Err(error) = run_reference_transaction_phase(
@@ -912,36 +926,11 @@ pub(super) fn synchronize_submitted_index(
     repository: &crate::git_engine::GitRepository,
     commit: git2::Oid,
     paths: &[String],
+    worktree_stats: &std::collections::HashMap<PathBuf, std::fs::Metadata>,
 ) -> Result<(), String> {
     // Update only submitted paths so unrelated staged index entries are preserved.
-    let mut updates = Vec::with_capacity(paths.len());
-    for path in paths {
-        let path = Path::new(path);
-        let file_mode = repository
-            .read_file_mode_at(commit, path)
-            .map_err(|error| error.to_string())?;
-        let index_mode = match file_mode {
-            crate::git_engine::GitFileMode::Missing => {
-                updates.push((path.to_path_buf(), None));
-                continue;
-            }
-            crate::git_engine::GitFileMode::Regular => 0o100644,
-            crate::git_engine::GitFileMode::Executable => 0o100755,
-            mode => {
-                return Err(format!(
-                    "unsupported committed file mode for {}: {mode:?}",
-                    path.display()
-                ));
-            }
-        };
-        let blob = repository
-            .lookup_blob_at(commit, path)
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| format!("committed path {} has no blob", path.display()))?;
-        updates.push((path.to_path_buf(), Some((index_mode, blob))));
-    }
     repository
-        .synchronize_cacheinfo(&updates)
+        .synchronize_committed_index_paths(commit, paths, worktree_stats)
         .map_err(|error| error.to_string())
 }
 

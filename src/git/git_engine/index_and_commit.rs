@@ -599,6 +599,60 @@ impl GitRepository {
         &self,
         updates: &[(PathBuf, Option<(i32, Oid)>)],
     ) -> Result<(), GitRepositoryError> {
+        self.synchronize_cacheinfo_with_stats(updates, None)
+    }
+
+    pub(crate) fn synchronize_committed_index_paths(
+        &self,
+        commit: Oid,
+        paths: &[String],
+        worktree_stats: &std::collections::HashMap<PathBuf, std::fs::Metadata>,
+    ) -> Result<(), GitRepositoryError> {
+        let tree = self
+            ._repository
+            .find_commit(commit)
+            .and_then(|commit| commit.tree())
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut updates = Vec::with_capacity(paths.len());
+        for path in paths {
+            let path = Path::new(path);
+            let entry = match tree.get_path(path) {
+                Ok(entry) => entry,
+                Err(error) if error.code() == ErrorCode::NotFound => {
+                    updates.push((path.to_path_buf(), None));
+                    continue;
+                }
+                Err(error) => return Err(GitRepositoryError::Reference(error_details(error))),
+            };
+            let index_mode = match entry.filemode() {
+                0o100644 => 0o100644,
+                0o100755 => 0o100755,
+                mode => {
+                    return Err(GitRepositoryError::Index(GitErrorDetails {
+                        code: "UnsupportedFileMode".to_owned(),
+                        message: format!(
+                            "unsupported committed file mode for {}: {mode:o}",
+                            path.display()
+                        ),
+                    }));
+                }
+            };
+            if entry.kind() != Some(git2::ObjectType::Blob) {
+                return Err(GitRepositoryError::Index(GitErrorDetails {
+                    code: "MissingBlob".to_owned(),
+                    message: format!("committed path {} has no blob", path.display()),
+                }));
+            }
+            updates.push((path.to_path_buf(), Some((index_mode, entry.id()))));
+        }
+        self.synchronize_cacheinfo_with_stats(&updates, Some(worktree_stats))
+    }
+
+    fn synchronize_cacheinfo_with_stats(
+        &self,
+        updates: &[(PathBuf, Option<(i32, Oid)>)],
+        worktree_stats: Option<&std::collections::HashMap<PathBuf, std::fs::Metadata>>,
+    ) -> Result<(), GitRepositoryError> {
         for (path, update) in updates {
             validate_repository_relative_path(path)?;
             if update.is_some_and(|(mode, _)| mode <= 0) {
@@ -633,10 +687,10 @@ impl GitRepository {
             let Some((mode, oid)) = update else {
                 continue;
             };
-            let Some(path) = path.to_str() else {
+            let Some(path_str) = path.to_str() else {
                 return Err(GitRepositoryError::NonUtf8Path);
             };
-            let path_ref = Path::new(path);
+            let path_ref = Path::new(path_str);
             let prior_entry = index.get_path(path_ref, 0);
             let has_entry = (0..=3).any(|stage| index.get_path(path_ref, stage).is_some());
             if has_entry {
@@ -656,9 +710,13 @@ impl GitRepository {
                 id: *oid,
                 flags: 0,
                 flags_extended: 0,
-                path: path.as_bytes().to_vec(),
+                path: path_str.as_bytes().to_vec(),
             });
-            if entry.id != *oid {
+            if let Some(meta) = worktree_stats.and_then(|stats| stats.get(path)) {
+                // WHY: Populate live worktree stat metadata for full-file submits so subsequent
+                // status/submit commands do not re-hash just-submitted files from a zeroed stat cache.
+                populate_index_entry_stat(&mut entry, meta);
+            } else if entry.id != *oid {
                 entry.ctime = git2::IndexTime::new(0, 0);
                 entry.mtime = git2::IndexTime::new(0, 0);
                 entry.file_size = 0;
@@ -666,7 +724,7 @@ impl GitRepository {
             entry.id = *oid;
             entry.mode = *mode as u32;
             entry.flags &= !0x3000;
-            entry.path = path.as_bytes().to_vec();
+            entry.path = path_str.as_bytes().to_vec();
             index
                 .add(&entry)
                 .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
@@ -884,5 +942,55 @@ impl GitRepository {
         }
         walk_result.map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
         Ok(())
+    }
+}
+
+fn populate_index_entry_stat(entry: &mut git2::IndexEntry, meta: &std::fs::Metadata) {
+    let Ok(file_size) = u32::try_from(meta.len()) else {
+        entry.ctime = git2::IndexTime::new(0, 0);
+        entry.mtime = git2::IndexTime::new(0, 0);
+        entry.file_size = 0;
+        return;
+    };
+    let Some(mtime) = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+    else {
+        entry.ctime = git2::IndexTime::new(0, 0);
+        entry.mtime = git2::IndexTime::new(0, 0);
+        entry.file_size = 0;
+        return;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        entry.ctime = git2::IndexTime::new(meta.ctime() as i32, meta.ctime_nsec() as u32);
+        entry.mtime = git2::IndexTime::new(mtime.as_secs() as i32, mtime.subsec_nanos());
+        entry.dev = meta.dev() as u32;
+        entry.ino = meta.ino() as u32;
+        entry.uid = meta.uid();
+        entry.gid = meta.gid();
+        entry.file_size = file_size;
+    }
+    #[cfg(not(unix))]
+    {
+        let Some(ctime) = meta
+            .created()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        else {
+            entry.ctime = git2::IndexTime::new(0, 0);
+            entry.mtime = git2::IndexTime::new(0, 0);
+            entry.file_size = 0;
+            return;
+        };
+        entry.ctime = git2::IndexTime::new(ctime.as_secs() as i32, ctime.subsec_nanos());
+        entry.mtime = git2::IndexTime::new(mtime.as_secs() as i32, mtime.subsec_nanos());
+        entry.dev = 0;
+        entry.ino = 0;
+        entry.uid = 0;
+        entry.gid = 0;
+        entry.file_size = file_size;
     }
 }
