@@ -243,8 +243,34 @@ pub fn run_guard_hook_result(
     argv: impl IntoIterator<Item = impl Into<OsString>>,
     stdin: impl Into<Vec<u8>>,
 ) -> Option<HookResultV1> {
+    run_guard_hook_result_internal(repo_root, None, hook_name, || {
+        Ok::<_, std::convert::Infallible>((
+            argv.into_iter().map(Into::into).collect(),
+            stdin.into(),
+        ))
+    })
+    .unwrap_or_else(|never| match never {})
+}
+
+/// Runs a guard hook using an already-open `GitRepository` and lazily builds
+/// argv/stdin only when the hook candidate exists or needs provenance reporting.
+pub fn run_guard_hook_result_for_repository<E>(
+    repository: &crate::git_engine::GitRepository,
+    repo_root: &Path,
+    hook_name: &str,
+    build_payload: impl FnOnce() -> Result<(Vec<OsString>, Vec<u8>), E>,
+) -> Result<Option<HookResultV1>, E> {
+    run_guard_hook_result_internal(repo_root, Some(repository), hook_name, build_payload)
+}
+
+fn run_guard_hook_result_internal<E>(
+    repo_root: &Path,
+    repository: Option<&crate::git_engine::GitRepository>,
+    hook_name: &str,
+    build_payload: impl FnOnce() -> Result<(Vec<OsString>, Vec<u8>), E>,
+) -> Result<Option<HookResultV1>, E> {
     let (hook_path, provenance_error, developer_disabled) =
-        match lifecycle_hook_candidate_path(repo_root, hook_name) {
+        match lifecycle_hook_candidate_path_with_repository(repo_root, repository, hook_name) {
             Ok(LifecycleHookCandidate::Path(path)) => (path, None, false),
             Ok(LifecycleHookCandidate::DeveloperDisabled) => (
                 repo_root.join(".sd").join("git-hooks").join(hook_name),
@@ -258,20 +284,21 @@ pub fn run_guard_hook_result(
             ),
         };
     if provenance_error.is_none() && !developer_disabled && !hook_path.is_file() {
-        return None;
+        return Ok(None);
     }
 
+    let (argv, stdin) = build_payload()?;
     let plan = HookPlanV1::new(HookPhase::Guard, hook_name, hook_path, repo_root)
         .with_argv(argv)
         .with_stdin(stdin);
     let request = HookRequestV1::new(plan, HookExecutorKind::ApprovedHost);
     if developer_disabled {
-        return Some(HookResultV1::skipped(&request, "developer-disabled"));
+        return Ok(Some(HookResultV1::skipped(&request, "developer-disabled")));
     }
     if let Some(error) = provenance_error {
-        return Some(HookResultV1::failed_to_start(&request, error));
+        return Ok(Some(HookResultV1::failed_to_start(&request, error)));
     }
-    Some(execute_hook(&request))
+    Ok(Some(execute_hook(&request)))
 }
 
 pub fn run_reference_transaction_hook(
@@ -512,7 +539,10 @@ enum LifecycleHooksResolution {
     DeveloperDisabled,
 }
 
-fn lifecycle_hooks_dir(repo_root: &Path) -> Result<LifecycleHooksResolution, String> {
+fn lifecycle_hooks_dir_with_repository(
+    repo_root: &Path,
+    open_repository: Option<&crate::git_engine::GitRepository>,
+) -> Result<LifecycleHooksResolution, String> {
     let workspace = crate::workspace_paths::WorkspacePaths::from_repo_root(repo_root);
     let metadata_path = workspace.git_interlock_meta_path();
     match fs::symlink_metadata(workspace.root()) {
@@ -540,8 +570,15 @@ fn lifecycle_hooks_dir(repo_root: &Path) -> Result<LifecycleHooksResolution, Str
             ))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let repository = crate::git_engine::GitRepository::discover(repo_root)
-                .map_err(|error| error.to_string())?;
+            let discovered;
+            let repository = match open_repository {
+                Some(repository) => repository,
+                None => {
+                    discovered = crate::git_engine::GitRepository::discover(repo_root)
+                        .map_err(|error| error.to_string())?;
+                    &discovered
+                }
+            };
             let common_hooks = repository.info().common_git_dir.join("hooks");
             if crate::interlock::legacy_hooks_dir_for_doctor(repo_root)
                 .map_err(|error| error.to_string())?
@@ -580,7 +617,7 @@ fn lifecycle_hooks_dir(repo_root: &Path) -> Result<LifecycleHooksResolution, Str
     };
     let metadata = crate::interlock_meta::read_interlock_provenance(&metadata_path)
         .map_err(|error| error.to_string())?;
-    let hooks_dir = prior_hooks_dir(repo_root, &metadata)?;
+    let hooks_dir = prior_hooks_dir_with_repository(repo_root, open_repository, &metadata)?;
     crate::interlock::resolve_prior_hooks_policy(repo_root, &hooks_dir.to_string_lossy(), false)
         .map(|(path, _)| LifecycleHooksResolution::Directory(path))
         .map_err(|error| error.to_string())
@@ -596,8 +633,9 @@ fn is_managed_hooks_path(repo_root: &Path, configured: &str) -> bool {
     crate::interlock::managed_hooks_owner(&path).is_some()
 }
 
-fn prior_hooks_dir(
+fn prior_hooks_dir_with_repository(
     repo_root: &Path,
+    open_repository: Option<&crate::git_engine::GitRepository>,
     metadata: &crate::interlock_meta::InterlockMetadata,
 ) -> Result<PathBuf, String> {
     let workspace = crate::workspace_paths::WorkspacePaths::from_repo_root(repo_root);
@@ -612,8 +650,15 @@ fn prior_hooks_dir(
         ));
     }
     if metadata.prior_hooks_path.is_empty() {
-        let repository = crate::git_engine::GitRepository::discover(repo_root)
-            .map_err(|error| error.to_string())?;
+        let discovered;
+        let repository = match open_repository {
+            Some(repository) => repository,
+            None => {
+                discovered = crate::git_engine::GitRepository::discover(repo_root)
+                    .map_err(|error| error.to_string())?;
+                &discovered
+            }
+        };
         Ok(repository.info().common_git_dir.join("hooks"))
     } else {
         Ok(crate::interlock::provenance_prior_path(metadata, repo_root))
@@ -629,7 +674,15 @@ fn lifecycle_hook_candidate_path(
     repo_root: &Path,
     hook_name: &str,
 ) -> Result<LifecycleHookCandidate, String> {
-    match lifecycle_hooks_dir(repo_root)? {
+    lifecycle_hook_candidate_path_with_repository(repo_root, None, hook_name)
+}
+
+fn lifecycle_hook_candidate_path_with_repository(
+    repo_root: &Path,
+    open_repository: Option<&crate::git_engine::GitRepository>,
+    hook_name: &str,
+) -> Result<LifecycleHookCandidate, String> {
+    match lifecycle_hooks_dir_with_repository(repo_root, open_repository)? {
         LifecycleHooksResolution::Directory(path) => {
             Ok(LifecycleHookCandidate::Path(path.join(hook_name)))
         }

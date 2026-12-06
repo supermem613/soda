@@ -32,42 +32,99 @@ impl GitRepository {
         Ok(result)
     }
 
+    pub fn has_remote(&self, remote_name: &str) -> Result<bool, GitRepositoryError> {
+        if remote_name.is_empty() {
+            return Ok(false);
+        }
+        match self._repository.find_remote(remote_name) {
+            Ok(_) => Ok(true),
+            Err(error) if error.code() == ErrorCode::NotFound => Ok(false),
+            Err(error) => Err(GitRepositoryError::Remote(error_details(error))),
+        }
+    }
+
     pub fn fetch_remote(
         &self,
         remote_name: &str,
         refspecs: &[&str],
     ) -> Result<Option<Oid>, GitRepositoryError> {
-        let provider =
-            self.configured_credential_provider_for_remote(remote_name, Direction::Fetch)?;
-        self.fetch_remote_authenticated(remote_name, refspecs, provider)
+        self.fetch_remote_internal(remote_name, refspecs, None, true)
     }
 
     pub fn fetch_remote_authenticated(
         &self,
         remote_name: &str,
         refspecs: &[&str],
+        provider: Option<GitCredentialProvider>,
+    ) -> Result<Option<Oid>, GitRepositoryError> {
+        self.fetch_remote_internal(remote_name, refspecs, provider, false)
+    }
+
+    fn fetch_remote_internal(
+        &self,
+        remote_name: &str,
+        refspecs: &[&str],
         mut provider: Option<GitCredentialProvider>,
+        resolve_configured_provider: bool,
     ) -> Result<Option<Oid>, GitRepositoryError> {
         if remote_name.is_empty() {
             return Err(empty_remote_name_error());
         }
 
-        let (scoped, ssh) =
-            self.ssh_remote_repository(remote_name, Direction::Fetch, &mut provider)?;
-        let repository = scoped.as_ref().unwrap_or(&self._repository);
-        let mut remote = repository
+        let mut direct_remote = self
+            ._repository
             .find_remote(remote_name)
             .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        let remote_url = remote_effective_url(&direct_remote, Direction::Fetch)?;
         let trace =
             crate::transport_trace::TransportTrace::resolve(self.info().worktree.as_deref());
-        fetch_remote_with_provider(
-            &mut remote,
-            remote_name,
-            refspecs,
-            provider,
-            ssh.map(|ssh| ssh.trust),
-            trace,
-        )?;
+        if let Some(url) = remote_url.filter(|url| is_ssh_remote_url(url)) {
+            let ssh = match provider
+                .as_mut()
+                .and_then(|provider| provider.ssh_transport.take())
+            {
+                Some(ssh) => ssh,
+                None => {
+                    let ssh = ssh_transport::SshTransport::resolve(url)?;
+                    if resolve_configured_provider {
+                        let callback = ssh.credential_callback()?;
+                        provider = Some(GitCredentialProvider {
+                            callback,
+                            ssh_transport: None,
+                        });
+                    }
+                    ssh
+                }
+            };
+            let scoped = ssh.repository(&self._repository, remote_name, false)?;
+            let mut remote = scoped
+                .find_remote(remote_name)
+                .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+            fetch_remote_with_provider(
+                &mut remote,
+                remote_name,
+                refspecs,
+                provider,
+                Some(ssh.trust),
+                trace,
+            )?;
+        } else {
+            if resolve_configured_provider && remote_url.is_some_and(is_https_remote_url) {
+                let config = self
+                    ._repository
+                    .config()
+                    .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+                provider = Some(git_config_credential_provider(config));
+            }
+            fetch_remote_with_provider(
+                &mut direct_remote,
+                remote_name,
+                refspecs,
+                provider,
+                None,
+                trace,
+            )?;
+        }
 
         let mut fetched_target = None;
         match self._repository.fetchhead_foreach(|_, _, oid, _| {
@@ -85,9 +142,7 @@ impl GitRepository {
         remote_name: &str,
         refspecs: &[&str],
     ) -> Result<(), GitRepositoryError> {
-        let provider =
-            self.configured_credential_provider_for_remote(remote_name, Direction::Push)?;
-        self.push_remote_authenticated(remote_name, refspecs, provider)
+        self.push_remote_internal(remote_name, refspecs, None, true, None, None)
     }
 
     pub fn push_remote_authenticated(
@@ -112,12 +167,11 @@ impl GitRepository {
         target_ref: &str,
         expected: Oid,
     ) -> Result<(), GitRepositoryError> {
-        let provider =
-            self.configured_credential_provider_for_remote(remote_name, Direction::Push)?;
-        self.push_remote_authenticated_with_expectations(
+        self.push_remote_internal(
             remote_name,
             refspecs,
-            provider,
+            None,
+            true,
             Some((target_ref.to_owned(), expected)),
             None,
         )
@@ -131,12 +185,11 @@ impl GitRepository {
         expected_dst: Oid,
         lease: Option<Oid>,
     ) -> Result<(), GitRepositoryError> {
-        let provider =
-            self.configured_credential_provider_for_remote(remote_name, Direction::Push)?;
-        self.push_remote_authenticated_with_expectations(
+        self.push_remote_internal(
             remote_name,
             refspecs,
-            provider,
+            None,
+            true,
             lease.map(|expected| (target_ref.to_owned(), expected)),
             Some((target_ref.to_owned(), expected_dst)),
         )
@@ -146,7 +199,19 @@ impl GitRepository {
         &self,
         remote_name: &str,
         refspecs: &[&str],
+        provider: Option<GitCredentialProvider>,
+        lease: Option<(String, Oid)>,
+        pinned_dst: Option<(String, Oid)>,
+    ) -> Result<(), GitRepositoryError> {
+        self.push_remote_internal(remote_name, refspecs, provider, false, lease, pinned_dst)
+    }
+
+    fn push_remote_internal(
+        &self,
+        remote_name: &str,
+        refspecs: &[&str],
         mut provider: Option<GitCredentialProvider>,
+        resolve_configured_provider: bool,
         lease: Option<(String, Oid)>,
         pinned_dst: Option<(String, Oid)>,
     ) -> Result<(), GitRepositoryError> {
@@ -154,23 +219,62 @@ impl GitRepository {
             return Err(empty_remote_name_error());
         }
 
-        let (scoped, ssh) =
-            self.ssh_remote_repository(remote_name, Direction::Push, &mut provider)?;
-        let repository = scoped.as_ref().unwrap_or(&self._repository);
-        let mut remote = repository
+        let mut direct_remote = self
+            ._repository
             .find_remote(remote_name)
             .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        let remote_url = remote_effective_url(&direct_remote, Direction::Push)?;
         let trace =
             crate::transport_trace::TransportTrace::resolve(self.info().worktree.as_deref());
-        push_remote_with_provider(
-            &mut remote,
-            remote_name,
-            refspecs,
-            provider,
-            PushGuards { lease, pinned_dst },
-            ssh.map(|ssh| ssh.trust),
-            trace,
-        )
+        if let Some(url) = remote_url.filter(|url| is_ssh_remote_url(url)) {
+            let ssh = match provider
+                .as_mut()
+                .and_then(|provider| provider.ssh_transport.take())
+            {
+                Some(ssh) => ssh,
+                None => {
+                    let ssh = ssh_transport::SshTransport::resolve(url)?;
+                    if resolve_configured_provider {
+                        let callback = ssh.credential_callback()?;
+                        provider = Some(GitCredentialProvider {
+                            callback,
+                            ssh_transport: None,
+                        });
+                    }
+                    ssh
+                }
+            };
+            let scoped = ssh.repository(&self._repository, remote_name, true)?;
+            let mut remote = scoped
+                .find_remote(remote_name)
+                .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+            push_remote_with_provider(
+                &mut remote,
+                remote_name,
+                refspecs,
+                provider,
+                PushGuards { lease, pinned_dst },
+                Some(ssh.trust),
+                trace,
+            )
+        } else {
+            if resolve_configured_provider && remote_url.is_some_and(is_https_remote_url) {
+                let config = self
+                    ._repository
+                    .config()
+                    .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+                provider = Some(git_config_credential_provider(config));
+            }
+            push_remote_with_provider(
+                &mut direct_remote,
+                remote_name,
+                refspecs,
+                provider,
+                PushGuards { lease, pinned_dst },
+                None,
+                trace,
+            )
+        }
     }
 
     pub(super) fn ssh_remote_repository(
@@ -310,6 +414,20 @@ impl GitRepository {
         }
         result
     }
+}
+
+fn remote_effective_url<'a>(
+    remote: &'a git2::Remote<'_>,
+    direction: Direction,
+) -> Result<Option<&'a str>, GitRepositoryError> {
+    match direction {
+        Direction::Fetch => remote.url().map(Some),
+        Direction::Push => remote.pushurl().and_then(|push_url| match push_url {
+            Some(url) => Ok(Some(url)),
+            None => remote.url().map(Some),
+        }),
+    }
+    .map_err(|error| GitRepositoryError::Remote(error_details(error)))
 }
 
 // Align transport/checkout detail cadence with the 80 ms terminal spinner interval

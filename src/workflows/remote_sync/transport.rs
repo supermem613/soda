@@ -677,7 +677,7 @@ pub(super) fn push_core(
             Some(expected) => Some(expected.oid()),
             None => options.force.then_some(Oid::ZERO_SHA1),
         };
-        push_ref(context, &target, options.force, lease)?;
+        push_ref_checked(context, &target, options.force, lease)?;
         stream::record_published(
             context,
             timestamp,
@@ -721,9 +721,13 @@ pub(super) fn push_core(
 
     crate::progress::phase("Comparing local and remote history");
     let repository = &context.repository;
-    let (ahead, behind) = repository
-        .ahead_behind(target.ours, remote_tip)
-        .map_err(git_error)?;
+    let (ahead, behind) = if remote_tip == target.ours {
+        (0, 0)
+    } else {
+        repository
+            .ahead_behind(target.ours, remote_tip)
+            .map_err(git_error)?
+    };
     let same_target = target.lease_allowed
         && target
             .last_pushed_tip
@@ -748,7 +752,7 @@ pub(super) fn push_core(
     };
     let push_files_changed = if action == "up-to-date" {
         0
-    } else if action == "force-with-lease" {
+    } else if action == "force-with-lease" || action == "fast-forward" {
         repository
             .diff_commits(remote_tip, target.ours)
             .map_err(git_error)?
@@ -791,7 +795,7 @@ pub(super) fn push_core(
         } else {
             force.then_some(remote_tip)
         };
-        push_ref(context, &target, force, lease)?;
+        push_ref_checked(context, &target, force, lease)?;
     }
     stream::record_published(
         context,
@@ -981,6 +985,7 @@ pub(crate) fn fetch_branch(
         .map_err(git_error)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn push_ref(
     context: &WorkspaceContext,
     target: &StreamTarget,
@@ -989,6 +994,15 @@ pub(super) fn push_ref(
 ) -> Result<(), RemoteSyncError> {
     crate::config::require_push_allowed(&context.repository.info().common_git_dir)
         .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    push_ref_checked(context, target, force, lease)
+}
+
+fn push_ref_checked(
+    context: &WorkspaceContext,
+    target: &StreamTarget,
+    force: bool,
+    lease: Option<Oid>,
+) -> Result<(), RemoteSyncError> {
     crate::progress::phase("Pushing local changes");
     let prefix = if force { "+" } else { "" };
     let target_ref = format!("refs/heads/{}", target.branch);
@@ -1012,30 +1026,35 @@ pub(super) fn run_pre_push_guard(
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<(), RemoteSyncError> {
     crate::progress::phase("Running pre-push hooks");
-    let remote = context
-        .repository
-        .list_remotes()
-        .map_err(git_error)?
-        .into_iter()
-        .find(|remote| remote.name == target.remote)
-        .ok_or_else(|| {
-            RemoteSyncError::Failed(format!("remote {} is not configured", target.remote))
-        })?;
-    let remote_url = remote.push_url.unwrap_or(remote.fetch_url);
-    let remote_ref = format!("refs/heads/{}", target.branch);
-    let old_oid = remote_tip
-        .map(|oid| oid.to_string())
-        .unwrap_or_else(|| "0".repeat(target.ours.to_string().len()));
-    let stdin = format!(
-        "{} {} {} {}\n",
-        target.source_ref, target.ours, remote_ref, old_oid
-    );
-    let result = crate::hook_protocol::run_guard_hook_result(
+    let result = crate::hook_protocol::run_guard_hook_result_for_repository(
+        &context.repository,
         &context.repo_root,
         "pre-push",
-        [target.remote.clone(), remote_url],
-        stdin.into_bytes(),
-    );
+        || -> Result<(Vec<std::ffi::OsString>, Vec<u8>), RemoteSyncError> {
+            let remote = context
+                .repository
+                .list_remotes()
+                .map_err(git_error)?
+                .into_iter()
+                .find(|remote| remote.name == target.remote)
+                .ok_or_else(|| {
+                    RemoteSyncError::Failed(format!("remote {} is not configured", target.remote))
+                })?;
+            let remote_url = remote.push_url.unwrap_or(remote.fetch_url);
+            let remote_ref = format!("refs/heads/{}", target.branch);
+            let old_oid = remote_tip
+                .map(|oid| oid.to_string())
+                .unwrap_or_else(|| "0".repeat(target.ours.to_string().len()));
+            let stdin = format!(
+                "{} {} {} {}\n",
+                target.source_ref, target.ours, remote_ref, old_oid
+            );
+            Ok((
+                vec![target.remote.clone().into(), remote_url.into()],
+                stdin.into_bytes(),
+            ))
+        },
+    )?;
     let Some(result) = result else {
         return Ok(());
     };
@@ -1121,8 +1140,11 @@ pub(super) fn merge_remote(
             )
             .map_err(git_error)?;
         let _ = fs_remove(&transaction_path);
-        conflicts::write_conflict_store(&paths.conflicts_path(&context.worktree), Vec::new())
-            .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+        let conflicts_path = paths.conflicts_path(&context.worktree);
+        if conflicts_path.exists() {
+            conflicts::write_conflict_store(&conflicts_path, Vec::new())
+                .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+        }
         let commits = incoming_commits(&context.repository, target.ours, theirs)?;
         let files_changed = context
             .repository
@@ -1337,8 +1359,7 @@ pub(super) fn validate_remote(
     context: &WorkspaceContext,
     remote: &str,
 ) -> Result<(), RemoteSyncError> {
-    let remotes = context.repository.list_remotes().map_err(git_error)?;
-    if remotes.iter().any(|entry| entry.name == remote) {
+    if context.repository.has_remote(remote).map_err(git_error)? {
         Ok(())
     } else {
         Err(RemoteSyncError::Failed(format!(

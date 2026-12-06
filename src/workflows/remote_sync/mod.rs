@@ -836,9 +836,13 @@ fn pull_core(
 
     crate::progress::phase("Comparing local and remote history");
     let repository = &context.repository;
-    let (ahead, behind) = repository
-        .ahead_behind(target.ours, theirs)
-        .map_err(git_error)?;
+    let (ahead, behind) = if target.ours == theirs {
+        (0, 0)
+    } else {
+        repository
+            .ahead_behind(target.ours, theirs)
+            .map_err(git_error)?
+    };
 
     if options.fetch_only {
         let commits = incoming_commits(repository, target.ours, theirs)?;
