@@ -6,6 +6,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use git2::{ObjectType, Oid};
 use serde_json::{json, Value};
 
+mod path_resolver;
+
+use path_resolver::PackPathResolver;
+
 use crate::dpk::{
     read_archive, write_archive, DpkAction, DpkArchive, DpkFileType, DpkManifest, DpkRecord,
 };
@@ -18,7 +22,10 @@ use crate::workspace::{
     classify_workspace_file, find_opened_file, normalize_workspace_path, validate_changelist_name,
     WorkspaceFileType, DEFAULT_CHANGELIST,
 };
-use crate::workspace_init::{cli_workspace, read_repo_meta, WorkspaceContext};
+use crate::workspace_init::{
+    cli_workspace, cli_workspace_from_repository_with_transaction_barrier,
+    cli_workspace_with_transaction_barrier, read_repo_meta, WorkspaceContext,
+};
 use crate::workspace_store::WorkspaceStoreError;
 
 #[derive(Debug)]
@@ -62,8 +69,18 @@ pub fn run(
     repo_root: &Path,
     journal_event_id: Option<&str>,
 ) -> Result<Value, DpkOpsError> {
+    run_with_repository(command, args, repo_root, journal_event_id, None)
+}
+
+pub(crate) fn run_with_repository(
+    command: &str,
+    args: &[String],
+    repo_root: &Path,
+    journal_event_id: Option<&str>,
+    discovered_repository: Option<GitRepository>,
+) -> Result<Value, DpkOpsError> {
     match command {
-        "pack" => run_pack(args, repo_root, journal_event_id),
+        "pack" => run_pack(args, repo_root, journal_event_id, discovered_repository),
         "apply" => run_apply(args, repo_root),
         "materialize" => run_materialize(args, repo_root),
         _ => Err(DpkOpsError::Invalid(format!(
@@ -76,21 +93,13 @@ fn run_pack(
     args: &[String],
     repo_root: &Path,
     journal_event_id: Option<&str>,
+    discovered_repository: Option<GitRepository>,
 ) -> Result<Value, DpkOpsError> {
     let options = parse_pack_options(args)?;
-    if options.inspect.is_none() && options.verify.is_none() {
-        crate::snapshot::assert_native_ownership_before_context(repo_root)
-            .map_err(DpkOpsError::Failed)?;
-    }
-    if let Some(sidequest) = options.sidequest.as_deref() {
-        let output = options.output.as_deref().ok_or_else(|| {
-            DpkOpsError::Invalid("pack -s requires -o <external-file.dpk>".to_owned())
-        })?;
-        return crate::dpk_sidequest::run(repo_root, sidequest, output);
-    }
     if options.inspect.is_some() || options.verify.is_some() {
         if options.inspect.is_some() && options.verify.is_some()
             || options.changelist.is_some()
+            || options.sidequest.is_some()
             || options.from_diff.is_some()
             || options.output.is_some()
         {
@@ -100,6 +109,21 @@ fn run_pack(
         }
         return inspect_or_verify_pack(&options, repo_root);
     }
+    if let Some(repository) = discovered_repository.as_ref() {
+        crate::snapshot::assert_native_ownership_for_repository(repository)
+            .map_err(DpkOpsError::Failed)?;
+    } else {
+        crate::snapshot::assert_native_ownership_before_context(repo_root)
+            .map_err(DpkOpsError::Failed)?;
+    }
+    if let Some(sidequest) = options.sidequest.as_deref() {
+        let output = options.output.as_deref().ok_or_else(|| {
+            DpkOpsError::Invalid("pack -s requires -o <external-file.dpk>".to_owned())
+        })?;
+        let timestamp = timestamp_now()?;
+        let _ = workspace_context_with_barrier(repo_root, &timestamp, discovered_repository)?;
+        return crate::dpk_sidequest::run(repo_root, sidequest, output);
+    }
 
     if let Some(bundle) = options.from_diff.as_deref() {
         return run_pack_from_diff(
@@ -107,11 +131,12 @@ fn run_pack(
             options.output.as_deref(),
             repo_root,
             journal_event_id,
+            discovered_repository,
         );
     }
 
     let timestamp = timestamp_now()?;
-    let context = workspace_context(repo_root, &timestamp)?;
+    let context = workspace_context_with_barrier(repo_root, &timestamp, discovered_repository)?;
     crate::locks::run_guarded(
         context.store.lock_path(),
         crate::locks::LockOptions::default(),
@@ -157,9 +182,21 @@ fn run_pack(
         .get(&changelist)
         .ok_or_else(|| DpkOpsError::Invalid(format!("changelist {changelist} is unknown")))?;
 
-    let mut records = Vec::new();
+    let mut requested_paths = Vec::with_capacity(changelist_state.files.len());
     for file in &changelist_state.files {
-        records.extend(pack_records(&context, &pending, &changelist, file)?);
+        requested_paths.push(repo_relative_path(&context.repo_root, &file.workspace_path)?);
+    }
+    let resolver = PackPathResolver::build(context.repository.native_repository(), &requested_paths)?;
+    let mut records = Vec::new();
+    for (file, requested_path) in changelist_state.files.iter().zip(requested_paths.iter()) {
+        records.extend(pack_records(
+            &context,
+            &pending,
+            &changelist,
+            file,
+            requested_path,
+            &resolver,
+        )?);
     }
     if records.is_empty() {
         return Err(DpkOpsError::Invalid(format!(
@@ -384,6 +421,7 @@ fn run_pack_from_diff(
     requested_output: Option<&Path>,
     repo_root: &Path,
     journal_event_id: Option<&str>,
+    discovered_repository: Option<GitRepository>,
 ) -> Result<Value, DpkOpsError> {
     let bundle_path = resolve_filesystem_artifact_path(repo_root, bundle_path);
     let bundle =
@@ -395,7 +433,7 @@ fn run_pack_from_diff(
     }
 
     let timestamp = timestamp_now()?;
-    let context = workspace_context(repo_root, &timestamp)?;
+    let context = workspace_context_with_barrier(repo_root, &timestamp, discovered_repository)?;
     let mut records = bundle.records;
     for (sequence, record) in records.iter_mut().enumerate() {
         record.seqno = u32::try_from(sequence).map_err(|_| {
@@ -893,6 +931,8 @@ fn pack_records(
     pending: &PendingState,
     changelist: &str,
     file: &OpenedFile,
+    requested_path: &str,
+    resolver: &PackPathResolver<'_>,
 ) -> Result<Vec<DpkRecord>, DpkOpsError> {
     if file.action == "move" {
         let old_workspace = file.moved_from.as_deref().ok_or_else(|| {
@@ -904,17 +944,11 @@ fn pack_records(
         let file_type = parse_file_type(&file.file_type)?;
         let old_rel = repo_relative_path(&context.repo_root, old_workspace)?;
         let old_depot = validate_depot_path(&format!("//depot/{old_rel}"))?;
-        let new_requested = repo_relative_path(&context.repo_root, &file.workspace_path)?;
-        let new_rel = resolve_pack_path(context, &new_requested)?;
+        let new_rel = resolver.resolve(requested_path)?;
         let new_depot = validate_depot_path(&file.depot_path)?;
 
-        ensure_regular_mode(
-            context
-                .repository
-                .read_head_file_mode(&old_rel)
-                .map_err(git_failed)?,
-            &old_rel,
-        )?;
+        let (old_head_mode, old_head_blob) = resolver.head_mode_and_blob(&old_rel)?;
+        ensure_regular_mode(old_head_mode, &old_rel)?;
         ensure_regular_mode(
             context
                 .repository
@@ -922,10 +956,6 @@ fn pack_records(
                 .map_err(git_failed)?,
             &new_rel,
         )?;
-        let old_head_blob = context
-            .repository
-            .read_blob_at_head(&old_rel)
-            .map_err(git_failed)?;
         let new_worktree = require_worktree(
             context
                 .repository
@@ -988,7 +1018,14 @@ fn pack_records(
         );
         return Ok(vec![delete_record, add_record]);
     }
-    Ok(vec![pack_record(context, pending, changelist, file)?])
+    Ok(vec![pack_record(
+        context,
+        pending,
+        changelist,
+        file,
+        requested_path,
+        resolver,
+    )?])
 }
 
 fn pack_record(
@@ -996,11 +1033,12 @@ fn pack_record(
     pending: &PendingState,
     changelist: &str,
     file: &OpenedFile,
+    requested_path: &str,
+    resolver: &PackPathResolver<'_>,
 ) -> Result<DpkRecord, DpkOpsError> {
     let action = parse_action(&file.action)?;
     let file_type = parse_file_type(&file.file_type)?;
-    let requested_path = repo_relative_path(&context.repo_root, &file.workspace_path)?;
-    let rel_path = resolve_pack_path(context, &requested_path)?;
+    let rel_path = resolver.resolve(requested_path)?;
     let depot_path = validate_depot_path(&file.depot_path)?;
     let worktree_mode = context
         .repository
@@ -1009,19 +1047,10 @@ fn pack_record(
     if !matches!(action, DpkAction::Delete) {
         ensure_regular_mode(worktree_mode, &rel_path)?;
     }
+    let (head_mode, head_blob) = resolver.head_mode_and_blob(&rel_path)?;
     if !matches!(action, DpkAction::Add) {
-        ensure_regular_mode(
-            context
-                .repository
-                .read_head_file_mode(&rel_path)
-                .map_err(git_failed)?,
-            &rel_path,
-        )?;
+        ensure_regular_mode(head_mode, &rel_path)?;
     }
-    let head_blob = context
-        .repository
-        .read_blob_at_head(&rel_path)
-        .map_err(git_failed)?;
     let worktree = context
         .repository
         .read_worktree_bytes(&rel_path)
@@ -1085,63 +1114,14 @@ fn pack_record(
     ))
 }
 
+#[cfg(test)]
 fn resolve_pack_path(
     context: &WorkspaceContext,
     requested_path: &str,
 ) -> Result<String, DpkOpsError> {
-    let identity = normalize_workspace_path(requested_path);
-    let repository = crate::git_engine::discover_native_repository(&context.repo_root)
-        .map_err(|error| DpkOpsError::Failed(error.to_string()))?;
-
-    let head_tree = match repository.head() {
-        Ok(head) => Some(
-            head.peel_to_commit()
-                .and_then(|commit| commit.tree())
-                .map_err(|error| DpkOpsError::Failed(error.to_string()))?,
-        ),
-        Err(error) if error.code() == git2::ErrorCode::UnbornBranch => None,
-        Err(error) => return Err(DpkOpsError::Failed(error.to_string())),
-    };
-    let mut head_matches = BTreeSet::new();
-    if let Some(tree) = head_tree {
-        tree.walk(git2::TreeWalkMode::PreOrder, |root, entry| {
-            if let Ok(name) = entry.name() {
-                let path = format!("{root}{name}");
-                if normalize_workspace_path(&path) == identity {
-                    head_matches.insert(path);
-                }
-            }
-            git2::TreeWalkResult::Ok
-        })
-        .map_err(|error| DpkOpsError::Failed(error.to_string()))?;
-    }
-
-    let mut index_matches = BTreeSet::new();
-    let index = repository
-        .index()
-        .map_err(|error| DpkOpsError::Failed(error.to_string()))?;
-    for entry in index.iter() {
-        if let Ok(path) = String::from_utf8(entry.path) {
-            if normalize_workspace_path(&path) == identity {
-                index_matches.insert(path);
-            }
-        }
-    }
-
-    if head_matches.len() > 1 {
-        return Err(DpkOpsError::Invalid(format!(
-            "ambiguous HEAD paths match {requested_path}"
-        )));
-    }
-    if index_matches.len() > 1 {
-        return Err(DpkOpsError::Invalid(format!(
-            "ambiguous index paths match {requested_path}"
-        )));
-    }
-    Ok(head_matches
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| requested_path.to_owned()))
+    let requested = [requested_path.to_owned()];
+    PackPathResolver::build(context.repository.native_repository(), &requested)?
+        .resolve(requested_path)
 }
 
 fn preflight_apply(
@@ -1605,6 +1585,20 @@ fn pending_owner(pending: &PendingState, repo_root: &Path, rel_path: &str) -> Op
 fn workspace_context(repo_root: &Path, timestamp: &str) -> Result<WorkspaceContext, DpkOpsError> {
     cli_workspace(repo_root, timestamp.to_owned())
         .map_err(|error| DpkOpsError::Failed(error.to_string()))
+}
+
+fn workspace_context_with_barrier(
+    repo_root: &Path,
+    timestamp: &str,
+    discovered_repository: Option<GitRepository>,
+) -> Result<WorkspaceContext, DpkOpsError> {
+    match discovered_repository {
+        Some(repository) => {
+            cli_workspace_from_repository_with_transaction_barrier(repository, timestamp.to_owned())
+        }
+        None => cli_workspace_with_transaction_barrier(repo_root, timestamp.to_owned()),
+    }
+    .map_err(|error| DpkOpsError::Failed(error.to_string()))
 }
 
 fn repo_relative_path(repo_root: &Path, value: &str) -> Result<String, DpkOpsError> {

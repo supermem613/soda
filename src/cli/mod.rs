@@ -399,7 +399,9 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
             );
         }
     };
-    let staging_managed = manages_staged_index(&args, staging_read_only);
+    let pack_archive_inspection = is_pack_archive_inspection(&args);
+    let staging_managed =
+        !pack_archive_inspection && manages_staged_index(&args, staging_read_only);
     let status_defers_staged_scan =
         staging_managed && staging_read_only && args.first().map(String::as_str) == Some("status");
     let (mut staging_message, discovered_repository) = if status_defers_staged_scan {
@@ -449,11 +451,12 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
     };
     let mut hook_journal = Vec::new();
     let mut start_diagnostics = Vec::new();
-    let mut runtime_journal = if args.first().is_some_and(|command| {
-        is_workspace_command(command)
-            && !matches!(command.as_str(), "journal" | "uninit")
-            && !(command == "remove" && staging_read_only)
-    }) {
+    let mut runtime_journal = if !pack_archive_inspection
+        && args.first().is_some_and(|command| {
+            is_workspace_command(command)
+                && !matches!(command.as_str(), "journal" | "uninit")
+                && !(command == "remove" && staging_read_only)
+        }) {
         RuntimeJournalCapture::start_with_repository(
             repo_root.as_ref(),
             discovered_repository.as_ref(),
@@ -473,7 +476,7 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
     };
     let command_takes_repository = matches!(
         args.first().map(String::as_str),
-        Some("pull" | "push" | "sync" | "sidequest")
+        Some("pull" | "push" | "sync" | "sidequest" | "pack")
     );
     let (status_repository, mut command_repository) = if status_defers_staged_scan {
         (discovered_repository, None)
@@ -847,6 +850,23 @@ fn staging_is_read_only(args: &[String]) -> Result<bool, crate::git_engine::GitR
         "recovery" => matches!(subcommand, "" | "scan"),
         _ => false,
     })
+}
+
+fn is_pack_archive_inspection(args: &[String]) -> bool {
+    if args.first().map(String::as_str) != Some("pack") {
+        return false;
+    }
+    let mut has_inspect_or_verify = false;
+    for arg in &args[1..] {
+        match arg.as_str() {
+            "-i" | "-v" => has_inspect_or_verify = true,
+            "-s" | "-d" | "-p" | "-o" => {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    has_inspect_or_verify
 }
 
 fn manages_staged_index(args: &[String], read_only: bool) -> bool {

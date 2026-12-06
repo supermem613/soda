@@ -577,6 +577,7 @@ pub(super) fn run_workspace_command(
             | "pull"
             | "push"
             | "sync"
+            | "pack"
     ) {
         crate::workspace_init::transaction_barrier(repo_root, timestamp_now()?)
             .map_err(|error| CliCommandError::Failed(error.to_string()))?;
@@ -639,18 +640,17 @@ pub(super) fn run_workspace_command(
             crate::diff::DiffError::Invalid(message) => CliCommandError::Invalid(message),
             crate::diff::DiffError::Failed(message) => CliCommandError::Failed(message),
         }),
-        "pack" | "apply" | "materialize" => {
-            crate::dpk_ops::run(command, args, repo_root, journal_event_id).map_err(|error| {
-                match error {
-                    crate::dpk_ops::DpkOpsError::Invalid(message) => {
-                        CliCommandError::Invalid(message)
-                    }
-                    crate::dpk_ops::DpkOpsError::Failed(message) => {
-                        CliCommandError::Failed(message)
-                    }
-                }
-            })
-        }
+        "pack" | "apply" | "materialize" => crate::dpk_ops::run_with_repository(
+            command,
+            args,
+            repo_root,
+            journal_event_id,
+            discovered_repository,
+        )
+        .map_err(|error| match error {
+            crate::dpk_ops::DpkOpsError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::dpk_ops::DpkOpsError::Failed(message) => CliCommandError::Failed(message),
+        }),
         "filelog" => crate::filelog::run(args, repo_root).map_err(|error| match error {
             crate::filelog::FilelogError::Invalid(message) => CliCommandError::Invalid(message),
             crate::filelog::FilelogError::Failed(message) => CliCommandError::Failed(message),
