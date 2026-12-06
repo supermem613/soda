@@ -121,6 +121,13 @@ pub(crate) struct StatusRunOutput {
     pub(crate) has_staged_or_conflicted: bool,
 }
 
+pub(crate) struct OpenedStatus {
+    pub(crate) files: Vec<Value>,
+    pub(crate) conflicts: Vec<Value>,
+    pub(crate) diagnostics: Vec<String>,
+    pub(crate) has_staged_or_conflicted: bool,
+}
+
 pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StatusError> {
     run_internal(args, requested_root, true, None).map(|output| output.value)
 }
@@ -135,6 +142,38 @@ pub(crate) fn run_with_repository(
 
 pub(crate) fn run_for_opened(args: &[String], requested_root: &Path) -> Result<Value, StatusError> {
     run_internal(args, requested_root, false, None).map(|output| output.value)
+}
+
+pub(crate) fn read_opened_status(
+    discovered: &GitRepository,
+    pending: &PendingState,
+    workspace: &WorkspacePaths,
+    worktree: &str,
+) -> Result<OpenedStatus, StatusError> {
+    let repo_root =
+        discovered.info().worktree.clone().ok_or_else(|| {
+            StatusError::Failed("the current repository has no worktree".to_owned())
+        })?;
+    let state = read_state(workspace, worktree);
+    let mut diagnostics = Vec::new();
+    if let Some(warning) = state.warning {
+        diagnostics.push(warning);
+    }
+    let repository = discovered.native_repository();
+    let mut native_diagnostics = Vec::new();
+    let (native_files, _phantom_candidates, has_staged_or_conflicted) =
+        read_native_files(repository, discovered, &repo_root, &mut native_diagnostics)?;
+    diagnostics.extend(native_diagnostics);
+    let files = project_files(pending, &native_files, &repo_root);
+    let carried = crate::conflicts::read_carried_conflicts(&workspace.conflicts_path(worktree))
+        .map_err(|error| StatusError::Failed(error.to_string()))?;
+    let conflicts = project_conflicts(&native_files, &carried, pending);
+    Ok(OpenedStatus {
+        files,
+        conflicts,
+        diagnostics,
+        has_staged_or_conflicted,
+    })
 }
 
 fn run_internal(

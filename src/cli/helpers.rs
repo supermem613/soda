@@ -4,6 +4,29 @@ pub(super) fn workspace_context(repo_root: &Path) -> Result<WorkspaceContext, Cl
     let timestamp = timestamp_now()?;
     let context = cli_workspace(repo_root, timestamp)
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    finish_workspace_context_recovery(context)
+}
+
+pub(super) fn workspace_context_with_repository_and_barrier(
+    repo_root: &Path,
+    discovered_repository: Option<GitRepository>,
+) -> Result<WorkspaceContext, CliCommandError> {
+    let timestamp = timestamp_now()?;
+    let context = match discovered_repository {
+        Some(repository) => {
+            crate::workspace_init::cli_workspace_from_repository_with_transaction_barrier(
+                repository, timestamp,
+            )
+        }
+        None => crate::workspace_init::cli_workspace_with_transaction_barrier(repo_root, timestamp),
+    }
+    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    finish_workspace_context_recovery(context)
+}
+
+fn finish_workspace_context_recovery(
+    context: WorkspaceContext,
+) -> Result<WorkspaceContext, CliCommandError> {
     let history_path = context.store.undo_history_path();
     let journal_path = history_restore_journal_path(&history_path);
     if journal_path.exists() {

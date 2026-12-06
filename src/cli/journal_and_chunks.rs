@@ -1086,7 +1086,17 @@ pub(super) fn opened_workspace_type(
         .to_owned())
 }
 
-pub(super) fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+pub(super) struct OpenedRunOutput {
+    pub(super) value: Value,
+    pub(super) has_staged_or_conflicted: bool,
+    pub(super) repository: GitRepository,
+}
+
+pub(super) fn run_opened_with_repository(
+    args: &[String],
+    repo_root: &Path,
+    discovered_repository: Option<GitRepository>,
+) -> Result<OpenedRunOutput, CliCommandError> {
     let changelist = match args {
         [] => None,
         [all] if all == "-a" => None,
@@ -1099,7 +1109,7 @@ pub(super) fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, Cli
             ));
         }
     };
-    let context = workspace_context(repo_root)?;
+    let context = workspace_context_with_repository_and_barrier(repo_root, discovered_repository)?;
     let state = context
         .store
         .read(timestamp_now()?)
@@ -1111,10 +1121,27 @@ pub(super) fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, Cli
             )));
         }
     }
-    let status = crate::status::run_for_opened(&[], repo_root).map_err(|error| match error {
+    let workspace =
+        crate::workspace_paths::WorkspacePaths::new(context.store.workspace_root().to_path_buf());
+    let opened_status = crate::status::read_opened_status(
+        &context.repository,
+        &state,
+        &workspace,
+        &context.worktree,
+    )
+    .map_err(|error| match error {
         crate::status::StatusError::Invalid(message) => CliCommandError::Invalid(message),
         crate::status::StatusError::Failed(message) => CliCommandError::Failed(message),
     })?;
+    let mut status_index_by_normalized =
+        std::collections::HashMap::with_capacity(opened_status.files.len());
+    for (index, status_file) in opened_status.files.iter().enumerate() {
+        if let Some(status_path) = status_file["path"].as_str() {
+            status_index_by_normalized
+                .entry(normalize_workspace_path(status_path))
+                .or_insert(index);
+        }
+    }
     let mut files_by_cl: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut pending_paths = BTreeSet::new();
     for (name, value) in &state.changelists {
@@ -1124,13 +1151,9 @@ pub(super) fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, Cli
                 state_relative_path_preserving_case(repo_root, &file.workspace_path);
             let normalized_path = state_relative_path(repo_root, &file.workspace_path);
             pending_paths.insert(normalized_path.clone());
-            let status_match = status["files"].as_array().and_then(|files| {
-                files.iter().find(|status_file| {
-                    status_file["path"].as_str().is_some_and(|status_path| {
-                        normalize_workspace_path(status_path) == normalized_path
-                    })
-                })
-            });
+            let status_match = status_index_by_normalized
+                .get(&normalized_path)
+                .and_then(|&index| opened_status.files.get(index));
             let path = status_match
                 .and_then(|status_file| status_file["path"].as_str())
                 .unwrap_or(&canonical_path);
@@ -1179,7 +1202,7 @@ pub(super) fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, Cli
                 .push(Value::Object(record));
         }
     }
-    for file in status["files"].as_array().cloned().unwrap_or_default() {
+    for file in opened_status.files {
         if file["path"]
             .as_str()
             .is_some_and(|path| pending_paths.contains(&normalize_workspace_path(path)))
@@ -1252,9 +1275,13 @@ pub(super) fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, Cli
         }
         changelists.push(Value::Object(record));
     }
-    Ok(json!({
-        "changelists": changelists,
-        "conflicts": status["conflicts"],
-        "diagnostics": status["diagnostics"],
-    }))
+    Ok(OpenedRunOutput {
+        value: json!({
+            "changelists": changelists,
+            "conflicts": opened_status.conflicts,
+            "diagnostics": opened_status.diagnostics,
+        }),
+        has_staged_or_conflicted: opened_status.has_staged_or_conflicted,
+        repository: context.repository,
+    })
 }

@@ -578,6 +578,7 @@ pub(super) fn run_workspace_command(
             | "push"
             | "sync"
             | "pack"
+            | "opened"
     ) {
         crate::workspace_init::transaction_barrier(repo_root, timestamp_now()?)
             .map_err(|error| CliCommandError::Failed(error.to_string()))?;
@@ -709,7 +710,8 @@ pub(super) fn run_workspace_command(
             crate::labels::LabelsError::Invalid(message) => CliCommandError::Invalid(message),
             crate::labels::LabelsError::Failed(message) => CliCommandError::Failed(message),
         }),
-        "opened" => run_opened(args, repo_root),
+        "opened" => run_opened_with_repository(args, repo_root, discovered_repository)
+            .map(|output| output.value),
         "print" => crate::print::run(args, repo_root).map_err(|error| match error {
             crate::print::PrintError::Invalid(message) => CliCommandError::Invalid(message),
             crate::print::PrintError::Failed(message) => CliCommandError::Failed(message),

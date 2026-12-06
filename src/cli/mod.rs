@@ -402,8 +402,9 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
     let pack_archive_inspection = is_pack_archive_inspection(&args);
     let staging_managed =
         !pack_archive_inspection && manages_staged_index(&args, staging_read_only);
-    let status_defers_staged_scan =
-        staging_managed && staging_read_only && args.first().map(String::as_str) == Some("status");
+    let status_defers_staged_scan = staging_managed
+        && staging_read_only
+        && matches!(args.first().map(String::as_str), Some("status" | "opened"));
     let (mut staging_message, discovered_repository) = if status_defers_staged_scan {
         // WHY: `sd status` already computes HEAD-to-index status inside its own libgit2 status
         // pass; discovering once here avoids both a second discover and a duplicate diff_tree_to_index.
@@ -478,7 +479,7 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
         args.first().map(String::as_str),
         Some("pull" | "push" | "sync" | "sidequest" | "pack")
     );
-    let (status_repository, mut command_repository) = if status_defers_staged_scan {
+    let (mut status_repository, mut command_repository) = if status_defers_staged_scan {
         (discovered_repository, None)
     } else if command_takes_repository {
         (None, discovered_repository)
@@ -637,6 +638,28 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
                                     CliCommandError::Failed(message)
                                 }
                             })
+                        }
+                    }
+                } else if status_defers_staged_scan && command == "opened" {
+                    match run_opened_with_repository(
+                        dispatch_args,
+                        repo_root.as_ref(),
+                        status_repository.take(),
+                    ) {
+                        Ok(result) => {
+                            if result.has_staged_or_conflicted {
+                                staging_message =
+                                    staged_index_warning_for_repository(&result.repository);
+                            }
+                            Ok(result.value)
+                        }
+                        Err(error) => {
+                            if let Ok(repository) =
+                                crate::git_engine::GitRepository::discover(repo_root.as_ref())
+                            {
+                                staging_message = staged_index_warning_for_repository(&repository);
+                            }
+                            Err(error)
                         }
                     }
                 } else {
