@@ -138,6 +138,7 @@ impl TransportTrace {
             .resolve(ConfigKey::RemoteTracePath)
             .ok()
             .flatten()
+            .filter(|entry| entry.source != crate::config::ConfigSource::Default)
             .map(|entry| PathBuf::from(entry.value));
         let trace_path = resolve_trace_path(resolver.home_dir(), configured_path.as_deref());
         match Self::open_path(trace_path.clone()) {

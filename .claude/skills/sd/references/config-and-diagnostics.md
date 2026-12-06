@@ -21,8 +21,8 @@ back to Git (`user.name`, `user.email`, `soda.client`) until soda owns a value.
 ### Config commands
 
 ```text
-sd config [list] [-p|-e] [-g]           # list effective or scope-specific values (-g shows source scope & file)
-sd config get <key> [-p|-e] [-g]        # read one key
+sd config [list] [-p|-e] [-g]           # list net resolved config even without files (-p up to profile, -e up to workspace, no flag works outside repos; -g shows scope & file)
+sd config get <key> [-p|-e] [-g]        # read one net resolved key (-p up to profile, -e up to workspace, no flag works outside repos)
 sd config set <key> <value> [-p|-e]     # write one key (default scope: workspace)
 sd config unset <key> [-p|-e]           # remove one key
 sd config path [-p|-e]                  # show config file path(s)
@@ -75,17 +75,17 @@ sd config repo-defaults remove -p <match>
 | `sidequest.root` | `~/.sd/sidequests` | Base directory for new sidequest worktrees (Windows auto-uses `<drive>:\s` if over `MAX_PATH`) |
 | `sidequest.setup` | `auto` | Dependency bootstrap on start: `auto`, `install`, or `off` (overridden by `-s`) |
 | `sidequest.sparse` | unset | Comma-separated repo-relative sparse paths for start (overridden by `-z`) |
-| `sidequest.finishCheck` | unset / `off` | Pre-fold check: `off`, `auto`, or an explicit command |
-| `journal.ringMaxBytes` | built-in | Local journal ring buffer size cap |
-| `journal.segmentMaxBytes` | built-in | Local journal segment rotation size |
-| `journal.outputPreviewCapBytes` | built-in | Cap on stdout/stderr preview stored per journal event |
+| `sidequest.finishCheck` | `off` | Pre-fold check: `off`, `auto`, or an explicit command |
+| `journal.ringMaxBytes` | `67108864` (64 MiB) | Local journal ring buffer size cap |
+| `journal.segmentMaxBytes` | `4194304` (4 MiB) | Local journal segment rotation size |
+| `journal.outputPreviewCapBytes` | `32768` (32 KiB) | Cap on stdout/stderr preview stored per journal event |
 | `journal.undo.maxEntries` | `50` | Max retained undo operations before oldest-first eviction |
 | `journal.undo.maxBytes` | `1073741824` (1 GiB) | Max retained undo snapshot bytes |
 | `journal.undo.minEntries` | `10` | Minimum newest undo operations always preserved |
 | `lifecycleHooks.enabled` | `true` | Run repo `post-merge` / `post-checkout` hooks at verb boundaries (`-k` skips once) |
 | `doctor.indexLockStaleHours` | `24` | Min age in hours before `doctor` flags/removes a stale `.git/index.lock` |
 | `remote.trace.enabled` | `false` | Enable remote transport tracing |
-| `remote.trace.path` | unset | Output path for remote transport trace logs |
+| `remote.trace.path` | `~/.sd/traces` | Profile-only output path for remote transport trace logs |
 | `update.sourceRoot` | Profile-only / unset | Explicit absolute Soda source checkout path for `sd update` outside a checkout (rejected in workspace scope) |
 
 ## Managed hooks and raw-Git interlock (`sd hooks`, `sd dev git-interlock`)

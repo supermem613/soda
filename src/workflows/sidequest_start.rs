@@ -100,6 +100,7 @@ pub fn run(
         ConfigResolver::new(home_dir, Some(repo_root.to_path_buf()), BTreeMap::new())
             .resolve(ConfigKey::SidequestRoot)
             .map_err(|error| SidequestStartError::Invalid(error.to_string()))?
+            .filter(|resolved| resolved.source != crate::config::ConfigSource::Default)
             .map(|resolved| resolved.value)
             .filter(|root| !root.is_empty())
     };

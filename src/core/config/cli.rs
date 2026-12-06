@@ -29,10 +29,14 @@ pub(super) struct ConfigPaths {
 
 pub fn run_cli(repo_root: &Path, args: &[String]) -> Result<Value, ConfigCommandError> {
     let parsed = parse_args(args)?;
-    let needs_workspace = parsed.operation == "migrate"
+    let workspace_required = parsed.operation == "migrate"
         || parsed.scope == Some(ConfigScopeArg::Workspace)
-        || (parsed.scope.is_none() && parsed.operation != "path");
-    let (workspace_root, repository_root) = if needs_workspace {
+        || (parsed.scope.is_none() && matches!(parsed.operation.as_str(), "set" | "unset"))
+        || (parsed.operation == "repo-defaults"
+            && parsed.operands.first().map(String::as_str) == Some("apply"));
+    let workspace_optional =
+        parsed.scope.is_none() && matches!(parsed.operation.as_str(), "list" | "get");
+    let (workspace_root, repository_root) = if workspace_required {
         let dirs = discover_git_dirs(repo_root).map_err(ConfigCommandError::Failed)?;
         let workspace_root = dirs.worktree.ok_or_else(|| {
             ConfigCommandError::Failed("workspace config requires a repository worktree".to_owned())
@@ -41,6 +45,16 @@ pub fn run_cli(repo_root: &Path, args: &[String]) -> Result<Value, ConfigCommand
             ConfigCommandError::Failed("repository common Git directory has no parent".to_owned())
         })?;
         (Some(workspace_root), Some(repository_root.to_owned()))
+    } else if workspace_optional {
+        match discover_optional_git_dirs(repo_root).map_err(ConfigCommandError::Failed)? {
+            Some(dirs) => match (dirs.worktree, dirs.common_git_dir.parent()) {
+                (Some(workspace_root), Some(repository_root)) => {
+                    (Some(workspace_root), Some(repository_root.to_owned()))
+                }
+                _ => (None, None),
+            },
+            None => (None, None),
+        }
     } else {
         (None, None)
     };
@@ -55,6 +69,7 @@ pub fn run_cli(repo_root: &Path, args: &[String]) -> Result<Value, ConfigCommand
             git_global_path: None,
         },
         repository_root,
+        true,
     )
 }
 
@@ -63,18 +78,22 @@ pub(super) fn run_with_paths(
     paths: ConfigPaths,
     args: &[String],
 ) -> Result<Value, ConfigCommandError> {
-    run_parsed(parse_args(args)?, paths, None)
+    run_parsed(parse_args(args)?, paths, None, false)
 }
 
 pub(super) fn run_parsed(
     parsed: ParsedConfigArgs,
     paths: ConfigPaths,
     repository_root: Option<PathBuf>,
+    read_git_config: bool,
 ) -> Result<Value, ConfigCommandError> {
-    let resolver = ConfigResolver::new(paths.home_dir, paths.workspace_root, BTreeMap::new())
+    let mut resolver = ConfigResolver::new(paths.home_dir, paths.workspace_root, BTreeMap::new())
         .with_repository_root(repository_root)
         .with_git_root(paths.git_root)
         .with_git_config_paths(paths.git_system_path, paths.git_global_path);
+    if read_git_config {
+        resolver = resolver.with_git_config(true);
+    }
     let scope = parsed.scope;
     match parsed.operation.as_str() {
         "list" => {
@@ -82,14 +101,13 @@ pub(super) fn run_parsed(
                 return Err(invalid_usage("Usage: config list [-p|-e] [-g]"));
             }
             let entries = match scope {
-                Some(scope) => list_scope(&resolver, scope, parsed.show_origin)?,
-                None => resolver
-                    .resolve_all()
-                    .map_err(config_failure)?
-                    .into_iter()
-                    .map(|entry| entry_json(entry, parsed.show_origin))
-                    .collect(),
-            };
+                Some(ConfigScopeArg::Profile) => resolver.for_profile().resolve_all(),
+                Some(ConfigScopeArg::Workspace) | None => resolver.resolve_all(),
+            }
+            .map_err(config_failure)?
+            .into_iter()
+            .map(|entry| entry_json(entry, parsed.show_origin))
+            .collect();
             Ok(Value::Array(entries))
         }
         "get" => {
@@ -98,9 +116,10 @@ pub(super) fn run_parsed(
             }
             let key = parse_key(&parsed.operands[0])?;
             let entry = match scope {
-                Some(scope) => get_scope(&resolver, scope, key)?,
-                None => resolver.resolve(key).map_err(config_failure)?,
+                Some(ConfigScopeArg::Profile) => resolver.for_profile().resolve(key),
+                Some(ConfigScopeArg::Workspace) | None => resolver.resolve(key),
             }
+            .map_err(config_failure)?
             .ok_or_else(|| ConfigCommandError::Failed(format!("config key {key} is not set.")))?;
             Ok(Value::Array(vec![entry_json(entry, parsed.show_origin)]))
         }
@@ -462,79 +481,6 @@ pub(super) fn validate_set(
         ));
     }
     Ok(())
-}
-
-pub(super) fn list_scope(
-    resolver: &ConfigResolver,
-    scope: ConfigScopeArg,
-    show_origin: bool,
-) -> Result<Vec<Value>, ConfigCommandError> {
-    let path = scope_path(resolver, scope)?;
-    let config = resolver
-        .read_config(&path)
-        .map_err(config_failure)?
-        .unwrap_or(ConfigFile {
-            version: CONFIG_VERSION,
-            profile_dir: None,
-            repo_defaults: None,
-            user: None,
-            pack: None,
-            push: None,
-            commit: None,
-            sidequest: None,
-            journal: None,
-            lifecycle_hooks: None,
-            doctor: None,
-            remote: None,
-            update: None,
-        });
-    let push = get_scope(resolver, scope, ConfigKey::PushBlocked)?;
-    let commit = get_scope(resolver, scope, ConfigKey::CommitBlocked)?;
-    Ok(ConfigKey::ALL
-        .into_iter()
-        .filter(|key| !(scope == ConfigScopeArg::Workspace && key.is_profile_only()))
-        .filter_map(|key| {
-            if key == ConfigKey::PushBlocked {
-                return push.clone().map(|entry| entry_json(entry, show_origin));
-            }
-            if key == ConfigKey::CommitBlocked {
-                return commit.clone().map(|entry| entry_json(entry, show_origin));
-            }
-            config.value(key).map(|value| {
-                entry_json(
-                    ResolvedConfig {
-                        key,
-                        value: value.to_owned(),
-                        source: scope.source(),
-                        source_path: Some(path.clone()),
-                    },
-                    show_origin,
-                )
-            })
-        })
-        .collect())
-}
-
-pub(super) fn get_scope(
-    resolver: &ConfigResolver,
-    scope: ConfigScopeArg,
-    key: ConfigKey,
-) -> Result<Option<ResolvedConfig>, ConfigCommandError> {
-    if scope == ConfigScopeArg::Workspace && key.is_profile_only() {
-        return Ok(None);
-    }
-    let path = key_scope_path(resolver, scope, key)?;
-    Ok(resolver
-        .read_config(&path)
-        .map_err(config_failure)?
-        .and_then(|config| {
-            config.value(key).map(|value| ResolvedConfig {
-                key,
-                value: value.to_owned(),
-                source: scope.source(),
-                source_path: Some(path),
-            })
-        }))
 }
 
 pub(super) fn list_repo_defaults(

@@ -701,6 +701,13 @@ pub(super) fn default_value(key: ConfigKey) -> Option<&'static str> {
         ConfigKey::CommitBlocked => Some("false"),
         ConfigKey::SidequestEnabled => Some("true"),
         ConfigKey::SidequestSetup => Some("auto"),
+        ConfigKey::SidequestFinishCheck => Some("off"),
+        ConfigKey::JournalRingMaxBytes => Some("67108864"),
+        ConfigKey::JournalSegmentMaxBytes => Some("4194304"),
+        ConfigKey::JournalOutputPreviewCapBytes => Some("32768"),
+        ConfigKey::JournalUndoMaxEntries => Some("50"),
+        ConfigKey::JournalUndoMaxBytes => Some("1073741824"),
+        ConfigKey::JournalUndoMinEntries => Some("10"),
         ConfigKey::LifecycleHooksEnabled => Some("true"),
         // Operator recovery policy, not proof that the lock owner has stopped.
         ConfigKey::DoctorIndexLockStaleHours => Some("24"),
@@ -708,13 +715,6 @@ pub(super) fn default_value(key: ConfigKey) -> Option<&'static str> {
         ConfigKey::UserEmail
         | ConfigKey::SidequestRoot
         | ConfigKey::SidequestSparse
-        | ConfigKey::SidequestFinishCheck
-        | ConfigKey::JournalRingMaxBytes
-        | ConfigKey::JournalSegmentMaxBytes
-        | ConfigKey::JournalOutputPreviewCapBytes
-        | ConfigKey::JournalUndoMaxEntries
-        | ConfigKey::JournalUndoMaxBytes
-        | ConfigKey::JournalUndoMinEntries
         | ConfigKey::RemoteTracePath
         | ConfigKey::UpdateSourceRoot => None,
     }
