@@ -1358,3 +1358,60 @@ fn checkout_form_reader_at_paths_loads_ancestor_gitattributes_from_commit() {
         assert_eq!(scoped_bytes, full_bytes, "{path}");
     }
 }
+
+#[test]
+fn checkout_attr_cache_uses_fast_path_when_clean_and_falls_back_for_attr_rules() {
+    let (owned, repository) = committed_test_repository("checkout-attr-cache");
+    let workdir = owned.path();
+    fs::create_dir_all(workdir.join("nested")).required("create nested");
+    commit_file(&repository, "nested/plain.txt", "a\nb\n");
+
+    let engine = GitRepository::discover(workdir).required("discover");
+    let mut cache = CheckoutAttrCache::new(&engine, AttrCheckFlags::default());
+    assert!(
+        !cache.always_fallback,
+        "clean repo should not fall back globally"
+    );
+    let attrs = cache
+        .resolve(&engine._repository, Path::new("nested/plain.txt"))
+        .required("resolve clean path");
+    assert_eq!(attrs.eol, CheckoutEolAttr::Unspecified);
+    assert_eq!(attrs.text, CheckoutTextAttr::Unspecified);
+
+    fs::write(
+        workdir.join("nested/.gitattributes"),
+        "*.txt text eol=crlf\n",
+    )
+    .required("write nested gitattributes");
+    let mut wt_cache = CheckoutAttrCache::new(&engine, AttrCheckFlags::default());
+    let wt_attrs = wt_cache
+        .resolve(&engine._repository, Path::new("nested/plain.txt"))
+        .required("resolve worktree gitattributes");
+    assert_eq!(wt_attrs.eol, CheckoutEolAttr::Crlf);
+    assert_eq!(wt_attrs.text, CheckoutTextAttr::Set);
+
+    fs::remove_file(workdir.join("nested/.gitattributes")).required("remove nested gitattributes");
+    let info_attrs = engine.info.common_git_dir.join("info").join("attributes");
+    fs::write(&info_attrs, "*.txt text eol=lf\n").required("write info attributes");
+    let mut info_cache = CheckoutAttrCache::new(&engine, AttrCheckFlags::default());
+    assert!(info_cache.always_fallback);
+    let info_resolved = info_cache
+        .resolve(&engine._repository, Path::new("nested/plain.txt"))
+        .required("resolve info attributes");
+    assert_eq!(info_resolved.eol, CheckoutEolAttr::Lf);
+
+    fs::remove_file(&info_attrs).required("remove info attributes");
+    let custom_attrs = workdir.join("custom.attrs");
+    fs::write(&custom_attrs, "*.txt text eol=crlf\n").required("write custom attrs");
+    let mut config = repository.config().required("open config");
+    config
+        .set_str("core.attributesfile", &custom_attrs.to_string_lossy())
+        .required("set core.attributesfile");
+    let cfg_engine = GitRepository::discover(workdir).required("rediscover after config write");
+    let mut cfg_cache = CheckoutAttrCache::new(&cfg_engine, AttrCheckFlags::default());
+    assert!(cfg_cache.always_fallback);
+    let cfg_resolved = cfg_cache
+        .resolve(&cfg_engine._repository, Path::new("nested/plain.txt"))
+        .required("resolve core.attributesfile");
+    assert_eq!(cfg_resolved.eol, CheckoutEolAttr::Crlf);
+}

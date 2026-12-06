@@ -299,7 +299,7 @@ pub(super) fn build_shelf_archive(
     } else {
         None
     };
-    let mut eol_policies = None;
+    let mut checkout_session = None;
 
     let mut records = Vec::with_capacity(files.len());
     for file in files {
@@ -359,25 +359,17 @@ pub(super) fn build_shelf_archive(
                     .cloned()
                     .unwrap_or_default();
                 let changed = if file.file_type == "text" && !assignments.is_empty() {
-                    let (autocrlf, core_eol) = match eol_policies {
-                        Some(policies) => policies,
-                        None => {
-                            let policies = context
+                    let session = match checkout_session.as_mut() {
+                        Some(session) => session,
+                        None => checkout_session.insert(
+                            context
                                 .repository
-                                .local_checkout_eol_policies()
-                                .map_err(|error| error.to_string())?;
-                            eol_policies = Some(policies);
-                            policies
-                        }
+                                .checkout_worktree_form_session()
+                                .map_err(|error| error.to_string())?,
+                        ),
                     };
-                    let head = context
-                        .repository
-                        .worktree_form_from_bytes_with_policies(
-                            Path::new(&relative),
-                            &original,
-                            autocrlf,
-                            core_eol,
-                        )
+                    let head = session
+                        .worktree_form_from_bytes(Path::new(&relative), &original)
                         .map_err(|error| error.to_string())?;
                     crate::chunks::materialize_with_ownership(
                         &head,

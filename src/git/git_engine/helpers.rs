@@ -1421,6 +1421,18 @@ pub(super) struct CheckoutFormAttributes {
     pub(super) ident: bool,
 }
 
+impl Default for CheckoutFormAttributes {
+    fn default() -> Self {
+        Self {
+            encoding: None,
+            filter_name: None,
+            eol: CheckoutEolAttr::Unspecified,
+            text: CheckoutTextAttr::Unspecified,
+            ident: false,
+        }
+    }
+}
+
 pub(super) fn parse_checkout_encoding_attr(
     value: AttrValue<'_>,
 ) -> Result<Option<CheckoutEncoding>, GitRepositoryError> {
@@ -1447,6 +1459,206 @@ pub(super) fn parse_checkout_encoding_attr(
             label,
         )),
     }
+}
+
+/// Per-batch cache for checkout-form attribute lookups.
+///
+/// Avoids repeated `libgit2` `attr_setup()` stat probes when no external or
+/// ancestor `.gitattributes` file can affect checkout-form attributes, while
+/// delegating to `libgit2` whenever any relevant attribute file or rule exists.
+pub(crate) struct CheckoutAttrCache {
+    flags: AttrCheckFlags,
+    pub(super) always_fallback: bool,
+    workdir: Option<PathBuf>,
+    index: Option<git2::Index>,
+    dir_has_attr: std::collections::HashMap<String, bool>,
+}
+
+impl CheckoutAttrCache {
+    pub(crate) fn new(repo: &GitRepository, flags: AttrCheckFlags) -> Self {
+        let mut always_fallback = flags.contains(AttrCheckFlags::INDEX_THEN_FILE);
+
+        if !always_fallback {
+            always_fallback = !global_and_repo_attr_sources_are_benign(repo, flags);
+        }
+
+        let workdir = if !always_fallback && !flags.contains(AttrCheckFlags::INDEX_ONLY) {
+            repo._repository.workdir().map(Path::to_path_buf)
+        } else {
+            None
+        };
+
+        let index = if !always_fallback {
+            match repo._repository.index() {
+                Ok(index) => Some(index),
+                Err(_) => {
+                    always_fallback = true;
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        Self {
+            flags,
+            always_fallback,
+            workdir,
+            index,
+            dir_has_attr: std::collections::HashMap::new(),
+        }
+    }
+
+    pub(crate) fn resolve(
+        &mut self,
+        repository: &Repository,
+        path: &Path,
+    ) -> Result<CheckoutFormAttributes, GitRepositoryError> {
+        if self.always_fallback {
+            return read_checkout_form_attributes(repository, path, self.flags);
+        }
+        let Some(raw) = path.to_str() else {
+            return read_checkout_form_attributes(repository, path, self.flags);
+        };
+        let normalized = raw.replace('\\', "/");
+        let components = normalized.split('/').collect::<Vec<_>>();
+        if components.is_empty()
+            || components
+                .iter()
+                .any(|component| component.is_empty() || *component == "." || *component == "..")
+        {
+            return read_checkout_form_attributes(repository, path, self.flags);
+        }
+
+        if self.dir_has_gitattributes("") {
+            return read_checkout_form_attributes(repository, path, self.flags);
+        }
+        let mut prefix = String::new();
+        for component in &components[..components.len() - 1] {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(component);
+            if self.dir_has_gitattributes(&prefix) {
+                return read_checkout_form_attributes(repository, path, self.flags);
+            }
+        }
+
+        Ok(CheckoutFormAttributes::default())
+    }
+
+    fn dir_has_gitattributes(&mut self, dir: &str) -> bool {
+        if let Some(&cached) = self.dir_has_attr.get(dir) {
+            return cached;
+        }
+        let in_workdir = self.workdir.as_ref().is_some_and(|workdir| {
+            let candidate = if dir.is_empty() {
+                workdir.join(".gitattributes")
+            } else {
+                workdir.join(dir).join(".gitattributes")
+            };
+            !matches!(
+                std::fs::symlink_metadata(&candidate),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            )
+        });
+        let in_index = !in_workdir
+            && self.index.as_ref().is_some_and(|index| {
+                if index.is_empty() {
+                    return false;
+                }
+                let index_path = if dir.is_empty() {
+                    ".gitattributes".to_owned()
+                } else {
+                    format!("{dir}/.gitattributes")
+                };
+                index.get_path(Path::new(&index_path), 0).is_some()
+            });
+        let found = in_workdir || in_index;
+        self.dir_has_attr.insert(dir.to_owned(), found);
+        found
+    }
+}
+
+fn global_and_repo_attr_sources_are_benign(repo: &GitRepository, flags: AttrCheckFlags) -> bool {
+    let config = match repo._repository.config() {
+        Ok(config) => config,
+        Err(_) => return false,
+    };
+    match config.get_entry("core.attributesfile") {
+        Ok(_) => return false,
+        Err(error) if error.code() == ErrorCode::NotFound => {}
+        Err(_) => return false,
+    }
+
+    if !flags.contains(AttrCheckFlags::NO_SYSTEM) {
+        for level in [git2::ConfigLevel::System, git2::ConfigLevel::ProgramData] {
+            let Ok(dirs) = git2::opts::search_paths(level) else {
+                return false;
+            };
+            for dir in dirs {
+                if !attr_file_cannot_affect_checkout_form(&dir.join("gitattributes")) {
+                    return false;
+                }
+            }
+        }
+    }
+
+    let Ok(xdg_dirs) = git2::opts::search_paths(git2::ConfigLevel::XDG) else {
+        return false;
+    };
+    for dir in xdg_dirs {
+        if !attr_file_cannot_affect_checkout_form(&dir.join("attributes")) {
+            return false;
+        }
+    }
+
+    let common_info = repo.info.common_git_dir.join("info").join("attributes");
+    if !attr_file_cannot_affect_checkout_form(&common_info) {
+        return false;
+    }
+    if repo.info.git_dir != repo.info.common_git_dir {
+        let local_info = repo.info.git_dir.join("info").join("attributes");
+        if !attr_file_cannot_affect_checkout_form(&local_info) {
+            return false;
+        }
+    }
+
+    true
+}
+
+fn attr_file_cannot_affect_checkout_form(path: &Path) -> bool {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(_) => return false,
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return false;
+    };
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with("[attr]") || line.starts_with('"') || line.contains('\\') {
+            return false;
+        }
+        let mut tokens = line.split_ascii_whitespace();
+        let Some(_pattern) = tokens.next() else {
+            continue;
+        };
+        for attr in tokens {
+            let is_benign_diff = match attr.as_bytes().first() {
+                Some(b'-' | b'!') => &attr[1..] == "diff",
+                _ => attr == "diff" || attr.starts_with("diff="),
+            };
+            if !is_benign_diff {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 pub(super) fn read_checkout_form_attributes(

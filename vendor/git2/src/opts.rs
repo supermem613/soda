@@ -1,11 +1,15 @@
 //! Bindings to libgit2's git_libgit2_opts function.
 
 use std::ffi::CString;
+use std::path::PathBuf;
 use std::ptr;
+use std::sync::Mutex;
 
 use crate::string_array::StringArray;
 use crate::util::Binding;
 use crate::{raw, Buf, ConfigLevel, Error, IntoCString, ObjectType};
+
+static SEARCH_PATH_LOCK: Mutex<()> = Mutex::new(());
 
 /// Set the search path for a level of config data. The search path applied to
 /// shared attributes and ignore files, too.
@@ -25,6 +29,7 @@ where
     P: IntoCString,
 {
     crate::init();
+    let _guard = SEARCH_PATH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     try_call!(raw::git_libgit2_opts(
         raw::GIT_OPT_SET_SEARCH_PATH as libc::c_int,
         level as libc::c_int,
@@ -62,6 +67,7 @@ pub unsafe fn reset_search_path(level: ConfigLevel) -> Result<(), Error> {
 /// the global state.
 pub unsafe fn get_search_path(level: ConfigLevel) -> Result<CString, Error> {
     crate::init();
+    let _guard = SEARCH_PATH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let buf = Buf::new();
     try_call!(raw::git_libgit2_opts(
         raw::GIT_OPT_GET_SEARCH_PATH as libc::c_int,
@@ -69,6 +75,17 @@ pub unsafe fn get_search_path(level: ConfigLevel) -> Result<CString, Error> {
         buf.raw() as *const _
     ));
     buf.into_c_string()
+}
+
+/// Return the parsed directory list for a given config/attributes search path level.
+pub fn search_paths(level: ConfigLevel) -> Result<Vec<PathBuf>, Error> {
+    let raw_path = unsafe { get_search_path(level) }?;
+    let text = raw_path
+        .to_str()
+        .map_err(|_| Error::from_str("search path is not valid UTF-8"))?;
+    Ok(std::env::split_paths(text)
+        .filter(|path| !path.as_os_str().is_empty())
+        .collect())
 }
 
 /// Controls whether or not libgit2 will cache loaded objects.  Enabled by

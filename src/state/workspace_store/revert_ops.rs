@@ -213,8 +213,8 @@ impl WorkspaceStore {
                 } else {
                     None
                 };
-                let eol_policies = repository
-                    .map(GitRepository::local_checkout_eol_policies)
+                let mut checkout_session = repository
+                    .map(GitRepository::checkout_worktree_form_session)
                     .transpose()
                     .map_err(|error| MutationError::Git(error.to_string()))?;
                 let mut original_files = std::collections::BTreeMap::new();
@@ -656,23 +656,13 @@ impl WorkspaceStore {
                                 target.file.workspace_path, target.file.have_rev
                             ))
                         })?;
-                        let repository = repository.ok_or_else(|| {
+                        let session = checkout_session.as_mut().ok_or_else(|| {
                             MutationError::Git(
                                 "could not restore tracked edit without a repository.".to_owned(),
                             )
                         })?;
-                        let (autocrlf, core_eol) = eol_policies.ok_or_else(|| {
-                            MutationError::Git(
-                                "could not resolve EOL policy for tracked revert.".to_owned(),
-                            )
-                        })?;
-                        let replacement = repository
-                            .read_blob_worktree_form_with_policies(
-                                revision,
-                                &repository_path,
-                                autocrlf,
-                                core_eol,
-                            )
+                        let replacement = session
+                            .read_blob_worktree_form(revision, &repository_path)
                             .map_err(|error| {
                                 MutationError::Git(format!(
                                     "could not restore {} from recorded revision {}: {error}",

@@ -8,7 +8,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use git2::MergeFileInput;
 use serde_json::{json, Value};
 
-use crate::checkout_form::{AutoCrlfPolicy, CoreEolPolicy};
 use crate::chunks::DEFAULT_CL;
 use crate::conflicts::{depot_to_repo_relative, read_carried_conflicts, CarriedConflict};
 use crate::dpk::DpkAction;
@@ -351,9 +350,9 @@ fn preflight(request: PreflightRequest<'_>) -> Result<RestorePlan, String> {
         .repository
         .tree_for_commit(head)
         .map_err(|error| error.to_string())?;
-    let (autocrlf, core_eol) = context
+    let mut checkout_session = context
         .repository
-        .local_checkout_eol_policies()
+        .checkout_worktree_form_session()
         .map_err(|error| error.to_string())?;
     let mut untracked_paths = HashSet::new();
     let mut pending_paths = HashSet::new();
@@ -373,8 +372,6 @@ fn preflight(request: PreflightRequest<'_>) -> Result<RestorePlan, String> {
     let preflight_ctx = PreflightContext {
         context,
         head_tree: &head_tree,
-        autocrlf,
-        core_eol,
         options,
         conflict_paths: &conflict_paths,
         untracked_paths: &untracked_paths,
@@ -385,7 +382,12 @@ fn preflight(request: PreflightRequest<'_>) -> Result<RestorePlan, String> {
     let mut symlink_guard = crate::workspace_paths::SymlinkAncestorGuard::new(&context.repo_root);
     let mut planned = Vec::with_capacity(files.len());
     for file in files {
-        planned.push(preflight_file(&preflight_ctx, &mut symlink_guard, &file)?);
+        planned.push(preflight_file(
+            &preflight_ctx,
+            &mut symlink_guard,
+            &mut checkout_session,
+            &file,
+        )?);
     }
     Ok(RestorePlan {
         shelf_id,
@@ -399,8 +401,6 @@ fn preflight(request: PreflightRequest<'_>) -> Result<RestorePlan, String> {
 struct PreflightContext<'a> {
     context: &'a WorkspaceContext,
     head_tree: &'a git2::Tree<'a>,
-    autocrlf: AutoCrlfPolicy,
-    core_eol: Option<CoreEolPolicy>,
     options: &'a RestoreOptions,
     conflict_paths: &'a HashSet<&'a str>,
     untracked_paths: &'a HashSet<String>,
@@ -410,6 +410,7 @@ struct PreflightContext<'a> {
 fn preflight_file(
     preflight_ctx: &PreflightContext<'_>,
     symlink_guard: &mut crate::workspace_paths::SymlinkAncestorGuard<'_>,
+    checkout_session: &mut crate::git_engine::CheckoutWorktreeFormSession<'_>,
     file: &ShelfFileRecord,
 ) -> Result<PlannedFile, String> {
     let context = preflight_ctx.context;
@@ -436,14 +437,7 @@ fn preflight_file(
         .map_or_else(|| "0".to_owned(), |(oid, _)| oid.to_string());
     let head_bytes = head_blob
         .as_ref()
-        .map(|(_, bytes)| {
-            context.repository.worktree_form_from_bytes_with_policies(
-                path_ref,
-                bytes,
-                preflight_ctx.autocrlf,
-                preflight_ctx.core_eol,
-            )
-        })
+        .map(|(_, bytes)| checkout_session.worktree_form_from_bytes(path_ref, bytes))
         .transpose()
         .map_err(|error| error.to_string())?;
     let file_type = file.file_type.as_str().to_owned();
@@ -511,14 +505,8 @@ fn preflight_file(
                 head_bytes.clone()
             } else {
                 Some(
-                    context
-                        .repository
-                        .worktree_form_from_bytes_with_policies(
-                            path_ref,
-                            original,
-                            preflight_ctx.autocrlf,
-                            preflight_ctx.core_eol,
-                        )
+                    checkout_session
+                        .worktree_form_from_bytes(path_ref, original)
                         .map_err(|error| error.to_string())?,
                 )
             }

@@ -16,7 +16,7 @@ use crate::dpk::{
     DpkRecord,
 };
 use crate::dpk_transform::{is_text, DpkOpsError};
-use crate::git_engine::{GitFileMode, GitRepository};
+use crate::git_engine::GitFileMode;
 use crate::path_policy::resolve_filesystem_artifact_path;
 use crate::sidequest_registry::{read_profile_sidequests, SidequestEntry};
 use crate::workspace::{normalize_workspace_path, normalize_workspace_path_preserving_case};
@@ -366,7 +366,7 @@ fn tree_entry_at(tree: &git2::Tree<'_>, path: &str) -> Result<Option<(Oid, i32)>
 }
 
 fn commit_image(
-    engine: &GitRepository,
+    engine: &mut crate::git_engine::CheckoutIndexFormReader,
     path: &str,
     oid: Oid,
     mode: i32,
@@ -712,26 +712,26 @@ fn capture_with_verify_state(
         safe_path_cached(&context.repo_root, path, &mut checked_parents)?;
     }
     let (autocrlf, core_eol) = engine.local_checkout_eol_policies().map_err(failed)?;
-    let mut base_reader: Option<GitRepository> = None;
-    let mut head_reader: Option<GitRepository> = None;
+    let mut base_reader: Option<crate::git_engine::CheckoutIndexFormReader> = None;
+    let mut head_reader: Option<crate::git_engine::CheckoutIndexFormReader> = None;
     let mut original = BTreeMap::new();
     let mut final_state = BTreeMap::new();
     for path in &candidates {
         safe_path_cached(&context.repo_root, path, &mut checked_parents)?;
         if let Some((oid, mode)) = tree_entry_at(&base_tree, path)? {
-            let reader = match base_reader.as_ref() {
+            let reader = match base_reader.as_mut() {
                 Some(reader) => reader,
                 None => {
                     base_reader = Some(
                         engine
-                            .checkout_form_reader_at_paths(
+                            .checkout_index_form_reader_at_paths(
                                 base,
                                 candidates.iter().map(String::as_str),
                             )
                             .map_err(failed)?,
                     );
                     base_reader
-                        .as_ref()
+                        .as_mut()
                         .ok_or_else(|| failed("missing base checkout form reader"))?
                 }
             };
@@ -759,36 +759,36 @@ fn capture_with_verify_state(
                         return Err(invalid("cannot capture unmaterialized sparse files with pending attribute changes"));
                     }
                     let reader = if head == base {
-                        match base_reader.as_ref() {
+                        match base_reader.as_mut() {
                             Some(reader) => reader,
                             None => {
                                 base_reader = Some(
                                     engine
-                                        .checkout_form_reader_at_paths(
+                                        .checkout_index_form_reader_at_paths(
                                             base,
                                             candidates.iter().map(String::as_str),
                                         )
                                         .map_err(failed)?,
                                 );
                                 base_reader
-                                    .as_ref()
+                                    .as_mut()
                                     .ok_or_else(|| failed("missing base checkout form reader"))?
                             }
                         }
                     } else {
-                        match head_reader.as_ref() {
+                        match head_reader.as_mut() {
                             Some(reader) => reader,
                             None => {
                                 head_reader = Some(
                                     engine
-                                        .checkout_form_reader_at_paths(
+                                        .checkout_index_form_reader_at_paths(
                                             head,
                                             candidates.iter().map(String::as_str),
                                         )
                                         .map_err(failed)?,
                                 );
                                 head_reader
-                                    .as_ref()
+                                    .as_mut()
                                     .ok_or_else(|| failed("missing head checkout form reader"))?
                             }
                         }

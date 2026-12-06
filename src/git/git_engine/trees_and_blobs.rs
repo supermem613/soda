@@ -8,6 +8,7 @@ pub(crate) struct WorktreeCleanSession<'a> {
     clean_drivers: HashMap<String, crate::checkout_filter::Driver>,
     local_eol_config: Option<(AutoCrlfPolicy, Option<CoreEolPolicy>)>,
     effective_clean_config: Option<(AutoCrlfPolicy, bool)>,
+    attr_cache: Option<CheckoutAttrCache>,
     index: Option<git2::Index>,
     scratch_repo: Option<git2::Repository>,
     ephemeral_blob_writer: bool,
@@ -21,6 +22,7 @@ impl<'a> WorktreeCleanSession<'a> {
             clean_drivers: HashMap::new(),
             local_eol_config: None,
             effective_clean_config: None,
+            attr_cache: None,
             index: None,
             scratch_repo: None,
             ephemeral_blob_writer: false,
@@ -180,9 +182,11 @@ impl<'a> WorktreeCleanSession<'a> {
         path: &Path,
         bytes: &[u8],
     ) -> Result<Vec<u8>, GitRepositoryError> {
-        let flags = AttrCheckFlags::default();
         validate_checkout_form_path(path)?;
-        let attrs = read_checkout_form_attributes(&self.repo._repository, path, flags)?;
+        let attr_cache = self
+            .attr_cache
+            .get_or_insert_with(|| CheckoutAttrCache::new(self.repo, AttrCheckFlags::default()));
+        let attrs = attr_cache.resolve(&self.repo._repository, path)?;
         let encoding = attrs.encoding;
         let filter_name = attrs.filter_name;
         let eol = attrs.eol;
@@ -989,17 +993,6 @@ impl GitRepository {
         self.worktree_form_from_bytes(path, &bytes)
     }
 
-    pub(crate) fn read_blob_worktree_form_with_policies<P: AsRef<Path>>(
-        &self,
-        oid: Oid,
-        path: P,
-        autocrlf: AutoCrlfPolicy,
-        core_eol: Option<CoreEolPolicy>,
-    ) -> Result<Vec<u8>, GitRepositoryError> {
-        let bytes = self.read_blob(oid)?;
-        self.worktree_form_from_bytes_with_policies(path, &bytes, autocrlf, core_eol)
-    }
-
     pub(crate) fn worktree_form_from_bytes<P: AsRef<Path>>(
         &self,
         path: P,
@@ -1008,7 +1001,117 @@ impl GitRepository {
         let (autocrlf, core_eol) = self.local_checkout_eol_policies()?;
         self.worktree_form_from_bytes_with_policies(path, bytes, autocrlf, core_eol)
     }
+}
 
+pub(crate) struct CheckoutWorktreeFormSession<'a> {
+    repo: &'a GitRepository,
+    autocrlf: AutoCrlfPolicy,
+    core_eol: Option<CoreEolPolicy>,
+    attr_cache: CheckoutAttrCache,
+}
+
+impl<'a> CheckoutWorktreeFormSession<'a> {
+    pub(crate) fn worktree_form_from_bytes<P: AsRef<Path>>(
+        &mut self,
+        path: P,
+        bytes: &[u8],
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        let path = path.as_ref();
+        validate_checkout_form_path(path)?;
+        let attrs = self.attr_cache.resolve(&self.repo._repository, path)?;
+        let inputs = CheckoutEolInputs {
+            text: attrs.text,
+            eol: attrs.eol,
+            autocrlf: self.autocrlf,
+            core_eol: self.core_eol,
+        };
+        let policy = inputs.resolve_checkout_form_policy(attrs.encoding);
+        let bytes = self
+            .repo
+            .checkout_builtin_form_with_inputs(bytes, policy, inputs)?;
+        self.repo.filter_checkout_bytes_with_name(
+            path,
+            &bytes,
+            attrs.filter_name.as_deref(),
+            gix_filter::driver::Operation::Smudge,
+        )
+    }
+
+    pub(crate) fn read_blob_worktree_form<P: AsRef<Path>>(
+        &mut self,
+        oid: Oid,
+        path: P,
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        let bytes = self.repo.read_blob(oid)?;
+        self.worktree_form_from_bytes(path, &bytes)
+    }
+}
+
+pub(crate) struct CheckoutIndexFormReader {
+    repo: GitRepository,
+    attr_cache: CheckoutAttrCache,
+}
+
+impl CheckoutIndexFormReader {
+    pub(crate) fn read_blob(&self, oid: Oid) -> Result<Vec<u8>, GitRepositoryError> {
+        self.repo.read_blob(oid)
+    }
+
+    pub(crate) fn read_blob_index_worktree_form_with_policies(
+        &mut self,
+        oid: Oid,
+        path: &Path,
+        autocrlf: AutoCrlfPolicy,
+        core_eol: Option<CoreEolPolicy>,
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        validate_checkout_form_path(path)?;
+        let attrs = self.attr_cache.resolve(&self.repo._repository, path)?;
+        let inputs = CheckoutEolInputs {
+            text: attrs.text,
+            eol: attrs.eol,
+            autocrlf,
+            core_eol,
+        };
+        let policy = inputs.resolve_checkout_form_policy(attrs.encoding);
+        let blob = self
+            .repo
+            ._repository
+            .find_blob(oid)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        self.repo
+            .checkout_builtin_form_with_inputs(blob.content(), policy, inputs)
+    }
+}
+
+impl GitRepository {
+    pub(crate) fn checkout_worktree_form_session(
+        &self,
+    ) -> Result<CheckoutWorktreeFormSession<'_>, GitRepositoryError> {
+        let (autocrlf, core_eol) = self.local_checkout_eol_policies()?;
+        Ok(CheckoutWorktreeFormSession {
+            repo: self,
+            autocrlf,
+            core_eol,
+            attr_cache: CheckoutAttrCache::new(self, AttrCheckFlags::default()),
+        })
+    }
+
+    pub(crate) fn checkout_index_form_reader_at_paths<I, S>(
+        &self,
+        commit: Oid,
+        paths: I,
+    ) -> Result<CheckoutIndexFormReader, GitRepositoryError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let repo = self.checkout_form_reader_at_paths(commit, paths)?;
+        let attr_cache = CheckoutAttrCache::new(&repo, AttrCheckFlags::INDEX_ONLY);
+        Ok(CheckoutIndexFormReader { repo, attr_cache })
+    }
+}
+
+impl GitRepository {
     pub(crate) fn worktree_form_from_bytes_with_policies<P: AsRef<Path>>(
         &self,
         path: P,
@@ -1148,30 +1251,6 @@ impl GitRepository {
         let core_eol = CoreEolPolicy::parse_config(core_eol_raw.as_deref())
             .map_err(GitRepositoryError::CheckoutForm)?;
         Ok((autocrlf, core_eol))
-    }
-
-    pub(crate) fn read_blob_index_worktree_form_with_policies(
-        &self,
-        oid: Oid,
-        path: &Path,
-        autocrlf: AutoCrlfPolicy,
-        core_eol: Option<CoreEolPolicy>,
-    ) -> Result<Vec<u8>, GitRepositoryError> {
-        validate_checkout_form_path(path)?;
-        let attrs =
-            read_checkout_form_attributes(&self._repository, path, AttrCheckFlags::INDEX_ONLY)?;
-        let inputs = CheckoutEolInputs {
-            text: attrs.text,
-            eol: attrs.eol,
-            autocrlf,
-            core_eol,
-        };
-        let policy = inputs.resolve_checkout_form_policy(attrs.encoding);
-        let blob = self
-            ._repository
-            .find_blob(oid)
-            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        self.checkout_builtin_form_with_inputs(blob.content(), policy, inputs)
     }
 
     pub(crate) fn read_blob_checkout_worktree_form(

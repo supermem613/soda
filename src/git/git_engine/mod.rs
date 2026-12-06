@@ -1701,6 +1701,7 @@ mod worktrees_and_status;
 
 use helpers::*;
 use remotes::*;
+pub(crate) use trees_and_blobs::{CheckoutIndexFormReader, CheckoutWorktreeFormSession};
 
 #[cfg(test)]
 pub(crate) use helpers::{TestBeforeIndexLockHookGuard, TestHttpsCertificatePinGuard};
