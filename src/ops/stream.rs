@@ -340,14 +340,14 @@ pub(crate) fn default_remote_binding(
     let Some(branch) = branch else {
         return Ok(None);
     };
-    let remote = repository
-        .local_config_value(&format!("branch.{branch}.remote"))?
-        .filter(|remote| !remote.is_empty() && remote != ".");
-    let Some(remote) = remote else {
+    let (remote, merge) = repository.local_config_pair(
+        &format!("branch.{branch}.remote"),
+        &format!("branch.{branch}.merge"),
+    )?;
+    let Some(remote) = remote.filter(|remote| !remote.is_empty() && remote != ".") else {
         return Ok(None);
     };
-    let remote_branch = repository
-        .local_config_value(&format!("branch.{branch}.merge"))?
+    let remote_branch = merge
         .and_then(|reference| reference.strip_prefix("refs/heads/").map(str::to_owned))
         .filter(|branch| !branch.is_empty());
     Ok(remote_branch.map(|branch| (remote, branch)))

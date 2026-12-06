@@ -924,6 +924,13 @@ pub fn try_repo_identity(
     read_repo_identity(repo_root)
 }
 
+pub(crate) fn try_repo_identity_for_repository(
+    repository: &GitRepository,
+) -> Result<Option<RepoIdentity>, WorkspaceInitError> {
+    let paths = paths_for_repository(repository)?;
+    read_identity_at(&paths)
+}
+
 pub fn repo_identity(repo_root: impl AsRef<Path>) -> Result<RepoIdentity, WorkspaceInitError> {
     read_repo_identity(repo_root)?.ok_or_else(|| {
         WorkspaceInitError::StaleWorkspace(StaleWorkspaceError {

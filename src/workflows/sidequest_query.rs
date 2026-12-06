@@ -80,15 +80,15 @@ fn list_sidequests(
     Ok(Value::Array(records))
 }
 
-pub(crate) fn list_for_repo(
-    repo_root: &Path,
+pub(crate) fn list_for_repository(
+    repository: &crate::git_engine::GitRepository,
     home_dir: &Path,
 ) -> Result<Vec<Value>, SidequestQueryError> {
     let registry = read_global_sidequests(home_dir)?;
     if registry.sidequests.is_empty() {
         return Ok(Vec::new());
     }
-    let scope = caller_scope(Some(repo_root))?;
+    let scope = caller_scope_for_repository(repository)?;
     Ok(registry
         .sidequests
         .values()
@@ -371,6 +371,19 @@ fn caller_scope(repo_root: Option<&Path>) -> Result<CallerScope, SidequestQueryE
         return Ok(CallerScope::Global);
     };
     match crate::workspace_init::try_repo_identity(root) {
+        Ok(Some(identity)) => Ok(CallerScope::Repo {
+            identity: identity.into_inner(),
+        }),
+        Ok(None) => Ok(CallerScope::Hidden),
+        Err(crate::workspace_init::WorkspaceInitError::Discovery(_)) => Ok(CallerScope::Hidden),
+        Err(error) => Err(SidequestQueryError::Invalid(error.to_string())),
+    }
+}
+
+fn caller_scope_for_repository(
+    repository: &crate::git_engine::GitRepository,
+) -> Result<CallerScope, SidequestQueryError> {
+    match crate::workspace_init::try_repo_identity_for_repository(repository) {
         Ok(Some(identity)) => Ok(CallerScope::Repo {
             identity: identity.into_inner(),
         }),
@@ -738,7 +751,9 @@ mod tests {
         assert_eq!(records[0]["scope"], "repo-local");
         assert_eq!(records[0]["repoRoot"], "D:\\moved-root");
 
-        let status_records = list_for_repo(&repo, &home).required("status list");
+        let discovered =
+            crate::git_engine::GitRepository::discover(&repo).required("discover repo");
+        let status_records = list_for_repository(&discovered, &home).required("status list");
         assert_eq!(status_records.len(), 1);
         assert_eq!(
             status_records[0],

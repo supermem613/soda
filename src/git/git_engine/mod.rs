@@ -1412,6 +1412,27 @@ impl GitRepository {
         }
     }
 
+    pub(crate) fn local_config_pair(
+        &self,
+        first_key: &str,
+        second_key: &str,
+    ) -> Result<(Option<String>, Option<String>), GitRepositoryError> {
+        let config_path = self._repository.commondir().join("config");
+        let config = git2::Config::open(&config_path)
+            .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+        let first = match config.get_string(first_key) {
+            Ok(value) => Some(value),
+            Err(error) if error.code() == ErrorCode::NotFound => None,
+            Err(error) => return Err(GitRepositoryError::Config(error_details(error))),
+        };
+        let second = match config.get_string(second_key) {
+            Ok(value) => Some(value),
+            Err(error) if error.code() == ErrorCode::NotFound => None,
+            Err(error) => return Err(GitRepositoryError::Config(error_details(error))),
+        };
+        Ok((first, second))
+    }
+
     pub fn config_value(&self, key: &str) -> Result<Option<String>, GitRepositoryError> {
         let config = self
             ._repository

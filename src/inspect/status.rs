@@ -384,7 +384,7 @@ fn run_internal(
     } else if initialized {
         let home_dir = crate::config::platform_home_dir()
             .map_err(|error| StatusError::Failed(error.to_string()))?;
-        let sidequests = crate::sidequest_query::list_for_repo(&repo_root, &home_dir)
+        let sidequests = crate::sidequest_query::list_for_repository(discovered, &home_dir)
             .map_err(|error| StatusError::Failed(error.to_string()))?;
         json!({
             "summary": summary,
@@ -423,24 +423,24 @@ fn read_remote_info(
     branch: &str,
     stream_binding: Option<(&str, &str)>,
 ) -> Result<RemoteInfo, StatusError> {
-    let config = repository.config().map_err(|error| {
-        StatusError::Failed(format!("could not read repository config: {error}"))
-    })?;
-    let branch_remote_key = format!("branch.{branch}.remote");
-    let branch_merge_key = format!("branch.{branch}.merge");
-    let configured_remote = if branch.is_empty() {
-        None
-    } else {
-        config.get_string(&branch_remote_key).ok()
-    };
-    let configured_merge = if branch.is_empty() {
-        None
-    } else {
-        config.get_string(&branch_merge_key).ok()
-    };
-    let (remote, remote_branch) = stream_binding
-        .map(|(remote, branch)| (remote.to_owned(), branch.to_owned()))
-        .unwrap_or_else(|| {
+    let (remote, remote_branch) = match stream_binding {
+        Some((remote, remote_branch)) => (remote.to_owned(), remote_branch.to_owned()),
+        None => {
+            let config = repository.config().map_err(|error| {
+                StatusError::Failed(format!("could not read repository config: {error}"))
+            })?;
+            let branch_remote_key = format!("branch.{branch}.remote");
+            let branch_merge_key = format!("branch.{branch}.merge");
+            let configured_remote = if branch.is_empty() {
+                None
+            } else {
+                config.get_string(&branch_remote_key).ok()
+            };
+            let configured_merge = if branch.is_empty() {
+                None
+            } else {
+                config.get_string(&branch_merge_key).ok()
+            };
             let remote = configured_remote
                 .filter(|value| !value.is_empty() && value != ".")
                 .or_else(|| {
@@ -456,7 +456,8 @@ fn read_remote_info(
                 .unwrap_or_default()
                 .to_owned();
             (remote, branch)
-        });
+        }
+    };
     let remote_reference = if remote.is_empty() || remote_branch.is_empty() {
         None
     } else {
