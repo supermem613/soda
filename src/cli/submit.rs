@@ -83,9 +83,13 @@ pub(super) fn run_submit(
         .store
         .with_submit_lock(&timestamp, |state, submit| {
             reject_native_typed_ownership(state, true)?;
-            if changelist == DEFAULT_CHANGELIST {
-                reconcile_auto_discovered_submit_files(&context, state, &timestamp)?;
-            }
+            let check_staged_index = if changelist == DEFAULT_CHANGELIST {
+                // WHY: Auto-discovery already scanned HEAD-to-index status; skip the redundant
+                // diff_tree_to_index scan when no staged or conflicted entries were observed.
+                reconcile_auto_discovered_submit_files(&context, state, &timestamp)?
+            } else {
+                true
+            };
             canonicalize_submit_paths(&context, state, changelist)?;
             let targets = crate::workspace_ops::select_submit_targets(state, changelist)
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
@@ -114,12 +118,16 @@ pub(super) fn run_submit(
                     .filter(|value| !value.trim().is_empty())
                     .unwrap_or_else(|| format!("Submitted from soda CL {changelist}")),
             };
-            let staged = crate::workspace_ops::staged_opened_files_from_repository(
-                state,
-                &context.repository,
-                Some(changelist),
-            )
-            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            let staged = if check_staged_index {
+                crate::workspace_ops::staged_opened_files_from_repository(
+                    state,
+                    &context.repository,
+                    Some(changelist),
+                )
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?
+            } else {
+                Vec::new()
+            };
             if let Some(opened) = staged
                 .iter()
                 .find(|opened| opened.file.action != "delete")

@@ -431,8 +431,15 @@ fn capture_snapshot_with_worktree_filter(
         /* WHY: Scoped callers already enumerate every worktree path to capture; skipping
         collect_native_worktree_entries avoids a full-repository git status scan per snapshot. */
         if !worktree_paths.is_empty() {
-            let canonical_root = fs::canonicalize(input.repo_root)
-                .map_err(|source| io_error(input.repo_root, source))?;
+            let check_case_on_disk = cfg!(any(windows, target_os = "macos"));
+            let canonical_root = if check_case_on_disk {
+                Some(
+                    fs::canonicalize(input.repo_root)
+                        .map_err(|source| io_error(input.repo_root, source))?,
+                )
+            } else {
+                None
+            };
             let worktree_paths = worktree_paths
                 .iter()
                 .map(|path| normalize_status_path(input.repo_root, path))
@@ -446,30 +453,40 @@ fn capture_snapshot_with_worktree_filter(
                 {
                     continue;
                 }
-                if source_path.is_file() {
-                    // WHY: On case-insensitive filesystems, verify the exact on-disk relative path matches.
-                    let exact_match = fs::canonicalize(&source_path)
-                        .ok()
-                        .and_then(|canonical| {
-                            canonical
-                                .strip_prefix(&canonical_root)
-                                .ok()
-                                .and_then(|rel| slash_path(rel).ok())
-                        })
-                        .is_some_and(|actual| actual == *path);
-                    if exact_match {
-                        worktree_entries.insert(
-                            entry_name.clone(),
-                            SnapshotEntry {
-                                name: entry_name,
-                                source_path,
-                            },
-                        );
-                    } else {
+                match fs::metadata(&source_path) {
+                    Ok(metadata) if metadata.is_file() => {
+                        let exact_match = match canonical_root.as_deref() {
+                            Some(canonical_root) => {
+                                // WHY: On case-insensitive filesystems, verify the exact on-disk relative path matches.
+                                fs::canonicalize(&source_path)
+                                    .ok()
+                                    .and_then(|canonical| {
+                                        canonical
+                                            .strip_prefix(canonical_root)
+                                            .ok()
+                                            .and_then(|rel| slash_path(rel).ok())
+                                    })
+                                    .is_some_and(|actual| actual == *path)
+                            }
+                            None => true,
+                        };
+                        if exact_match {
+                            worktree_entries.insert(
+                                entry_name.clone(),
+                                SnapshotEntry {
+                                    name: entry_name,
+                                    source_path,
+                                },
+                            );
+                        } else {
+                            deleted_worktree_files.push(path.clone());
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
                         deleted_worktree_files.push(path.clone());
                     }
-                } else if !source_path.exists() {
-                    deleted_worktree_files.push(path.clone());
+                    Err(_) => {}
                 }
             }
             deleted_worktree_files.sort();
@@ -498,6 +515,8 @@ fn capture_snapshot_with_worktree_filter(
         .map(str::to_owned)
         .unwrap_or_else(|| default_state_info(input, &workspace_entries));
 
+    let mut created_dirs = std::collections::HashSet::new();
+    created_dirs.insert(snapshot_dir.to_path_buf());
     for entry in workspace_entries
         .into_iter()
         .chain(worktree_entries.into_values())
@@ -520,7 +539,10 @@ fn capture_snapshot_with_worktree_filter(
         };
         let destination = snapshot_dir.join(entry.name.split('/').collect::<PathBuf>());
         if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
+            if !created_dirs.contains(parent) {
+                fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
+                created_dirs.insert(parent.to_path_buf());
+            }
         }
         fs::write(&destination, &bytes).map_err(|source| io_error(&destination, source))?;
 
@@ -530,7 +552,7 @@ fn capture_snapshot_with_worktree_filter(
         } else if entry.name == format!("{WORKSPACE_PREFIX}streams.json") {
             canonical_json_bytes(&bytes)
         } else {
-            bytes.clone()
+            bytes
         };
         let state_hash = hash_snapshot_entries(
             [SnapshotHashEntry::new(

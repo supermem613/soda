@@ -12,7 +12,7 @@ pub(crate) fn reconcile_auto_discovered_submit_files(
     context: &WorkspaceContext,
     state: &mut PendingState,
     timestamp: &str,
-) -> Result<(), CliCommandError> {
+) -> Result<bool, CliCommandError> {
     reconcile_auto_discovered_submit_files_forced(context, state, timestamp, &BTreeSet::new())
 }
 
@@ -21,7 +21,7 @@ pub(crate) fn reconcile_auto_discovered_submit_files_forced(
     state: &mut PendingState,
     timestamp: &str,
     forced_paths: &BTreeSet<String>,
-) -> Result<(), CliCommandError> {
+) -> Result<bool, CliCommandError> {
     let repository = context.repository.native_repository();
     let mut options = StatusOptions::new();
     options.include_untracked(true).recurse_untracked_dirs(true);
@@ -55,9 +55,21 @@ pub(crate) fn reconcile_auto_discovered_submit_files_forced(
         }
     }
     let mut discovered = Vec::new();
+    let mut has_staged_or_conflicted = false;
     let mut normalizer = context.repository.worktree_status_normalizer();
 
     for entry in statuses.iter() {
+        let raw_status = entry.status();
+        if raw_status.intersects(
+            Status::INDEX_NEW
+                | Status::INDEX_MODIFIED
+                | Status::INDEX_DELETED
+                | Status::INDEX_RENAMED
+                | Status::INDEX_TYPECHANGE
+                | Status::CONFLICTED,
+        ) {
+            has_staged_or_conflicted = true;
+        }
         let raw_path = entry.path().map_err(|error| {
             CliCommandError::Failed(format!("could not read Git worktree path: {error}"))
         })?;
@@ -202,7 +214,7 @@ pub(crate) fn reconcile_auto_discovered_submit_files_forced(
         default.files.extend(discovered);
         default.updated_at = timestamp.to_owned();
     }
-    Ok(())
+    Ok(has_staged_or_conflicted)
 }
 
 pub(crate) fn reconcile_auto_discovered_files(
@@ -210,7 +222,7 @@ pub(crate) fn reconcile_auto_discovered_files(
     state: &mut PendingState,
     timestamp: &str,
 ) -> Result<(), CliCommandError> {
-    reconcile_auto_discovered_submit_files(context, state, timestamp)
+    reconcile_auto_discovered_submit_files(context, state, timestamp).map(|_| ())
 }
 
 pub(crate) fn reconcile_auto_discovered_files_with_lock(
@@ -227,6 +239,7 @@ pub(crate) fn reconcile_auto_discovered_files_with_forced_lock(
 ) -> Result<(), crate::workspace_store::WorkspaceStoreError> {
     context.store.with_pending_lock(timestamp, |state| {
         reconcile_auto_discovered_submit_files_forced(context, state, timestamp, forced_paths)
+            .map(|_| ())
             .map_err(|error| {
                 crate::workspace_store::WorkspaceStoreError::Reconcile(error.message())
             })
