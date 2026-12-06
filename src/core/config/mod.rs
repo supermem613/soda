@@ -804,6 +804,18 @@ fn discover_git_dirs(path: &Path) -> Result<DiscoveredGitDirs, String> {
     })
 }
 
+fn discover_optional_git_dirs(path: &Path) -> Result<Option<DiscoveredGitDirs>, String> {
+    match git2::Repository::discover(path) {
+        Ok(repository) => Ok(Some(DiscoveredGitDirs {
+            git_dir: repository.path().to_path_buf(),
+            common_git_dir: repository.commondir().to_path_buf(),
+            worktree: repository.workdir().map(Path::to_path_buf),
+        })),
+        Err(error) if error.code() == git2::ErrorCode::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 pub fn sidequests_enabled_for_repo(
     repo_root: Option<&Path>,
     home_dir: &Path,
@@ -866,6 +878,7 @@ pub struct ConfigResolver {
     git_root: Option<PathBuf>,
     git_system_path: Option<PathBuf>,
     git_global_path: Option<PathBuf>,
+    read_git_config: bool,
     cli_overrides: BTreeMap<ConfigKey, String>,
     tracked_workspace_configs: std::cell::RefCell<BTreeMap<PathBuf, bool>>,
 }
@@ -885,13 +898,22 @@ impl ConfigResolver {
             git_root: None,
             git_system_path: None,
             git_global_path: None,
+            read_git_config: false,
             cli_overrides: merged_cli_overrides,
             tracked_workspace_configs: std::cell::RefCell::new(BTreeMap::new()),
         }
     }
 
     pub fn with_git_root(mut self, git_root: Option<PathBuf>) -> Self {
+        if git_root.is_some() {
+            self.read_git_config = true;
+        }
         self.git_root = git_root;
+        self
+    }
+
+    pub fn with_git_config(mut self, enabled: bool) -> Self {
+        self.read_git_config = enabled;
         self
     }
 
@@ -907,9 +929,46 @@ impl ConfigResolver {
         system_path: Option<PathBuf>,
         global_path: Option<PathBuf>,
     ) -> Self {
+        if system_path.is_some() || global_path.is_some() {
+            self.read_git_config = true;
+        }
         self.git_system_path = system_path;
         self.git_global_path = global_path;
         self
+    }
+
+    pub(super) fn for_profile(&self) -> Self {
+        Self {
+            home_dir: self.home_dir.clone(),
+            workspace_root: None,
+            repository_root: None,
+            git_root: None,
+            git_system_path: self.git_system_path.clone(),
+            git_global_path: self.git_global_path.clone(),
+            read_git_config: self.read_git_config,
+            cli_overrides: self.cli_overrides.clone(),
+            tracked_workspace_configs: std::cell::RefCell::new(BTreeMap::new()),
+        }
+    }
+
+    fn default_value(&self, key: ConfigKey) -> Option<String> {
+        match key {
+            ConfigKey::SidequestRoot => Some(
+                self.home_dir
+                    .join(".sd")
+                    .join("sidequests")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            ConfigKey::RemoteTracePath => Some(
+                self.home_dir
+                    .join(".sd")
+                    .join("traces")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            _ => default_value(key).map(str::to_owned),
+        }
     }
 
     pub fn from_platform(
@@ -963,9 +1022,9 @@ impl ConfigResolver {
                     }));
                 }
             }
-            return Ok(default_value(key).map(|value| ResolvedConfig {
+            return Ok(self.default_value(key).map(|value| ResolvedConfig {
                 key,
-                value: value.to_owned(),
+                value,
                 source: ConfigSource::Default,
                 source_path: None,
             }));
@@ -1011,9 +1070,9 @@ impl ConfigResolver {
             }));
         }
 
-        Ok(default_value(key).map(|value| ResolvedConfig {
+        Ok(self.default_value(key).map(|value| ResolvedConfig {
             key,
-            value: value.to_owned(),
+            value,
             source: ConfigSource::Default,
             source_path: None,
         }))
@@ -1078,11 +1137,17 @@ impl ConfigResolver {
     }
 
     fn git_config(&self) -> Result<Option<gix_config::File>, ConfigError> {
-        let Some(git_root) = self.git_root.as_deref() else {
+        if !self.read_git_config
+            && self.git_root.is_none()
+            && self.git_system_path.is_none()
+            && self.git_global_path.is_none()
+        {
             return Ok(None);
+        }
+        let discovered = match self.git_root.as_deref() {
+            Some(git_root) => Some(discover_git_dirs(git_root).map_err(ConfigError::Git)?),
+            None => None,
         };
-        let dirs = discover_git_dirs(git_root).map_err(ConfigError::Git)?;
-        let git_dir = dirs.git_dir;
         let mut source_paths = Vec::new();
         let system_path = self.git_system_path.clone().or_else(|| {
             // On Windows, gix_config's System storage lookup spawns `git.exe --exec-path`
@@ -1110,11 +1175,13 @@ impl ConfigResolver {
                 gix_config::file::Metadata::from(gix_config::Source::User).at(global_path);
             source_paths.push(metadata);
         }
-        let local_path = dirs.common_git_dir.join("config");
-        if local_path.is_file() {
-            let metadata =
-                gix_config::file::Metadata::from(gix_config::Source::Local).at(local_path);
-            source_paths.push(metadata);
+        if let Some(dirs) = discovered.as_ref() {
+            let local_path = dirs.common_git_dir.join("config");
+            if local_path.is_file() {
+                let metadata =
+                    gix_config::file::Metadata::from(gix_config::Source::Local).at(local_path);
+                source_paths.push(metadata);
+            }
         }
         let mut seen_sources = BTreeSet::new();
         source_paths.retain(|metadata| {
@@ -1130,7 +1197,7 @@ impl ConfigResolver {
             gix_config::file::includes::Options::follow_without_conditional(Some(&self.home_dir))
                 .strict();
         let mut conditional = include_options.conditional;
-        conditional.git_dir = Some(git_dir.as_path());
+        conditional.git_dir = discovered.as_ref().map(|dirs| dirs.git_dir.as_path());
         include_options.conditional = conditional;
         let eligible_remote_urls =
             collect_eligible_remote_urls(&source_paths, &self.home_dir, include_options)?;

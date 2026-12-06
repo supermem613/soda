@@ -55,6 +55,18 @@ Effective values resolve in this order:
 built-in defaults < profile < workspace < command-line override
 ```
 
+`sd config list` and `sd config get` always return the net resolved
+configuration, including built-in defaults and Git bootstrap values, even when
+profile or workspace config files do not exist:
+
+- With no scope flag: resolves net config up to workspace inside a repository,
+  or up to profile when run outside a repository.
+- With `-p`: resolves net config up to profile scope (built-in defaults,
+  system/global Git bootstrap, and `~/.sd/config.json`), excluding workspace
+  overrides.
+- With `-e`: resolves net config up to workspace scope (requires a repository
+  worktree).
+
 `update.sourceRoot` is a profile-only exception. Workspace values do not affect
 it, and workspace `set` or `unset` operations are rejected. `update.sourceRoot`
 is unset by default.
@@ -101,15 +113,20 @@ Known keys:
 | `push.blocked` | Blocks `sd push`, `sd sync`, and `sd repair -p`, including previews. Default: `false`. The repo value is shared by every linked worktree and sidequest. Pull, local conflict resolution, merge continuation, and local commits remain available. |
 | `commit.blocked` | Blocks every new Soda-created commit. Default: `false`. The repo value is shared by every linked worktree and sidequest. Existing commits can still be imported, selected, or published, subject to `push.blocked`. |
 | `sidequest.enabled` | Whether sidequest capabilities are available in the repository. Default: `true`. Set to `false` to block creation and state-advancing commands. Read and cleanup commands remain available and report `enabled: false`, so existing sidequests are not stranded. |
-| `sidequest.root` | Directory under which `sd sidequest start` places sidequest worktrees (`<sidequest.root>/<name>`). Unset defaults to the global `~/.sd/sidequests` dir; on Windows, an over-budget configured or default root auto-uses `<drive>:\s` when it fits legacy `MAX_PATH`. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
+| `sidequest.root` | Directory under which `sd sidequest start` places sidequest worktrees (`<sidequest.root>/<name>`). Default: `~/.sd/sidequests`; on Windows, an over-budget configured or default root auto-uses `<drive>:\s` when it fits legacy `MAX_PATH`. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
 | `sidequest.setup` | Dependency bootstrap mode for `sd sidequest start`: `auto` (default; install when a Node project is detected), `install` (force; fail loud if undetectable), or `off`. Overridden per run by `-s`. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
 | `sidequest.sparse` | Comma-separated repo-relative paths used by `sd sidequest start` when `-z` is omitted, for example `src,docs`. Empty segments are rejected before a sidequest is registered. Explicit `-z <paths...>` wins over this config value. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
-| `sidequest.finishCheck` | Configure a check before a sidequest fold: unset/`off` (default), `auto` (detect a managed JavaScript project's test script), or an explicit command such as `cargo xtask ci`. The native core cannot launch finish-check processes and reports an error when a process is required. Run checks manually. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
+| `sidequest.finishCheck` | Configure a check before a sidequest fold: `off` (default), `auto` (detect a managed JavaScript project's test script), or an explicit command such as `cargo xtask ci`. The native core cannot launch finish-check processes and reports an error when a process is required. Run checks manually. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
+| `journal.ringMaxBytes` | Local journal ring buffer size cap in bytes. Default: `67108864` (64 MiB). |
+| `journal.segmentMaxBytes` | Local journal segment rotation size in bytes. Default: `4194304` (4 MiB). |
+| `journal.outputPreviewCapBytes` | Cap in bytes on stdout/stderr preview stored per journal event. Default: `32768` (32 KiB). |
 | `journal.undo.maxEntries` | Maximum retained undo operations before oldest-first eviction. Default: `50`. |
 | `journal.undo.maxBytes` | Maximum measured bytes across retained undo snapshots before oldest-first eviction. Default: `1073741824` (1 GiB). |
 | `journal.undo.minEntries` | Minimum newest undo operations preserved even when count or byte limits are exceeded. Default: `10`. |
 | `lifecycleHooks.enabled` | Whether `sd` runs the repo's own lifecycle hooks at a verb boundary: `post-merge` after `sd pull`/`sd sync` fast-forwards and `post-checkout` after `sd stream create <name>`, `sd stream switch <name>`, or deletion of the current named stream moves the worktree. Default: `true`. Set to `false` to disable them for the repo; `-k` skips them for a single command. See [`GIT-INTERLOCK.md`](./GIT-INTERLOCK.md). |
 | `doctor.indexLockStaleHours` | Minimum last-write age in hours for stale Git index-lock repair and Windows reference-lock recovery. Default: `24`. Accepts positive whole hours representable in seconds. Workspace overrides profile; `unset` restores the inherited value. Reference recovery additionally requires an empty regular file, exclusive access, unchanged file identity and timestamp, and no known live or other-host owner. Anonymous reference locks remain intact on other platforms. Age alone does not prove that an index-lock writer has stopped. A paused writer can resume after index-lock removal. |
+| `remote.trace.enabled` | Enable remote transport tracing. Default: `false`. |
+| `remote.trace.path` | Output path for remote transport trace logs. Profile-only. Default: `~/.sd/traces`. |
 | `update.sourceRoot` | Explicit absolute path to the Soda source checkout used by `sd update` ahead of compile-time build provenance and executable-directory lookup. `sd update` never probes the current working directory. Profile-only. Unset by default. Workspace values are ignored, and workspace mutations are rejected. When set to an invalid or non-Soda path, `sd update` fails loudly instead of falling back. |
 
 Every `sd config` command emits the standard JSON envelope. Use `-g`

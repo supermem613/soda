@@ -145,9 +145,15 @@ fn repository_block_config_round_trip_and_profile_defaults() {
         );
         run(&["set", key, "false"]).required("repo override");
         let listed = run(&["list", "-e", "-g"]).required("list repo policy");
-        assert_eq!(listed[0]["key"], key);
-        assert_eq!(listed[0]["value"], "false");
-        assert_eq!(listed[0]["scope"], "workspace");
+        let listed_entry = listed
+            .as_array()
+            .required("list repo policy array")
+            .iter()
+            .find(|entry| entry["key"] == key)
+            .required("repo policy entry in net workspace list");
+        assert_eq!(listed_entry["key"], key);
+        assert_eq!(listed_entry["value"], "false");
+        assert_eq!(listed_entry["scope"], "workspace");
         run(&["unset", key]).required("unset repo override");
         assert_eq!(
             run(&["get", key]).required("restored profile policy")[0]["value"],
@@ -1357,14 +1363,10 @@ fn update_source_root_is_profile_only_and_round_trips() {
     let resolved = run(&["get", "update.sourceRoot"]).required("get update.sourceRoot");
     assert_eq!(resolved[0]["value"], source_path_str);
 
-    let workspace_get = run(&["get", "-e", "update.sourceRoot"])
-        .required_err("workspace get treats profile-only key as unset");
-    match workspace_get {
-        ConfigCommandError::Failed(message) => {
-            assert_eq!(message, "config key update.sourceRoot is not set.");
-        }
-        other => panic!("expected unset workspace get error, got {other:?}"),
-    }
+    let workspace_get = run(&["get", "-e", "-g", "update.sourceRoot"])
+        .required("workspace get shows net inherited profile-only key");
+    assert_eq!(workspace_get[0]["value"], source_path_str);
+    assert_eq!(workspace_get[0]["scope"], "profile");
 
     run(&["unset", "-p", "update.sourceRoot"]).required("unset profile update.sourceRoot");
     let profile_json: Value = serde_json::from_str(
@@ -1433,11 +1435,198 @@ fn remote_trace_path_is_profile_only_and_tracked_workspace_config_is_ignored() {
         ConfigResolver::new(&home_dir, Some(workspace_root.clone()), BTreeMap::new());
     let tracked_resolved = tracked_resolver
         .resolve(ConfigKey::SidequestFinishCheck)
-        .required("resolve tracked finishCheck");
-    assert!(
-        tracked_resolved.is_none(),
+        .required("resolve tracked finishCheck")
+        .required("default finishCheck when tracked workspace config is ignored");
+    assert_eq!(
+        tracked_resolved.source,
+        ConfigSource::Default,
         "Git-tracked .sd/config.json must be ignored, got {tracked_resolved:?}"
     );
+    assert_eq!(tracked_resolved.value, "off");
 
     fs::remove_dir_all(root).required("remove security config guard test dir");
+}
+
+#[test]
+fn config_list_and_get_show_net_config_without_files_across_scopes() {
+    let root = fixture_root();
+    let home = root.join("home");
+    let workspace = root.join("workspace");
+    let global_git = home.join(".gitconfig");
+    fs::create_dir_all(&home).required("create home dir");
+    fs::create_dir_all(&workspace).required("create workspace dir");
+    write_config(
+        &global_git,
+        "[user]\n    name = Global User\n    email = global@example.com\n",
+    );
+
+    let run = |workspace_root: Option<PathBuf>, args: &[&str]| {
+        run_with_paths(
+            ConfigPaths {
+                home_dir: home.clone(),
+                workspace_root,
+                git_root: None,
+                git_system_path: None,
+                git_global_path: Some(global_git.clone()),
+            },
+            &args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+        )
+    };
+
+    let expected_sidequest_root = home
+        .join(".sd")
+        .join("sidequests")
+        .to_string_lossy()
+        .into_owned();
+    let expected_trace_path = home
+        .join(".sd")
+        .join("traces")
+        .to_string_lossy()
+        .into_owned();
+
+    let profile_list = run(None, &["list", "-p", "-g"]).required("profile list without files");
+    let profile_rows = profile_list.as_array().required("profile list array");
+    let find_row = |rows: &[Value], key: &str| {
+        rows.iter()
+            .find(|row| row["key"] == key)
+            .required(&format!("missing key {key}"))
+            .clone()
+    };
+
+    assert_eq!(find_row(profile_rows, "user.name")["value"], "Global User");
+    assert_eq!(find_row(profile_rows, "user.name")["scope"], "git");
+    assert_eq!(
+        find_row(profile_rows, "user.email")["value"],
+        "global@example.com"
+    );
+    assert_eq!(
+        find_row(profile_rows, "sidequest.root")["value"],
+        expected_sidequest_root
+    );
+    assert_eq!(find_row(profile_rows, "sidequest.root")["scope"], "default");
+    assert_eq!(
+        find_row(profile_rows, "sidequest.finishCheck")["value"],
+        "off"
+    );
+    assert_eq!(
+        find_row(profile_rows, "journal.ringMaxBytes")["value"],
+        "67108864"
+    );
+    assert_eq!(
+        find_row(profile_rows, "journal.segmentMaxBytes")["value"],
+        "4194304"
+    );
+    assert_eq!(
+        find_row(profile_rows, "journal.outputPreviewCapBytes")["value"],
+        "32768"
+    );
+    assert_eq!(
+        find_row(profile_rows, "journal.undo.maxEntries")["value"],
+        "50"
+    );
+    assert_eq!(
+        find_row(profile_rows, "journal.undo.maxBytes")["value"],
+        "1073741824"
+    );
+    assert_eq!(
+        find_row(profile_rows, "journal.undo.minEntries")["value"],
+        "10"
+    );
+    assert_eq!(
+        find_row(profile_rows, "remote.trace.path")["value"],
+        expected_trace_path
+    );
+    assert_eq!(
+        find_row(profile_rows, "remote.trace.path")["scope"],
+        "default"
+    );
+
+    let profile_get =
+        run(None, &["get", "sidequest.root", "-p", "-g"]).required("profile get sidequest.root");
+    assert_eq!(profile_get[0]["value"], expected_sidequest_root);
+    assert_eq!(profile_get[0]["scope"], "default");
+
+    let workspace_list = run(Some(workspace.clone()), &["list", "-e", "-g"])
+        .required("workspace list without files");
+    let workspace_rows = workspace_list.as_array().required("workspace list array");
+    assert_eq!(
+        find_row(workspace_rows, "sidequest.root")["value"],
+        expected_sidequest_root
+    );
+    assert_eq!(
+        find_row(workspace_rows, "sidequest.root")["scope"],
+        "default"
+    );
+
+    run(
+        Some(workspace.clone()),
+        &["set", "sidequest.root", "workspace-sq"],
+    )
+    .required("set workspace sidequest.root");
+    let effective_ws = run(
+        Some(workspace.clone()),
+        &["get", "sidequest.root", "-e", "-g"],
+    )
+    .required("workspace get sidequest.root");
+    assert_eq!(effective_ws[0]["value"], "workspace-sq");
+    assert_eq!(effective_ws[0]["scope"], "workspace");
+
+    let profile_still_default = run(
+        Some(workspace.clone()),
+        &["get", "sidequest.root", "-p", "-g"],
+    )
+    .required("profile get ignores workspace override");
+    assert_eq!(profile_still_default[0]["value"], expected_sidequest_root);
+    assert_eq!(profile_still_default[0]["scope"], "default");
+
+    fs::remove_dir_all(root).required("cleanup net config fixture");
+}
+
+#[test]
+fn config_cli_list_and_get_work_outside_repository() {
+    let root = fixture_root();
+    let outside = root.join("not-a-repo");
+    let home = root.join("home");
+    fs::create_dir_all(&outside).required("create non-repo dir");
+    fs::create_dir_all(&home).required("create home dir");
+
+    let overrides = super::CliConfigOverrides {
+        explicit_home: Some(home.clone()),
+        ..Default::default()
+    };
+    let _guard = super::ScopedCliConfigGuard::new(overrides);
+
+    let expected_sidequest_root = home
+        .join(".sd")
+        .join("sidequests")
+        .to_string_lossy()
+        .into_owned();
+
+    let listed = super::run_cli(&outside, &["list".to_owned(), "-g".to_owned()])
+        .required("list outside repo must succeed");
+    let rows = listed.as_array().required("list array");
+    let sq_row = rows
+        .iter()
+        .find(|row| row["key"] == "sidequest.root")
+        .required("sidequest.root in outside list");
+    assert_eq!(sq_row["value"], expected_sidequest_root);
+    assert_eq!(sq_row["scope"], "default");
+
+    let got = super::run_cli(
+        &outside,
+        &[
+            "get".to_owned(),
+            "sidequest.root".to_owned(),
+            "-g".to_owned(),
+        ],
+    )
+    .required("get outside repo must succeed");
+    assert_eq!(got[0]["value"], expected_sidequest_root);
+    assert_eq!(got[0]["scope"], "default");
+
+    let workspace_err = super::run_cli(&outside, &["list".to_owned(), "-e".to_owned()])
+        .required_err("list -e outside repo must still fail");
+    assert!(matches!(workspace_err, ConfigCommandError::Failed(_)));
+
+    fs::remove_dir_all(root).required("cleanup outside repo fixture");
 }
