@@ -84,22 +84,21 @@ pub(crate) fn run_with_repository(
     requested_root: &Path,
     discovered_repository: Option<GitRepository>,
 ) -> Result<Value, MergeError> {
+    match discovered_repository.as_ref() {
+        Some(repository) => crate::snapshot::assert_native_ownership_for_repository(repository),
+        None => crate::snapshot::assert_native_ownership_before_context(requested_root),
+    }
+    .map_err(MergeError::Failed)?;
     let mode = parse_mode(args)?;
     let timestamp = timestamp_now()?;
     let context = match discovered_repository {
         Some(repository) => {
-            crate::snapshot::assert_native_ownership_for_repository(&repository)
-                .map_err(MergeError::Failed)?;
             crate::workspace_init::cli_workspace_from_repository(repository, timestamp.clone())
         }
-        None => {
-            crate::snapshot::assert_native_ownership_before_context(requested_root)
-                .map_err(MergeError::Failed)?;
-            crate::workspace_init::cli_workspace_for_transaction_recovery(
-                requested_root,
-                timestamp.clone(),
-            )
-        }
+        None => crate::workspace_init::cli_workspace_for_transaction_recovery(
+            requested_root,
+            timestamp.clone(),
+        ),
     }
     .map_err(|error| MergeError::Failed(error.to_string()))?;
     match mode {
