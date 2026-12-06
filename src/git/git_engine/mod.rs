@@ -1670,6 +1670,7 @@ impl GitRepository {
 }
 
 mod checkout;
+mod checkout_fast;
 mod helpers;
 mod history_and_refs;
 mod index_and_commit;

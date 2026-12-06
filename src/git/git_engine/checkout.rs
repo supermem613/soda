@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::{HashMap, HashSet};
 
-struct CheckoutConversionCache {
+pub(super) struct CheckoutConversionCache {
     local_autocrlf: AutoCrlfPolicy,
     local_core_eol: Option<CoreEolPolicy>,
     effective_autocrlf: AutoCrlfPolicy,
@@ -10,7 +10,7 @@ struct CheckoutConversionCache {
 }
 
 impl CheckoutConversionCache {
-    fn load(repo: &GitRepository) -> Result<Self, GitRepositoryError> {
+    pub(super) fn load(repo: &GitRepository) -> Result<Self, GitRepositoryError> {
         let local_autocrlf =
             AutoCrlfPolicy::parse_config(repo.local_config_value("core.autocrlf")?.as_deref())
                 .map_err(GitRepositoryError::CheckoutForm)?;
@@ -69,7 +69,7 @@ impl CheckoutConversionCache {
     }
 }
 
-fn collect_path_ancestors(paths: impl IntoIterator<Item = PathBuf>) -> HashSet<PathBuf> {
+pub(super) fn collect_path_ancestors(paths: impl IntoIterator<Item = PathBuf>) -> HashSet<PathBuf> {
     let mut ancestors = HashSet::new();
     for path in paths {
         let mut cursor: Option<&Path> = Some(path.as_path());
@@ -86,7 +86,7 @@ fn collect_path_ancestors(paths: impl IntoIterator<Item = PathBuf>) -> HashSet<P
     ancestors
 }
 
-fn materialization_remove_batch(
+pub(super) fn materialization_remove_batch(
     preparation: &Repository,
     tree: &git2::Tree<'_>,
     root: &Path,
@@ -821,7 +821,7 @@ impl GitRepository {
         self.checkout_conversion_cached(path, flags, &mut cache)
     }
 
-    fn checkout_conversion_cached(
+    pub(super) fn checkout_conversion_cached(
         &self,
         path: &Path,
         flags: AttrCheckFlags,
@@ -974,6 +974,13 @@ impl GitRepository {
             .find_commit(target)
             .and_then(|commit| commit.tree())
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        if worktree_verified_clean
+            && sparse.is_none()
+            && scope.as_os_str().is_empty()
+            && self.try_materialize_clean_diff_locked(root, &original, &tree, attribute_commit)?
+        {
+            return Ok(());
+        }
         let mut target_index = materialization_scratch(&original, None)?;
         target_index
             .read_tree(&tree)
