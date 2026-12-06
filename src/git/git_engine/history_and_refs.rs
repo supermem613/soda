@@ -96,37 +96,68 @@ impl GitRepository {
             .tree()
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
 
-        let base_entries = self.list_tree(base)?;
-        let ours_entries = self.list_tree(ours)?;
-        let theirs_entries = self.list_tree(theirs)?;
-        let base_map = base_entries
-            .into_iter()
-            .map(|entry| (entry.path.clone(), entry))
-            .collect::<BTreeMap<_, _>>();
-        let ours_map = ours_entries
-            .into_iter()
-            .map(|entry| (entry.path.clone(), entry))
-            .collect::<BTreeMap<_, _>>();
-        let theirs_map = theirs_entries
-            .into_iter()
-            .map(|entry| (entry.path.clone(), entry))
-            .collect::<BTreeMap<_, _>>();
+        // WHY: diff_tree_to_tree skips unchanged subtrees in O(changed paths), avoiding
+        // three full list_tree walks and (for disjoint edits) full 3-way merge_trees + write_tree_to.
+        let (ours_changes, ours_simple) =
+            collect_tree_merge_changes(&self._repository, &base_tree, &ours_tree)?;
+        let (theirs_changes, theirs_simple) =
+            collect_tree_merge_changes(&self._repository, &base_tree, &theirs_tree)?;
         let mut touched_paths = BTreeSet::new();
-        for path in base_map
-            .keys()
-            .chain(ours_map.keys())
-            .chain(theirs_map.keys())
+        touched_paths.extend(ours_changes.keys().cloned());
+        touched_paths.extend(theirs_changes.keys().cloned());
+
+        if ours_simple
+            && theirs_simple
+            && merge_changes_are_disjoint(&ours_changes, &theirs_changes)
         {
-            let base_identity = base_map.get(path).map(tree_entry_identity);
-            let ours_identity = ours_map.get(path).map(tree_entry_identity);
-            let theirs_identity = theirs_map.get(path).map(tree_entry_identity);
-            if base_identity != ours_identity || base_identity != theirs_identity {
-                if directory_only_path(base_map.get(path), ours_map.get(path), theirs_map.get(path))
-                {
-                    continue;
+            let partial_tree = if theirs_changes.is_empty() {
+                ours_tree.id()
+            } else if ours_changes.is_empty() {
+                theirs_tree.id()
+            } else {
+                let mut builder = git2::build::TreeUpdateBuilder::new();
+                for (path, change) in &theirs_changes {
+                    match change {
+                        Some((oid, mode)) => {
+                            builder.upsert(path, *oid, *mode);
+                        }
+                        None => {
+                            builder.remove(path);
+                        }
+                    }
                 }
-                touched_paths.insert(path.clone());
+                builder
+                    .create_updated(&self._repository, &ours_tree)
+                    .map_err(|error| GitRepositoryError::Index(error_details(error)))?
+            };
+            let mut writes = Vec::with_capacity(touched_paths.len());
+            for path in &touched_paths {
+                let change = ours_changes
+                    .get(path)
+                    .or_else(|| theirs_changes.get(path))
+                    .copied()
+                    .flatten();
+                match change {
+                    Some((oid, mode)) => writes.push(GitMergeWrite {
+                        path: path.clone(),
+                        oid: Some(oid),
+                        bytes: Some(self.read_blob(oid)?),
+                        mode: Some(merge_filemode_bits(mode)),
+                    }),
+                    None => writes.push(GitMergeWrite {
+                        path: path.clone(),
+                        oid: None,
+                        bytes: None,
+                        mode: None,
+                    }),
+                }
             }
+            return Ok(GitMergeResult {
+                partial_tree,
+                writes,
+                conflicts: Vec::new(),
+                touched_paths: touched_paths.into_iter().collect(),
+            });
         }
 
         let options = MergeOptions::new();
@@ -182,34 +213,27 @@ impl GitRepository {
             });
         }
 
-        let mut writes = Vec::new();
-        for entry in merge_index.iter() {
-            let path = std::str::from_utf8(&entry.path)
-                .map(str::to_owned)
-                .map_err(|_| GitRepositoryError::NonUtf8Path)?;
-            let stage = ((entry.flags >> 12) & 0x3) as i32;
-            if stage != 0 || !touched_paths.contains(&path) || conflict_paths.contains(&path) {
-                continue;
-            }
-            writes.push(GitMergeWrite {
-                path,
-                oid: Some(entry.id),
-                bytes: Some(self.read_blob(entry.id)?),
-                mode: Some(entry.mode as i32),
-            });
-        }
+        let mut writes = Vec::with_capacity(touched_paths.len());
         for path in &touched_paths {
-            if writes.iter().any(|write| write.path == *path) || conflict_paths.contains(path) {
+            if conflict_paths.contains(path) {
                 continue;
             }
-            writes.push(GitMergeWrite {
-                path: path.clone(),
-                oid: None,
-                bytes: None,
-                mode: None,
-            });
+            if let Some(entry) = merge_index.get_path(Path::new(path), 0) {
+                writes.push(GitMergeWrite {
+                    path: path.clone(),
+                    oid: Some(entry.id),
+                    bytes: Some(self.read_blob(entry.id)?),
+                    mode: Some(entry.mode as i32),
+                });
+            } else {
+                writes.push(GitMergeWrite {
+                    path: path.clone(),
+                    oid: None,
+                    bytes: None,
+                    mode: None,
+                });
+            }
         }
-        writes.sort_by(|left, right| left.path.cmp(&right.path));
 
         if !conflicts.is_empty() {
             let mut partial_index = git2::Index::new()
@@ -229,13 +253,7 @@ impl GitRepository {
                 if conflict_paths.contains(path) {
                     continue;
                 }
-                let has_stage_zero = merge_index.iter().any(|entry| {
-                    let stage = ((entry.flags >> 12) & 0x3) as i32;
-                    stage == 0
-                        && std::str::from_utf8(&entry.path)
-                            .is_ok_and(|entry_path| entry_path == path)
-                });
-                if !has_stage_zero {
+                if merge_index.get_path(Path::new(path), 0).is_none() {
                     partial_index
                         .remove_path(Path::new(path))
                         .map_err(|error| GitRepositoryError::Index(error_details(error)))?;

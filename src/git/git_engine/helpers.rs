@@ -46,21 +46,99 @@ pub(super) fn git_tree_file_mode(mode: i32) -> Result<GitFileMode, GitRepository
     }
 }
 
-pub(super) fn tree_entry_identity(entry: &GitTreeEntry) -> (Oid, i32) {
-    (entry.oid, entry.mode)
+type TreeMergeChanges = BTreeMap<String, Option<(Oid, git2::FileMode)>>;
+
+pub(super) fn collect_tree_merge_changes(
+    repository: &git2::Repository,
+    base_tree: &git2::Tree<'_>,
+    side_tree: &git2::Tree<'_>,
+) -> Result<(TreeMergeChanges, bool), GitRepositoryError> {
+    let mut changes = BTreeMap::new();
+    let mut simple = true;
+    if base_tree.id() == side_tree.id() {
+        return Ok((changes, true));
+    }
+    let mut options = git2::DiffOptions::new();
+    options.include_typechange(true);
+    let diff = repository
+        .diff_tree_to_tree(Some(base_tree), Some(side_tree), Some(&mut options))
+        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+    for delta in diff.deltas() {
+        let path_bytes = delta
+            .new_file()
+            .path_bytes()
+            .or_else(|| delta.old_file().path_bytes())
+            .ok_or(GitRepositoryError::NonUtf8Path)?;
+        let path = std::str::from_utf8(path_bytes)
+            .map(str::to_owned)
+            .map_err(|_| GitRepositoryError::NonUtf8Path)?;
+        match delta.status() {
+            git2::Delta::Added | git2::Delta::Modified | git2::Delta::Typechange => {
+                let mode = delta.new_file().mode();
+                if !matches!(
+                    mode,
+                    git2::FileMode::Blob | git2::FileMode::BlobExecutable | git2::FileMode::Link
+                ) {
+                    simple = false;
+                }
+                changes.insert(path, Some((delta.new_file().id(), mode)));
+            }
+            git2::Delta::Deleted => {
+                let old_mode = delta.old_file().mode();
+                if !matches!(
+                    old_mode,
+                    git2::FileMode::Blob | git2::FileMode::BlobExecutable | git2::FileMode::Link
+                ) {
+                    simple = false;
+                }
+                changes.insert(path, None);
+            }
+            _ => {
+                simple = false;
+                changes.insert(path, None);
+            }
+        }
+    }
+    Ok((changes, simple))
 }
 
-pub(super) fn directory_only_path(
-    base: Option<&GitTreeEntry>,
-    ours: Option<&GitTreeEntry>,
-    theirs: Option<&GitTreeEntry>,
+pub(super) fn merge_changes_are_disjoint(
+    ours: &TreeMergeChanges,
+    theirs: &TreeMergeChanges,
 ) -> bool {
-    let mut present = [base, ours, theirs].into_iter().flatten();
-    present.next().is_some_and(tree_entry_is_directory) && present.all(tree_entry_is_directory)
+    if ours.is_empty() || theirs.is_empty() {
+        return true;
+    }
+    for path in ours.keys() {
+        if theirs.contains_key(path) || has_ancestor_in(path, theirs) {
+            return false;
+        }
+    }
+    for path in theirs.keys() {
+        if has_ancestor_in(path, ours) {
+            return false;
+        }
+    }
+    true
 }
 
-pub(super) fn tree_entry_is_directory(entry: &GitTreeEntry) -> bool {
-    entry.mode == 0o40000 || entry.kind == Some(git2::ObjectType::Tree)
+fn has_ancestor_in(path: &str, map: &TreeMergeChanges) -> bool {
+    let mut prefix = path;
+    while let Some((parent, _)) = prefix.rsplit_once('/') {
+        if map.contains_key(parent) {
+            return true;
+        }
+        prefix = parent;
+    }
+    false
+}
+
+pub(super) fn merge_filemode_bits(mode: git2::FileMode) -> i32 {
+    match mode {
+        git2::FileMode::BlobExecutable => 0o100755,
+        git2::FileMode::Link => 0o120000,
+        _ => 0o100644,
+    }
 }
 
 pub(super) fn merge_index_side(
