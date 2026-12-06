@@ -1079,14 +1079,31 @@ fn checkout_selected_entries(
     if indices.is_empty() {
         return Ok(());
     }
+    let remaining_storage: Vec<usize>;
+    let libgit2_indices = match crate::parallel_checkout::try_checkout_selected_index_entries(
+        linked_repo,
+        index,
+        all_entries,
+        indices,
+    ) {
+        Ok(Some(remaining)) if remaining.is_empty() => return Ok(()),
+        Ok(Some(remaining)) => {
+            remaining_storage = remaining;
+            remaining_storage.as_slice()
+        }
+        Ok(None) => indices,
+        Err(error) => {
+            return Err(git2::Error::from_str(&format!("{error:?}")));
+        }
+    };
     let mut checkout = CheckoutBuilder::new();
     checkout
         .force()
         .disable_pathspec_match(true)
         .update_index(true);
     // WHY: Pushing every path in a full checkout forces libgit2 into O(N^2) pathspec matching.
-    if indices.len() < all_entries.len() {
-        for &idx in indices {
+    if libgit2_indices.len() < all_entries.len() {
+        for &idx in libgit2_indices {
             checkout.path(&all_entries[idx].path);
         }
     }
