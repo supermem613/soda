@@ -241,8 +241,8 @@ fn run_internal(
     let carried = crate::conflicts::read_carried_conflicts(&workspace.conflicts_path(&worktree))
         .map_err(|error| StatusError::Failed(error.to_string()))?;
     let conflicts = project_conflicts(&native_files, &carried, &pending);
-    let index_entries = discovered.list_index_entries().unwrap_or_default();
-    let case_collisions = case_collisions(&files, &index_entries);
+    let index_collision_groups = discovered.index_case_collision_groups().unwrap_or_default();
+    let case_collisions = case_collisions(&files, index_collision_groups);
     let default_opened = if initialized {
         files
             .iter()
@@ -871,7 +871,7 @@ fn project_conflicts(
 
 fn case_collisions(
     files: &[Value],
-    index_entries: &[crate::git_engine::GitIndexEntry],
+    index_collision_groups: Vec<(String, BTreeSet<String>)>,
 ) -> Vec<Value> {
     let mut paths_by_folded = BTreeMap::<String, BTreeSet<String>>::new();
     for file in files {
@@ -882,17 +882,9 @@ fn case_collisions(
                 .insert(path.to_owned());
         }
     }
-    // Group index entries separately before merging so an in-flight case-only `sd move`
-    // (one index entry + one pending move) does not false-positive as a collision.
-    let mut index_by_folded = BTreeMap::<String, BTreeSet<String>>::new();
-    for entry in index_entries {
-        let exact = normalize_workspace_path_preserving_case(&entry.path);
-        index_by_folded
-            .entry(exact.to_lowercase())
-            .or_default()
-            .insert(exact);
-    }
-    for (folded, paths) in index_by_folded {
+    // WHY: Index entries are grouped separately before merging so an in-flight case-only
+    // `sd move` (one index entry plus one pending move) does not false-positive as a collision.
+    for (folded, paths) in index_collision_groups {
         if paths.len() > 1 {
             paths_by_folded.entry(folded).or_default().extend(paths);
         }
