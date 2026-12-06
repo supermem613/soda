@@ -375,7 +375,26 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
         }
     };
     let staging_managed = manages_staged_index(&args, staging_read_only);
-    let (staging_message, discovered_repository) = if staging_managed {
+    let status_defers_staged_scan =
+        staging_managed && staging_read_only && args.first().map(String::as_str) == Some("status");
+    let (mut staging_message, discovered_repository) = if status_defers_staged_scan {
+        // WHY: `sd status` already computes HEAD-to-index status inside its own libgit2 status
+        // pass; discovering once here avoids both a second discover and a duplicate diff_tree_to_index.
+        match crate::git_engine::GitRepository::discover(repo_root.as_ref()) {
+            Ok(repository) => (None, Some(repository)),
+            Err(crate::git_engine::GitRepositoryError::Discover(ref details))
+                if details.code == "NotFound" =>
+            {
+                (None, None)
+            }
+            Err(error) => (
+                Some(format!(
+                    "warning: could not inspect staged index content: {error}"
+                )),
+                None,
+            ),
+        }
+    } else if staging_managed {
         match prepare_staged_index(repo_root.as_ref(), &args, staging_read_only) {
             Ok((message, repository)) => (message, repository),
             Err(error) if staging_read_only => (
@@ -412,7 +431,12 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
     } else {
         None
     };
-    drop(discovered_repository);
+    let status_repository = if status_defers_staged_scan {
+        discovered_repository
+    } else {
+        drop(discovered_repository);
+        None
+    };
     let mut output = (|| -> CliOutput {
         match args.as_slice() {
             [] => CliOutput {
@@ -529,15 +553,47 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
                         ("shelf", Some("delete")) => "shelf delete",
                         _ => command,
                     };
-                match run_workspace_command(
-                    command,
-                    dispatch_args,
-                    repo_root.as_ref(),
-                    runtime_journal
-                        .as_ref()
-                        .map(|capture| capture.event_id.as_str()),
-                    &mut hook_journal,
-                ) {
+                let command_result = if status_defers_staged_scan && command == "status" {
+                    match crate::status::run_with_repository(
+                        dispatch_args,
+                        repo_root.as_ref(),
+                        status_repository.as_ref(),
+                    ) {
+                        Ok(result) => {
+                            if result.has_staged_or_conflicted {
+                                if let Some(repository) = status_repository.as_ref() {
+                                    staging_message =
+                                        staged_index_warning_for_repository(repository);
+                                }
+                            }
+                            Ok(result.value)
+                        }
+                        Err(error) => {
+                            if let Some(repository) = status_repository.as_ref() {
+                                staging_message = staged_index_warning_for_repository(repository);
+                            }
+                            Err(match error {
+                                crate::status::StatusError::Invalid(message) => {
+                                    CliCommandError::Invalid(message)
+                                }
+                                crate::status::StatusError::Failed(message) => {
+                                    CliCommandError::Failed(message)
+                                }
+                            })
+                        }
+                    }
+                } else {
+                    run_workspace_command(
+                        command,
+                        dispatch_args,
+                        repo_root.as_ref(),
+                        runtime_journal
+                            .as_ref()
+                            .map(|capture| capture.event_id.as_str()),
+                        &mut hook_journal,
+                    )
+                };
+                match command_result {
                     Ok(data) => {
                         let after_head = lifecycle
                             .as_ref()
@@ -739,6 +795,19 @@ fn manages_staged_index(args: &[String], read_only: bool) -> bool {
         ("unsubmit", _) => read_only,
         ("apply", _) => read_only,
         _ => true,
+    }
+}
+
+fn staged_index_warning_for_repository(repository: &GitRepository) -> Option<String> {
+    match repository.staged_index_paths() {
+        Ok(paths) if paths.is_empty() => None,
+        Ok(paths) => Some(format!(
+            "warning: {} path(s) have staged index content; Soda does not use staging. Run `sd doctor fix` to back up the index and unstage it without changing worktree files.",
+            paths.len()
+        )),
+        Err(error) => Some(format!(
+            "warning: could not inspect staged index content: {error}"
+        )),
     }
 }
 

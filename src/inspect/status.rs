@@ -116,19 +116,33 @@ struct StatusSnapshotToken<'a> {
     soda_state: &'a str,
 }
 
+pub(crate) struct StatusRunOutput {
+    pub(crate) value: Value,
+    pub(crate) has_staged_or_conflicted: bool,
+}
+
 pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StatusError> {
-    run_internal(args, requested_root, true)
+    run_internal(args, requested_root, true, None).map(|output| output.value)
+}
+
+pub(crate) fn run_with_repository(
+    args: &[String],
+    requested_root: &Path,
+    discovered: Option<&GitRepository>,
+) -> Result<StatusRunOutput, StatusError> {
+    run_internal(args, requested_root, true, discovered)
 }
 
 pub(crate) fn run_for_opened(args: &[String], requested_root: &Path) -> Result<Value, StatusError> {
-    run_internal(args, requested_root, false)
+    run_internal(args, requested_root, false, None).map(|output| output.value)
 }
 
 fn run_internal(
     args: &[String],
     requested_root: &Path,
     expose_phantom_health: bool,
-) -> Result<Value, StatusError> {
+    provided_repository: Option<&GitRepository>,
+) -> Result<StatusRunOutput, StatusError> {
     let summary_only = match args {
         [] => false,
         [flag] if flag == "-s" || flag == "--summary" => true,
@@ -137,8 +151,16 @@ fn run_internal(
         }
     };
 
-    let discovered = GitRepository::discover(requested_root)
-        .map_err(|error| StatusError::Failed(error.to_string()))?;
+    let owned_discovered = match provided_repository {
+        Some(_) => None,
+        None => Some(
+            GitRepository::discover(requested_root)
+                .map_err(|error| StatusError::Failed(error.to_string()))?,
+        ),
+    };
+    let discovered = provided_repository
+        .or(owned_discovered.as_ref())
+        .ok_or_else(|| StatusError::Failed("could not discover Git repository".to_owned()))?;
     let repo_root =
         discovered.info().worktree.clone().ok_or_else(|| {
             StatusError::Failed("the current repository has no worktree".to_owned())
@@ -152,7 +174,7 @@ fn run_internal(
         StatusError::Failed("repository common git directory has no parent".to_owned())
     })?;
     let workspace = WorkspacePaths::new(workspace_root.join(".sd"));
-    let meta = read_repo_meta_for_repository(&discovered)
+    let meta = read_repo_meta_for_repository(discovered)
         .map_err(|error| StatusError::Failed(error.to_string()))?;
     let initialized = meta.is_some();
     let pending = read_pending(&workspace, &worktree)?;
@@ -172,11 +194,11 @@ fn run_internal(
 
     let repository = discovered.native_repository();
     let mut native_diagnostics = Vec::new();
-    let (native_files, phantom_candidates) =
-        read_native_files(repository, &discovered, &repo_root, &mut native_diagnostics)?;
+    let (native_files, phantom_candidates, has_staged_or_conflicted) =
+        read_native_files(repository, discovered, &repo_root, &mut native_diagnostics)?;
     if expose_phantom_health && initialized && !summary_only && !phantom_candidates.is_empty() {
         let candidate_refs: Vec<&str> = phantom_candidates.iter().map(String::as_str).collect();
-        match crate::reconcile::phantom_dirty_paths_for_candidates(&discovered, &candidate_refs) {
+        match crate::reconcile::phantom_dirty_paths_for_candidates(discovered, &candidate_refs) {
             Ok(paths) if !paths.is_empty() => diagnostics.push(format!(
                 "Git reports unchanged path(s) as modified from stale index metadata: {}; `sd sync` will refresh them, or run `sd doctor fix` now",
                 paths.join(", ")
@@ -210,7 +232,7 @@ fn run_internal(
         && stream == crate::stream::DEFAULT_STREAM
         && binding.is_none_or(|entry| entry.remote.is_none() && entry.remote_branch.is_none())
     {
-        crate::stream::default_remote_binding(&discovered, default_branch)
+        crate::stream::default_remote_binding(discovered, default_branch)
             .map_err(|error| StatusError::Failed(error.to_string()))?
     } else {
         None
@@ -357,30 +379,34 @@ fn run_internal(
         "sodaStateToken": soda_state_token,
     });
 
-    if summary_only {
-        Ok(json!({ "summary": summary }))
+    let value = if summary_only {
+        json!({ "summary": summary })
     } else if initialized {
         let home_dir = crate::config::platform_home_dir()
             .map_err(|error| StatusError::Failed(error.to_string()))?;
         let sidequests = crate::sidequest_query::list_for_repo(&repo_root, &home_dir)
             .map_err(|error| StatusError::Failed(error.to_string()))?;
-        Ok(json!({
+        json!({
             "summary": summary,
             "files": files,
             "conflicts": conflicts,
             "caseCollisions": case_collisions,
             "diagnostics": diagnostics,
             "sidequests": sidequests,
-        }))
+        })
     } else {
-        Ok(json!({
+        json!({
             "summary": summary,
             "files": files,
             "conflicts": conflicts,
             "diagnostics": diagnostics,
             "sidequests": Vec::<Value>::new(),
-        }))
-    }
+        })
+    };
+    Ok(StatusRunOutput {
+        value,
+        has_staged_or_conflicted,
+    })
 }
 
 #[derive(Debug, Default)]
@@ -536,7 +562,7 @@ fn read_native_files(
     git_repository: &GitRepository,
     repo_root: &Path,
     diagnostics: &mut Vec<String>,
-) -> Result<(Vec<NativeFile>, Vec<String>), StatusError> {
+) -> Result<(Vec<NativeFile>, Vec<String>, bool), StatusError> {
     let mut options = StatusOptions::new();
     options
         .include_untracked(true)
@@ -555,9 +581,20 @@ fn read_native_files(
         .map_err(|error| StatusError::Failed(format!("could not read worktree status: {error}")))?;
     let mut files = Vec::new();
     let mut phantom_candidates = Vec::new();
+    let mut has_staged_or_conflicted = false;
     let mut normalizer = git_repository.worktree_status_normalizer();
     for entry in statuses.iter() {
         let raw_status = entry.status();
+        if raw_status.intersects(
+            Status::INDEX_NEW
+                | Status::INDEX_MODIFIED
+                | Status::INDEX_DELETED
+                | Status::INDEX_RENAMED
+                | Status::INDEX_TYPECHANGE
+                | Status::CONFLICTED,
+        ) {
+            has_staged_or_conflicted = true;
+        }
         let old_path = if raw_status.intersects(Status::INDEX_RENAMED | Status::WT_RENAMED) {
             let delta = if raw_status.contains(Status::WT_RENAMED) {
                 entry.index_to_workdir()
@@ -659,7 +696,7 @@ fn read_native_files(
         StatusError::Failed(format!("could not normalize worktree status: {error}"))
     })?;
     files.sort_by(|left, right| left.path.cmp(&right.path));
-    Ok((files, phantom_candidates))
+    Ok((files, phantom_candidates, has_staged_or_conflicted))
 }
 
 fn native_action(status: Status) -> &'static str {
