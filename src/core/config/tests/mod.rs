@@ -1444,6 +1444,16 @@ fn remote_trace_path_is_profile_only_and_tracked_workspace_config_is_ignored() {
     );
     assert_eq!(tracked_resolved.value, "off");
 
+    write_config(&workspace_config_path(&workspace_root), "{not-valid-json");
+    let tracked_malformed_resolver =
+        ConfigResolver::new(&home_dir, Some(workspace_root), BTreeMap::new());
+    let tracked_malformed = tracked_malformed_resolver
+        .resolve(ConfigKey::SidequestFinishCheck)
+        .required("tracked malformed workspace config must still be ignored")
+        .required("default finishCheck when tracked malformed workspace config is ignored");
+    assert_eq!(tracked_malformed.source, ConfigSource::Default);
+    assert_eq!(tracked_malformed.value, "off");
+
     fs::remove_dir_all(root).required("remove security config guard test dir");
 }
 

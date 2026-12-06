@@ -1032,8 +1032,8 @@ impl ConfigResolver {
             self.workspace_path()
         };
         let workspace = match workspace_path.as_deref() {
-            Some(path) if !self.is_workspace_config_tracked(path) => self.read_config(path)?,
-            _ => None,
+            Some(path) => self.read_untracked_or_deferred_workspace_config(path)?,
+            None => None,
         };
 
         if key.is_profile_only() {
@@ -1066,12 +1066,14 @@ impl ConfigResolver {
 
         if let (Some(path), Some(workspace)) = (workspace_path.as_ref(), workspace.as_ref()) {
             if let Some(value) = workspace.value(key) {
-                return Ok(Some(ResolvedConfig {
-                    key,
-                    value: value.to_owned(),
-                    source: ConfigSource::Workspace,
-                    source_path: Some(path.clone()),
-                }));
+                if !self.is_workspace_config_tracked(path) {
+                    return Ok(Some(ResolvedConfig {
+                        key,
+                        value: value.to_owned(),
+                        source: ConfigSource::Workspace,
+                        source_path: Some(path.clone()),
+                    }));
+                }
             }
         }
 
@@ -1113,6 +1115,49 @@ impl ConfigResolver {
 
     fn read_config(&self, path: &Path) -> Result<Option<ConfigFile>, ConfigError> {
         read_config_file(path)
+    }
+
+    /// Reads workspace config after cheap symlink guards and defers the Git
+    /// index/HEAD tracked check unless the file fails to parse or supplies the
+    /// requested key.
+    fn read_untracked_or_deferred_workspace_config(
+        &self,
+        config_path: &Path,
+    ) -> Result<Option<ConfigFile>, ConfigError> {
+        if let Some(&tracked) = self.tracked_workspace_configs.borrow().get(config_path) {
+            return if tracked {
+                Ok(None)
+            } else {
+                self.read_config(config_path)
+            };
+        }
+        let Ok(meta) = fs::symlink_metadata(config_path) else {
+            return Ok(None);
+        };
+        if meta.file_type().is_symlink() {
+            self.tracked_workspace_configs
+                .borrow_mut()
+                .insert(config_path.to_path_buf(), true);
+            return Ok(None);
+        }
+        if config_path.parent().is_some_and(|sd_dir| {
+            fs::symlink_metadata(sd_dir).is_ok_and(|dir_meta| dir_meta.file_type().is_symlink())
+        }) {
+            self.tracked_workspace_configs
+                .borrow_mut()
+                .insert(config_path.to_path_buf(), true);
+            return Ok(None);
+        }
+        match self.read_config(config_path) {
+            Ok(config) => Ok(config),
+            Err(error) => {
+                if self.is_workspace_config_tracked(config_path) {
+                    Ok(None)
+                } else {
+                    Err(error)
+                }
+            }
+        }
     }
 
     fn is_workspace_config_tracked(&self, config_path: &Path) -> bool {
