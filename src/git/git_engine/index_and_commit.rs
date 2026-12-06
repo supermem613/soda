@@ -28,6 +28,32 @@ impl GitRepository {
         Ok(entries)
     }
 
+    pub(crate) fn conflicted_index_paths(&self) -> Result<Vec<String>, GitRepositoryError> {
+        let index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        if !index.has_conflicts() {
+            return Ok(Vec::new());
+        }
+        let mut entries = index
+            .iter()
+            .filter_map(|entry| {
+                let stage = ((entry.flags >> 12) & 0x3) as i32;
+                if !(1..=3).contains(&stage) {
+                    return None;
+                }
+                Some(
+                    std::str::from_utf8(&entry.path)
+                        .map(|path| (path.to_owned(), stage))
+                        .map_err(|_| GitRepositoryError::NonUtf8Path),
+                )
+            })
+            .collect::<Result<Vec<_>, GitRepositoryError>>()?;
+        entries.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+        Ok(entries.into_iter().map(|(path, _)| path).collect())
+    }
+
     pub fn read_tree(&self, tree: Oid) -> Result<(), GitRepositoryError> {
         let tree = self
             ._repository
@@ -94,6 +120,9 @@ impl GitRepository {
         base: Oid,
         paths: &[String],
     ) -> Result<Oid, GitRepositoryError> {
+        if paths.is_empty() {
+            return Ok(base);
+        }
         let tree = self
             ._repository
             .find_tree(base)
@@ -102,6 +131,28 @@ impl GitRepository {
             ._repository
             .index()
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut updates: BTreeMap<String, Option<(Oid, u32)>> = BTreeMap::new();
+        for path_str in paths {
+            let path = Path::new(path_str);
+            validate_repository_relative_path(path)?;
+            let value = index.get_path(path, 0).map(|entry| (entry.id, entry.mode));
+            updates.insert(path_str.clone(), value);
+        }
+        let has_ancestor_overlap =
+            updates
+                .keys()
+                .zip(updates.keys().skip(1))
+                .any(|(prev, next)| {
+                    next.starts_with(prev.as_str())
+                        && next.as_bytes().get(prev.len()) == Some(&b'/')
+                });
+        if updates.len() <= 256 && !has_ancestor_overlap {
+            let patch_entries: Vec<(&str, Option<(Oid, u32)>)> = updates
+                .iter()
+                .map(|(path, entry)| (path.as_str(), *entry))
+                .collect();
+            return patch_tree_with_entries(&self._repository, Some(&tree), &patch_entries);
+        }
         let mut projected =
             git2::Index::new().map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         projected
@@ -109,7 +160,6 @@ impl GitRepository {
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         for path in paths {
             let path = Path::new(path);
-            validate_repository_relative_path(path)?;
             if let Some(entry) = index.get_path(path, 0) {
                 projected
                     .add(&entry)
@@ -126,6 +176,154 @@ impl GitRepository {
     }
 
     pub(crate) fn advance_unchanged_index_paths(
+        &self,
+        previous: Oid,
+        next: Oid,
+        excluded: &[String],
+    ) -> Result<(), GitRepositoryError> {
+        if previous == next {
+            return Ok(());
+        }
+        let previous_tree = self
+            ._repository
+            .find_tree(previous)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let next_tree = self
+            ._repository
+            .find_tree(next)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut tree_diff_opts = git2::DiffOptions::new();
+        tree_diff_opts
+            .include_typechange(true)
+            .include_typechange_trees(false)
+            .disable_pathspec_match(true);
+        let tree_diff = self
+            ._repository
+            .diff_tree_to_tree(
+                Some(&previous_tree),
+                Some(&next_tree),
+                Some(&mut tree_diff_opts),
+            )
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        if tree_diff.deltas().len() == 0 {
+            return Ok(());
+        }
+        let mut index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        if index.has_conflicts() {
+            return self.advance_unchanged_index_paths_full(previous, next, excluded);
+        }
+        let mut idx_diff_opts = git2::DiffOptions::new();
+        idx_diff_opts
+            .include_typechange(true)
+            .include_typechange_trees(false)
+            .ignore_filemode(false)
+            .disable_pathspec_match(true);
+        let idx_diff = self
+            ._repository
+            .diff_tree_to_index(Some(&previous_tree), Some(&index), Some(&mut idx_diff_opts))
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut protected: BTreeMap<Vec<u8>, Option<(Oid, u32)>> = BTreeMap::new();
+        for delta in idx_diff.deltas() {
+            let Some(path_bytes) = delta
+                .new_file()
+                .path_bytes()
+                .or_else(|| delta.old_file().path_bytes())
+            else {
+                continue;
+            };
+            let Ok(path_str) = std::str::from_utf8(path_bytes) else {
+                return self.advance_unchanged_index_paths_full(previous, next, excluded);
+            };
+            let staged = index
+                .get_path(Path::new(path_str), 0)
+                .map(|entry| (entry.id, entry.mode));
+            protected.insert(path_bytes.to_vec(), staged);
+        }
+        for excluded_path in excluded {
+            let staged = index
+                .get_path(Path::new(excluded_path), 0)
+                .map(|entry| (entry.id, entry.mode));
+            protected.insert(excluded_path.as_bytes().to_vec(), staged);
+        }
+
+        let mut deletes: Vec<String> = Vec::new();
+        let mut adds: Vec<git2::IndexEntry> = Vec::new();
+        for delta in tree_diff.deltas() {
+            let new_file = delta.new_file();
+            let old_file = delta.old_file();
+            let Some(path_bytes) = new_file.path_bytes().or_else(|| old_file.path_bytes()) else {
+                continue;
+            };
+            if protected.contains_key(path_bytes) {
+                continue;
+            }
+            let Ok(path_str) = std::str::from_utf8(path_bytes) else {
+                return self.advance_unchanged_index_paths_full(previous, next, excluded);
+            };
+            let new_oid = new_file.id();
+            let new_mode = u32::from(new_file.mode());
+            if delta.status() == git2::Delta::Deleted || new_oid.is_zero() || new_mode == 0 {
+                if index.get_path(Path::new(path_str), 0).is_some() {
+                    deletes.push(path_str.to_owned());
+                }
+            } else {
+                let staged = index
+                    .get_path(Path::new(path_str), 0)
+                    .map(|entry| (entry.id, entry.mode));
+                if staged == Some((new_oid, new_mode)) {
+                    continue;
+                }
+                adds.push(git2::IndexEntry {
+                    ctime: git2::IndexTime::new(0, 0),
+                    mtime: git2::IndexTime::new(0, 0),
+                    dev: 0,
+                    ino: 0,
+                    mode: new_mode,
+                    uid: 0,
+                    gid: 0,
+                    file_size: 0,
+                    id: new_oid,
+                    flags: 0,
+                    flags_extended: 0,
+                    path: path_bytes.to_vec(),
+                });
+            }
+        }
+        if deletes.is_empty() && adds.is_empty() {
+            return Ok(());
+        }
+        for path in &deletes {
+            index
+                .remove_path(Path::new(path))
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        }
+        for entry in &adds {
+            index
+                .add(entry)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        }
+        for (path_bytes, expected) in &protected {
+            let Ok(path_str) = std::str::from_utf8(path_bytes) else {
+                return self.advance_unchanged_index_paths_full(previous, next, excluded);
+            };
+            let actual = index
+                .get_path(Path::new(path_str), 0)
+                .map(|entry| (entry.id, entry.mode));
+            if actual != *expected {
+                return Err(index_input_error(
+                    "automatic merge paths overlap staged changes; preserve the index and resolve the overlap before retrying",
+                ));
+            }
+        }
+        index
+            .write()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))
+    }
+
+    fn advance_unchanged_index_paths_full(
         &self,
         previous: Oid,
         next: Oid,
@@ -197,6 +395,194 @@ impl GitRepository {
             return Err(index_input_error(
                 "automatic merge paths overlap staged changes; preserve the index and resolve the overlap before retrying",
             ));
+        }
+        index
+            .write()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))
+    }
+
+    pub(crate) fn stage_resolved_paths(&self, paths: &[String]) -> Result<(), GitRepositoryError> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        for path in paths {
+            validate_repository_relative_path(Path::new(path))?;
+        }
+        let mut index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut staging_pair: Option<(git2::Repository, git2::Index)> = None;
+        for path_str in paths {
+            let relative = Path::new(path_str);
+            match self.read_worktree_bytes(relative)? {
+                Some(bytes) => {
+                    if index.has_conflicts()
+                        && (1..=3).any(|stage| index.get_path(relative, stage).is_some())
+                    {
+                        return Err(index_input_error(
+                            "cannot stage a path with unresolved index conflicts",
+                        ));
+                    }
+                    if staging_pair.is_none() {
+                        let staging_repository = open_native_repository(self._repository.path())
+                            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                        let staging_index = staging_repository
+                            .index()
+                            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                        staging_pair = Some((staging_repository, staging_index));
+                    }
+                    let Some((_, staging_index)) = staging_pair.as_mut() else {
+                        return Err(index_input_error("staging index handle was unavailable"));
+                    };
+                    staging_index
+                        .add_path(relative)
+                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                    let mut entry = staging_index.get_path(relative, 0).ok_or_else(|| {
+                        index_input_error("staging succeeded without creating an index entry")
+                    })?;
+                    if entry.mode & 0o170000 == 0o100000 {
+                        let cleaned = self.clean_worktree_form(relative, &bytes)?;
+                        entry.id = self
+                            ._repository
+                            .blob(&cleaned)
+                            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                    }
+                    index
+                        .add(&entry)
+                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                }
+                None => {
+                    if index.get_path(relative, 0).is_some()
+                        || (1..=3).any(|stage| index.get_path(relative, stage).is_some())
+                    {
+                        index
+                            .remove_path(relative)
+                            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                    }
+                }
+            }
+        }
+        index
+            .write()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))
+    }
+
+    pub(crate) fn reset_index_to_tree_incremental(
+        &self,
+        tree_id: Oid,
+    ) -> Result<(), GitRepositoryError> {
+        let tree = self
+            ._repository
+            .find_tree(tree_id)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut changed_paths: BTreeSet<String> = BTreeSet::new();
+        let mut fallback = false;
+        if index.has_conflicts() {
+            for entry in index.iter() {
+                let stage = ((entry.flags >> 12) & 0x3) as i32;
+                if (1..=3).contains(&stage) {
+                    match std::str::from_utf8(&entry.path) {
+                        Ok(path) => {
+                            changed_paths.insert(path.to_owned());
+                        }
+                        Err(_) => {
+                            fallback = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if !fallback {
+            let mut diff_opts = git2::DiffOptions::new();
+            diff_opts
+                .include_typechange(true)
+                .include_typechange_trees(false)
+                .ignore_filemode(false)
+                .disable_pathspec_match(true);
+            let diff = self
+                ._repository
+                .diff_tree_to_index(Some(&tree), Some(&index), Some(&mut diff_opts))
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            for delta in diff.deltas() {
+                let Some(path_bytes) = delta
+                    .new_file()
+                    .path_bytes()
+                    .or_else(|| delta.old_file().path_bytes())
+                else {
+                    continue;
+                };
+                match std::str::from_utf8(path_bytes) {
+                    Ok(path) => {
+                        changed_paths.insert(path.to_owned());
+                    }
+                    Err(_) => {
+                        fallback = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if fallback || changed_paths.len() > 256 {
+            index
+                .read_tree(&tree)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            return index
+                .write()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)));
+        }
+        if changed_paths.is_empty() {
+            return Ok(());
+        }
+        let mut adds: Vec<git2::IndexEntry> = Vec::new();
+        for path in &changed_paths {
+            let rel = Path::new(path);
+            let _ = index.conflict_remove(rel);
+            match tree.get_path(rel) {
+                Ok(entry) if entry.kind() != Some(git2::ObjectType::Tree) => {
+                    adds.push(git2::IndexEntry {
+                        ctime: git2::IndexTime::new(0, 0),
+                        mtime: git2::IndexTime::new(0, 0),
+                        dev: 0,
+                        ino: 0,
+                        mode: entry.filemode() as u32,
+                        uid: 0,
+                        gid: 0,
+                        file_size: 0,
+                        id: entry.id(),
+                        flags: 0,
+                        flags_extended: 0,
+                        path: path.as_bytes().to_vec(),
+                    });
+                }
+                Ok(_) => {
+                    if index.get_path(rel, 0).is_some() {
+                        index
+                            .remove_path(rel)
+                            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                    }
+                }
+                Err(error) if error.code() == ErrorCode::NotFound => {
+                    if index.get_path(rel, 0).is_some() {
+                        index
+                            .remove_path(rel)
+                            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                    }
+                }
+                Err(error) => {
+                    return Err(GitRepositoryError::Index(error_details(error)));
+                }
+            }
+        }
+        for entry in &adds {
+            index
+                .add(entry)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         }
         index
             .write()
@@ -943,6 +1329,76 @@ impl GitRepository {
         walk_result.map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
         Ok(())
     }
+}
+
+type TreePatchEntry<'a> = (&'a str, Option<(Oid, u32)>);
+
+fn patch_tree_with_entries(
+    repository: &git2::Repository,
+    base_tree: Option<&git2::Tree<'_>>,
+    entries: &[TreePatchEntry<'_>],
+) -> Result<Oid, GitRepositoryError> {
+    let mut builder = repository
+        .treebuilder(base_tree)
+        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+    let mut nested: BTreeMap<&str, Vec<TreePatchEntry<'_>>> = BTreeMap::new();
+    for &(path, value) in entries {
+        if let Some((head, tail)) = path.split_once('/') {
+            nested.entry(head).or_default().push((tail, value));
+        } else {
+            match value {
+                Some((oid, mode)) => {
+                    builder
+                        .insert(path, oid, mode as i32)
+                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                }
+                None => {
+                    if builder
+                        .get(path)
+                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?
+                        .is_some()
+                    {
+                        builder
+                            .remove(path)
+                            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                    }
+                }
+            }
+        }
+    }
+    for (dir, child_entries) in nested {
+        let existing_child = match base_tree.and_then(|tree| tree.get_name(dir)) {
+            Some(entry) if entry.kind() == Some(git2::ObjectType::Tree) => Some(
+                repository
+                    .find_tree(entry.id())
+                    .map_err(|error| GitRepositoryError::Index(error_details(error)))?,
+            ),
+            _ => None,
+        };
+        let child_oid =
+            patch_tree_with_entries(repository, existing_child.as_ref(), &child_entries)?;
+        let child_tree = repository
+            .find_tree(child_oid)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        if child_tree.is_empty() {
+            if builder
+                .get(dir)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?
+                .is_some()
+            {
+                builder
+                    .remove(dir)
+                    .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            }
+        } else {
+            builder
+                .insert(dir, child_oid, 0o040000)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        }
+    }
+    builder
+        .write()
+        .map_err(|error| GitRepositoryError::Index(error_details(error)))
 }
 
 pub(super) fn populate_index_entry_stat(entry: &mut git2::IndexEntry, meta: &std::fs::Metadata) {

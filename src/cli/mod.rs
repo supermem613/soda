@@ -477,7 +477,7 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
     };
     let command_takes_repository = matches!(
         args.first().map(String::as_str),
-        Some("pull" | "push" | "sync" | "sidequest" | "pack")
+        Some("pull" | "push" | "sync" | "sidequest" | "pack" | "merge" | "continue" | "abort")
     );
     let (mut status_repository, mut command_repository) = if status_defers_staged_scan {
         (discovered_repository, None)

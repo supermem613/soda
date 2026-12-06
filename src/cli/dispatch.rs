@@ -624,15 +624,21 @@ pub(super) fn run_workspace_command(
             if !args.is_empty() {
                 return Err(CliCommandError::Invalid(format!("usage: {command}")));
             }
-            crate::merge::run(&[command.to_owned()], repo_root).map_err(|error| match error {
+            crate::merge::run_with_repository(
+                &[command.to_owned()],
+                repo_root,
+                discovered_repository,
+            )
+            .map_err(|error| match error {
                 crate::merge::MergeError::Invalid(message) => CliCommandError::Invalid(message),
                 crate::merge::MergeError::Failed(message) => CliCommandError::Failed(message),
             })
         }
-        "merge" => crate::merge::run(args, repo_root).map_err(|error| match error {
-            crate::merge::MergeError::Invalid(message) => CliCommandError::Invalid(message),
-            crate::merge::MergeError::Failed(message) => CliCommandError::Failed(message),
-        }),
+        "merge" => crate::merge::run_with_repository(args, repo_root, discovered_repository)
+            .map_err(|error| match error {
+                crate::merge::MergeError::Invalid(message) => CliCommandError::Invalid(message),
+                crate::merge::MergeError::Failed(message) => CliCommandError::Failed(message),
+            }),
         "describe" => crate::describe::run(args, repo_root).map_err(|error| match error {
             crate::describe::DescribeError::Invalid(message) => CliCommandError::Invalid(message),
             crate::describe::DescribeError::Failed(message) => CliCommandError::Failed(message),

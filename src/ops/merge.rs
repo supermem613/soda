@@ -76,14 +76,31 @@ fn guarded_merge_context(requested_root: &Path) -> Result<(WorkspaceContext, Str
 }
 
 pub fn run(args: &[String], requested_root: &Path) -> Result<Value, MergeError> {
-    crate::snapshot::assert_native_ownership_before_context(requested_root)
-        .map_err(MergeError::Failed)?;
+    run_with_repository(args, requested_root, None)
+}
+
+pub(crate) fn run_with_repository(
+    args: &[String],
+    requested_root: &Path,
+    discovered_repository: Option<GitRepository>,
+) -> Result<Value, MergeError> {
     let mode = parse_mode(args)?;
     let timestamp = timestamp_now()?;
-    let context = crate::workspace_init::cli_workspace_for_transaction_recovery(
-        requested_root,
-        timestamp.clone(),
-    )
+    let context = match discovered_repository {
+        Some(repository) => {
+            crate::snapshot::assert_native_ownership_for_repository(&repository)
+                .map_err(MergeError::Failed)?;
+            crate::workspace_init::cli_workspace_from_repository(repository, timestamp.clone())
+        }
+        None => {
+            crate::snapshot::assert_native_ownership_before_context(requested_root)
+                .map_err(MergeError::Failed)?;
+            crate::workspace_init::cli_workspace_for_transaction_recovery(
+                requested_root,
+                timestamp.clone(),
+            )
+        }
+    }
     .map_err(|error| MergeError::Failed(error.to_string()))?;
     match mode {
         MergeMode::Start { source, force } => {
@@ -907,41 +924,27 @@ fn continue_merge_locked(
     }
     let staged = context
         .repository
-        .list_index_entries()
-        .map_err(|error| MergeError::Failed(error.to_string()))?
-        .into_iter()
-        .filter(|entry| (1..=3).contains(&entry.stage))
-        .map(|entry| entry.path)
-        .collect::<Vec<_>>();
+        .conflicted_index_paths()
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
     if !staged.is_empty() {
         return Err(MergeError::Failed(format!(
             "cannot continue; unresolved index stages remain in {}",
             staged.join(", ")
         )));
     }
-    for path in &transaction.accepted_paths() {
+    let accepted = transaction.accepted_paths();
+    for path in &accepted {
         validate_resolution_mode(&context.repository, path)?;
         let bytes = context
             .repository
             .read_worktree_bytes(Path::new(path))
             .map_err(|error| MergeError::Failed(error.to_string()))?;
-        match bytes {
-            Some(bytes) => {
-                if conflicts::contains_conflict_marker(&bytes) {
-                    return Err(MergeError::Failed(format!(
-                        "cannot continue; conflict markers remain in {path}"
-                    )));
-                }
-            }
-            None if staged
-                .iter()
-                .any(|staged_path| staged_path.as_str() == path.as_str()) =>
-            {
+        if let Some(bytes) = bytes.as_ref() {
+            if conflicts::contains_conflict_marker(bytes) {
                 return Err(MergeError::Failed(format!(
-                    "cannot continue; unresolved index stages remain for missing path {path}"
+                    "cannot continue; conflict markers remain in {path}"
                 )));
             }
-            None => {}
         }
     }
 
@@ -949,41 +952,38 @@ fn continue_merge_locked(
         .repository
         .require_commit_allowed()
         .map_err(|error| MergeError::Failed(error.to_string()))?;
+    let current = parse_oid(&transaction.current_commit, "current merge commit")?;
+    let incoming = parse_oid(&transaction.incoming_commit, "incoming merge commit")?;
+    let partial_tree = parse_oid(&transaction.partial_tree, "merge partial tree")?;
+    let current_tree = context
+        .repository
+        .commit_tree_id(current)
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
     let tree = context.repository.with_index_transaction(|| {
-        let staged = context
-            .repository
-            .list_index_entries()?
-            .into_iter()
-            .filter(|entry| (1..=3).contains(&entry.stage))
-            .map(|entry| entry.path)
-            .collect::<Vec<_>>();
+        let staged = context.repository.conflicted_index_paths()?;
         if !staged.is_empty() {
             return Err(MergeError::Failed(format!(
                 "cannot continue; unresolved index stages remain in {}",
                 staged.join(", ")
             )));
         }
-        context.repository.advance_unchanged_index_paths(
-            context.repository.commit_tree_id(parse_oid(
-                &transaction.current_commit,
-                "current merge commit",
-            )?)?,
-            parse_oid(&transaction.partial_tree, "merge partial tree")?,
-            &transaction.accepted_paths(),
-        )?;
-        replay_clean_transaction(context, &transaction)?;
-        stage_resolved_transaction(context, &transaction)?;
         context
             .repository
-            .write_tree_with_index_paths(
-                parse_oid(&transaction.partial_tree, "merge partial tree")?,
-                &transaction.accepted_paths(),
-            )
+            .advance_unchanged_index_paths(current_tree, partial_tree, &accepted)?;
+        replay_clean_transaction(context, &transaction)?;
+        for path in &accepted {
+            validate_resolution_mode(&context.repository, path)?;
+        }
+        context
+            .repository
+            .stage_resolved_paths(&accepted)
+            .map_err(|error| MergeError::Failed(error.to_string()))?;
+        context
+            .repository
+            .write_tree_with_index_paths(partial_tree, &accepted)
             .map_err(MergeError::from)
     })?;
 
-    let current = parse_oid(&transaction.current_commit, "current merge commit")?;
-    let incoming = parse_oid(&transaction.incoming_commit, "incoming merge commit")?;
     let reference = context
         .repository
         .resolve_reference(&transaction.target_ref)
@@ -1111,16 +1111,16 @@ fn abort_merge_locked(
     } else {
         transaction.touched_paths.clone()
     };
-    for path in &touched {
-        restore_path(&context.repo_root, &context.repository, current, path)?;
-    }
     let current_tree = context
         .repository
         .commit_tree_id(current)
         .map_err(|error| MergeError::Failed(error.to_string()))?;
+    for path in &touched {
+        restore_path(&context.repo_root, &context.repository, current, path)?;
+    }
     context
         .repository
-        .read_tree(current_tree)
+        .reset_index_to_tree_incremental(current_tree)
         .map_err(|error| MergeError::Failed(error.to_string()))?;
     clear_state(&paths, &context.worktree, &transaction_path)?;
     Ok(json!([{
@@ -1491,39 +1491,6 @@ fn signature_config(context: &WorkspaceContext, key: &str) -> Result<String, Mer
         .map_err(|error| MergeError::Failed(error.to_string()))?
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| MergeError::Failed(format!("repository {key} is not configured")))
-}
-
-fn stage_resolved_transaction(
-    context: &WorkspaceContext,
-    transaction: &MergeTransaction,
-) -> Result<(), MergeError> {
-    let accepted = transaction.accepted_paths();
-    if accepted.is_empty() {
-        return Ok(());
-    }
-    for path in &accepted {
-        validate_resolution_mode(&context.repository, path)?;
-        let relative = Path::new(path);
-        match context
-            .repository
-            .read_worktree_bytes(relative)
-            .map_err(|error| MergeError::Failed(error.to_string()))?
-        {
-            Some(_) => {
-                context
-                    .repository
-                    .stage_path(relative)
-                    .map_err(|error| MergeError::Failed(error.to_string()))?;
-            }
-            None => {
-                context
-                    .repository
-                    .remove_path(relative)
-                    .map_err(|error| MergeError::Failed(error.to_string()))?;
-            }
-        }
-    }
-    Ok(())
 }
 
 fn restore_path(
