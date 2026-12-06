@@ -738,42 +738,58 @@ pub(super) fn run_submit(
                     })?;
                 }
             }
-            let consumed_sibling_paths = targets
+            // WHY: consumed_sibling_paths is only inspected against files opened in other changelists.
+            let sibling_opened_paths: BTreeSet<String> = state
+                .changelists
                 .iter()
-                .map(|target| {
-                    let path = PathBuf::from(git_relative_path(
-                        repo_root,
-                        &target.file.workspace_path,
-                    ));
-                    let head_bytes = context
-                        .repository
-                        .read_head_worktree_form(&path)
-                        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-                    let worktree_bytes = context
-                        .repository
-                        .read_worktree_bytes(&path)
-                        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-                    let consumed = if target.file.action == crate::remove_ops::UNTRACK_ACTION {
-                        head_bytes.is_none()
-                    } else {
-                        match (&head_bytes, &worktree_bytes) {
-                            (None, None) => true,
-                            (Some(head_bytes), Some(worktree_bytes)) => {
-                                head_bytes == worktree_bytes
+                .filter(|(name, _)| name.as_str() != changelist)
+                .flat_map(|(_, sibling)| sibling.files.iter())
+                .map(|file| normalize_workspace_path(&file.workspace_path))
+                .collect();
+            let consumed_sibling_paths = if sibling_opened_paths.is_empty() {
+                Vec::new()
+            } else {
+                targets
+                    .iter()
+                    .filter(|target| {
+                        sibling_opened_paths
+                            .contains(&normalize_workspace_path(&target.file.workspace_path))
+                    })
+                    .map(|target| {
+                        let path = PathBuf::from(git_relative_path(
+                            repo_root,
+                            &target.file.workspace_path,
+                        ));
+                        let head_bytes = context
+                            .repository
+                            .read_head_worktree_form(&path)
+                            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                        let worktree_bytes = context
+                            .repository
+                            .read_worktree_bytes(&path)
+                            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                        let consumed = if target.file.action == crate::remove_ops::UNTRACK_ACTION {
+                            head_bytes.is_none()
+                        } else {
+                            match (&head_bytes, &worktree_bytes) {
+                                (None, None) => true,
+                                (Some(head_bytes), Some(worktree_bytes)) => {
+                                    head_bytes == worktree_bytes
+                                }
+                                _ => false,
                             }
-                            _ => false,
+                        };
+                        if consumed {
+                            Ok(Some(target.file.workspace_path.clone()))
+                        } else {
+                            Ok(None)
                         }
-                    };
-                    if consumed {
-                        Ok(Some(target.file.workspace_path.clone()))
-                    } else {
-                        Ok(None)
-                    }
-                })
-                .collect::<Result<Vec<_>, CliCommandError>>()?
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>();
+                    })
+                    .collect::<Result<Vec<_>, CliCommandError>>()?
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+            };
             crate::workspace_ops::remove_submitted_files_with_consumed_siblings(
                 state,
                 changelist,

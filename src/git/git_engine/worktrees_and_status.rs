@@ -656,6 +656,83 @@ impl GitRepository {
         Ok(!matches!(eol, AttrValue::Unspecified | AttrValue::False))
     }
 
+    pub(crate) fn staged_index_entries(&self) -> Result<Vec<GitIndexEntry>, GitRepositoryError> {
+        let index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
+        let mut conflicted = BTreeSet::new();
+        let conflicts = index
+            .conflicts()
+            .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
+        for conflict in conflicts {
+            let conflict =
+                conflict.map_err(|error| GitRepositoryError::Status(error_details(error)))?;
+            for side in [conflict.ancestor, conflict.our, conflict.their]
+                .into_iter()
+                .flatten()
+            {
+                let path = std::str::from_utf8(&side.path)
+                    .map(str::to_owned)
+                    .map_err(|_| GitRepositoryError::NonUtf8Path)?;
+                conflicted.insert(path);
+            }
+        }
+        let head_tree = match self.optional_head_commit()? {
+            Some(commit_oid) => Some(
+                self._repository
+                    .find_commit(commit_oid)
+                    .and_then(|commit| commit.tree())
+                    .map_err(|error| GitRepositoryError::Status(error_details(error)))?,
+            ),
+            None => None,
+        };
+        let mut diff_options = git2::DiffOptions::new();
+        diff_options.include_typechange(true);
+        let diff = self
+            ._repository
+            .diff_tree_to_index(head_tree.as_ref(), Some(&index), Some(&mut diff_options))
+            .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
+        let mut entries = conflicted
+            .iter()
+            .map(|path| GitIndexEntry {
+                path: path.clone(),
+                oid: git2::Oid::ZERO_SHA1,
+                mode: 0,
+                stage: 1,
+            })
+            .collect::<Vec<_>>();
+        let mut seen_staged = BTreeSet::new();
+        for delta in diff.deltas() {
+            if matches!(
+                delta.status(),
+                git2::Delta::Unmodified | git2::Delta::Conflicted | git2::Delta::Ignored
+            ) {
+                continue;
+            }
+            let raw_path = delta
+                .new_file()
+                .path_bytes()
+                .or_else(|| delta.old_file().path_bytes());
+            let Some(raw_path) = raw_path else {
+                continue;
+            };
+            let path = std::str::from_utf8(raw_path)
+                .map(str::to_owned)
+                .map_err(|_| GitRepositoryError::NonUtf8Path)?;
+            if conflicted.contains(&path) || !seen_staged.insert(path.clone()) {
+                continue;
+            }
+            entries.push(GitIndexEntry {
+                path,
+                oid: git2::Oid::ZERO_SHA1,
+                mode: 0,
+                stage: 0,
+            });
+        }
+        Ok(entries)
+    }
+
     pub(crate) fn staged_index_paths(&self) -> Result<Vec<String>, GitRepositoryError> {
         let mut options = StatusOptions::new();
         options

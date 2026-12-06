@@ -1042,32 +1042,21 @@ pub fn staged_opened_files_from_repository(
     repository: &GitRepository,
     changelist: Option<&str>,
 ) -> Result<Vec<OpenedView>, GitRepositoryError> {
-    let entries = repository
-        .worktree_status()?
-        .into_iter()
-        .filter_map(|entry| {
-            let stage = if entry.conflicted {
-                1
-            } else if !entry.staged.is_empty() {
-                0
-            } else {
-                return None;
-            };
-            Some(GitIndexEntry {
-                path: entry.path,
-                oid: git2::Oid::ZERO_SHA1,
-                mode: 0,
-                stage,
-            })
-        })
-        .collect::<Vec<_>>();
-
     let opened = opened_files(state, changelist).map_err(|error| {
         GitRepositoryError::InvalidInput(GitErrorDetails {
             code: "WorkspaceOperation".to_owned(),
             message: error.to_string(),
         })
     })?;
+    if opened.is_empty() {
+        return Ok(Vec::new());
+    }
+    // WHY: staged_opened_files only needs index-vs-HEAD and conflict state, not a full worktree scan.
+    let entries = repository.staged_index_entries()?;
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+
     let mut normalized_state = state.clone();
     for changelist_state in normalized_state.changelists.values_mut() {
         for file in &mut changelist_state.files {

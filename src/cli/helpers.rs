@@ -167,38 +167,6 @@ pub(super) fn canonicalize_submit_paths(
     state: &mut PendingState,
     changelist: &str,
 ) -> Result<(), CliCommandError> {
-    let head = context
-        .repository
-        .optional_head_commit()
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    let head_paths = match head {
-        Some(head) => context
-            .repository
-            .list_tree(head)
-            .map_err(|error| CliCommandError::Failed(error.to_string()))?
-            .into_iter()
-            .filter(|entry| entry.kind == Some(git2::ObjectType::Blob))
-            .map(|entry| entry.path)
-            .collect::<Vec<_>>(),
-        None => Vec::new(),
-    };
-    let repository = context.repository.native_repository();
-    let mut head_keys = None;
-    let mut index_keys = None;
-    let mut options = StatusOptions::new();
-    options.include_untracked(true).recurse_untracked_dirs(true);
-    let statuses = repository
-        .statuses(Some(&mut options))
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    let worktree_paths = statuses
-        .iter()
-        .map(|entry| {
-            entry
-                .path()
-                .map(str::to_owned)
-                .map_err(|error| CliCommandError::Failed(error.to_string()))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
     let Some(files) = state
         .changelists
         .get_mut(changelist)
@@ -206,16 +174,105 @@ pub(super) fn canonicalize_submit_paths(
     else {
         return Ok(());
     };
+    if files.iter().all(|file| file.action == "move") {
+        return Ok(());
+    }
+    let head = context
+        .repository
+        .optional_head_commit()
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let repository = context.repository.native_repository();
+    let head_tree = match head {
+        Some(head) => Some(
+            repository
+                .find_commit(head)
+                .and_then(|commit| commit.tree())
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?,
+        ),
+        None => None,
+    };
+    let canonical_root = fs::canonicalize(&context.repo_root).ok();
+    let mut head_paths: Option<Vec<String>> = None;
+    let mut worktree_paths: Option<Vec<String>> = None;
+    let mut head_keys = None;
+    let mut index_keys = None;
     for file in files {
         if file.action == "move" {
             continue;
         }
         let path = git_relative_path(&context.repo_root, &file.workspace_path);
+        // WHY: Check exact-case path presence in HEAD or on disk before falling back to full tree/status scans.
+        if file.action != "add" {
+            if head_tree
+                .as_ref()
+                .and_then(|tree| tree.get_path(Path::new(&path)).ok())
+                .is_some_and(|entry| entry.kind() == Some(git2::ObjectType::Blob))
+            {
+                file.workspace_path = path;
+                continue;
+            }
+        } else if head_tree
+            .as_ref()
+            .is_none_or(|tree| tree.get_path(Path::new(&path)).is_err())
+            && matches!(repository.is_path_ignored(Path::new(&path)), Ok(false))
+        {
+            let exact_on_disk = canonical_root
+                .as_deref()
+                .and_then(|root| {
+                    let canonical_file = fs::canonicalize(context.repo_root.join(&path)).ok()?;
+                    if !canonical_file.is_file() {
+                        return None;
+                    }
+                    canonical_file
+                        .strip_prefix(root)
+                        .ok()
+                        .and_then(Path::to_str)
+                        .map(|relative| relative.replace('\\', "/") == path)
+                })
+                .unwrap_or(false);
+            if exact_on_disk {
+                file.workspace_path = path;
+                continue;
+            }
+        }
+        if head_paths.is_none() {
+            head_paths = Some(match head {
+                Some(head) => context
+                    .repository
+                    .list_tree(head)
+                    .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                    .into_iter()
+                    .filter(|entry| entry.kind == Some(git2::ObjectType::Blob))
+                    .map(|entry| entry.path)
+                    .collect::<Vec<_>>(),
+                None => Vec::new(),
+            });
+        }
+        if worktree_paths.is_none() {
+            let mut options = StatusOptions::new();
+            options.include_untracked(true).recurse_untracked_dirs(true);
+            let statuses = repository
+                .statuses(Some(&mut options))
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            worktree_paths = Some(
+                statuses
+                    .iter()
+                    .map(|entry| {
+                        entry
+                            .path()
+                            .map(str::to_owned)
+                            .map_err(|error| CliCommandError::Failed(error.to_string()))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+            );
+        }
+        let head_paths_ref = head_paths.as_deref().unwrap_or(&[]);
+        let worktree_paths_ref = worktree_paths.as_deref().unwrap_or(&[]);
         let folded = normalize_workspace_path(&path);
         let candidates = if file.action == "add" {
-            &worktree_paths
+            worktree_paths_ref
         } else {
-            &head_paths
+            head_paths_ref
         };
         if let Some(exact) = candidates.iter().find(|candidate| **candidate == path) {
             file.workspace_path = git_relative_path(&context.repo_root, &exact.clone());
@@ -223,22 +280,19 @@ pub(super) fn canonicalize_submit_paths(
         }
         let mut matches = candidates
             .iter()
-            .chain(worktree_paths.iter())
+            .chain(worktree_paths_ref.iter())
             .filter(|candidate| normalize_workspace_path(candidate) == folded)
             .collect::<std::collections::BTreeSet<_>>();
         let Some(canonical) = matches.pop_first() else {
             if file.action == "add" {
                 if head_keys.is_none() && head.is_some() {
-                    let head_tree = repository
-                        .find_commit(head.ok_or_else(|| {
-                            CliCommandError::Failed(
-                                "Git HEAD path identities were not loaded".to_owned(),
-                            )
-                        })?)
-                        .and_then(|commit| commit.tree())
-                        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                    let head_tree = head_tree.as_ref().ok_or_else(|| {
+                        CliCommandError::Failed(
+                            "Git HEAD path identities were not loaded".to_owned(),
+                        )
+                    })?;
                     let mut keys = BTreeSet::new();
-                    collect_git_tree_path_keys(repository, &head_tree, &[], &mut keys)
+                    collect_git_tree_path_keys(repository, head_tree, &[], &mut keys)
                         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
                     head_keys = Some(keys);
                 }
@@ -288,7 +342,7 @@ pub(super) fn canonicalize_submit_paths(
                             "multiple Git paths match '{path}'"
                         )));
                     }
-                    let head_files = head_paths
+                    let head_files = head_paths_ref
                         .iter()
                         .filter(|candidate| normalize_workspace_path(candidate) == folded)
                         .collect::<std::collections::BTreeSet<_>>();
