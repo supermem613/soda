@@ -5,6 +5,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::git_engine::GitRepository;
 use crate::review_captured::{resolve_offline_review_source, ReviewCapturedError};
 use crate::review_providers::{create_review_providers, ReviewDiffOptions, ReviewProviderOptions};
 use crate::review_records::{classify_vdiff_record, normalize_vdiff_records, VdiffRecordKind};
@@ -46,8 +47,9 @@ pub fn run(
 ) -> Result<String, ReviewTdiffError> {
     let request = parse_request(args)?;
     if !request.source.stdin && request.source.from_diff.is_none() {
-        let (options, _) = provider_options_for_request(working_dir, &request)?;
-        return render_provider_text(options);
+        let (options, _, repository) =
+            provider_options_for_request_with_repository(working_dir, &request)?;
+        return render_provider_text_with_repository(options, &repository);
     }
     let captured =
         resolve_offline_review_source("tdiff", None, &request.source, stdin_text, working_dir)
@@ -140,7 +142,16 @@ pub(crate) fn provider_options_for_request(
     working_dir: &Path,
     request: &ReviewTdiffRequest,
 ) -> Result<(ReviewProviderOptions, ReviewActiveSource), ReviewTdiffError> {
-    let (mut provider_options, initialized) = provider_options(working_dir)?;
+    let (options, active, _) = provider_options_for_request_with_repository(working_dir, request)?;
+    Ok((options, active))
+}
+
+pub(crate) fn provider_options_for_request_with_repository(
+    working_dir: &Path,
+    request: &ReviewTdiffRequest,
+) -> Result<(ReviewProviderOptions, ReviewActiveSource, GitRepository), ReviewTdiffError> {
+    let (mut provider_options, initialized, repository) =
+        provider_options_with_repository(working_dir)?;
     if let Some(target) = request
         .target
         .as_deref()
@@ -154,7 +165,11 @@ pub(crate) fn provider_options_for_request(
             c: None,
             dpk_path: Some(path.to_string_lossy().into_owned()),
         });
-        return Ok((provider_options, ReviewActiveSource::Dpk(target.to_owned())));
+        return Ok((
+            provider_options,
+            ReviewActiveSource::Dpk(target.to_owned()),
+            repository,
+        ));
     }
     if !initialized {
         return Err(ReviewTdiffError::Invalid(
@@ -183,7 +198,11 @@ pub(crate) fn provider_options_for_request(
         }
         provider_options.ellipsis_alias = true;
         provider_options.history_depth = depth as usize;
-        return Ok((provider_options, ReviewActiveSource::HistoryWorkingSet));
+        return Ok((
+            provider_options,
+            ReviewActiveSource::HistoryWorkingSet,
+            repository,
+        ));
     }
     if request.target.is_some() {
         provider_options.resolved_source = crate::review_source::resolve_review_source(
@@ -199,7 +218,7 @@ pub(crate) fn provider_options_for_request(
             };
         }
         let active = ReviewActiveSource::from_resolved(provider_options.resolved_source.as_ref());
-        return Ok((provider_options, active));
+        return Ok((provider_options, active, repository));
     }
     provider_options.active_diff_options = ReviewDiffOptions {
         c: request.source.c.clone(),
@@ -209,7 +228,7 @@ pub(crate) fn provider_options_for_request(
     let active = ReviewActiveSource::from_resolved(
         crate::review_source::resolve_review_source(None, &request.source, &state).as_ref(),
     );
-    Ok((provider_options, active))
+    Ok((provider_options, active, repository))
 }
 
 pub(crate) fn read_source_state(
@@ -258,40 +277,58 @@ pub(crate) fn read_source_state(
     Ok(state)
 }
 
-pub(crate) fn provider_options(
+/// Discovers repository and workspace metadata directly without running a full status scan.
+pub(crate) fn provider_options_with_repository(
     working_dir: &Path,
-) -> Result<(ReviewProviderOptions, bool), ReviewTdiffError> {
-    let status = crate::status::run(&["--summary".to_owned()], working_dir)
+) -> Result<(ReviewProviderOptions, bool, GitRepository), ReviewTdiffError> {
+    // WHY: Review startup only needs repo metadata, not a full status scan.
+    let repository = GitRepository::discover(working_dir)
         .map_err(|error| ReviewTdiffError::Live(error.to_string()))?;
-    let summary = status
-        .get("summary")
-        .ok_or_else(|| ReviewTdiffError::Live("soda: status summary is missing.".to_owned()))?;
-    let initialized = summary.get("initialized").and_then(Value::as_bool) == Some(true);
-    let repo_root = required_string(summary, "repoRoot")?;
-    let worktree = required_string(summary, "worktree")?;
+    let info = repository.info();
+    let repo_root = info.worktree.clone().ok_or_else(|| {
+        ReviewTdiffError::Live("the current repository has no worktree".to_owned())
+    })?;
+    let worktree = if info.git_dir == info.common_git_dir {
+        "main".to_owned()
+    } else {
+        info.git_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or("main")
+            .to_owned()
+    };
+    let workspace_root = info.common_git_dir.parent().ok_or_else(|| {
+        ReviewTdiffError::Live("repository common git directory has no parent".to_owned())
+    })?;
+    let initialized = crate::workspace_init::read_repo_meta_for_repository(&repository)
+        .map_err(|error| ReviewTdiffError::Live(error.to_string()))?
+        .is_some();
     let home_dir = crate::config::platform_home_dir()
         .map_err(|error| ReviewTdiffError::Live(error.to_string()))?;
-    let mut provider_options = ReviewProviderOptions::for_repository(repo_root, home_dir, worktree);
-    if let Some(main_root) = summary
-        .get("mainRepo")
-        .and_then(|main| main.get("root"))
-        .and_then(Value::as_str)
-    {
-        provider_options.workspace_dir = Path::new(main_root).join(".sd");
-    }
-    Ok((provider_options, initialized))
+    let display_repo_root =
+        crate::status::format_display_path(&repo_root.to_string_lossy(), cfg!(windows));
+    let display_workspace_root =
+        crate::status::format_display_path(&workspace_root.to_string_lossy(), cfg!(windows));
+    let mut provider_options =
+        ReviewProviderOptions::for_repository(display_repo_root, home_dir, worktree);
+    provider_options.workspace_dir = Path::new(&display_workspace_root).join(".sd");
+    Ok((provider_options, initialized, repository))
 }
 
-fn render_provider_text(options: ReviewProviderOptions) -> Result<String, ReviewTdiffError> {
+fn render_provider_text_with_repository(
+    options: ReviewProviderOptions,
+    repository: &GitRepository,
+) -> Result<String, ReviewTdiffError> {
     let providers = create_review_providers(options);
     let records = providers
-        .get_bundle()
+        .get_bundle_with_repository(repository)
         .map_err(|error| ReviewTdiffError::Live(error.to_string()))?
         .into_iter()
         .map(Value::Object)
         .collect::<Vec<_>>();
     let sources = providers
-        .get_sources()
+        .get_sources_with_repository(repository)
         .map_err(|error| ReviewTdiffError::Live(error.to_string()))?
         .unwrap_or_default()
         .into_iter()

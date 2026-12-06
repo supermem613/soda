@@ -993,7 +993,7 @@ fn count_actions(files: &[Value]) -> (usize, usize, usize) {
     (added, changed, deleted)
 }
 
-fn format_display_path(raw: &str, windows: bool) -> String {
+pub(crate) fn format_display_path(raw: &str, windows: bool) -> String {
     let mut value = raw.to_owned();
     if windows {
         value = value.replace('/', "\\");

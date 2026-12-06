@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -140,18 +140,34 @@ impl ReviewProviders {
     }
 
     pub fn get_bundle(&self) -> Result<Vec<VdiffRecord>, ReviewProviderError> {
+        let repository = self.repository()?;
+        self.get_bundle_with_repository(&repository)
+    }
+
+    pub(crate) fn get_bundle_with_repository(
+        &self,
+        repository: &GitRepository,
+    ) -> Result<Vec<VdiffRecord>, ReviewProviderError> {
         let mut records = if self.source_is_dpk() {
             self.dpk_records()?
         } else {
-            self.source_records(None, false)?
+            self.source_records_with_repository(repository, None, false)?
         };
-        records.extend(self.merge_records()?);
-        self.decorate_records(records)
+        records.extend(self.merge_records_with_repository(repository, None)?);
+        self.decorate_records_with_repository(repository, records)
     }
 
     pub fn get_manifest(&self) -> Result<Vec<VdiffRecord>, ReviewProviderError> {
+        let repository = self.repository()?;
+        self.get_manifest_with_repository(&repository)
+    }
+
+    pub(crate) fn get_manifest_with_repository(
+        &self,
+        repository: &GitRepository,
+    ) -> Result<Vec<VdiffRecord>, ReviewProviderError> {
         if self.options.committed_preview_mode {
-            return self.get_bundle();
+            return self.get_bundle_with_repository(repository);
         }
         if self.options.active_diff_options.stream.is_some()
             || matches!(
@@ -162,16 +178,15 @@ impl ReviewProviders {
                 Some(ReviewSourceKind::Stream)
             )
         {
-            let mut records = self.source_records(None, true)?;
+            let mut records = self.source_records_with_repository(repository, None, true)?;
             records.retain(|record| {
                 record.get("kind") == Some(&Value::String("meta".to_owned()))
                     || record.get("kind") == Some(&Value::String("file".to_owned()))
             });
-            return self.decorate_records(records);
+            return self.decorate_records_with_repository(repository, records);
         }
 
-        let pending = self.read_pending()?;
-        let repository = self.repository()?;
+        let pending = self.read_pending_with_repository(repository)?;
         let head = repository
             .head_commit()
             .map(|oid| oid.to_string())
@@ -181,8 +196,8 @@ impl ReviewProviders {
         meta.insert("head".to_owned(), Value::String(head));
         let mut records = vec![record(meta)];
         records.extend(manifest_file_records(&pending, &self.options.repo_root));
-        records.extend(self.merge_records()?);
-        self.decorate_records(records)
+        records.extend(self.merge_records_with_repository(repository, Some(&pending))?);
+        self.decorate_records_with_repository(repository, records)
     }
 
     pub fn get_file(
@@ -277,6 +292,16 @@ impl ReviewProviders {
             return Ok(None);
         }
         let repository = self.repository()?;
+        self.get_sources_with_repository(&repository)
+    }
+
+    pub(crate) fn get_sources_with_repository(
+        &self,
+        repository: &GitRepository,
+    ) -> Result<Option<Vec<VdiffSource>>, ReviewProviderError> {
+        if !self.options.ellipsis_alias {
+            return Ok(None);
+        }
         let commits = match repository.list_commits(None, self.options.history_depth) {
             Ok(commits) => commits,
             Err(GitRepositoryError::Reference(details)) if details.code == "UnbornHead" => {
@@ -454,6 +479,21 @@ impl ReviewProviders {
                 return self.dpk_records();
             }
         }
+        let repository = self.repository()?;
+        self.source_records_with_repository(&repository, requested_path, manifest_only)
+    }
+
+    fn source_records_with_repository(
+        &self,
+        repository: &GitRepository,
+        requested_path: Option<&str>,
+        manifest_only: bool,
+    ) -> Result<Vec<VdiffRecord>, ReviewProviderError> {
+        if let Some(source) = &self.options.resolved_source {
+            if source.kind == ReviewSourceKind::Dpk {
+                return self.dpk_records();
+            }
+        }
         if self.options.active_diff_options.stream.is_some()
             || matches!(
                 self.options
@@ -463,11 +503,9 @@ impl ReviewProviders {
                 Some(ReviewSourceKind::Stream)
             )
         {
-            return self.stream_records(requested_path, manifest_only);
+            return self.stream_records_with_repository(repository, requested_path, manifest_only);
         }
 
-        let repository = self.repository()?;
-        let pending = self.read_pending()?;
         let source = self.options.resolved_source.as_ref();
         let selected_cl = self.options.active_diff_options.c.as_deref().or_else(|| {
             source.and_then(|source| match source.kind {
@@ -480,9 +518,15 @@ impl ReviewProviders {
             let source_is_selected_changelist = source.is_some_and(|source| {
                 source.kind == ReviewSourceKind::Changelist && source.id == cl
             });
+            // WHY: Auto-discovered files only populate default, so named CLs and commits can read raw pending.json.
+            let pending = if cl == DEFAULT_CHANGELIST {
+                self.read_pending_with_repository(repository)?
+            } else {
+                self.read_pending_raw()?
+            };
             if source_is_selected_changelist || pending.changelists.contains_key(cl) {
                 let mut records = pending_records(
-                    &repository,
+                    repository,
                     &pending,
                     cl,
                     requested_path,
@@ -501,7 +545,7 @@ impl ReviewProviders {
             let commit = repository
                 .resolve_commitish(cl)
                 .map_err(|error| ReviewProviderError::Failed(error.to_string()))?;
-            return self.commit_records(&repository, commit, requested_path, manifest_only);
+            return self.commit_records(repository, commit, requested_path, manifest_only);
         }
 
         let entries = repository
@@ -512,7 +556,7 @@ impl ReviewProviders {
             )
             .map_err(|error| ReviewProviderError::Failed(error.to_string()))?;
         let records = self.diff_entries(
-            &repository,
+            repository,
             &entries,
             DiffEntriesOptions {
                 revision: None,
@@ -523,6 +567,7 @@ impl ReviewProviders {
             },
         )?;
         if source.is_none() && !manifest_only {
+            let pending = self.read_pending_raw()?;
             let mut expanded = Vec::with_capacity(records.len());
             for file_record in records {
                 let chunk_path = (file_record.get("kind")
@@ -601,12 +646,12 @@ impl ReviewProviders {
         )
     }
 
-    fn stream_records(
+    fn stream_records_with_repository(
         &self,
+        repository: &GitRepository,
         requested_path: Option<&str>,
         manifest_only: bool,
     ) -> Result<Vec<VdiffRecord>, ReviewProviderError> {
-        let repository = self.repository()?;
         let stream_name = self.stream_name()?;
         let head = repository
             .head_commit()
@@ -623,7 +668,7 @@ impl ReviewProviders {
                 .unwrap_or(head)
         };
         let default_tip = Some(head);
-        let base = self.stream_base(&repository, &stream_name, tip)?;
+        let base = self.stream_base(repository, &stream_name, tip)?;
         let entries = match base {
             Some(base) if base == tip => Vec::new(),
             Some(base) => repository
@@ -644,7 +689,7 @@ impl ReviewProviders {
                 .collect(),
         };
         let records = self.diff_entries(
-            &repository,
+            repository,
             &entries,
             DiffEntriesOptions {
                 revision: Some(tip),
@@ -654,9 +699,9 @@ impl ReviewProviders {
                 manifest_only,
             },
         )?;
-        if self.should_overlay_pending(&repository, &stream_name, tip, default_tip)? {
+        if self.should_overlay_pending(repository, &stream_name, tip, default_tip)? {
             self.overlay_pending_stream_records(
-                &repository,
+                repository,
                 records,
                 base,
                 requested_path,
@@ -722,17 +767,36 @@ impl ReviewProviders {
                             .map_err(|error| ReviewProviderError::Failed(error.to_string()))?,
                     )
                 }
-                (None, Some(path)) => repository
-                    .read_blob_at_head(path)
-                    .map_err(|error| ReviewProviderError::Failed(error.to_string()))?,
+                (None, Some(path)) => match entry.old_oid {
+                    Some(oid) => match repository.read_blob(oid) {
+                        Ok(bytes) => Some(bytes),
+                        Err(_) => repository
+                            .read_blob_at_head(path)
+                            .map_err(|error| ReviewProviderError::Failed(error.to_string()))?,
+                    },
+                    None => repository
+                        .read_blob_at_head(path)
+                        .map_err(|error| ReviewProviderError::Failed(error.to_string()))?,
+                },
                 _ => None,
             };
             let new_bytes = match (revision, entry.new_path.as_deref()) {
-                (Some(revision), Some(path)) => repository
-                    .read_blobs_at_batch(revision, &[PathBuf::from(path)])
-                    .map_err(|error| ReviewProviderError::Failed(error.to_string()))?
-                    .remove(Path::new(path))
-                    .flatten(),
+                (Some(revision), Some(path)) => match entry.new_oid {
+                    // WHY: Committed deltas carry the target blob OID, avoiding per-file tree lookups.
+                    Some(oid) => match repository.read_blob(oid) {
+                        Ok(bytes) => Some(bytes),
+                        Err(_) => repository
+                            .read_blobs_at_batch(revision, &[PathBuf::from(path)])
+                            .map_err(|error| ReviewProviderError::Failed(error.to_string()))?
+                            .remove(Path::new(path))
+                            .flatten(),
+                    },
+                    None => repository
+                        .read_blobs_at_batch(revision, &[PathBuf::from(path)])
+                        .map_err(|error| ReviewProviderError::Failed(error.to_string()))?
+                        .remove(Path::new(path))
+                        .flatten(),
+                },
                 (None, Some(path)) => repository
                     .read_worktree_bytes(path)
                     .map_err(|error| ReviewProviderError::Failed(error.to_string()))?,
@@ -774,7 +838,11 @@ impl ReviewProviders {
             .collect())
     }
 
-    fn merge_records(&self) -> Result<Vec<VdiffRecord>, ReviewProviderError> {
+    fn merge_records_with_repository(
+        &self,
+        repository: &GitRepository,
+        existing_pending: Option<&PendingState>,
+    ) -> Result<Vec<VdiffRecord>, ReviewProviderError> {
         let paths = WorkspacePaths::new(&self.options.workspace_dir);
         let conflicts_path = paths.conflicts_path(&self.options.wt_name);
         let conflicts = read_carried_conflicts(&conflicts_path)
@@ -782,11 +850,16 @@ impl ReviewProviders {
         if conflicts.is_empty() {
             return Ok(Vec::new());
         }
-        let pending = self.read_pending()?;
-        let repository = self.repository()?;
+        let owned_pending = match existing_pending {
+            Some(_) => None,
+            None => Some(self.read_pending_with_repository(repository)?),
+        };
+        let pending = existing_pending
+            .or(owned_pending.as_ref())
+            .ok_or_else(|| ReviewProviderError::Failed("pending state is missing".to_owned()))?;
         let mut records = Vec::new();
         for conflict in conflicts {
-            let owners = conflict_owners(&pending, &conflict.path);
+            let owners = conflict_owners(pending, &conflict.path);
             let result = repository
                 .read_worktree_bytes(&conflict.path)
                 .map_err(|error| ReviewProviderError::Failed(error.to_string()))?
@@ -892,10 +965,18 @@ impl ReviewProviders {
 
     fn decorate_records(
         &self,
-        mut records: Vec<VdiffRecord>,
+        records: Vec<VdiffRecord>,
     ) -> Result<Vec<VdiffRecord>, ReviewProviderError> {
         let repository = self.repository()?;
-        enrich_meta(&mut records, &repository, &self.options)?;
+        self.decorate_records_with_repository(&repository, records)
+    }
+
+    fn decorate_records_with_repository(
+        &self,
+        repository: &GitRepository,
+        mut records: Vec<VdiffRecord>,
+    ) -> Result<Vec<VdiffRecord>, ReviewProviderError> {
+        enrich_meta(&mut records, repository, &self.options)?;
         if let Some(source) = &self.options.resolved_source {
             apply_source_meta(&mut records, source);
         }
@@ -908,55 +989,76 @@ impl ReviewProviders {
             .map_err(|error| ReviewProviderError::Failed(error.to_string()))
     }
 
-    fn read_pending(&self) -> Result<PendingState, ReviewProviderError> {
+    fn read_pending_raw(&self) -> Result<PendingState, ReviewProviderError> {
         let paths = WorkspacePaths::new(&self.options.workspace_dir);
-        let (mut pending, _) = sidecar::read_pending(
+        let (pending, _) = sidecar::read_pending(
             &paths.pending_path(&self.options.wt_name),
             default_pending_state("0"),
         )
         .map_err(|error| ReviewProviderError::Failed(error.to_string()))?;
+        Ok(pending)
+    }
+
+    fn read_pending(&self) -> Result<PendingState, ReviewProviderError> {
         let repository = self.repository()?;
+        self.read_pending_with_repository(&repository)
+    }
+
+    fn read_pending_with_repository(
+        &self,
+        repository: &GitRepository,
+    ) -> Result<PendingState, ReviewProviderError> {
+        let mut pending = self.read_pending_raw()?;
         let entries = repository
             .worktree_status()
             .map_err(|error| ReviewProviderError::Failed(error.to_string()))?;
+        let mut default_paths = pending
+            .changelists
+            .get(DEFAULT_CHANGELIST)
+            .map(|change| {
+                change
+                    .files
+                    .iter()
+                    .map(|file| {
+                        normalize_workspace_path(&repo_relative_opened_path(
+                            file,
+                            &self.options.repo_root,
+                        ))
+                    })
+                    .collect::<HashSet<_>>()
+            })
+            .unwrap_or_default();
+        let mut named_by_path: HashMap<String, Vec<OpenedFile>> = HashMap::new();
+        for (name, change) in &pending.changelists {
+            if name.as_str() == DEFAULT_CHANGELIST {
+                continue;
+            }
+            for file in &change.files {
+                let normalized = normalize_workspace_path(&repo_relative_opened_path(
+                    file,
+                    &self.options.repo_root,
+                ));
+                named_by_path
+                    .entry(normalized)
+                    .or_default()
+                    .push(file.clone());
+            }
+        }
         for entry in entries {
             let path = entry.path.replace('\\', "/");
             let normalized_path = normalize_workspace_path(&path);
-            if is_workspace_path(&path)
-                || pending
-                    .changelists
-                    .get(DEFAULT_CHANGELIST)
-                    .is_some_and(|change| {
-                        change.files.iter().any(|file| {
-                            normalize_workspace_path(&repo_relative_opened_path(
-                                file,
-                                &self.options.repo_root,
-                            )) == normalized_path
-                        })
-                    })
-            {
+            if is_workspace_path(&path) || default_paths.contains(&normalized_path) {
                 continue;
             }
-            let named_files = pending
-                .changelists
-                .iter()
-                .filter(|(name, _)| name.as_str() != DEFAULT_CHANGELIST)
-                .flat_map(|(_, change)| &change.files)
-                .filter(|file| {
-                    normalize_workspace_path(&repo_relative_opened_path(
-                        file,
-                        &self.options.repo_root,
-                    )) == normalized_path
-                })
-                .collect::<Vec<_>>();
-            if !named_files.is_empty() {
+            let named_files = named_by_path.get(&normalized_path);
+            if let Some(named_files) = named_files {
                 let mut visible = false;
-                for file in &named_files {
+                for file in named_files {
                     if crate::workspace_ops::file_has_visible_chunks_for_changelist_from_repository(
                         &pending,
                         DEFAULT_CHANGELIST,
                         file,
-                        &repository,
+                        repository,
                     )
                     .map_err(|error| ReviewProviderError::Failed(error.to_string()))?
                     {
@@ -987,9 +1089,10 @@ impl ReviewProviders {
                     .to_owned()
             };
             let depot_path = named_files
-                .first()
+                .and_then(|files| files.first())
                 .map(|file| file.depot_path.clone())
                 .unwrap_or_else(|| format!("//depot/{path}"));
+            default_paths.insert(normalized_path);
             pending
                 .changelists
                 .get_mut(DEFAULT_CHANGELIST)

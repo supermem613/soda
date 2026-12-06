@@ -190,18 +190,20 @@ impl NativeReviewSession {
         args: &[String],
     ) -> Result<Self, NativeReviewSessionError> {
         let request = review_tdiff::parse_request(args)?;
-        let (mut options, active) =
-            review_tdiff::provider_options_for_request(working_dir, &request)?;
+        let (mut options, active, repository) =
+            review_tdiff::provider_options_for_request_with_repository(working_dir, &request)?;
         let history_selector =
             request.history_alias || matches!(&active, ReviewActiveSource::WorkingTree);
         if history_selector {
             options.ellipsis_alias = true;
         }
         let providers = create_vdiff_providers(options.clone());
-        let records = load_manifest(&providers)?;
+        let records = providers
+            .get_manifest_with_repository(&repository)
+            .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
         let sources = if request.history_alias {
             providers
-                .get_sources()
+                .get_sources_with_repository(&repository)
                 .map_err(|error| NativeReviewSessionError::new(error.to_string()))?
                 .unwrap_or_default()
         } else {
