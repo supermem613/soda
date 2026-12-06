@@ -25,6 +25,8 @@ use crate::workspace_init::{
 };
 
 type Result<T> = std::result::Result<T, DpkOpsError>;
+type RefsMap = BTreeMap<String, String>;
+type ControlsMap = BTreeMap<PathBuf, Option<Vec<u8>>>;
 
 #[derive(Debug, Eq, PartialEq)]
 struct Image {
@@ -42,6 +44,16 @@ struct Capture {
     config: Vec<(String, Option<String>)>,
     original: BTreeMap<String, Image>,
     final_state: BTreeMap<String, Image>,
+}
+
+struct CaptureVerifyState {
+    tree_index_candidates: BTreeSet<String>,
+    candidates: BTreeSet<String>,
+    checked_parents: BTreeSet<String>,
+    executable_paths: BTreeSet<String>,
+    has_sparse_or_gitlink: bool,
+    dirty_attributes: bool,
+    check_worktree_mode: bool,
 }
 
 fn failed(error: impl std::fmt::Display) -> DpkOpsError {
@@ -217,7 +229,7 @@ fn run_with_check(
     context
         .store
         .with_submit_lock(&seconds.to_string(), |_, _| {
-            let first = capture(context, &entry, &profile)?;
+            let (first, verify_state) = capture_with_verify_state(context, &entry, &profile)?;
             let records = records(&first)?;
             let paths: Vec<_> = records
                 .iter()
@@ -248,7 +260,9 @@ fn run_with_check(
             publish(&output, &manifest, || {
                 before_publish()?;
                 let current = selected_entry(&caller, selector, &profile)?;
-                if current != entry || capture(context, &entry, &profile)? != first {
+                if current != entry
+                    || !verify_capture_unchanged(context, &entry, &profile, &first, &verify_state)?
+                {
                     return Err(invalid(
                         "sidequest changed during capture; no backup was published",
                     ));
@@ -377,6 +391,30 @@ fn commit_image(
     Ok(Image { mode, bytes })
 }
 
+fn check_parent_dir(parent: &Path, context_path: &str) -> Result<bool> {
+    match fs::symlink_metadata(parent) {
+        Ok(metadata) => {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if metadata.file_attributes() & 0x400 != 0 {
+                    return Err(invalid(format!(
+                        "reparse-point parent of {context_path} is unsupported"
+                    )));
+                }
+            }
+            if metadata.file_type().is_symlink() {
+                return Err(invalid(format!(
+                    "symlink parent of {context_path} is unsupported"
+                )));
+            }
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(failed(error)),
+    }
+}
+
 fn safe_path_cached(root: &Path, path: &str, checked_parents: &mut BTreeSet<String>) -> Result<()> {
     let relative = Path::new(path);
     if relative.is_absolute()
@@ -404,30 +442,17 @@ fn safe_path_cached(root: &Path, path: &str, checked_parents: &mut BTreeSet<Stri
         if checked_parents.contains(&prefix) {
             continue;
         }
-        match fs::symlink_metadata(&parent) {
-            Ok(metadata) => {
-                #[cfg(windows)]
-                {
-                    use std::os::windows::fs::MetadataExt;
-                    if metadata.file_attributes() & 0x400 != 0 {
-                        return Err(invalid(format!(
-                            "reparse-point parent of {path} is unsupported"
-                        )));
-                    }
-                }
-                if metadata.file_type().is_symlink() {
-                    return Err(invalid(format!("symlink parent of {path} is unsupported")));
-                }
-                checked_parents.insert(prefix.clone());
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(failed(error)),
+        if check_parent_dir(&parent, path)? {
+            checked_parents.insert(prefix.clone());
         }
     }
     Ok(())
 }
 
-fn capture(context: &WorkspaceContext, entry: &SidequestEntry, profile: &Path) -> Result<Capture> {
+fn resolve_sidequest_commits(
+    context: &WorkspaceContext,
+    entry: &SidequestEntry,
+) -> Result<(Oid, Oid, Oid)> {
     let engine = &context.repository;
     let repo = engine.native_repository();
     if repo.state() != git2::RepositoryState::Clean {
@@ -465,7 +490,123 @@ fn capture(context: &WorkspaceContext, entry: &SidequestEntry, profile: &Path) -
             "sidequest origin and source must have one unambiguous merge base",
         ));
     }
-    let base = bases[0];
+    Ok((bases[0], head, origin))
+}
+
+fn read_config_snapshot(repo: &git2::Repository) -> Result<Vec<(String, Option<String>)>> {
+    let config_snapshot = repo
+        .config()
+        .and_then(|mut config| config.snapshot())
+        .map_err(failed)?;
+    let mut config = Vec::new();
+    let mut values = config_snapshot.entries(None).map_err(failed)?;
+    while let Some(value) = values.next() {
+        let value = value.map_err(failed)?;
+        config.push((
+            value.name().map_err(failed)?.to_owned(),
+            if value.has_value() {
+                Some(value.value().map_err(failed)?.to_owned())
+            } else {
+                None
+            },
+        ));
+    }
+    Ok(config)
+}
+
+fn read_refs_and_controls(
+    context: &WorkspaceContext,
+    profile: &Path,
+) -> Result<(RefsMap, ControlsMap)> {
+    let engine = &context.repository;
+    let repo = engine.native_repository();
+    let mut refs = BTreeMap::new();
+    for reference in repo.references().map_err(failed)? {
+        let reference = reference.map_err(failed)?;
+        let name = reference.name().map_err(failed)?;
+        let target = reference
+            .target()
+            .map(|oid| oid.to_string())
+            .or(reference
+                .symbolic_target()
+                .map_err(failed)?
+                .map(str::to_owned))
+            .ok_or_else(|| invalid("reference without a target"))?;
+        refs.insert(name.to_owned(), target);
+    }
+    let info = engine.info();
+    let mut controls = BTreeMap::new();
+    for path in [
+        context.store.pending_path(),
+        context.store.workspace_root().join("config.json"),
+        profile.join("sidequests.json"),
+        info.git_dir.join("index"),
+        info.git_dir.join("HEAD"),
+        info.git_dir.join("config.worktree"),
+        info.common_git_dir.join("config"),
+        info.common_git_dir.join("info").join("attributes"),
+        info.common_git_dir.join("info").join("exclude"),
+    ] {
+        controls.insert(path.clone(), read_optional(&path)?);
+    }
+    Ok((refs, controls))
+}
+
+fn read_worktree_regular_or_symlink_image(
+    context: &WorkspaceContext,
+    path: &str,
+    mode: GitFileMode,
+    indexed_executable: bool,
+) -> Result<Option<Image>> {
+    match mode {
+        GitFileMode::Regular | GitFileMode::Executable => {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                let metadata =
+                    fs::symlink_metadata(context.repo_root.join(path)).map_err(failed)?;
+                if metadata.file_attributes() & 0x400 != 0 {
+                    return Err(invalid(format!(
+                        "reparse-point file at {path} is unsupported"
+                    )));
+                }
+            }
+            let executable = mode == GitFileMode::Executable;
+            #[cfg(windows)]
+            let executable = executable || indexed_executable;
+            #[cfg(not(windows))]
+            let _ = indexed_executable;
+            Ok(Some(Image {
+                mode: if executable { 0o100755 } else { 0o100644 },
+                bytes: Some(fs::read(context.repo_root.join(path)).map_err(failed)?),
+            }))
+        }
+        GitFileMode::Symlink => Ok(Some(Image {
+            mode: 0o120000,
+            bytes: Some(
+                fs::read_link(context.repo_root.join(path))
+                    .map_err(failed)?
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| invalid("non-UTF8 symlink target"))?
+                    .into_bytes(),
+            ),
+        })),
+        GitFileMode::Missing => Ok(None),
+        GitFileMode::Directory => Err(invalid(format!(
+            "file/directory replacement at {path} is unsupported"
+        ))),
+    }
+}
+
+fn capture_with_verify_state(
+    context: &WorkspaceContext,
+    entry: &SidequestEntry,
+    profile: &Path,
+) -> Result<(Capture, CaptureVerifyState)> {
+    let engine = &context.repository;
+    let repo = engine.native_repository();
+    let (base, head, origin) = resolve_sidequest_commits(context, entry)?;
     let base_tree = repo
         .find_commit(base)
         .and_then(|commit| commit.tree())
@@ -482,9 +623,17 @@ fn capture(context: &WorkspaceContext, entry: &SidequestEntry, profile: &Path) -
     }
     let mut indexed = BTreeMap::new();
     let mut candidates = BTreeSet::new();
+    let mut executable_paths = BTreeSet::new();
+    let mut has_sparse_or_gitlink = false;
     for entry in index.iter() {
         let path = String::from_utf8(entry.path).map_err(failed)?;
         let mode = entry.mode as i32;
+        if mode == 0o100755 {
+            executable_paths.insert(path.clone());
+        }
+        if entry.flags_extended & 0x4000 != 0 || mode == 0o160000 {
+            has_sparse_or_gitlink = true;
+        }
         if entry.flags_extended & 0x4000 != 0
             || entry.flags & 0x8000 != 0
             || (mode != 0o100644 && mode != 0o100755)
@@ -509,6 +658,7 @@ fn capture(context: &WorkspaceContext, entry: &SidequestEntry, profile: &Path) -
         .diff_tree_to_index(Some(&head_tree), Some(&index), Some(&mut diff_opts))
         .map_err(failed)?;
     collect_diff_paths(&head_to_index, &mut candidates, &mut attributes_changed)?;
+    let tree_index_candidates = candidates.clone();
     let mut options = StatusOptions::new();
     options
         .include_untracked(true)
@@ -531,23 +681,7 @@ fn capture(context: &WorkspaceContext, entry: &SidequestEntry, profile: &Path) -
             dirty.insert(path.to_owned());
         }
     }
-    let config_snapshot = repo
-        .config()
-        .and_then(|mut config| config.snapshot())
-        .map_err(failed)?;
-    let mut config = Vec::new();
-    let mut values = config_snapshot.entries(None).map_err(failed)?;
-    while let Some(value) = values.next() {
-        let value = value.map_err(failed)?;
-        config.push((
-            value.name().map_err(failed)?.to_owned(),
-            if value.has_value() {
-                Some(value.value().map_err(failed)?.to_owned())
-            } else {
-                None
-            },
-        ));
-    }
+    let config = read_config_snapshot(repo)?;
     let check_worktree_mode = cfg!(unix)
         && config
             .iter()
@@ -588,7 +722,14 @@ fn capture(context: &WorkspaceContext, entry: &SidequestEntry, profile: &Path) -
             let reader = match base_reader.as_ref() {
                 Some(reader) => reader,
                 None => {
-                    base_reader = Some(engine.checkout_form_reader_at(base).map_err(failed)?);
+                    base_reader = Some(
+                        engine
+                            .checkout_form_reader_at_paths(
+                                base,
+                                candidates.iter().map(String::as_str),
+                            )
+                            .map_err(failed)?,
+                    );
                     base_reader
                         .as_ref()
                         .ok_or_else(|| failed("missing base checkout form reader"))?
@@ -601,26 +742,13 @@ fn capture(context: &WorkspaceContext, entry: &SidequestEntry, profile: &Path) -
         }
         let mode = engine.read_worktree_file_mode(path).map_err(failed)?;
         let image = match mode {
-            GitFileMode::Regular | GitFileMode::Executable => {
-                #[cfg(windows)]
-                {
-                    use std::os::windows::fs::MetadataExt;
-                    let metadata =
-                        fs::symlink_metadata(context.repo_root.join(path)).map_err(failed)?;
-                    if metadata.file_attributes() & 0x400 != 0 {
-                        return Err(invalid(format!(
-                            "reparse-point file at {path} is unsupported"
-                        )));
-                    }
-                }
-                let executable = mode == GitFileMode::Executable;
-                #[cfg(windows)]
-                let executable =
-                    executable || indexed.get(path).is_some_and(|entry| entry.1 == 0o100755);
-                Some(Image {
-                    mode: if executable { 0o100755 } else { 0o100644 },
-                    bytes: Some(fs::read(context.repo_root.join(path)).map_err(failed)?),
-                })
+            GitFileMode::Regular | GitFileMode::Executable | GitFileMode::Symlink => {
+                read_worktree_regular_or_symlink_image(
+                    context,
+                    path,
+                    mode,
+                    executable_paths.contains(path),
+                )?
             }
             GitFileMode::Missing => {
                 if let Some(&(oid, mode, flags)) = indexed
@@ -634,8 +762,14 @@ fn capture(context: &WorkspaceContext, entry: &SidequestEntry, profile: &Path) -
                         match base_reader.as_ref() {
                             Some(reader) => reader,
                             None => {
-                                base_reader =
-                                    Some(engine.checkout_form_reader_at(base).map_err(failed)?);
+                                base_reader = Some(
+                                    engine
+                                        .checkout_form_reader_at_paths(
+                                            base,
+                                            candidates.iter().map(String::as_str),
+                                        )
+                                        .map_err(failed)?,
+                                );
                                 base_reader
                                     .as_ref()
                                     .ok_or_else(|| failed("missing base checkout form reader"))?
@@ -645,8 +779,14 @@ fn capture(context: &WorkspaceContext, entry: &SidequestEntry, profile: &Path) -
                         match head_reader.as_ref() {
                             Some(reader) => reader,
                             None => {
-                                head_reader =
-                                    Some(engine.checkout_form_reader_at(head).map_err(failed)?);
+                                head_reader = Some(
+                                    engine
+                                        .checkout_form_reader_at_paths(
+                                            head,
+                                            candidates.iter().map(String::as_str),
+                                        )
+                                        .map_err(failed)?,
+                                );
                                 head_reader
                                     .as_ref()
                                     .ok_or_else(|| failed("missing head checkout form reader"))?
@@ -658,17 +798,6 @@ fn capture(context: &WorkspaceContext, entry: &SidequestEntry, profile: &Path) -
                     None
                 }
             }
-            GitFileMode::Symlink => Some(Image {
-                mode: 0o120000,
-                bytes: Some(
-                    fs::read_link(context.repo_root.join(path))
-                        .map_err(failed)?
-                        .into_os_string()
-                        .into_string()
-                        .map_err(|_| invalid("non-UTF8 symlink target"))?
-                        .into_bytes(),
-                ),
-            }),
             GitFileMode::Directory => {
                 if let Some(&(oid, mode, _)) = indexed.get(path).filter(|entry| entry.1 == 0o160000)
                 {
@@ -704,36 +833,8 @@ fn capture(context: &WorkspaceContext, entry: &SidequestEntry, profile: &Path) -
             return Err(invalid(format!("case-colliding sidequest path {path}")));
         }
     }
-    let mut refs = BTreeMap::new();
-    for reference in repo.references().map_err(failed)? {
-        let reference = reference.map_err(failed)?;
-        let name = reference.name().map_err(failed)?;
-        let target = reference
-            .target()
-            .map(|oid| oid.to_string())
-            .or(reference
-                .symbolic_target()
-                .map_err(failed)?
-                .map(str::to_owned))
-            .ok_or_else(|| invalid("reference without a target"))?;
-        refs.insert(name.to_owned(), target);
-    }
-    let info = engine.info();
-    let mut controls = BTreeMap::new();
-    for path in [
-        context.store.pending_path(),
-        context.store.workspace_root().join("config.json"),
-        profile.join("sidequests.json"),
-        info.git_dir.join("index"),
-        info.git_dir.join("HEAD"),
-        info.git_dir.join("config.worktree"),
-        info.common_git_dir.join("config"),
-        info.common_git_dir.join("info").join("attributes"),
-        info.common_git_dir.join("info").join("exclude"),
-    ] {
-        controls.insert(path.clone(), read_optional(&path)?);
-    }
-    Ok(Capture {
+    let (refs, controls) = read_refs_and_controls(context, profile)?;
+    let capture = Capture {
         base,
         head,
         origin,
@@ -742,7 +843,84 @@ fn capture(context: &WorkspaceContext, entry: &SidequestEntry, profile: &Path) -
         config,
         original,
         final_state,
-    })
+    };
+    let verify_state = CaptureVerifyState {
+        tree_index_candidates,
+        candidates,
+        checked_parents,
+        executable_paths,
+        has_sparse_or_gitlink,
+        dirty_attributes,
+        check_worktree_mode,
+    };
+    Ok((capture, verify_state))
+}
+
+fn verify_capture_unchanged(
+    context: &WorkspaceContext,
+    entry: &SidequestEntry,
+    profile: &Path,
+    first: &Capture,
+    verify_state: &CaptureVerifyState,
+) -> Result<bool> {
+    let engine = &context.repository;
+    let repo = engine.native_repository();
+    let (base, head, origin) = resolve_sidequest_commits(context, entry)?;
+    if base != first.base || head != first.head || origin != first.origin {
+        return Ok(false);
+    }
+    let (refs, controls) = read_refs_and_controls(context, profile)?;
+    if refs != first.refs || controls != first.controls {
+        return Ok(false);
+    }
+    let config = read_config_snapshot(repo)?;
+    if config != first.config {
+        return Ok(false);
+    }
+    let has_external_attributes_file = config
+        .iter()
+        .any(|(key, _)| key.eq_ignore_ascii_case("core.attributesfile"));
+    if verify_state.check_worktree_mode
+        || verify_state.dirty_attributes
+        || verify_state.has_sparse_or_gitlink
+        || has_external_attributes_file
+    {
+        return Ok(capture_with_verify_state(context, entry, profile)?.0 == *first);
+    }
+    // WHY: Commit tips, refs, index bytes, info/attributes, and config match bit-for-bit, so only worktree state can differ.
+    for dir in &verify_state.checked_parents {
+        check_parent_dir(&context.repo_root.join(dir), dir)?;
+    }
+    let mut options = StatusOptions::new();
+    options
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .include_ignored(false);
+    let statuses = repo.statuses(Some(&mut options)).map_err(failed)?;
+    let mut after_candidates = verify_state.tree_index_candidates.clone();
+    for status in statuses.iter() {
+        let path = status.path().map_err(failed)?;
+        if is_gitattributes_path(path) && status.status() != Status::CURRENT {
+            return Ok(capture_with_verify_state(context, entry, profile)?.0 == *first);
+        }
+        after_candidates.insert(path.to_owned());
+    }
+    if after_candidates != verify_state.candidates {
+        return Ok(capture_with_verify_state(context, entry, profile)?.0 == *first);
+    }
+    let mut after_final = BTreeMap::new();
+    for path in &after_candidates {
+        let mode = engine.read_worktree_file_mode(path).map_err(failed)?;
+        if let Some(image) = read_worktree_regular_or_symlink_image(
+            context,
+            path,
+            mode,
+            verify_state.executable_paths.contains(path),
+        )? {
+            after_final.insert(path.clone(), image);
+        }
+    }
+    Ok(after_final == first.final_state)
 }
 
 fn records(capture: &Capture) -> Result<Vec<DpkRecord>> {

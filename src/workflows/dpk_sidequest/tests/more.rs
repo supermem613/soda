@@ -554,13 +554,29 @@ fn removing_the_execute_bit_is_a_mode_change() {
 
 #[test]
 fn deterministic_source_races_are_detected_and_output_race_preserves_the_winner() {
-    for case in ["file", "index", "pending", "ref", "registry", "output"] {
+    for case in [
+        "file",
+        "untracked",
+        "gitattributes",
+        "index",
+        "pending",
+        "ref",
+        "registry",
+        "output",
+    ] {
         let fixture = Fixture::new(None);
         fixture.change();
         let result = run_with_check(&fixture.origin, "target", &fixture.archive(), || {
             match case {
                 "file" => fs::write(fixture.child.join("file.txt"), b"concurrent edit\n")
                     .required("file race"),
+                "untracked" => fs::write(fixture.child.join("race-new.txt"), b"new file\n")
+                    .required("untracked race"),
+                "gitattributes" => fs::write(
+                    fixture.child.join(".gitattributes"),
+                    "*.txt text eol=crlf\n",
+                )
+                .required("gitattributes race"),
                 "pending" => {
                     let context = readonly_workspace(&fixture.child).required("source");
                     fs::write(context.store.pending_path(), b"concurrent pending")

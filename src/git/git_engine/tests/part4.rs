@@ -1270,3 +1270,91 @@ fn list_worktrees_includes_main_and_linked_detached_worktrees_in_path_order() {
     fs::remove_dir_all(&worktree_a).required("remove list-worktrees a worktree");
     fs::remove_dir_all(&worktree_z).required("remove list-worktrees z worktree");
 }
+
+#[test]
+fn checkout_form_reader_at_paths_loads_ancestor_gitattributes_from_commit() {
+    let (owned, repository) = committed_test_repository("checkout-form-paths");
+    repository
+        .config()
+        .required("config")
+        .set_bool("core.autocrlf", false)
+        .required("set autocrlf");
+    fs::create_dir_all(owned.path().join("nested")).required("create nested dir");
+    fs::write(
+        owned.path().join(".gitattributes"),
+        "*.root text eol=crlf\n",
+    )
+    .required("write root attrs");
+    fs::write(
+        owned.path().join("nested/.gitattributes"),
+        "*.sub text eol=crlf\n",
+    )
+    .required("write nested attrs");
+    fs::write(owned.path().join("a.root"), b"line1\nline2\n").required("write root file");
+    fs::write(owned.path().join("nested/b.sub"), b"line1\nline2\n").required("write nested file");
+    fs::write(owned.path().join("nested/c.plain"), b"line1\nline2\n").required("write plain file");
+
+    let mut index = repository.index().required("index");
+    for rel in [
+        ".gitattributes",
+        "nested/.gitattributes",
+        "a.root",
+        "nested/b.sub",
+        "nested/c.plain",
+    ] {
+        index.add_path(Path::new(rel)).required("stage path");
+    }
+    index.write().required("write index");
+    let tree_oid = index.write_tree().required("write tree");
+    let tree = repository.find_tree(tree_oid).required("find tree");
+    let parent = repository
+        .head()
+        .required("head")
+        .peel_to_commit()
+        .required("parent");
+    let sig = Signature::now("Test", "test@example.com").required("sig");
+    let head = repository
+        .commit(Some("HEAD"), &sig, &sig, "init", &tree, &[&parent])
+        .required("commit");
+    let root_oid = tree
+        .get_path(Path::new("a.root"))
+        .required("root entry")
+        .id();
+    let nested_oid = tree
+        .get_path(Path::new("nested/b.sub"))
+        .required("nested entry")
+        .id();
+    let plain_oid = tree
+        .get_path(Path::new("nested/c.plain"))
+        .required("plain entry")
+        .id();
+
+    fs::write(owned.path().join(".gitattributes"), "*.root -text\n")
+        .required("overwrite root worktree attrs");
+    fs::write(
+        owned.path().join("nested/.gitattributes"),
+        "*.sub -text\n*.plain text eol=crlf\n",
+    )
+    .required("overwrite nested worktree attrs");
+
+    let engine = GitRepository::discover(owned.path()).required("discover");
+    let full = engine.checkout_form_reader_at(head).required("full reader");
+    let scoped = engine
+        .checkout_form_reader_at_paths(head, ["a.root", "nested/b.sub", "nested/c.plain"])
+        .required("scoped reader");
+
+    for (path, oid, expected) in [
+        ("a.root", root_oid, b"line1\r\nline2\r\n".as_slice()),
+        ("nested/b.sub", nested_oid, b"line1\r\nline2\r\n".as_slice()),
+        ("nested/c.plain", plain_oid, b"line1\nline2\n".as_slice()),
+    ] {
+        let full_bytes = full
+            .read_blob_index_worktree_form(oid, Path::new(path))
+            .required("full read");
+        let scoped_bytes = scoped
+            .read_blob_index_worktree_form(oid, Path::new(path))
+            .required("scoped read");
+        assert_eq!(scoped_bytes, expected, "{path}");
+        assert_eq!(scoped_bytes, full_bytes, "{path}");
+    }
+}

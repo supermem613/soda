@@ -1058,6 +1058,79 @@ impl GitRepository {
         Ok(reader)
     }
 
+    pub(crate) fn checkout_form_reader_at_paths<I, S>(
+        &self,
+        commit: Oid,
+        paths: I,
+    ) -> Result<Self, GitRepositoryError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let reader = Self::open(&self.info.git_dir)?;
+        let tree = reader
+            ._repository
+            .find_commit(commit)
+            .and_then(|commit| commit.tree())
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut index = git2::Index::new()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut checked_dirs = BTreeSet::new();
+        checked_dirs.insert(String::new());
+        for path in paths {
+            let mut prefix = path.as_ref();
+            while let Some((dir, _)) = prefix.rsplit_once('/') {
+                if !checked_dirs.insert(dir.to_owned()) {
+                    break;
+                }
+                prefix = dir;
+            }
+        }
+        // WHY: INDEX_ONLY attribute lookup reads only `.gitattributes` entries along target ancestors.
+        for dir in checked_dirs {
+            let attr_path = if dir.is_empty() {
+                ".gitattributes".to_owned()
+            } else {
+                format!("{dir}/.gitattributes")
+            };
+            let entry = match tree.get_path(Path::new(&attr_path)) {
+                Ok(entry) => entry,
+                Err(error) if error.code() == ErrorCode::NotFound => continue,
+                Err(error) => return Err(GitRepositoryError::Reference(error_details(error))),
+            };
+            if entry.kind() != Some(git2::ObjectType::Blob) {
+                continue;
+            }
+            let blob = reader
+                ._repository
+                .find_blob(entry.id())
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let index_entry = git2::IndexEntry {
+                ctime: git2::IndexTime::new(0, 0),
+                mtime: git2::IndexTime::new(0, 0),
+                dev: 0,
+                ino: 0,
+                mode: u32::try_from(entry.filemode()).unwrap_or(0o100644),
+                uid: 0,
+                gid: 0,
+                file_size: u32::try_from(blob.size()).unwrap_or(u32::MAX),
+                id: entry.id(),
+                flags: 0,
+                flags_extended: 0,
+                path: attr_path.into_bytes(),
+            };
+            index
+                .add(&index_entry)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        }
+        drop(tree);
+        reader
+            ._repository
+            .set_index(&mut index)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        Ok(reader)
+    }
+
     pub(crate) fn read_blob_index_worktree_form(
         &self,
         oid: Oid,
