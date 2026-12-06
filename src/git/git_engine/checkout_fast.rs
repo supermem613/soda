@@ -2,7 +2,7 @@ use super::checkout::{
     collect_path_ancestors, materialization_remove_batch, CheckoutConversionCache,
 };
 use super::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Upper bound on diff size for the clean-diff checkout fast path.
 /// Above 256 changed paths, the general path's bulk index scans are comparable.
@@ -70,6 +70,142 @@ fn path_has_reserved_soda_component(path: &Path) -> bool {
     })
 }
 
+fn is_direct_checkout_path(path: &Path) -> bool {
+    if validate_repository_relative_path(path).is_err() {
+        return false;
+    }
+    for component in path.components() {
+        let Component::Normal(segment) = component else {
+            return false;
+        };
+        let Some(name) = segment.to_str() else {
+            return false;
+        };
+        if name.is_empty() || !name.is_ascii() || name.eq_ignore_ascii_case(".git") {
+            return false;
+        }
+        if name.ends_with('.') || name.ends_with(' ') {
+            return false;
+        }
+        if name.bytes().any(|byte| {
+            byte < 0x20 || matches!(byte, b'<' | b'>' | b':' | b'"' | b'|' | b'?' | b'*' | b'~')
+        }) {
+            return false;
+        }
+        let stem = name.split('.').next().unwrap_or(name);
+        if is_windows_reserved_device_name(stem) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_windows_reserved_device_name(stem: &str) -> bool {
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+#[cfg(unix)]
+fn existing_file_mode_matches(meta: &std::fs::Metadata, mode: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let existing_exec = (meta.mode() & 0o111) != 0;
+    let target_exec = mode == 0o100755;
+    existing_exec == target_exec
+}
+
+#[cfg(not(unix))]
+fn existing_file_mode_matches(_meta: &std::fs::Metadata, _mode: u32) -> bool {
+    true
+}
+
+fn is_direct_regular_target(
+    root: &Path,
+    path: &Path,
+    mode: u32,
+) -> Result<bool, GitRepositoryError> {
+    if !is_direct_checkout_path(path) || !matches!(mode, 0o100644 | 0o100755) {
+        return Ok(false);
+    }
+    if materialization_blocker(root, path, mode)?.is_some() {
+        return Ok(false);
+    }
+    match std::fs::symlink_metadata(root.join(path)) {
+        Ok(meta) => Ok(!meta.file_type().is_symlink()
+            && meta.is_file()
+            && existing_file_mode_matches(&meta, mode)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(!cfg!(unix) || mode == 0o100644)
+        }
+        Err(_) => Ok(false),
+    }
+}
+
+fn try_direct_write_prepared(
+    root: &Path,
+    prepared: &[(PathBuf, git2::IndexEntry, Vec<u8>)],
+) -> Option<Vec<git2::IndexEntry>> {
+    let mut created_dirs: HashSet<PathBuf> = HashSet::new();
+    let mut updated = Vec::with_capacity(prepared.len());
+    for (path, entry, converted) in prepared {
+        let abs_path = root.join(path);
+        if let Some(parent) = abs_path.parent() {
+            if !created_dirs.contains(parent) {
+                if std::fs::create_dir_all(parent).is_err() {
+                    return None;
+                }
+                created_dirs.insert(parent.to_path_buf());
+            }
+        }
+        if std::fs::write(&abs_path, converted).is_err() {
+            return None;
+        }
+        let meta = std::fs::symlink_metadata(&abs_path).ok()?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return None;
+        }
+        let mut updated_entry = git2::IndexEntry {
+            ctime: entry.ctime,
+            mtime: entry.mtime,
+            dev: entry.dev,
+            ino: entry.ino,
+            mode: entry.mode,
+            uid: entry.uid,
+            gid: entry.gid,
+            file_size: entry.file_size,
+            id: entry.id,
+            flags: entry.flags,
+            flags_extended: entry.flags_extended,
+            path: entry.path.clone(),
+        };
+        super::index_and_commit::populate_index_entry_stat(&mut updated_entry, &meta);
+        updated.push(updated_entry);
+    }
+    Some(updated)
+}
+
 impl GitRepository {
     /// Fast path for `materialize_checkout_locked` when the worktree was verified clean
     /// under `index.lock` with full-tree scope (`sparse.is_none() && scope.is_empty()`).
@@ -87,14 +223,7 @@ impl GitRepository {
         let Ok(head_tree) = native.head().and_then(|head| head.peel_to_tree()) else {
             return Ok(false);
         };
-        let mut head_index_opts = DiffOptions::new();
-        head_index_opts
-            .include_ignored(false)
-            .include_untracked(false);
-        let head_vs_index = native
-            .diff_tree_to_index(Some(&head_tree), Some(original), Some(&mut head_index_opts))
-            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-        if head_vs_index.deltas().len() != 0 {
+        if head_tree.get_name(".sd").is_some() {
             return Ok(false);
         }
 
@@ -192,6 +321,12 @@ impl GitRepository {
             {
                 return Ok(false);
             }
+            if entry.path == b".sd"
+                || entry.path.starts_with(b".sd/")
+                || entry.path.starts_with(b".sd\\")
+            {
+                return Ok(false);
+            }
             if entry.path.is_ascii() {
                 for touched in &touched_ascii_paths {
                     if entry.path.len() == touched.len()
@@ -216,23 +351,39 @@ impl GitRepository {
             }
         }
 
-        let mut changed_index =
-            git2::Index::new().map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-        for (_, entry) in &changed_entries {
-            changed_index
-                .add(entry)
-                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut all_direct_regular = true;
+        for (path, entry) in &changed_entries {
+            if !is_direct_regular_target(root, path, entry.mode)? {
+                all_direct_regular = false;
+                break;
+            }
         }
 
-        let scope = Path::new("");
-        let selection = materialization_batch_selection(native, &mut changed_index, scope);
+        let selection = if all_direct_regular {
+            None
+        } else {
+            let mut changed_index = git2::Index::new()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            for (_, entry) in &changed_entries {
+                changed_index
+                    .add(entry)
+                    .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            }
+            let scope = Path::new("");
+            Some(materialization_batch_selection(
+                native,
+                &mut changed_index,
+                scope,
+            ))
+        };
 
-        let mut metadata_repo = if attribute_commit.is_some() || !changed_entries.is_empty() {
+        let needs_attr_repo = attribute_commit.is_some() && !gitattr_entries.is_empty();
+        let mut metadata_repo = if needs_attr_repo {
             Some(Self::open(&self.info.git_dir)?)
         } else {
             None
         };
-        if attribute_commit.is_some() {
+        if needs_attr_repo {
             if let Some(repo) = metadata_repo.as_ref() {
                 let mut attr_index = git2::Index::new()
                     .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
@@ -246,7 +397,7 @@ impl GitRepository {
                     .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
             }
         }
-        let attributes = if attribute_commit.is_some() {
+        let attributes = if needs_attr_repo {
             metadata_repo.as_ref().unwrap_or(self)
         } else {
             self
@@ -263,8 +414,9 @@ impl GitRepository {
         let mut blockers = BTreeSet::new();
         for (path, entry) in changed_entries {
             let selected = match &selection {
-                Ok(selected) => selected.contains(&path),
-                Err(_) => {
+                None => true,
+                Some(Ok(selected)) => selected.contains(&path),
+                Some(Err(_)) => {
                     let mut single = git2::Index::new()
                         .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
                     single
@@ -277,8 +429,10 @@ impl GitRepository {
             if !selected {
                 continue;
             }
-            if let Some(blocker) = materialization_blocker(root, &path, entry.mode)? {
-                blockers.insert(blocker);
+            if !all_direct_regular {
+                if let Some(blocker) = materialization_blocker(root, &path, entry.mode)? {
+                    blockers.insert(blocker);
+                }
             }
             let conversion = attributes.checkout_conversion_cached(
                 &path,
@@ -287,7 +441,9 @@ impl GitRepository {
             )?;
             leaves.push((path, entry, conversion));
         }
-        selection?;
+        if let Some(selection) = selection {
+            selection?;
+        }
         // WHY: If any changed entry was not selected by libgit2 dry-run, fall back so
         // full target_index publication handles its index entry identically.
         if leaves.len() != changed_count {
@@ -338,7 +494,14 @@ impl GitRepository {
         }
 
         let mut updated_entries: Vec<git2::IndexEntry> = Vec::with_capacity(prepared.len());
-        if !blockers.is_empty() || !prepared.is_empty() {
+        let direct_written = if all_direct_regular && blockers.is_empty() && !prepared.is_empty() {
+            try_direct_write_prepared(root, &prepared)
+        } else {
+            None
+        };
+        if let Some(entries) = direct_written {
+            updated_entries = entries;
+        } else if !blockers.is_empty() || !prepared.is_empty() {
             let repo = match metadata_repo.take() {
                 Some(repo) => repo,
                 None => Self::open(&self.info.git_dir)?,

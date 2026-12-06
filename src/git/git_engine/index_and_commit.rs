@@ -945,7 +945,7 @@ impl GitRepository {
     }
 }
 
-fn populate_index_entry_stat(entry: &mut git2::IndexEntry, meta: &std::fs::Metadata) {
+pub(super) fn populate_index_entry_stat(entry: &mut git2::IndexEntry, meta: &std::fs::Metadata) {
     let Ok(file_size) = u32::try_from(meta.len()) else {
         entry.ctime = git2::IndexTime::new(0, 0);
         entry.mtime = git2::IndexTime::new(0, 0);
