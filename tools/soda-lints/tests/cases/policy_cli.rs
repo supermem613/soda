@@ -1,7 +1,10 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static NEXT_FIXTURE_ID: AtomicU64 = AtomicU64::new(0);
 
 struct Fixture(PathBuf);
 
@@ -11,8 +14,16 @@ impl Fixture {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root =
-            std::env::temp_dir().join(format!("soda-policy-{}-{unique}", std::process::id()));
+        Self::new_at_timestamp(source, unique)
+    }
+
+    fn new_at_timestamp(source: &str, unique: u128) -> Self {
+        let sequence = NEXT_FIXTURE_ID.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "soda-policy-{}-{unique}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
         fs::create_dir_all(root.join("src")).unwrap();
         fs::create_dir_all(root.join("tests")).unwrap();
         fs::write(root.join("src").join("lib.rs"), source).unwrap();
@@ -569,4 +580,78 @@ pub fn ok_sys() { let _ = windows_sys::Win32::Foundation::FALSE; }
             ("windows/src/lib.rs", 2, 28, "unguarded-platform-api"),
         ],
     );
+}
+
+#[test]
+fn fixture_same_timestamp_allocations_stay_isolated() {
+    // WHY: Guards against Windows CI run 47587008481 where parallel tests received the same SystemTime tick and collided on one fixture directory.
+    let first = Fixture::new_at_timestamp("fn first() {}", 42);
+    let second = Fixture::new_at_timestamp("fn second() {}", 42);
+    assert_ne!(first.0, second.0);
+    assert_eq!(
+        fs::read_to_string(first.0.join("src").join("lib.rs")).unwrap(),
+        "fn first() {}"
+    );
+    assert_eq!(
+        fs::read_to_string(second.0.join("src").join("lib.rs")).unwrap(),
+        "fn second() {}"
+    );
+    drop(first);
+    drop(second);
+}
+
+#[test]
+fn colliding_test_temp_dirs_require_atomic_counter_or_uuid() {
+    Fixture::new(
+        r#"use std::fs;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[test]
+fn bad_timestamp_only() {
+    let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("bad-{}-{unique}", std::process::id()));
+    let _ = fs::create_dir_all(&dir);
+}
+
+#[test]
+fn bad_pid_only() {
+    let dir = std::env::temp_dir().join(format!("bad-pid-{}", std::process::id()));
+    let _ = fs::create_dir_all(&dir);
+}
+
+#[test]
+fn bad_local_atomic_only() {
+    let counter = AtomicU64::new(0);
+    let id = counter.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("bad-local-{id}"));
+    let _ = fs::create_dir_all(&dir);
+}
+
+#[test]
+fn ok_static_atomic() {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("ok-{}-{id}", std::process::id()));
+    let _ = fs::create_dir_all(&dir);
+}
+
+#[test]
+fn ok_uuid_in_format() {
+    let dir = std::env::temp_dir().join(format!("ok-{}", uuid::Uuid::new_v4()));
+    let _ = fs::create_dir_all(&dir);
+}
+
+#[test]
+fn ok_pure_path_check_without_fs_or_format() {
+    let path = std::env::temp_dir().join("outside-repo");
+    assert!(!path.as_os_str().is_empty());
+}
+"#,
+    )
+    .assert_findings(&[
+        ("src/lib.rs", 8, 15, "no-colliding-test-temp-dir"),
+        ("src/lib.rs", 14, 15, "no-colliding-test-temp-dir"),
+        ("src/lib.rs", 22, 15, "no-colliding-test-temp-dir"),
+    ]);
 }

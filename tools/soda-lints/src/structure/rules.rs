@@ -8,10 +8,10 @@ use super::model::{
     ParsedFile, Reference, ThingId, ThingKind, VisibilityScope,
 };
 
-// Measured on soda's 117 production Rust files across 7 directories on 2026-11-24:
-// - Directories: 6 of 7 healthy directories hold 1..=7 Rust entries; `src/` alone holds 100.
-// - File lines: p50 = 696, p75 = 1,657, p85 = 2,023, p90 = 2,500; 99 of 117 files <= 2,000.
-// - Cognitive span: 7 items matches a single readable working set for tangles and shallow modules.
+/// Measured on soda's 117 production Rust files across 7 directories on 2026-11-24:
+/// - Directories: 6 of 7 healthy directories hold 1..=7 Rust entries; `src/` alone holds 100.
+/// - File lines: p50 = 696, p75 = 1,657, p85 = 2,023, p90 = 2,500; 99 of 117 files <= 2,000.
+/// - Cognitive span: 7 items matches a single readable working set for tangles and shallow modules.
 const MAX_DIRECTORY_MEMBERS: usize = 15;
 const MAX_FILE_LINES: usize = 2_000;
 const HELD_IN_MIND: usize = 7;
@@ -36,8 +36,6 @@ pub(super) fn check_layout(files: &[ParsedFile]) -> Vec<Finding> {
         }
     }
 
-    // Map each directory containing Rust files to its direct Rust files and child Rust directories,
-    // plus its lexicographically first representative Rust file path for anchored output.
     let mut directories: BTreeMap<String, (BTreeSet<String>, String)> = BTreeMap::new();
     for file in files {
         let normalized = file.normalized.as_str();

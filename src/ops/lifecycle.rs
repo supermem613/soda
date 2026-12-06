@@ -747,14 +747,9 @@ pub(crate) mod tests {
 
     impl TestRepository {
         fn new(name: &str) -> Self {
-            let unique = checked_test_result(
-                SystemTime::now().duration_since(UNIX_EPOCH),
-                "test clock is before Unix epoch",
-            )
-            .as_nanos();
             let root = std::env::temp_dir()
                 .join("soda-lifecycle-tests")
-                .join(format!("{name}-{unique}"));
+                .join(format!("{name}-{}", uuid::Uuid::new_v4()));
             checked_test_result(fs::create_dir_all(&root), "create lifecycle test root");
             let root =
                 checked_test_result(fs::canonicalize(&root), "canonicalize lifecycle test root");
@@ -1130,13 +1125,9 @@ pub(crate) mod tests {
             }
         }
 
-        let unique = checked_test_result(
-            SystemTime::now().duration_since(UNIX_EPOCH),
-            "test clock is before Unix epoch",
-        )
-        .as_nanos();
         let sandbox = TempDirGuard {
-            root: std::env::temp_dir().join(format!("sd-clone-long-paths-{unique}")),
+            root: std::env::temp_dir()
+                .join(format!("sd-clone-long-paths-{}", uuid::Uuid::new_v4())),
         };
         checked_test_result(fs::create_dir_all(&sandbox.root), "create sandbox root");
 
@@ -1263,12 +1254,8 @@ pub(crate) mod tests {
 
     #[test]
     fn cleanup_created_destination_removes_paths_beyond_windows_max_path() {
-        let unique = checked_test_result(
-            SystemTime::now().duration_since(UNIX_EPOCH),
-            "test clock is before Unix epoch",
-        )
-        .as_nanos();
-        let destination = std::env::temp_dir().join(format!("sd-clone-cleanup-{unique}"));
+        let destination =
+            std::env::temp_dir().join(format!("sd-clone-cleanup-{}", uuid::Uuid::new_v4()));
         checked_test_result(fs::create_dir_all(&destination), "create cleanup root");
         let canonical =
             checked_test_result(fs::canonicalize(&destination), "canonicalize cleanup root");

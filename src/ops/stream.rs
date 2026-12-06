@@ -1332,7 +1332,6 @@ mod tests {
     use serde_json::Value;
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     struct TestRepository {
         path: PathBuf,
@@ -1340,11 +1339,8 @@ mod tests {
 
     impl TestRepository {
         fn new() -> Self {
-            let unique = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .required("test clock is before Unix epoch")
-                .as_nanos();
-            let path = std::env::temp_dir().join(format!("soda-stream-core-{unique}"));
+            let path =
+                std::env::temp_dir().join(format!("soda-stream-core-{}", uuid::Uuid::new_v4()));
             fs::create_dir_all(&path).required("create stream test repository");
             let repository = Repository::init(&path).required("initialize stream test repository");
             repository

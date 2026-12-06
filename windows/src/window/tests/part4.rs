@@ -1260,9 +1260,15 @@ fn gutter_plus_button_aligns_with_line_text_and_exposes_pane_tooltips() -> windo
 #[test]
 fn wm_copydata_never_writes_caller_path_and_is_disabled_without_test_probe(
 ) -> windows::core::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_SENTINEL_ID: AtomicU64 = AtomicU64::new(0);
     let fixture = recovery_fixture(w!("SodaCopyDataProbeTest"))?;
-    let sentinel =
-        std::env::temp_dir().join(format!("soda-copydata-sentinel-{}.txt", std::process::id()));
+    let sequence = NEXT_SENTINEL_ID.fetch_add(1, Ordering::Relaxed);
+    let sentinel = std::env::temp_dir().join(format!(
+        "soda-copydata-sentinel-{}-{sequence}.txt",
+        std::process::id()
+    ));
     let _ = std::fs::remove_file(&sentinel);
     let wide: Vec<u16> = sentinel
         .to_string_lossy()

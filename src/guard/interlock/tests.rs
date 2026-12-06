@@ -9,11 +9,7 @@ struct TestRepository {
 
 impl TestRepository {
     fn new() -> Self {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .required("system clock is before Unix epoch")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("soda-interlock-{unique}"));
+        let root = std::env::temp_dir().join(format!("soda-interlock-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).required("create test repository directory");
         Repository::init(&root).required("initialize test repository");
         Self { root }

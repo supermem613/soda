@@ -1090,7 +1090,6 @@ mod tests {
     use crate::test_support::Required;
     use serde_json::{json, Value};
     use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn conflict_chunk_id_matches_golden_hash() {
@@ -1153,11 +1152,8 @@ mod tests {
 
     #[test]
     fn accepts_canonical_v3_store_without_origin_and_round_trips_unknown_fields() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .required("test clock is before Unix epoch")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("soda-canonical-conflicts-{unique}"));
+        let root =
+            std::env::temp_dir().join(format!("soda-canonical-conflicts-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).required("create canonical conflict directory");
         let path = root.join("conflicts.json");
         let input = json!({
@@ -1183,11 +1179,8 @@ mod tests {
 
     #[test]
     fn refuses_old_rust_v3_store_with_explicit_legacy_diagnostic_without_mutation() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .required("test clock is before Unix epoch")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("soda-legacy-conflicts-{unique}"));
+        let root =
+            std::env::temp_dir().join(format!("soda-legacy-conflicts-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).required("create legacy conflict directory");
         let path = root.join("conflicts.json");
         let input = json!({
@@ -1226,11 +1219,8 @@ mod tests {
 
     #[test]
     fn decodes_old_rust_v3_target_without_filling_metadata_and_preserves_raw_store() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .required("test clock is before Unix epoch")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("soda-legacy-target-{unique}"));
+        let root =
+            std::env::temp_dir().join(format!("soda-legacy-target-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).required("create legacy target directory");
         let path = root.join("conflicts.json");
         let input = json!({
@@ -1290,11 +1280,8 @@ mod tests {
 
     #[test]
     fn rejects_malformed_canonical_survivor_before_legacy_resolution() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .required("test clock is before Unix epoch")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("soda-legacy-survivor-{unique}"));
+        let root =
+            std::env::temp_dir().join(format!("soda-legacy-survivor-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).required("create legacy survivor directory");
         let path = root.join("conflicts.json");
         let input = json!({
@@ -1325,11 +1312,8 @@ mod tests {
 
     #[test]
     fn refuses_hybrid_legacy_target_before_any_store_mutation() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .required("test clock is before Unix epoch")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("soda-hybrid-target-{unique}"));
+        let root =
+            std::env::temp_dir().join(format!("soda-hybrid-target-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).required("create hybrid target directory");
         let path = root.join("conflicts.json");
         let input = json!({
@@ -1359,11 +1343,8 @@ mod tests {
 
     #[test]
     fn rejects_mixed_malformed_canonical_store_without_legacy_classification() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .required("test clock is before Unix epoch")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("soda-mixed-conflicts-{unique}"));
+        let root =
+            std::env::temp_dir().join(format!("soda-mixed-conflicts-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).required("create mixed conflict directory");
         let path = root.join("conflicts.json");
         let valid = canonical_record_without_origin();
@@ -1490,11 +1471,8 @@ mod tests {
 
     #[test]
     fn carried_conflict_reader_defaults_and_fails_loudly() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .required("test clock is before Unix epoch")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("soda-carried-conflicts-{unique}"));
+        let root =
+            std::env::temp_dir().join(format!("soda-carried-conflicts-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).required("create carried conflict reader directory");
         let path = root.join("conflicts.json");
 
@@ -1532,11 +1510,8 @@ mod tests {
 
     #[test]
     fn carry_journal_reader_is_strict_and_distinguishes_absent() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .required("test clock is before Unix epoch")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("soda-carry-journal-{unique}"));
+        let root =
+            std::env::temp_dir().join(format!("soda-carry-journal-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).required("create carry journal reader directory");
         let path = root.join("carry-journal.json");
 

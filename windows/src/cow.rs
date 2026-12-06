@@ -854,13 +854,19 @@ mod tests {
     #[test]
     fn probes_volume_and_handles_ntfs_or_refs_cleanly() {
         use std::fs;
+        use std::sync::atomic::{AtomicU64, Ordering};
         use std::time::{SystemTime, UNIX_EPOCH};
 
+        static NEXT_DIR_ID: AtomicU64 = AtomicU64::new(0);
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("system clock")
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("soda-win-cow-{}-{stamp}", std::process::id()));
+        let sequence = NEXT_DIR_ID.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "soda-win-cow-{}-{stamp}-{sequence}",
+            std::process::id()
+        ));
         fs::create_dir_all(&dir).expect("create temp dir");
         let nested = dir.join("nested");
         fs::create_dir_all(&nested).expect("create nested dir");

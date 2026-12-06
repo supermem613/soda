@@ -1467,11 +1467,8 @@ mod tests {
 
     #[test]
     fn scoped_diff_by_path_and_named_changelist_skips_unrelated_dirty_files() {
-        let id = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .required("clock")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("soda-rs-diff-scoped-{id}"));
+        let root =
+            std::env::temp_dir().join(format!("soda-rs-diff-scoped-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).required("create root");
         let repository = Repository::init(&root).required("init repo");
         let mut config = repository.config().required("open config");

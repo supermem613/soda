@@ -181,12 +181,16 @@ fn launch() -> Result<(OwnedViewer, Found)> {
 }
 
 fn launch_capture(fixture: &Path) -> Result<(OwnedViewer, Found)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_HOME_ID: AtomicU64 = AtomicU64::new(0);
     let rust = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("Rust workspace");
     let executable = rust.join("target").join("debug").join("sd.exe");
+    let sequence = NEXT_HOME_ID.fetch_add(1, Ordering::Relaxed);
     let home = std::env::temp_dir().join(format!(
-        "soda-row-layout-home-{}-{}",
+        "soda-row-layout-home-{}-{}-{sequence}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -311,8 +315,15 @@ fn captured_frame_applies_the_dpi_change_suggested_rectangle() -> Result<()> {
 
 #[test]
 fn captured_rows_scroll_to_bottom_and_back_to_top() -> Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_FIXTURE_ID: AtomicU64 = AtomicU64::new(0);
     let _desktop = test_resource::ActiveDesktop::reserve()?;
-    let fixture = std::env::temp_dir().join(format!("soda-scroll-{}.json", std::process::id()));
+    let sequence = NEXT_FIXTURE_ID.fetch_add(1, Ordering::Relaxed);
+    let fixture = std::env::temp_dir().join(format!(
+        "soda-scroll-{}-{sequence}.json",
+        std::process::id()
+    ));
     // The observed pane holds about 36 source rows. This fixture spans more than two pages.
     let content = (1..=100)
         .map(|line| format!("source row {line}\n"))

@@ -77,11 +77,10 @@ fn chunk_cli_request_names_a_chunk_and_ref_identity() {
 
 #[test]
 fn chunk_resolution_guards_invalid_requests_and_persists_partial_then_final() {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .test_value("system clock is after the Unix epoch")
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("soda-review-chunk-resolution-{unique}"));
+    let root = std::env::temp_dir().join(format!(
+        "soda-review-chunk-resolution-{}",
+        uuid::Uuid::new_v4()
+    ));
     let _cleanup = TempRoot(root.clone());
     let paths = WorkspacePaths::from_repo_root(&root);
     let conflict_path = paths.conflicts_path("main");
@@ -285,11 +284,10 @@ fn chunk_resolution_guards_invalid_requests_and_persists_partial_then_final() {
 
 #[test]
 fn whole_file_carried_resolution_heals_before_accepting_worktree() {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .test_value("system clock is after the Unix epoch")
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("soda-review-whole-resolution-{unique}"));
+    let root = std::env::temp_dir().join(format!(
+        "soda-review-whole-resolution-{}",
+        uuid::Uuid::new_v4()
+    ));
     let _cleanup = TempRoot(root.clone());
     fs::create_dir_all(&root).test_value("create repository fixture directory");
     git2::Repository::init(&root).test_value("initialize repository fixture");
@@ -425,11 +423,7 @@ fn legacy_record(path: &str) -> Value {
 
 #[test]
 fn resolve_rejects_legacy_conflict_store_with_doctor_hint_without_mutating() {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .test_value("system clock is after the Unix epoch")
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("soda-legacy-reject-{unique}"));
+    let root = std::env::temp_dir().join(format!("soda-legacy-reject-{}", uuid::Uuid::new_v4()));
     let _cleanup = TempRoot(root.clone());
     fs::create_dir_all(&root).test_value("create repository fixture directory");
     git2::Repository::init(&root).test_value("initialize repository fixture");
@@ -474,11 +468,8 @@ fn staged_apply_fixture(
     CarriedConflict,
 ) {
     use std::collections::BTreeMap;
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .test_value("system clock is after the Unix epoch")
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("soda-staged-apply-{name}-{unique}"));
+    let root =
+        std::env::temp_dir().join(format!("soda-staged-apply-{name}-{}", uuid::Uuid::new_v4()));
     let cleanup = TempRoot(root.clone());
     fs::create_dir_all(&root).test_value("create staged apply fixture root");
     git2::Repository::init(&root).test_value("init git repo for staged apply fixture");

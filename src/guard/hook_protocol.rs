@@ -855,14 +855,13 @@ mod tests {
     use std::path::Path;
     use std::sync::mpsc;
     use std::thread;
-    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant};
 
     fn temp_root(label: &str) -> PathBuf {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .required("system clock is before Unix epoch")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("soda-hook-protocol-{label}-{unique}"));
+        let root = std::env::temp_dir().join(format!(
+            "soda-hook-protocol-{label}-{}",
+            uuid::Uuid::new_v4()
+        ));
         fs::create_dir_all(&root).required("create hook protocol test directory");
         root
     }

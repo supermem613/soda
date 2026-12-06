@@ -2,7 +2,7 @@ use std::fs::{self, FileTimes, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use git2::{Repository, Signature};
 use serde_json::Value;
@@ -17,13 +17,9 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 const TARGET_FILE: &str = "soda-lock-holder-target.txt";
 
 fn unique_test_dir(label: &str) -> Result<PathBuf, std::io::Error> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
     let path = std::env::temp_dir().join(format!(
-        "soda-lock-resilience-{label}-{}-{nanos}",
-        std::process::id()
+        "soda-lock-resilience-{label}-{}",
+        uuid::Uuid::new_v4()
     ));
     fs::create_dir_all(&path)?;
     Ok(path)

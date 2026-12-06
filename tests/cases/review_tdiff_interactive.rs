@@ -1,6 +1,6 @@
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::{json, Value};
@@ -437,12 +437,7 @@ fn formats_visible_live_on_off_stale_refreshing_and_error_states() {
 
 #[test]
 fn live_poll_observes_a_debounced_filesystem_change() {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let directory =
-        std::env::temp_dir().join(format!("soda-tdiff-live-{}-{unique}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("soda-tdiff-live-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&directory).unwrap();
     let mut handle = watch_review_path(&directory).unwrap();
     fs::write(directory.join("changed.txt"), "changed").unwrap();

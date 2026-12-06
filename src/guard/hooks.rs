@@ -212,15 +212,9 @@ pub(crate) mod tests {
     use git2::Repository;
     use serde_json::Value;
     use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     #[test]
     fn hooks_status_reports_managed_state() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .required("system clock is before Unix epoch")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("soda-hooks-status-{unique}"));
+        let root = std::env::temp_dir().join(format!("soda-hooks-status-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).required("create hooks status test directory");
         Repository::init(&root).required("initialize hooks status test repository");
         let init = crate::render_at(&root, ["init"]);
@@ -245,11 +239,8 @@ pub(crate) mod tests {
 
     #[test]
     fn hooks_status_reports_contention_until_next_workspace_command() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .required("system clock is before Unix epoch")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("soda-hooks-contention-{unique}"));
+        let root =
+            std::env::temp_dir().join(format!("soda-hooks-contention-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).required("create hooks contention test directory");
         Repository::init(&root).required("initialize hooks contention test repository");
         let init = crate::render_at(&root, ["init"]);
@@ -288,11 +279,7 @@ pub(crate) mod tests {
 
     #[test]
     fn dev_perf_toggle_uses_json_marker() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .required("system clock is before Unix epoch")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("soda-dev-perf-{unique}"));
+        let root = std::env::temp_dir().join(format!("soda-dev-perf-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).required("create perf toggle test directory");
 
         let on = crate::render_at(&root, ["dev", "perf", "on"]);

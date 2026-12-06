@@ -650,14 +650,9 @@ mod tests {
     use crate::test_support::Required;
     use serde_json::json;
     use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     fn test_paths() -> (WorkspacePaths, std::path::PathBuf) {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .required("test clock is before Unix epoch")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("soda-resolution-cache-{unique}"));
+        let root =
+            std::env::temp_dir().join(format!("soda-resolution-cache-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).required("create resolution cache test directory");
         (WorkspacePaths::new(&root), root)
     }

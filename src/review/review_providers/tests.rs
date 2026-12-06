@@ -2,7 +2,6 @@ use super::*;
 use crate::dpk::{self, DpkAction, DpkFileType, DpkManifest, DpkRecord};
 use crate::review_source::{ResolvedReviewSource, ReviewSourceKind};
 use git2::{Repository, Signature};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -14,8 +13,10 @@ struct Fixture {
 
 impl Fixture {
     fn new(name: &str) -> TestResult<Self> {
-        let unique = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let root = std::env::temp_dir().join(format!("soda-review-provider-{name}-{unique}"));
+        let root = std::env::temp_dir().join(format!(
+            "soda-review-provider-{name}-{}",
+            uuid::Uuid::new_v4()
+        ));
         fs::create_dir_all(&root)?;
         let repository = Repository::init(&root)?;
         let first = commit(&repository, &root, "one\n", "first", None)?;

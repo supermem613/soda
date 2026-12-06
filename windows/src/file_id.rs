@@ -423,6 +423,9 @@ mod imp {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_DIR_ID: AtomicU64 = AtomicU64::new(0);
 
         #[test]
         fn reference_ancestor_pin_blocks_competing_delete_access() -> io::Result<()> {
@@ -430,8 +433,9 @@ mod imp {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(io::Error::other)?
                 .as_nanos();
+            let sequence = NEXT_DIR_ID.fetch_add(1, Ordering::Relaxed);
             let parent = std::env::temp_dir().join(format!(
-                "soda-reference-ancestor-{}-{unique}",
+                "soda-reference-ancestor-{}-{unique}-{sequence}",
                 std::process::id()
             ));
             std::fs::create_dir(&parent)?;
@@ -457,12 +461,13 @@ mod imp {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(io::Error::other)?
                 .as_nanos();
+            let sequence = NEXT_DIR_ID.fetch_add(1, Ordering::Relaxed);
             let physical = std::env::temp_dir().join(format!(
-                "soda-reflock-physical-{}-{unique}",
+                "soda-reflock-physical-{}-{unique}-{sequence}",
                 std::process::id()
             ));
             let alias_root = std::env::temp_dir().join(format!(
-                "soda-reflock-alias-{}-{unique}",
+                "soda-reflock-alias-{}-{unique}-{sequence}",
                 std::process::id()
             ));
             let heads = physical
@@ -525,8 +530,9 @@ mod imp {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(io::Error::other)?
                 .as_nanos();
+            let sequence = NEXT_DIR_ID.fetch_add(1, Ordering::Relaxed);
             let root = std::env::temp_dir().join(format!(
-                "soda-reflock-anchor-junc-{}-{unique}",
+                "soda-reflock-anchor-junc-{}-{unique}-{sequence}",
                 std::process::id()
             ));
             let target_git = root.join("target-git");
@@ -564,8 +570,9 @@ mod imp {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(io::Error::other)?
                 .as_nanos();
+            let sequence = NEXT_DIR_ID.fetch_add(1, Ordering::Relaxed);
             let parent = std::env::temp_dir().join(format!(
-                "soda-posix-delete-reclaim-{}-{unique}",
+                "soda-posix-delete-reclaim-{}-{unique}-{sequence}",
                 std::process::id()
             ));
             std::fs::create_dir(&parent)?;

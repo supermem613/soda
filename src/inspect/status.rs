@@ -1078,12 +1078,9 @@ mod tests {
 
     #[test]
     fn shelf_count_uses_manifest_not_directory_entries() {
-        let id = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .required("clock")
-            .as_nanos();
-        let workspace =
-            WorkspacePaths::new(std::env::temp_dir().join(format!("soda-rs-status-shelves-{id}")));
+        let workspace = WorkspacePaths::new(
+            std::env::temp_dir().join(format!("soda-rs-status-shelves-{}", uuid::Uuid::new_v4())),
+        );
         fs::create_dir_all(workspace.shelves_root()).required("shelves root");
         fs::write(
             workspace.shelf_manifest_path(),
@@ -1120,11 +1117,8 @@ mod tests {
 
     #[test]
     fn status_summary_and_opened_do_not_mutate_git_index_or_sd_on_stale_stat_cache() {
-        let id = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .required("clock")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("soda-rs-status-readonly-{id}"));
+        let root =
+            std::env::temp_dir().join(format!("soda-rs-status-readonly-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).required("create status readonly root");
 
         let repository = Repository::init(&root).required("init git repo");
@@ -1200,11 +1194,10 @@ mod tests {
 
     #[test]
     fn status_preserves_exact_case_and_reports_case_collisions() {
-        let id = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .required("clock")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("soda-rs-status-case-collision-{id}"));
+        let root = std::env::temp_dir().join(format!(
+            "soda-rs-status-case-collision-{}",
+            uuid::Uuid::new_v4()
+        ));
         fs::create_dir_all(&root).required("create status case collision root");
 
         let repository = Repository::init(&root).required("init git repo");
@@ -1258,11 +1251,8 @@ mod tests {
 
     #[test]
     fn status_scales_with_many_opened_and_dirty_files() {
-        let id = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .required("clock")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("soda-rs-status-scale-{id}"));
+        let root =
+            std::env::temp_dir().join(format!("soda-rs-status-scale-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).required("create scale root");
 
         let repository = Repository::init(&root).required("init git repo");

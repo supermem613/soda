@@ -351,6 +351,7 @@ fn ci_soda_lints_commands() -> Vec<Vec<String>> {
             "windows",
             "ui-contract",
             "xtask",
+            "tools",
         ]),
         owned_args(&["check-structure", "src", "windows", "ui-contract", "xtask"]),
         owned_args(&[
@@ -362,6 +363,7 @@ fn ci_soda_lints_commands() -> Vec<Vec<String>> {
             "windows",
             "ui-contract",
             "xtask",
+            "tools",
         ]),
     ]
 }
@@ -1025,7 +1027,8 @@ mod tests {
                     "tests",
                     "windows",
                     "ui-contract",
-                    "xtask"
+                    "xtask",
+                    "tools"
                 ],
                 vec!["check-structure", "src", "windows", "ui-contract", "xtask"],
                 vec![
@@ -1037,6 +1040,7 @@ mod tests {
                     "windows",
                     "ui-contract",
                     "xtask",
+                    "tools",
                 ],
             ]
         );
@@ -1339,6 +1343,7 @@ mod tests {
             "windows",
             "ui-contract",
             "xtask",
+            "tools",
         ];
         let actual = commands
             .iter()

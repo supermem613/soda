@@ -180,18 +180,15 @@ impl CrateModel {
             &mut bodies,
         );
 
-        // Pass 1: index top-level non-test items and imports per module.
         for body in &bodies {
             model.index_module_items(body.module_id, body.file_index, body.items);
         }
 
-        // Pass 2: index inherent impl methods (working self methods + &mut field getters)
-        // before scanning bodies so callers see getter metadata immediately.
+        // WHY: Index inherent impl methods before scanning bodies so callers see getter metadata immediately.
         for body in &bodies {
             model.index_impl_metadata(body.module_id, body.items);
         }
 
-        // Pass 3: collect cross-module/cross-item references and outside field accesses.
         for body in &bodies {
             model.collect_body_references(body.module_id, body.file_index, body.items);
         }
@@ -737,7 +734,6 @@ impl CrateModel {
                 expanded.extend_from_slice(tail);
                 return self.resolve_segments(current, &expanded, depth + 1);
             }
-            // Known module reached with a trailing associated item or unresolved symbol.
             return Some((current, None));
         }
         Some((current, None))
@@ -1167,7 +1163,7 @@ impl<'a> ReferenceCollector<'a> {
         let Some(field_name) = member_name(&field_expr.member) else {
             return false;
         };
-        // Immutable &T bindings can only mutate a field via interior mutability.
+        // WHY: Immutable &T bindings can only mutate a field via interior mutability.
         let leaks = is_interior_mutator(method_name)
             || (base_mutable && !is_read_only_field_method(method_name));
         self.record_field_access(owner, field_name, leaks, None, span);
@@ -1201,7 +1197,7 @@ impl<'ast> Visit<'ast> for ReferenceCollector<'_> {
         if let Some(init) = &node.init {
             if let Some((id, mutable)) = self.resolve_expr_struct_binding(&init.expr) {
                 inferred_struct = Some(id);
-                // Preserve `&mut` mutability when binding a mutable reference without `let mut`.
+                // WHY: Preserve `&mut` mutability when binding a mutable reference without `let mut`.
                 init_mut_ref = matches!(unwrap_expr(&init.expr), syn::Expr::Reference(r) if r.mutability.is_some())
                     || (mutable && matches!(unwrap_expr(&init.expr), syn::Expr::Path(_)));
             }
@@ -1676,7 +1672,6 @@ fn is_phantom_data(ty: &syn::Type) -> bool {
 fn extract_type_path_segments(ty: &syn::Type) -> Option<Vec<String>> {
     match ty {
         syn::Type::Path(type_path) if type_path.qself.is_none() => {
-            // Unwrap common smart-pointer wrappers (Box<T>, Arc<T>, Rc<T>) to their inner type.
             if let Some(last) = type_path.path.segments.last() {
                 let ident = last.ident.to_string();
                 if matches!(ident.as_str(), "Box" | "Arc" | "Rc") {

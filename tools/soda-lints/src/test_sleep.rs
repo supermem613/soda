@@ -321,6 +321,10 @@ impl Scope {
                     .contains(&(struct_name.clone(), field.to_owned()))
             })
     }
+    pub(super) fn import_use(&mut self, tree: &syn::UseTree) {
+        self.import(tree, &mut Vec::new());
+    }
+
     pub(super) fn resolve(&self, path: &syn::Path) -> Option<Vec<String>> {
         let parts: Vec<_> = path
             .segments
@@ -533,6 +537,10 @@ impl SleepVisitor<'_> {
             }
         }
         if let Some(body) = body {
+            if self.all_rules && self.in_test && !self.summarizing {
+                self.diagnostics
+                    .extend(test_policy::colliding_temp_dirs(body, &self.scope));
+            }
             self.visit_block(body);
         }
         self.symbols.pop();
@@ -563,9 +571,7 @@ impl SleepVisitor<'_> {
         if !self.all_rules || !self.in_test || self.summarizing {
             return;
         }
-        // WHY: A `while !stop_flag.load(...) { do_work(); yield_now(); }` loop is a
-        // concurrent stress worker exercising a subject until cancelled, not a busy-poll
-        // waiting on recorder state. Pure spin-waits (no body work) and sleep loops stay flagged.
+        // WHY: A `while !stop_flag.load(...) { do_work(); yield_now(); }` loop is a concurrent stress worker exercising a subject until cancelled, not a busy-poll waiting on recorder state; pure spin-waits and sleep loops stay flagged.
         let is_stop_flag_stress_loop = state.stop_flag_header
             && !state.body_recorder
             && !state.paced_by_sleep
@@ -1182,9 +1188,7 @@ fn collect_findings_with_mode(
         OnceLock::<HashMap<PathBuf, crate::platform_guard::PlatformContext>>::new();
     let barrier = Barrier::new(workers);
 
-    // Keep syn::File (!Send because of proc_macro2::Span) thread-local across both phases:
-    // phase 1 parses and records sendable module-graph edges, then the barrier leader
-    // computes inherited test membership before phase 2 lints the already-parsed ASTs.
+    // WHY: Keep syn::File (!Send because of proc_macro2::Span) thread-local across both phases so phase 1 parses and records sendable edges, the barrier leader computes inherited test membership, and phase 2 lints parsed ASTs.
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
@@ -1280,7 +1284,7 @@ fn collect_findings_with_mode(
                     });
                 }
 
-                // Every worker must reach both barriers so parse/read errors never deadlock.
+                // INVARIANT: Every worker must reach both barriers so parse/read errors never deadlock.
                 if barrier.wait().is_leader() {
                     let has_errors = !errors
                         .lock()

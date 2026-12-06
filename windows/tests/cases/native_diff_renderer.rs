@@ -234,14 +234,17 @@ fn demo_source() -> (String, String) {
 
 #[test]
 fn capture_renderer_matrix_from_receipt_owned_executable() {
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
     use windows::Win32::System::Threading::*;
     use windows::Win32::UI::HiDpi::*;
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    static NEXT_DIR_ID: AtomicU64 = AtomicU64::new(0);
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
+    let sequence = NEXT_DIR_ID.fetch_add(1, Ordering::Relaxed);
     let directory = artifact_directory().unwrap_or_else(|| {
         std::env::temp_dir().join(format!(
-            "soda-renderer-{}-{}",
+            "soda-renderer-{}-{}-{sequence}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

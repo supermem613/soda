@@ -34,7 +34,7 @@ fn captured_input_projects_valid_envelopes_without_normalizing_records() {
 fn captured_input_decodes_invalid_utf8_lossily_from_file_and_stdin() {
     let path = std::env::temp_dir().join(format!(
         "soda-review-captured-input-{}.json",
-        std::process::id()
+        uuid::Uuid::new_v4()
     ));
     fs::write(
         &path,
@@ -81,7 +81,7 @@ fn captured_input_reports_parse_and_wrong_envelope_diagnostics() {
 fn captured_input_reports_file_read_errors() {
     let path = std::env::temp_dir().join(format!(
         "soda-review-captured-input-missing-{}",
-        std::process::id()
+        uuid::Uuid::new_v4()
     ));
     let error = read_review_diff_file(&path).expect_err("missing captured file should fail");
     assert!(matches!(

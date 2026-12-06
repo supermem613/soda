@@ -596,3 +596,266 @@ pub(super) fn config(source: &str) -> Result<Vec<Diagnostic>, String> {
     }
     Ok(findings)
 }
+
+fn is_temp_dir_call(expr: &syn::Expr, scope: &Scope) -> bool {
+    let syn::Expr::Call(call) = unwrap_parens(expr) else {
+        return false;
+    };
+    call_path(call, scope).is_some_and(|path| parts(&path) == ["std", "env", "temp_dir"])
+}
+
+fn is_uuid_unique_call(call: &syn::ExprCall, scope: &Scope) -> bool {
+    if let Some(path) = call_path(call, scope) {
+        if matches!(
+            parts(&path).as_slice(),
+            ["uuid", "Uuid", "new_v4" | "now_v7"] | ["Uuid", "new_v4" | "now_v7"]
+        ) {
+            return true;
+        }
+    }
+    let syn::Expr::Path(path) = call.func.as_ref() else {
+        return false;
+    };
+    let segments: Vec<_> = path
+        .path
+        .segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect();
+    matches!(
+        segments
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice(),
+        [.., "Uuid", "new_v4" | "now_v7"]
+    )
+}
+
+fn is_atomic_constructor(expr: &syn::Expr, scope: &Scope) -> bool {
+    let syn::Expr::Call(call) = unwrap_parens(expr) else {
+        return false;
+    };
+    call_path(call, scope).is_some_and(|path| {
+        matches!(
+            parts(&path).as_slice(),
+            [
+                "std" | "core",
+                "sync",
+                "atomic",
+                "AtomicUsize"
+                    | "AtomicIsize"
+                    | "AtomicU8"
+                    | "AtomicU16"
+                    | "AtomicU32"
+                    | "AtomicU64"
+                    | "AtomicI8"
+                    | "AtomicI16"
+                    | "AtomicI32"
+                    | "AtomicI64",
+                "new"
+            ]
+        )
+    })
+}
+
+fn receiver_ident(expr: &syn::Expr) -> Option<String> {
+    let mut current = unwrap_parens(expr);
+    while let syn::Expr::Reference(reference) = current {
+        current = unwrap_parens(&reference.expr);
+    }
+    let syn::Expr::Path(path) = current else {
+        return None;
+    };
+    (path.path.segments.len() == 1).then(|| path.path.segments[0].ident.to_string())
+}
+
+fn is_colliding_seed_call(call: &syn::ExprCall, scope: &Scope) -> bool {
+    if let Some(path) = call_path(call, scope) {
+        if matches!(
+            parts(&path).as_slice(),
+            ["std", "time", "SystemTime", "now"] | ["std", "process", "id"]
+        ) {
+            return true;
+        }
+    }
+    let syn::Expr::Path(path) = call.func.as_ref() else {
+        return false;
+    };
+    path.path
+        .segments
+        .last()
+        .is_some_and(|segment| segment.ident.to_string().starts_with("unix_timestamp"))
+}
+
+fn is_fs_mutation_call(call: &syn::ExprCall, scope: &Scope) -> bool {
+    if let Some(path) = call_path(call, scope) {
+        if matches!(
+            parts(&path).as_slice(),
+            [
+                "std",
+                "fs",
+                "create_dir" | "create_dir_all" | "write" | "remove_dir_all" | "remove_file"
+            ] | ["std", "fs", "File", "create" | "create_new"]
+                | ["std", "fs", "OpenOptions", "new"]
+                | ["git2", "Repository", "init" | "init_bare" | "init_opts"]
+        ) {
+            return true;
+        }
+    }
+    let syn::Expr::Path(path) = call.func.as_ref() else {
+        return false;
+    };
+    let segments: Vec<_> = path
+        .path
+        .segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect();
+    matches!(
+        segments
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice(),
+        [
+            ..,
+            "fs",
+            "create_dir" | "create_dir_all" | "write" | "remove_dir_all" | "remove_file"
+        ] | [.., "File", "create" | "create_new"]
+            | [.., "OpenOptions", "new"]
+            | [.., "Repository", "init" | "init_bare" | "init_opts"]
+    )
+}
+
+fn expr_uses_format_macro(expr: &syn::Expr) -> bool {
+    struct FormatFinder(bool);
+    impl<'ast> Visit<'ast> for FormatFinder {
+        fn visit_macro(&mut self, node: &'ast syn::Macro) {
+            if node.path.is_ident("format") {
+                self.0 = true;
+            }
+        }
+        fn visit_item_fn(&mut self, _node: &'ast syn::ItemFn) {}
+    }
+    let mut finder = FormatFinder(false);
+    finder.visit_expr(expr);
+    finder.0
+}
+
+pub(super) fn colliding_temp_dirs(body: &syn::Block, scope: &Scope) -> Vec<Diagnostic> {
+    struct TempDirAudit {
+        scope: Scope,
+        local_atomics: std::collections::HashSet<String>,
+        temp_dir_vars: std::collections::HashSet<String>,
+        has_unique_source: bool,
+        has_colliding_seed: bool,
+        has_fs_mutation: bool,
+        joins: Vec<(proc_macro2::Span, bool)>,
+    }
+
+    impl<'ast> Visit<'ast> for TempDirAudit {
+        fn visit_local(&mut self, node: &'ast syn::Local) {
+            if let Some(init) = &node.init {
+                if let syn::Pat::Ident(ident) = &node.pat {
+                    let name = ident.ident.to_string();
+                    if is_atomic_constructor(&init.expr, &self.scope) {
+                        self.local_atomics.insert(name.clone());
+                    } else {
+                        self.local_atomics.remove(&name);
+                    }
+                    if is_temp_dir_call(&init.expr, &self.scope) {
+                        self.temp_dir_vars.insert(name);
+                    } else {
+                        self.temp_dir_vars.remove(&name);
+                    }
+                }
+            }
+            syn::visit::visit_local(self, node);
+        }
+
+        fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
+            if is_uuid_unique_call(node, &self.scope) {
+                self.has_unique_source = true;
+            }
+            if is_colliding_seed_call(node, &self.scope) {
+                self.has_colliding_seed = true;
+            }
+            if is_fs_mutation_call(node, &self.scope) {
+                self.has_fs_mutation = true;
+            }
+            syn::visit::visit_expr_call(self, node);
+        }
+
+        fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
+            if matches!(
+                node.method.to_string().as_str(),
+                "fetch_add" | "fetch_update"
+            ) && !receiver_ident(&node.receiver)
+                .is_some_and(|name| self.local_atomics.contains(&name))
+            {
+                self.has_unique_source = true;
+            }
+            if node.method == "join" {
+                let is_temp_root = is_temp_dir_call(&node.receiver, &self.scope)
+                    || receiver_ident(&node.receiver)
+                        .is_some_and(|name| self.temp_dir_vars.contains(&name));
+                if is_temp_root {
+                    let uses_format = node.args.first().is_some_and(expr_uses_format_macro);
+                    self.joins.push((node.span(), uses_format));
+                }
+            }
+            syn::visit::visit_expr_method_call(self, node);
+        }
+
+        fn visit_macro(&mut self, node: &'ast syn::Macro) {
+            if node.path.is_ident("format") {
+                if let Ok(args) = node.parse_body_with(
+                    syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated,
+                ) {
+                    for expr in &args {
+                        self.visit_expr(expr);
+                    }
+                }
+            }
+            syn::visit::visit_macro(self, node);
+        }
+
+        fn visit_item_fn(&mut self, _node: &'ast syn::ItemFn) {}
+        fn visit_item_impl(&mut self, _node: &'ast syn::ItemImpl) {}
+        fn visit_item_mod(&mut self, _node: &'ast syn::ItemMod) {}
+        fn visit_item_trait(&mut self, _node: &'ast syn::ItemTrait) {}
+    }
+
+    let mut audit = TempDirAudit {
+        scope: scope.clone(),
+        local_atomics: std::collections::HashSet::new(),
+        temp_dir_vars: std::collections::HashSet::new(),
+        has_unique_source: false,
+        has_colliding_seed: false,
+        has_fs_mutation: false,
+        joins: Vec::new(),
+    };
+    for statement in &body.stmts {
+        if let syn::Stmt::Item(syn::Item::Use(item)) = statement {
+            audit.scope.import_use(&item.tree);
+        }
+    }
+    audit.visit_block(body);
+
+    if audit.has_unique_source {
+        return Vec::new();
+    }
+    audit
+        .joins
+        .into_iter()
+        .filter(|(_, uses_format)| *uses_format || audit.has_colliding_seed || audit.has_fs_mutation)
+        .map(|(span, _)| {
+            diagnostic(
+                "no-colliding-test-temp-dir",
+                "use a static Atomic* counter or Uuid::new_v4() when creating temp_dir() paths in tests instead of SystemTime or process::id alone",
+                span,
+            )
+        })
+        .collect()
+}

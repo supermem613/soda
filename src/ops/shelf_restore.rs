@@ -1042,7 +1042,6 @@ mod tests {
     use std::fs;
     use std::path::Path;
     use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     struct RestoreRepository {
         root: PathBuf,
@@ -1050,11 +1049,8 @@ mod tests {
 
     impl RestoreRepository {
         fn new() -> Self {
-            let unique = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .required("test clock is before Unix epoch")
-                .as_nanos();
-            let root = std::env::temp_dir().join(format!("soda-shelf-restore-{unique}"));
+            let root =
+                std::env::temp_dir().join(format!("soda-shelf-restore-{}", uuid::Uuid::new_v4()));
             fs::create_dir_all(&root).required("create restore test repository");
             let repository = Repository::init(&root).required("initialize restore test repository");
             fs::write(root.join("file.txt"), b"head\n").required("write restore test file");
@@ -1167,11 +1163,8 @@ mod tests {
 
     #[test]
     fn merge_payload_reports_conflicting_whole_file_changes() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .required("test clock is before Unix epoch")
-            .as_nanos();
-        let repository_root = std::env::temp_dir().join(format!("soda-shelf-merge-{unique}"));
+        let repository_root =
+            std::env::temp_dir().join(format!("soda-shelf-merge-{}", uuid::Uuid::new_v4()));
         Repository::init(&repository_root).required("initialize merge test repository");
         let merged = super::merge_payload(Path::new("file"), b"base", b"ours", b"theirs")
             .required("merge should complete");

@@ -14,7 +14,6 @@ use git2::{
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
 fn repository_owner_rejection_explains_scoped_trust_recovery() {
@@ -61,13 +60,14 @@ struct TestRepository {
 
 impl TestRepository {
     fn new(name: &str) -> Self {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .required("system clock is before Unix epoch")
-            .as_nanos();
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        // WHY: Keep linked worktree paths under Windows MAX_PATH instead of repeating a 36-char UUID twice.
+        static NEXT_REPO_ID: AtomicU64 = AtomicU64::new(0);
+        let sequence = NEXT_REPO_ID.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir()
             .join("git-engine-tests")
-            .join(format!("{name}-{unique}"));
+            .join(format!("{name}-{}-{sequence}", std::process::id()));
         fs::create_dir_all(&path).required("create test repository directory");
         Self { path }
     }

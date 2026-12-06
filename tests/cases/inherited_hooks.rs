@@ -3,7 +3,6 @@ use soda_rs::hook_protocol::{run_guard_hook_result, run_lifecycle_hook, HookOutc
 use soda_rs::interlock::install_git_interlock;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 struct Fixture {
     root: PathBuf,
@@ -13,11 +12,8 @@ struct Fixture {
 
 impl Fixture {
     fn new(body: &str) -> Self {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system clock")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("soda-inherited-hooks-{unique}"));
+        let root =
+            std::env::temp_dir().join(format!("soda-inherited-hooks-{}", uuid::Uuid::new_v4()));
         let main = root.join("main");
         let linked = root.join("linked");
         let repository = Repository::init(&main).expect("initialize main repository");

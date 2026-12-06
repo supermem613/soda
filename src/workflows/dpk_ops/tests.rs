@@ -402,10 +402,9 @@ fn dpk_safe_relative_path_rejects_vcs_metadata_and_windows_aliases() {
 
 #[test]
 fn dpk_apply_rejects_symlinked_parent_directory_escape() {
-    let outside =
-        std::env::temp_dir().join(format!("soda-dpk-symlink-outside-{}", std::process::id()));
-    let repo_dir =
-        std::env::temp_dir().join(format!("soda-dpk-symlink-repo-{}", std::process::id()));
+    let run_id = uuid::Uuid::new_v4();
+    let outside = std::env::temp_dir().join(format!("soda-dpk-symlink-outside-{run_id}"));
+    let repo_dir = std::env::temp_dir().join(format!("soda-dpk-symlink-repo-{run_id}"));
     let _ = fs::remove_dir_all(&outside);
     let _ = fs::remove_dir_all(&repo_dir);
     fs::create_dir_all(&outside).required("create outside dir");

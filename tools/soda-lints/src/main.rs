@@ -200,7 +200,7 @@ fn is_disallowed_cli_flag_literal(value: &str) -> bool {
         return false;
     }
     if let Some(rest) = value.strip_prefix("--") {
-        // Internal worker flags use `--__*`, and diff headers use `---`; only `--<alpha>...` switches are checked here.
+        // WHY: Internal worker flags use `--__*`, and diff headers use `---`; only `--<alpha>...` switches are checked here.
         return rest
             .chars()
             .next()
@@ -220,12 +220,10 @@ fn is_disallowed_cli_flag_literal(value: &str) -> bool {
 }
 
 fn legacy_long_cli_flags_for_path(path: &Path) -> &'static [&'static str] {
-    // INVARIANT: Closed set of pre-existing internal parser arms already blocked at the public
-    // boundary by `preprocess_public_args_inner`, plus non-CLI `.gitattributes` attribute negations.
-    // Remove legacy CLI entries as they are retired; do not add new CLI switch exceptions.
+    // INVARIANT: Closed set of pre-existing internal parser arms already blocked at the public boundary by `preprocess_public_args_inner`, plus non-CLI `.gitattributes` attribute negations. Remove legacy CLI entries as they are retired; do not add new CLI switch exceptions.
     let normalized = path.to_string_lossy().replace('\\', "/");
     if normalized.ends_with("src/git/parallel_checkout.rs") {
-        // `.gitattributes` attribute negations, not CLI switches.
+        // WHY: `.gitattributes` attribute negations, not CLI switches.
         &["-binary", "-crlf"]
     } else if normalized.ends_with("src/inspect/diff.rs") {
         &["--changelist", "--stream", "--from-dpk", "--from", "--to"]
@@ -898,10 +896,10 @@ fn lint_syntax_at_path_with_test_context(
         external_environment_keys: if path.ends_with(&process_probe_fixture_path) {
             &["SODA_PROCESS_PROBE", "SODA_PROCESS_REMOVE"]
         } else if path.ends_with(&hook_protocol_path) {
-            // Standard OS executable discovery contract for POSIX hook shell lookup.
+            // WHY: Standard OS executable discovery contract for POSIX hook shell lookup.
             &["PATH"]
         } else if path.ends_with(&owned_process_path) {
-            // Standard OS executable discovery contract for Windows direct-spawn resolution.
+            // WHY: Standard OS executable discovery contract for Windows direct-spawn resolution.
             &["PATH", "PATHEXT"]
         } else {
             &[]
@@ -1018,8 +1016,7 @@ pub(crate) fn work_order_largest_first(sources: &[PathBuf]) -> Vec<usize> {
         .enumerate()
         .map(|(index, path)| (index, fs::metadata(path).map_or(0, |meta| meta.len())))
         .collect();
-    // Schedule the largest files first so outliers such as window.rs start at t=0
-    // instead of serializing the tail of parallel linting.
+    // WHY: Schedule the largest files first so outliers such as window.rs start at t=0 instead of serializing the tail of parallel linting.
     order.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
     order.into_iter().map(|(index, _)| index).collect()
 }
@@ -1285,11 +1282,15 @@ mod tests {
     use std::borrow::Cow;
     use std::fs;
     use std::path::Path;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_TEST_DIR_ID: AtomicU64 = AtomicU64::new(0);
 
     #[test]
     fn source_collection_expands_directories_and_ignores_non_rust_files() {
+        let sequence = NEXT_TEST_DIR_ID.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!(
-            "soda-lints-source-collection-{}",
+            "soda-lints-source-collection-{}-{sequence}",
             std::process::id()
         ));
         let nested = root.join("nested");
@@ -1312,8 +1313,7 @@ mod tests {
     }
 
     fn read_repo_fixture(relative_path: &str) -> String {
-        // Read fixture files at test runtime so changes outside `tools/soda-lints/`
-        // do not invalidate Cargo's fingerprint for `soda-lints`.
+        // WHY: Read fixture files at test runtime so changes outside `tools/soda-lints/` do not invalidate Cargo's fingerprint for `soda-lints`.
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         fs::read_to_string(root.join(relative_path))
             .unwrap_or_else(|error| panic!("read repo fixture {relative_path}: {error}"))
@@ -2085,8 +2085,11 @@ mod tests {
 
     #[test]
     fn parallel_collection_preserves_sorted_source_order() {
-        let root =
-            std::env::temp_dir().join(format!("soda-lints-parallel-order-{}", std::process::id()));
+        let sequence = NEXT_TEST_DIR_ID.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "soda-lints-parallel-order-{}-{sequence}",
+            std::process::id()
+        ));
         if root.exists() {
             fs::remove_dir_all(&root).expect("remove stale parallel fixture");
         }

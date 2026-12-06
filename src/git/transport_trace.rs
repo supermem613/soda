@@ -560,11 +560,8 @@ mod tests {
     fn concurrent_trace_records_write_intact_ndjson_lines() {
         use crate::test_support::Required;
 
-        let dir = std::env::temp_dir().join(format!(
-            "soda-trace-concurrent-{}-{}",
-            std::process::id(),
-            unix_timestamp_ms()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("soda-trace-concurrent-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).required("create temp trace dir");
         let path = dir.join("concurrent.ndjson");
         let trace = TransportTrace::open_path(path.clone()).required("open concurrent trace");

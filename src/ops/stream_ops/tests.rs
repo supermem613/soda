@@ -16,11 +16,8 @@ struct TestRepository {
 
 impl TestRepository {
     fn new(name: &str) -> Self {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .required("test clock is before Unix epoch")
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("soda-stream-ops-{name}-{unique}"));
+        let path =
+            std::env::temp_dir().join(format!("soda-stream-ops-{name}-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&path).required("create stream operations test repository");
         let repository =
             Repository::init(&path).required("initialize stream operations repository");

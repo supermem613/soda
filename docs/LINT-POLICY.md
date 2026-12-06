@@ -75,7 +75,7 @@ cargo run --quiet --manifest-path tools\soda-lints\Cargo.toml -- check src
   including test modules. The standalone checker source under `tools` is
   covered by its own fmt, Clippy, and test gates.
 - CI also runs `check-policy` across `src`, `tests`, `windows`, `ui-contract`,
-  and `xtask`, including `unguarded-platform-api`, which rejects unguarded
+  `xtask`, and `tools`, including `unguarded-platform-api`, which rejects unguarded
   references to Windows-only (`soda_windows`, `soda_native_test_support`,
   `self_replace`, `windows_spawn`, `windows_sys`, `std::os::windows`) or
   Unix-only (`rustix`, `signal_hook`, `std::os::unix`) crates and modules
@@ -159,6 +159,7 @@ the selected roots. Only files named `nextest.toml` receive configuration checks
 | `no-direct-test-sleep` | Preserve the sleep rule and reviewed symbol boundaries above. |
 | `no-recorder-busy-poll` | Reject a loop that observes known local recorder state and calls a recognized sleep or yield. Blocking completion receives remain allowed. |
 | `no-flake-masking` | Reject known retry/timeout attributes, recognized assertion retry loops, and positive nextest retry counts. |
+| `no-colliding-test-temp-dir` | Reject `temp_dir().join(...)` test paths without a static `Atomic*` counter or `Uuid::new_v4()` / `Uuid::now_v7()`. |
 | `no-tight-wall-clock-test-budget` | Reject sub-200ms wall-clock `Instant::elapsed()` assertions in test code. Assert deterministic work bounds or completion signals instead. |
 | `no-prose-comments` | Reject ordinary comments without an explicit rationale or legal marker. Preserve Rust documentation and literal text. |
 | `colocated-test-modules` | Reject absolute or lexically escaping literal `#[path]` values on external test-only modules. Preserve inline modules and Cargo integration tests. |

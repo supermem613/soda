@@ -931,18 +931,11 @@ mod tests {
     use git2::{Repository, Signature};
     use serde_json::json;
     use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn resume_accepts_parent_index_after_ref_moved() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .required("system clock")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "soda-unsubmit-ref-moved-{}-{unique}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("soda-unsubmit-ref-moved-{}", uuid::Uuid::new_v4()));
         if root.exists() {
             fs::remove_dir_all(&root).required("remove existing ref-moved test repository");
         }
@@ -1156,14 +1149,8 @@ mod tests {
 
     #[test]
     fn transaction_inspector_classifies_complete_active_and_missing_receipts() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .required("system clock")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "soda-unsubmit-state-{}-{unique}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("soda-unsubmit-state-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).required("create lifecycle test directory");
 
         let complete_v1 = root.join("complete-v1.json");

@@ -1296,10 +1296,7 @@ mod tests {
     #[test]
     fn repair_preview_leaves_tracking_ref_fetch_head_index_and_sd_unchanged() -> Result<(), String>
     {
-        let id = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos();
+        let id = uuid::Uuid::new_v4();
         let root = std::env::temp_dir().join(format!("soda-repair-preview-readonly-{id}"));
         let remote_root =
             std::env::temp_dir().join(format!("soda-repair-preview-readonly-remote-{id}"));

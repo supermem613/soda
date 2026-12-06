@@ -874,7 +874,6 @@ mod tests {
     use super::*;
     use crate::test_support::{Required, RequiredErr};
     use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn archive_bytes(manifest: &str, entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
@@ -1004,11 +1003,7 @@ mod tests {
 
     #[test]
     fn dpk_diff_from_archive_does_not_initialize_workspace() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .required("test clock")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("soda-rs-dpk-diff-{unique}"));
+        let root = std::env::temp_dir().join(format!("soda-rs-dpk-diff-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).required("create offline root");
         fs::write(root.join("change.dpk"), edit_archive()).required("write offline archive");
         let archive_path = root.join("change.dpk");

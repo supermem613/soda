@@ -652,14 +652,9 @@ mod tests {
     use crate::test_support::Required;
     use std::fs;
     use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     fn temp_dir(name: &str) -> PathBuf {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .required("system clock is after Unix epoch")
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("soda-rs-journal-{name}-{nonce}"));
+        let path =
+            std::env::temp_dir().join(format!("soda-rs-journal-{name}-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&path).required("temporary directory can be created");
         path
     }

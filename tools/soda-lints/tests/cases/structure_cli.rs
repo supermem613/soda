@@ -1,7 +1,10 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static NEXT_FIXTURE_ID: AtomicU64 = AtomicU64::new(0);
 
 type StructureFinding = (String, usize, usize, String, String);
 
@@ -13,8 +16,12 @@ impl StructureFixture {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root =
-            std::env::temp_dir().join(format!("soda-structure-{}-{unique}", std::process::id()));
+        let sequence = NEXT_FIXTURE_ID.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "soda-structure-{}-{unique}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
         fs::create_dir_all(root.join("src")).unwrap();
         Self(root)
     }
@@ -163,7 +170,6 @@ fn module_cycle_ignores_parent_child_references() {
 
 #[test]
 fn tangle_detects_cross_module_item_cycle_and_survives_impl_move() {
-    // Baseline: two mutually dependent structs in separate modules.
     let baseline = StructureFixture::new();
     baseline
         .write("src/lib.rs", "mod left;\nmod right;\n")
@@ -183,8 +189,7 @@ fn tangle_detects_cross_module_item_cycle_and_survives_impl_move() {
         "expected tangle in baseline: {findings:#?}"
     );
 
-    // Cosmetic fix: move `impl Right` into `left.rs` to try to break the module edge.
-    // Right's home module is still `right`, so the tangle across 2 modules must still fire.
+    // WHY: Right's home module remains `right`, so moving `impl Right` into `left.rs` must not hide the cross-module tangle.
     let cosmetic = StructureFixture::new();
     cosmetic
         .write("src/lib.rs", "mod left;\nmod right;\n")
@@ -201,7 +206,6 @@ fn tangle_detects_cross_module_item_cycle_and_survives_impl_move() {
         "moving impl block must not hide cross-module tangle: {findings:#?}"
     );
 
-    // Structural fix: break the cycle so Left -> Right is one-way.
     let fixed = StructureFixture::new();
     fixed
         .write("src/lib.rs", "mod left;\nmod right;\n")
@@ -226,7 +230,6 @@ fn tangle_allows_small_single_module_cycle_but_flags_oversized_one() {
     );
     small.assert_rules(&[]);
 
-    // 8 mutually dependent functions in one module exceed the 7-item single-module limit.
     let large = StructureFixture::new();
     large.write(
         "src/lib.rs",
@@ -258,7 +261,6 @@ fn field_leak_flags_outside_mutation_and_mut_getter_but_allows_reads_and_dtos() 
         "expected field-leak for Vault.entries, got: {findings:#?}"
     );
 
-    // Cosmetic fix: wrap field in a `&mut` getter returning `&mut self.entries`.
     let getter_leak = StructureFixture::new();
     getter_leak
         .write("src/lib.rs", "mod vault;\nmod caller;\n")
@@ -280,7 +282,6 @@ fn field_leak_flags_outside_mutation_and_mut_getter_but_allows_reads_and_dtos() 
         "expected field-leak through &mut getter, got: {findings:#?}"
     );
 
-    // Clean: plain read of field + plain DTO without kept private fields.
     let clean = StructureFixture::new();
     clean
         .write("src/lib.rs", "mod vault;\nmod dto;\nmod caller;\n")
@@ -341,11 +342,9 @@ fn wide_directory_flags_above_limit_and_accepts_at_limit() {
         lib.push_str(&format!("mod m{i};\n"));
         at_limit.write(&format!("src/m{i}.rs"), "pub fn f() {}\n");
     }
-    // 14 module files + lib.rs = 15 entries (at limit).
     at_limit.write("src/lib.rs", &lib);
     at_limit.assert_rules(&[]);
 
-    // Add 15th module file -> 16 entries (over limit).
     lib.push_str("mod m15;\n");
     at_limit
         .write("src/m15.rs", "pub fn f() {}\n")

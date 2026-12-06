@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 #[test]
 fn repository_owner_rejection_guides_startup_recovery() {
@@ -78,11 +78,8 @@ struct TestRepository {
 
 impl TestRepository {
     fn new() -> Self {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .required("test clock is before Unix epoch")
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("soda-cli-workspace-{unique}"));
+        let path =
+            std::env::temp_dir().join(format!("soda-cli-workspace-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(path.join("src")).required("create test repository");
         let repository = Repository::init(&path).required("initialize test repository");
         {
@@ -1490,11 +1487,7 @@ fn auto_discover_missing_default_changelist_returns_error_instead_of_panicking()
 
 #[test]
 fn history_command_returns_newest_first_submitted_commits_and_rejects_invalid_arity() {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .required("test clock is before Unix epoch")
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!("soda-history-command-{unique}"));
+    let path = std::env::temp_dir().join(format!("soda-history-command-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&path).required("create history test repository");
     let repository = TestRepository { path };
     let root = repository.path.as_path();
