@@ -473,7 +473,7 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
     };
     let command_takes_repository = matches!(
         args.first().map(String::as_str),
-        Some("pull" | "push" | "sync")
+        Some("pull" | "push" | "sync" | "sidequest")
     );
     let (status_repository, mut command_repository) = if status_defers_staged_scan {
         (discovered_repository, None)
@@ -567,9 +567,12 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
             [command, rest @ ..] if command == "doctor" => {
                 run_doctor_command(rest, repo_root.as_ref(), started_at)
             }
-            [command, rest @ ..] if command == "sidequest" => {
-                run_sidequest_command(rest, repo_root.as_ref(), started_at)
-            }
+            [command, rest @ ..] if command == "sidequest" => run_sidequest_command(
+                rest,
+                repo_root.as_ref(),
+                command_repository.take(),
+                started_at,
+            ),
             [command, rest @ ..] if is_workspace_command(command) => {
                 let lifecycle = match prepare_lifecycle_dispatch(
                     command,

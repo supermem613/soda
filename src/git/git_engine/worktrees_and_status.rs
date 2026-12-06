@@ -987,6 +987,145 @@ impl GitRepository {
         Ok(changed)
     }
 
+    /// Returns `Ok(true)` only when no staged, conflicted, or worktree change in
+    /// `self` can collide with any path in `footprint` (exact, ancestor, or descendant).
+    /// Any uncertainty or non-regular entry returns `Ok(false)` so callers fall back to
+    /// a full `worktree_status()` scan.
+    pub(crate) fn origin_footprint_is_clean(
+        &self,
+        footprint: &[String],
+    ) -> Result<bool, GitRepositoryError> {
+        if footprint.is_empty() {
+            return Ok(true);
+        }
+        let Some(worktree) = self.info.worktree.as_deref() else {
+            return Ok(false);
+        };
+        let Some(head_oid) = self.optional_head_commit()? else {
+            return Ok(false);
+        };
+        let index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
+        if index.has_conflicts() {
+            return Ok(false);
+        }
+        let tree = self
+            ._repository
+            .find_commit(head_oid)
+            .and_then(|commit| commit.tree())
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let filemode_enabled = self.core_filemode_enabled()?;
+        let ita_bit = git2::IndexEntryExtendedFlag::INTENT_TO_ADD.bits();
+        let mut clean_session = trees_and_blobs::WorktreeCleanSession::new_read_only(self);
+        for raw_path in footprint {
+            let normalized = raw_path.replace('\\', "/");
+            let path = normalized.trim_end_matches('/');
+            if path.is_empty() {
+                clean_session.finish()?;
+                return Ok(false);
+            }
+            for (slash_idx, _) in path.match_indices('/') {
+                let ancestor = &path[..slash_idx];
+                if index.get_path(Path::new(ancestor), 0).is_some() {
+                    clean_session.finish()?;
+                    return Ok(false);
+                }
+                match std::fs::symlink_metadata(worktree.join(ancestor)) {
+                    Ok(meta) if meta.is_dir() => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    _ => {
+                        clean_session.finish()?;
+                        return Ok(false);
+                    }
+                }
+            }
+            let dir_prefix = format!("{path}/");
+            if index_has_prefix(&index, dir_prefix.as_bytes()) {
+                clean_session.finish()?;
+                return Ok(false);
+            }
+            let path_ref = Path::new(path);
+            let worktree_path = worktree.join(path_ref);
+            match tree.get_path(path_ref) {
+                Ok(entry) => {
+                    if entry.kind() != Some(git2::ObjectType::Blob)
+                        || !matches!(entry.filemode(), 0o100644 | 0o100755)
+                    {
+                        clean_session.finish()?;
+                        return Ok(false);
+                    }
+                    let Some(idx_entry) = index.get_path(path_ref, 0) else {
+                        clean_session.finish()?;
+                        return Ok(false);
+                    };
+                    if (idx_entry.flags & 0x3000) != 0
+                        || (idx_entry.flags_extended & ita_bit) != 0
+                        || idx_entry.id != entry.id()
+                        || idx_entry.mode != entry.filemode() as u32
+                    {
+                        clean_session.finish()?;
+                        return Ok(false);
+                    }
+                    let Ok(metadata) = std::fs::symlink_metadata(&worktree_path) else {
+                        clean_session.finish()?;
+                        return Ok(false);
+                    };
+                    if !metadata.file_type().is_file() {
+                        clean_session.finish()?;
+                        return Ok(false);
+                    }
+                    if filemode_enabled {
+                        #[cfg(unix)]
+                        let worktree_executable = {
+                            use std::os::unix::fs::PermissionsExt;
+                            metadata.permissions().mode() & 0o111 != 0
+                        };
+                        #[cfg(not(unix))]
+                        let worktree_executable = false;
+                        if worktree_executable != (entry.filemode() == 0o100755) {
+                            clean_session.finish()?;
+                            return Ok(false);
+                        }
+                    }
+                    let Ok(bytes) = std::fs::read(&worktree_path) else {
+                        clean_session.finish()?;
+                        return Ok(false);
+                    };
+                    let Ok(cleaned) = clean_session.clean_worktree_form(path_ref, &bytes) else {
+                        clean_session.finish()?;
+                        return Ok(false);
+                    };
+                    let Ok(blob_oid) = git2::Oid::hash_object(git2::ObjectType::Blob, &cleaned)
+                    else {
+                        clean_session.finish()?;
+                        return Ok(false);
+                    };
+                    if blob_oid != entry.id() {
+                        clean_session.finish()?;
+                        return Ok(false);
+                    }
+                }
+                Err(_) => {
+                    if index.get_path(path_ref, 0).is_some() {
+                        clean_session.finish()?;
+                        return Ok(false);
+                    }
+                    match std::fs::symlink_metadata(&worktree_path) {
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        _ => {
+                            clean_session.finish()?;
+                            return Ok(false);
+                        }
+                    }
+                }
+            }
+        }
+        clean_session.finish()?;
+        Ok(true)
+    }
+
     pub(crate) fn staged_index_issues(
         &self,
     ) -> Result<Vec<(String, &'static str)>, GitRepositoryError> {
@@ -1780,4 +1919,20 @@ fn clear_readonly_recursive(path: &Path) {
             }
         }
     }
+}
+
+fn index_has_prefix(index: &git2::Index, prefix: &[u8]) -> bool {
+    let mut lo = 0usize;
+    let mut hi = index.len();
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        match index.get(mid) {
+            Some(entry) if entry.path.as_slice() < prefix => lo = mid + 1,
+            Some(_) => hi = mid,
+            None => return true,
+        }
+    }
+    index
+        .get(lo)
+        .is_some_and(|entry| entry.path.starts_with(prefix))
 }

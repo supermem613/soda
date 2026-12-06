@@ -1412,3 +1412,70 @@ fn ahead_behind_reports_counts_for_equal_linear_diverged_and_unrelated_histories
         .required("unrelated histories");
     assert!(orphan_ahead > 0 && orphan_behind > 0);
 }
+
+#[test]
+fn origin_footprint_is_clean_checks_exact_descendant_and_staged_collisions() {
+    let test_repository = TestRepository::new("origin-footprint-clean");
+    let repo = Repository::init(test_repository.path()).required("init repo");
+    let sig =
+        Signature::now("Marcus Markiewicz", "marcusm@example.invalid").required("create signature");
+    fs::create_dir_all(test_repository.path().join("dir")).required("create dir");
+    fs::write(test_repository.path().join("dir/tracked.txt"), b"base\n").required("write tracked");
+    fs::write(test_repository.path().join("other.txt"), b"base\n").required("write other");
+    let mut index = repo.index().required("open index");
+    index
+        .add_path(Path::new("dir/tracked.txt"))
+        .required("stage tracked");
+    index
+        .add_path(Path::new("other.txt"))
+        .required("stage other");
+    index.write().required("write index");
+    let tree = repo
+        .find_tree(index.write_tree().required("write initial tree"))
+        .required("find initial tree");
+    repo.commit(Some("HEAD"), &sig, &sig, "initial", &tree, &[])
+        .required("create initial commit");
+
+    fs::write(test_repository.path().join("other.txt"), "dirty-other\n")
+        .required("modify unrelated file");
+    let sdk = GitRepository::discover(test_repository.path()).required("discover sdk");
+    assert!(sdk
+        .origin_footprint_is_clean(&["dir/tracked.txt".to_owned(), "new.txt".to_owned()])
+        .required("unrelated dirty file should not block footprint"));
+
+    fs::write(
+        test_repository.path().join("dir/tracked.txt"),
+        "dirty-target\n",
+    )
+    .required("modify footprint file");
+    assert!(!sdk
+        .origin_footprint_is_clean(&["dir/tracked.txt".to_owned()])
+        .required("modified footprint file should report dirty"));
+    fs::write(test_repository.path().join("dir/tracked.txt"), "base\n")
+        .required("restore footprint file");
+
+    fs::write(test_repository.path().join("new.txt"), "untracked\n")
+        .required("create untracked file at footprint path");
+    assert!(!sdk
+        .origin_footprint_is_clean(&["new.txt".to_owned()])
+        .required("untracked footprint file should report dirty"));
+    fs::remove_file(test_repository.path().join("new.txt")).required("remove untracked file");
+
+    fs::create_dir_all(test_repository.path().join("sub")).required("create sub dir");
+    fs::write(test_repository.path().join("sub/child.txt"), "child\n")
+        .required("create untracked child");
+    assert!(!sdk
+        .origin_footprint_is_clean(&["sub".to_owned()])
+        .required("directory child under footprint path should report dirty"));
+
+    fs::write(test_repository.path().join("dir/staged.txt"), "staged\n")
+        .required("create staged file");
+    let mut index = repo.index().required("open index for staging");
+    index
+        .add_path(Path::new("dir/staged.txt"))
+        .required("stage dir/staged.txt");
+    index.write().required("write index after staging");
+    assert!(!sdk
+        .origin_footprint_is_clean(&["dir/staged.txt".to_owned()])
+        .required("staged file at footprint path should report dirty"));
+}

@@ -4,8 +4,10 @@ use std::path::Path;
 
 use serde_json::{json, Map, Value};
 
+use crate::git_engine::GitRepository;
 use crate::sidequest_registry::{
-    mutate_global_sidequests, read_global_sidequests, SidequestEntry, SidequestStoreError,
+    mutate_global_sidequests, read_global_sidequests, SidequestEntry, SidequestRegistry,
+    SidequestStoreError,
 };
 
 #[derive(Debug)]
@@ -37,6 +39,16 @@ pub fn run(
     repo_root: Option<&Path>,
     home_dir: &Path,
 ) -> Result<Value, SidequestQueryError> {
+    run_with_context(args, repo_root, home_dir, None, None)
+}
+
+pub(crate) fn run_with_context(
+    args: &[String],
+    repo_root: Option<&Path>,
+    home_dir: &Path,
+    repository: Option<&GitRepository>,
+    registry: Option<&SidequestRegistry>,
+) -> Result<Value, SidequestQueryError> {
     let Some((verb, rest)) = args.split_first() else {
         return Err(SidequestQueryError::Invalid(
             "missing sidequest query verb".to_owned(),
@@ -44,17 +56,27 @@ pub fn run(
     };
 
     match verb.as_str() {
-        "list" => list_sidequests(rest, repo_root, home_dir),
-        "path" => path_sidequest(rest, home_dir),
+        "list" => list_sidequests(rest, repo_root, home_dir, repository, registry),
+        "path" => path_sidequest(rest, home_dir, registry),
         "metadata" => update_sidequest_metadata(rest, home_dir),
-        "status" => status_sidequests(rest, repo_root, home_dir),
-        "diagnose" => diagnose_sidequests(rest, repo_root, home_dir),
-        "history" => history_sidequests(rest, repo_root, home_dir),
-        "inspect" => inspect_sidequest(rest, repo_root, home_dir),
-        "review" => review_sidequest(rest, repo_root, home_dir),
+        "status" => status_sidequests(rest, repo_root, home_dir, repository, registry),
+        "diagnose" => diagnose_sidequests(rest, repo_root, home_dir, repository, registry),
+        "history" => history_sidequests(rest, repo_root, home_dir, repository, registry),
+        "inspect" => inspect_sidequest(rest, repo_root, home_dir, repository, registry),
+        "review" => review_sidequest(rest, repo_root, home_dir, repository, registry),
         other => Err(SidequestQueryError::Invalid(format!(
             "unknown sidequest query verb {other}"
         ))),
+    }
+}
+
+fn load_or_reuse_registry<'a>(
+    home_dir: &Path,
+    preloaded: Option<&'a SidequestRegistry>,
+) -> Result<std::borrow::Cow<'a, SidequestRegistry>, SidequestQueryError> {
+    match preloaded {
+        Some(registry) => Ok(std::borrow::Cow::Borrowed(registry)),
+        None => Ok(std::borrow::Cow::Owned(read_global_sidequests(home_dir)?)),
     }
 }
 
@@ -62,10 +84,12 @@ fn list_sidequests(
     args: &[String],
     repo_root: Option<&Path>,
     home_dir: &Path,
+    repository: Option<&GitRepository>,
+    preloaded_registry: Option<&SidequestRegistry>,
 ) -> Result<Value, SidequestQueryError> {
     let owner = parse_list_owner(args)?;
-    let registry = read_global_sidequests(home_dir)?;
-    let scope = caller_scope(repo_root)?;
+    let registry = load_or_reuse_registry(home_dir, preloaded_registry)?;
+    let scope = caller_scope_with_repository(repo_root, repository)?;
     let records = registry
         .sidequests
         .values()
@@ -103,9 +127,13 @@ pub(crate) fn list_for_repository(
         .collect())
 }
 
-fn path_sidequest(args: &[String], home_dir: &Path) -> Result<Value, SidequestQueryError> {
+fn path_sidequest(
+    args: &[String],
+    home_dir: &Path,
+    preloaded_registry: Option<&SidequestRegistry>,
+) -> Result<Value, SidequestQueryError> {
     let name = required_name(args, "path")?;
-    let registry = read_global_sidequests(home_dir)?;
+    let registry = load_or_reuse_registry(home_dir, preloaded_registry)?;
     let entry = find_entry(&registry.sidequests, name)?;
     Ok(json!({
         "name": entry.name,
@@ -201,9 +229,11 @@ fn status_sidequests(
     args: &[String],
     repo_root: Option<&Path>,
     home_dir: &Path,
+    repository: Option<&GitRepository>,
+    preloaded_registry: Option<&SidequestRegistry>,
 ) -> Result<Value, SidequestQueryError> {
-    let registry = read_global_sidequests(home_dir)?;
-    let entries = selected_entries(args, repo_root, &registry.sidequests, "status")?;
+    let registry = load_or_reuse_registry(home_dir, preloaded_registry)?;
+    let entries = selected_entries(args, repo_root, repository, &registry.sidequests, "status")?;
     Ok(Value::Array(
         entries.into_iter().map(status_record).collect(),
     ))
@@ -213,11 +243,22 @@ fn diagnose_sidequests(
     args: &[String],
     repo_root: Option<&Path>,
     home_dir: &Path,
+    repository: Option<&GitRepository>,
+    preloaded_registry: Option<&SidequestRegistry>,
 ) -> Result<Value, SidequestQueryError> {
-    let registry = read_global_sidequests(home_dir)?;
-    let entries = selected_entries(args, repo_root, &registry.sidequests, "diagnose")?;
+    let registry = load_or_reuse_registry(home_dir, preloaded_registry)?;
+    let entries = selected_entries(
+        args,
+        repo_root,
+        repository,
+        &registry.sidequests,
+        "diagnose",
+    )?;
     Ok(Value::Array(
-        entries.into_iter().map(diagnose_record).collect(),
+        entries
+            .into_iter()
+            .map(|entry| diagnose_record(entry, repository))
+            .collect(),
     ))
 }
 
@@ -225,14 +266,16 @@ fn history_sidequests(
     args: &[String],
     repo_root: Option<&Path>,
     home_dir: &Path,
+    repository: Option<&GitRepository>,
+    preloaded_registry: Option<&SidequestRegistry>,
 ) -> Result<Value, SidequestQueryError> {
     if !args.is_empty() {
         return Err(SidequestQueryError::Invalid(
             "history does not accept positional arguments".to_owned(),
         ));
     }
-    let registry = read_global_sidequests(home_dir)?;
-    let scope = caller_scope(repo_root)?;
+    let registry = load_or_reuse_registry(home_dir, preloaded_registry)?;
+    let scope = caller_scope_with_repository(repo_root, repository)?;
     let records = registry
         .sidequests
         .values()
@@ -247,10 +290,12 @@ fn inspect_sidequest(
     args: &[String],
     repo_root: Option<&Path>,
     home_dir: &Path,
+    repository: Option<&GitRepository>,
+    preloaded_registry: Option<&SidequestRegistry>,
 ) -> Result<Value, SidequestQueryError> {
     let target = required_name(args, "inspect")?;
-    let registry = read_global_sidequests(home_dir)?;
-    let scope = caller_scope(repo_root)?;
+    let registry = load_or_reuse_registry(home_dir, preloaded_registry)?;
+    let scope = caller_scope_with_repository(repo_root, repository)?;
     let entry = registry
         .sidequests
         .values()
@@ -266,14 +311,16 @@ fn review_sidequest(
     args: &[String],
     repo_root: Option<&Path>,
     home_dir: &Path,
+    repository: Option<&GitRepository>,
+    preloaded_registry: Option<&SidequestRegistry>,
 ) -> Result<Value, SidequestQueryError> {
     if args.len() > 1 {
         return Err(SidequestQueryError::Invalid(
             "'sd sidequest review' accepts at most one sidequest name or merge commit".to_owned(),
         ));
     }
-    let registry = read_global_sidequests(home_dir)?;
-    let scope = caller_scope(repo_root)?;
+    let registry = load_or_reuse_registry(home_dir, preloaded_registry)?;
+    let scope = caller_scope_with_repository(repo_root, repository)?;
     let entry = if let Some(target) = args.first() {
         if target.is_empty() {
             return Err(SidequestQueryError::Invalid(
@@ -340,6 +387,7 @@ fn review_sidequest(
 fn selected_entries<'a>(
     args: &[String],
     repo_root: Option<&Path>,
+    repository: Option<&GitRepository>,
     entries: &'a BTreeMap<String, SidequestEntry>,
     verb: &str,
 ) -> Result<Vec<&'a SidequestEntry>, SidequestQueryError> {
@@ -348,7 +396,7 @@ fn selected_entries<'a>(
             "{verb} accepts at most one sidequest name"
         )));
     }
-    let scope = caller_scope(repo_root)?;
+    let scope = caller_scope_with_repository(repo_root, repository)?;
     let visible = |entry: &&SidequestEntry| entry_in_scope(entry, &scope);
     if let Some(name) = args.first() {
         return entries
@@ -364,6 +412,16 @@ enum CallerScope {
     Global,
     Repo { identity: String },
     Hidden,
+}
+
+fn caller_scope_with_repository(
+    repo_root: Option<&Path>,
+    repository: Option<&GitRepository>,
+) -> Result<CallerScope, SidequestQueryError> {
+    if let Some(repository) = repository {
+        return caller_scope_for_repository(repository);
+    }
+    caller_scope(repo_root)
 }
 
 fn caller_scope(repo_root: Option<&Path>) -> Result<CallerScope, SidequestQueryError> {
@@ -438,7 +496,7 @@ fn status_record(entry: &SidequestEntry) -> Value {
     })
 }
 
-fn diagnose_record(entry: &SidequestEntry) -> Value {
+fn diagnose_record(entry: &SidequestEntry, caller_repository: Option<&GitRepository>) -> Value {
     let worktree_exists = Path::new(&entry.path).is_dir();
     let mut record = json!({
         "name": entry.name,
@@ -463,7 +521,7 @@ fn diagnose_record(entry: &SidequestEntry) -> Value {
         "cow": entry.cow,
         "recommendation": "Git evidence is unavailable. Inspect the repository and recorded refs before finish.",
     });
-    match diagnose_git_evidence(entry) {
+    match diagnose_git_evidence(entry, caller_repository) {
         Ok(evidence) => {
             record["streamTip"] = json!(evidence.stream_tip.to_string());
             record["originTip"] = json!(evidence.origin_tip.to_string());
@@ -498,9 +556,41 @@ struct DiagnoseGitEvidence {
     origin_ahead: bool,
 }
 
-fn diagnose_git_evidence(entry: &SidequestEntry) -> Result<DiagnoseGitEvidence, String> {
-    let repository = crate::git_engine::GitRepository::discover(&entry.repo_root)
-        .map_err(|error| format!("could not read repository {}: {error}", entry.repo_root))?;
+fn query_same_path(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+fn diagnose_git_evidence(
+    entry: &SidequestEntry,
+    caller_repository: Option<&GitRepository>,
+) -> Result<DiagnoseGitEvidence, String> {
+    let entry_repo_root = Path::new(&entry.repo_root);
+    let owned_repository;
+    let repository = match caller_repository.filter(|repo| {
+        repo.info()
+            .worktree
+            .as_deref()
+            .is_some_and(|worktree| query_same_path(worktree, entry_repo_root))
+            || repo
+                .info()
+                .common_git_dir
+                .parent()
+                .is_some_and(|common_root| query_same_path(common_root, entry_repo_root))
+    }) {
+        Some(repo) => repo,
+        None => {
+            owned_repository = GitRepository::discover(entry_repo_root).map_err(|error| {
+                format!("could not read repository {}: {error}", entry.repo_root)
+            })?;
+            &owned_repository
+        }
+    };
     let stream_ref = format!("refs/sd/streams/{}", entry.stream);
     let stream_tip = repository
         .resolve_commitish(&stream_ref)
@@ -705,7 +795,7 @@ mod tests {
             "unavailable",
             &home.join("missing-repository").to_string_lossy(),
         );
-        let record = diagnose_record(&entry);
+        let record = diagnose_record(&entry, None);
         fs::remove_dir_all(&home).required("remove diagnostic fixture");
         assert_eq!(record["evidenceStatus"], "unavailable");
         assert!(record["evidenceError"]

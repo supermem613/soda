@@ -340,6 +340,17 @@ pub fn inspect_git_interlock<P: AsRef<Path>>(
     inspect_repository(&repository, &root)
 }
 
+pub(crate) fn inspect_git_interlock_for_repository(
+    repository: &GitRepository,
+) -> Result<GitInterlockInspection, GitInterlockError> {
+    let root = repository
+        .info()
+        .worktree
+        .clone()
+        .ok_or_else(|| GitInterlockError::Invalid("repository has no worktree".to_owned()))?;
+    inspect_repository(repository, &absolute_path(&root)?)
+}
+
 pub fn inspect_developer_git_interlock<P: AsRef<Path>>(
     repository_root: P,
 ) -> Result<GitInterlockDeveloperInspection, GitInterlockError> {

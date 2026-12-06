@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use crate::git_engine::{GitRepository, GitRepositoryError};
 use crate::sidequest_registry::{
     mutate_global_sidequests, read_global_sidequests, try_mutate_global_sidequests, SidequestEntry,
-    SidequestMutateError, SidequestStoreError,
+    SidequestMutateError, SidequestRegistry, SidequestStoreError,
 };
 
 #[derive(Debug)]
@@ -75,6 +75,17 @@ pub fn run(
     repo_root: Option<&Path>,
     home_dir: &Path,
 ) -> Result<Value, SidequestLifecycleError> {
+    run_with_context(args, repo_root, home_dir, None, None, None)
+}
+
+pub(crate) fn run_with_context(
+    args: &[String],
+    repo_root: Option<&Path>,
+    home_dir: &Path,
+    discovered_repository: Option<GitRepository>,
+    preloaded_registry: Option<SidequestRegistry>,
+    prechecked_policy_repo: Option<&Path>,
+) -> Result<Value, SidequestLifecycleError> {
     let verb = args.first().ok_or_else(|| {
         SidequestLifecycleError::InvalidInput("sidequest verb is required".to_owned())
     })?;
@@ -84,7 +95,14 @@ pub fn run(
         "reclaim" => reclaim(args, repo_root, home_dir),
         "recover" => recover(args, repo_root, home_dir),
         "close" => close(args, home_dir),
-        "refresh" | "finish" => fold(args, repo_root, home_dir),
+        "refresh" | "finish" => fold(
+            args,
+            repo_root,
+            home_dir,
+            discovered_repository,
+            preloaded_registry,
+            prechecked_policy_repo,
+        ),
         other => Err(SidequestLifecycleError::InvalidInput(format!(
             "unknown sidequest lifecycle verb: {other}"
         ))),
@@ -660,8 +678,19 @@ fn fold(
     args: &[String],
     repo_root: Option<&Path>,
     home_dir: &Path,
+    discovered_repository: Option<GitRepository>,
+    preloaded_registry: Option<SidequestRegistry>,
+    prechecked_policy_repo: Option<&Path>,
 ) -> Result<Value, SidequestLifecycleError> {
-    crate::sidequest_fold::run(args, repo_root, home_dir).map_err(|error| match error {
+    crate::sidequest_fold::run_with_context(
+        args,
+        repo_root,
+        home_dir,
+        discovered_repository,
+        preloaded_registry,
+        prechecked_policy_repo,
+    )
+    .map_err(|error| match error {
         crate::sidequest_fold::SidequestFoldError::Disabled => SidequestLifecycleError::Disabled,
         crate::sidequest_fold::SidequestFoldError::InvalidInput(message) => {
             SidequestLifecycleError::InvalidInput(message)

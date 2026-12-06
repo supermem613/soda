@@ -417,6 +417,14 @@ pub fn initialize(
     initialize_with_refresh(repo_root, timestamp, true)
 }
 
+pub(crate) fn initialize_for_repository(
+    repository: &GitRepository,
+    repo_root: &Path,
+    timestamp: impl Into<String>,
+) -> Result<RepoMeta, WorkspaceInitError> {
+    initialize_with_repository(repository, repo_root, timestamp.into(), true)
+}
+
 fn initialize_with_refresh(
     repo_root: impl AsRef<Path>,
     timestamp: impl Into<String>,

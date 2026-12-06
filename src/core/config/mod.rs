@@ -826,6 +826,31 @@ pub fn sidequests_enabled_for_repo(
             .and_then(|dirs| dirs.common_git_dir.parent().map(Path::to_path_buf))
             .unwrap_or_else(|| root.to_path_buf())
     });
+    sidequests_enabled_with_repository_root(repo_root, repository_root, home_dir)
+}
+
+pub(crate) fn sidequests_enabled_for_common_git_dir(
+    repo_root: Option<&Path>,
+    common_git_dir: Option<&Path>,
+    home_dir: &Path,
+) -> Result<bool, ConfigError> {
+    match common_git_dir {
+        Some(dir) => {
+            let repository_root = dir
+                .parent()
+                .map(Path::to_path_buf)
+                .or_else(|| repo_root.map(Path::to_path_buf));
+            sidequests_enabled_with_repository_root(repo_root, repository_root, home_dir)
+        }
+        None => sidequests_enabled_for_repo(repo_root, home_dir),
+    }
+}
+
+fn sidequests_enabled_with_repository_root(
+    repo_root: Option<&Path>,
+    repository_root: Option<PathBuf>,
+    home_dir: &Path,
+) -> Result<bool, ConfigError> {
     let resolver = ConfigResolver::new(
         home_dir.to_path_buf(),
         repo_root.map(Path::to_path_buf),

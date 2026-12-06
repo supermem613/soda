@@ -52,16 +52,24 @@ pub(super) fn resolve_sidequest_policy_repo(
     verb: &str,
     args: &[String],
     repo_root: &Path,
-    home_dir: &Path,
+    registry: Option<&crate::sidequest_registry::SidequestRegistry>,
 ) -> PathBuf {
     if let Some(name) = sidequest_named_target(verb, args) {
-        if let Ok(registry) = crate::sidequest_registry::read_global_sidequests(home_dir) {
-            if let Some(entry) = registry.sidequests.get(name) {
-                return PathBuf::from(&entry.repo_root);
-            }
+        if let Some(entry) = registry.and_then(|registry| registry.sidequests.get(name)) {
+            return PathBuf::from(&entry.repo_root);
         }
     }
     repo_root.to_path_buf()
+}
+
+fn dispatch_same_path(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
 }
 
 pub(super) fn add_disabled_state(output: &mut Value) {
@@ -106,6 +114,7 @@ pub(super) fn merge_disabled_detail(detail_json: &str) -> String {
 pub(super) fn run_sidequest_command(
     args: &[String],
     repo_root: &Path,
+    discovered_repository: Option<GitRepository>,
     started_at: Instant,
 ) -> CliOutput {
     const SIDEQUEST_USAGE_HINT: &str = "Use: sd sidequest start <name> | sd sidequest list | sd sidequest metadata <name> | sd sidequest diagnose [<name>] | sd sidequest finish [<name>] | sd sidequest refresh [<name>] | sd sidequest status [<name>] | sd sidequest close [<name>] | sd sidequest history | sd sidequest inspect <mergeCommit|name> | sd sidequest review <name|mergeCommit> | sd sidequest abandon <name> | sd sidequest path <name> | sd sidequest reclaim [<name>]. Use ordinary 'sd sync' inside bound sidequests for remote updates.";
@@ -143,10 +152,42 @@ pub(super) fn run_sidequest_command(
             | "refresh"
             | "finish"
     );
+    let needs_preloaded_registry = sidequest_named_target(verb, args).is_some()
+        || matches!(
+            verb,
+            "list" | "status" | "diagnose" | "history" | "inspect" | "review"
+        );
+    let preloaded_registry = if needs_preloaded_registry {
+        crate::sidequest_registry::read_global_sidequests(&home_dir).ok()
+    } else {
+        None
+    };
+    let mut prechecked_policy_repo: Option<PathBuf> = None;
     let disabled = if is_known_verb {
-        let policy_repo = resolve_sidequest_policy_repo(verb, args, repo_root, &home_dir);
-        match crate::config::sidequests_enabled_for_repo(Some(&policy_repo), &home_dir) {
-            Ok(enabled) => !enabled,
+        let policy_repo =
+            resolve_sidequest_policy_repo(verb, args, repo_root, preloaded_registry.as_ref());
+        let matching_common_git_dir = discovered_repository
+            .as_ref()
+            .filter(|repo| {
+                dispatch_same_path(&policy_repo, repo_root)
+                    || repo
+                        .info()
+                        .worktree
+                        .as_deref()
+                        .is_some_and(|wt| dispatch_same_path(&policy_repo, wt))
+            })
+            .map(|repo| repo.info().common_git_dir.as_path());
+        match crate::config::sidequests_enabled_for_common_git_dir(
+            Some(&policy_repo),
+            matching_common_git_dir,
+            &home_dir,
+        ) {
+            Ok(enabled) => {
+                if enabled {
+                    prechecked_policy_repo = Some(policy_repo);
+                }
+                !enabled
+            }
             Err(error) => {
                 return CliOutput {
                     stdout: error_envelope(
@@ -168,22 +209,27 @@ pub(super) fn run_sidequest_command(
     } else {
         match verb {
             "list" | "path" | "metadata" | "status" | "diagnose" | "history" | "inspect"
-            | "review" => {
-                crate::sidequest_query::run(args, Some(repo_root), &home_dir).map_err(|error| {
-                    let invalid = matches!(
-                        error,
-                        crate::sidequest_query::SidequestQueryError::Invalid(_)
-                    );
-                    if invalid {
-                        SidequestCommandFailure::Invalid {
-                            message: error.to_string(),
-                            hint: USAGE_HINT,
-                        }
-                    } else {
-                        SidequestCommandFailure::Failed(error.to_string())
+            | "review" => crate::sidequest_query::run_with_context(
+                args,
+                Some(repo_root),
+                &home_dir,
+                discovered_repository.as_ref(),
+                preloaded_registry.as_ref(),
+            )
+            .map_err(|error| {
+                let invalid = matches!(
+                    error,
+                    crate::sidequest_query::SidequestQueryError::Invalid(_)
+                );
+                if invalid {
+                    SidequestCommandFailure::Invalid {
+                        message: error.to_string(),
+                        hint: USAGE_HINT,
                     }
-                })
-            }
+                } else {
+                    SidequestCommandFailure::Failed(error.to_string())
+                }
+            }),
             "start" => {
                 crate::sidequest_start::run(args, repo_root, &home_dir).map_err(|error| match error
                 {
@@ -200,26 +246,32 @@ pub(super) fn run_sidequest_command(
                 })
             }
             "abandon" | "reclaim" | "recover" | "close" | "refresh" | "finish" => {
-                crate::sidequest_lifecycle::run(args, Some(repo_root), &home_dir).map_err(|error| {
-                    match error {
-                        crate::sidequest_lifecycle::SidequestLifecycleError::Disabled => {
-                            SidequestCommandFailure::Disabled
-                        }
-                        crate::sidequest_lifecycle::SidequestLifecycleError::InvalidInput(
-                            message,
-                        ) => SidequestCommandFailure::Invalid {
+                crate::sidequest_lifecycle::run_with_context(
+                    args,
+                    Some(repo_root),
+                    &home_dir,
+                    discovered_repository,
+                    preloaded_registry,
+                    prechecked_policy_repo.as_deref(),
+                )
+                .map_err(|error| match error {
+                    crate::sidequest_lifecycle::SidequestLifecycleError::Disabled => {
+                        SidequestCommandFailure::Disabled
+                    }
+                    crate::sidequest_lifecycle::SidequestLifecycleError::InvalidInput(message) => {
+                        SidequestCommandFailure::Invalid {
                             message,
                             hint: USAGE_HINT,
-                        },
-                        crate::sidequest_lifecycle::SidequestLifecycleError::CheckFailed(error) => {
-                            SidequestCommandFailure::CheckFailed(error)
                         }
-                        crate::sidequest_lifecycle::SidequestLifecycleError::ReclaimRetained {
-                            message,
-                            results,
-                        } => SidequestCommandFailure::ReclaimRetained { message, results },
-                        error => SidequestCommandFailure::Failed(error.to_string()),
                     }
+                    crate::sidequest_lifecycle::SidequestLifecycleError::CheckFailed(error) => {
+                        SidequestCommandFailure::CheckFailed(error)
+                    }
+                    crate::sidequest_lifecycle::SidequestLifecycleError::ReclaimRetained {
+                        message,
+                        results,
+                    } => SidequestCommandFailure::ReclaimRetained { message, results },
+                    error => SidequestCommandFailure::Failed(error.to_string()),
                 })
             }
             "" => Err(SidequestCommandFailure::Invalid {

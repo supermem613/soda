@@ -11,7 +11,9 @@ use serde_json::{json, Value};
 use crate::git_engine::{GitReference, GitRepository, GitRepositoryError};
 use crate::sidecar;
 use crate::workspace::validate_changelist_name;
-use crate::workspace_init::{cli_workspace, worktree_name, WorkspaceContext};
+use crate::workspace_init::{
+    cli_workspace, cli_workspace_from_repository, worktree_name, WorkspaceContext,
+};
 use crate::workspace_paths::WorkspacePaths;
 
 pub const DEFAULT_STREAM: &str = "default";
@@ -861,10 +863,20 @@ pub(crate) fn record_refreshed_sidequest(
     child_root: &Path,
     name: &str,
 ) -> Result<(), StreamError> {
-    let timestamp = timestamp_now()?;
-    let context = cli_workspace(repo_root, timestamp.clone())
+    let origin = GitRepository::discover(repo_root)
         .map_err(|error| StreamError::Failed(error.to_string()))?;
     let child = GitRepository::discover(child_root)
+        .map_err(|error| StreamError::Failed(error.to_string()))?;
+    record_refreshed_sidequest_with_repositories(origin, &child, name)
+}
+
+pub(crate) fn record_refreshed_sidequest_with_repositories(
+    origin: GitRepository,
+    child: &GitRepository,
+    name: &str,
+) -> Result<(), StreamError> {
+    let timestamp = timestamp_now()?;
+    let context = cli_workspace_from_repository(origin, timestamp.clone())
         .map_err(|error| StreamError::Failed(error.to_string()))?;
     if child.info().common_git_dir != context.repository.info().common_git_dir
         || child.info().git_dir == child.info().common_git_dir
@@ -876,14 +888,14 @@ pub(crate) fn record_refreshed_sidequest(
     }
     let paths = WorkspacePaths::new(context.store.workspace_root());
     let mut loaded = load_state(&paths, &context, &timestamp)?;
-    let worktree = worktree_name(&child).map_err(|error| StreamError::Failed(error.to_string()))?;
+    let worktree = worktree_name(child).map_err(|error| StreamError::Failed(error.to_string()))?;
     if current_stream(&loaded.state, &worktree)? != name {
         return Err(StreamError::Failed(format!(
             "sidequest worktree is not owned by stream {name}"
         )));
     }
-    let head = current_head(&child)?;
-    if reference_target(&named_reference(&child, name)?, name)? != head {
+    let head = current_head(child)?;
+    if reference_target(&named_reference(child, name)?, name)? != head {
         return Err(StreamError::Failed(format!(
             "sidequest HEAD does not match stream {name}"
         )));

@@ -85,13 +85,30 @@ pub fn run(
     repo_root: Option<&Path>,
     home_dir: &Path,
 ) -> Result<Value, SidequestFoldError> {
+    run_with_context(args, repo_root, home_dir, None, None, None)
+}
+
+pub(crate) fn run_with_context(
+    args: &[String],
+    repo_root: Option<&Path>,
+    home_dir: &Path,
+    discovered_repository: Option<GitRepository>,
+    preloaded_registry: Option<SidequestRegistry>,
+    prechecked_policy_repo: Option<&Path>,
+) -> Result<Value, SidequestFoldError> {
     let verb = args.first().ok_or_else(|| {
         SidequestFoldError::InvalidInput("sidequest fold verb is required".to_owned())
     })?;
 
+    let context = FoldContext {
+        discovered_repository,
+        preloaded_registry,
+        prechecked_policy_repo: prechecked_policy_repo.map(Path::to_path_buf),
+    };
+
     match verb.as_str() {
-        "refresh" => refresh(args, repo_root, home_dir),
-        "finish" => finish(args, repo_root, home_dir).map(|value| match value {
+        "refresh" => refresh(args, repo_root, home_dir, context),
+        "finish" => finish(args, repo_root, home_dir, context).map(|value| match value {
             Value::Array(_) => value,
             record => Value::Array(vec![record]),
         }),
@@ -101,12 +118,55 @@ pub fn run(
     }
 }
 
-fn require_sidequests_enabled(
+#[derive(Default)]
+struct FoldContext {
+    discovered_repository: Option<GitRepository>,
+    preloaded_registry: Option<SidequestRegistry>,
+    prechecked_policy_repo: Option<PathBuf>,
+}
+
+fn repository_matches_path(repository: &GitRepository, path: &Path) -> bool {
+    repository
+        .info()
+        .worktree
+        .as_deref()
+        .is_some_and(|worktree| same_path(worktree, path))
+}
+
+fn take_or_discover_repository(
+    discovered: &mut Option<GitRepository>,
+    path: &Path,
+) -> Result<GitRepository, SidequestFoldError> {
+    if discovered
+        .as_ref()
+        .is_some_and(|repo| repository_matches_path(repo, path))
+    {
+        if let Some(repo) = discovered.take() {
+            return Ok(repo);
+        }
+    }
+    Ok(GitRepository::discover(path)?)
+}
+
+fn require_sidequests_enabled_with_context(
     repo_root: Option<&Path>,
     home_dir: &Path,
+    prechecked_policy_repo: Option<&Path>,
+    discovered_repository: Option<&GitRepository>,
 ) -> Result<(), SidequestFoldError> {
-    let enabled = crate::config::sidequests_enabled_for_repo(repo_root, home_dir)
-        .map_err(|error| SidequestFoldError::InvalidInput(error.to_string()))?;
+    if let (Some(root), Some(prechecked)) = (repo_root, prechecked_policy_repo) {
+        if same_path(root, prechecked) {
+            return Ok(());
+        }
+    }
+    let common_git_dir = repo_root.and_then(|root| {
+        discovered_repository
+            .filter(|repo| repository_matches_path(repo, root))
+            .map(|repo| repo.info().common_git_dir.as_path())
+    });
+    let enabled =
+        crate::config::sidequests_enabled_for_common_git_dir(repo_root, common_git_dir, home_dir)
+            .map_err(|error| SidequestFoldError::InvalidInput(error.to_string()))?;
     if !enabled {
         return Err(SidequestFoldError::Disabled);
     }
@@ -117,26 +177,51 @@ fn refresh(
     args: &[String],
     repo_root: Option<&Path>,
     home_dir: &Path,
+    mut context: FoldContext,
 ) -> Result<Value, SidequestFoldError> {
     if repo_root.is_some() {
-        require_sidequests_enabled(repo_root, home_dir)?;
+        require_sidequests_enabled_with_context(
+            repo_root,
+            home_dir,
+            context.prechecked_policy_repo.as_deref(),
+            context.discovered_repository.as_ref(),
+        )?;
     }
     let name = required_name(args, "refresh")?;
-    let registry = read_global_sidequests(home_dir)?;
+    let registry = match context.preloaded_registry.take() {
+        Some(registry) => registry,
+        None => read_global_sidequests(home_dir)?,
+    };
     let entry = registry
         .sidequests
         .get(&name)
         .cloned()
         .ok_or_else(|| no_such_sidequest(&name))?;
-    require_sidequests_enabled(Some(Path::new(&entry.repo_root)), home_dir)?;
-    let repository = GitRepository::discover(&entry.repo_root)?;
+    require_sidequests_enabled_with_context(
+        Some(Path::new(&entry.repo_root)),
+        home_dir,
+        context.prechecked_policy_repo.as_deref(),
+        context.discovered_repository.as_ref(),
+    )?;
+    let repository = take_or_discover_repository(
+        &mut context.discovered_repository,
+        Path::new(&entry.repo_root),
+    )?;
     let origin_tip = reference_target(&repository, &entry.origin_ref)?;
     let stream_ref = stream_reference(&entry.stream);
     let stream_tip = reference_target(&repository, &stream_ref)?;
-    let sidequest_repository = GitRepository::discover(&entry.path)?;
+    let sidequest_repository =
+        take_or_discover_repository(&mut context.discovered_repository, Path::new(&entry.path))?;
 
     if origin_tip.to_string() == entry.base_sha {
-        record_refresh(home_dir, &name, &entry.base_sha)?;
+        record_refresh(
+            home_dir,
+            &name,
+            &entry,
+            repository,
+            &sidequest_repository,
+            &entry.base_sha,
+        )?;
         return Ok(json!({
             "baseSha": entry.base_sha,
             "name": name,
@@ -148,7 +233,14 @@ fn refresh(
     if stream_tip.to_string() == entry.base_sha {
         repository.update_reference_cas(&stream_ref, origin_tip, Some(stream_tip))?;
         sidequest_repository.checkout_detached_verified_clean(origin_tip)?;
-        record_refresh(home_dir, &name, &origin_tip.to_string())?;
+        record_refresh(
+            home_dir,
+            &name,
+            &entry,
+            repository,
+            &sidequest_repository,
+            &origin_tip.to_string(),
+        )?;
         return Ok(json!({
             "baseSha": origin_tip.to_string(),
             "name": name,
@@ -195,7 +287,14 @@ fn refresh(
     )?;
     repository.update_reference_cas(&stream_ref, refreshed_tip, Some(stream_tip))?;
     sidequest_repository.checkout_detached_verified_clean(refreshed_tip)?;
-    record_refresh(home_dir, &name, &origin_tip.to_string())?;
+    record_refresh(
+        home_dir,
+        &name,
+        &entry,
+        repository,
+        &sidequest_repository,
+        &origin_tip.to_string(),
+    )?;
 
     Ok(json!({
         "baseSha": origin_tip.to_string(),
@@ -208,9 +307,15 @@ fn finish(
     args: &[String],
     repo_root: Option<&Path>,
     home_dir: &Path,
+    mut context: FoldContext,
 ) -> Result<Value, SidequestFoldError> {
     if repo_root.is_some() {
-        require_sidequests_enabled(repo_root, home_dir)?;
+        require_sidequests_enabled_with_context(
+            repo_root,
+            home_dir,
+            context.prechecked_policy_repo.as_deref(),
+            context.discovered_repository.as_ref(),
+        )?;
     }
     let options = parse_finish_args(args)?;
     if options.description.is_some()
@@ -228,13 +333,21 @@ fn finish(
     let name = options.name.clone().ok_or_else(|| {
         SidequestFoldError::InvalidInput("sidequest finish requires a name".to_owned())
     })?;
-    let registry = read_global_sidequests(home_dir)?;
+    let registry = match context.preloaded_registry.take() {
+        Some(registry) => registry,
+        None => read_global_sidequests(home_dir)?,
+    };
     let entry = registry
         .sidequests
         .get(&name)
         .cloned()
         .ok_or_else(|| no_such_sidequest(&name))?;
-    require_sidequests_enabled(Some(Path::new(&entry.repo_root)), home_dir)?;
+    require_sidequests_enabled_with_context(
+        Some(Path::new(&entry.repo_root)),
+        home_dir,
+        context.prechecked_policy_repo.as_deref(),
+        context.discovered_repository.as_ref(),
+    )?;
     if let Some(owner) = &options.owner {
         if entry.owner.as_deref() != Some(owner.as_str()) {
             return Err(SidequestFoldError::InvalidInput(format!(
@@ -258,17 +371,26 @@ fn finish(
     }
 
     if let Some(caller) = repo_root.filter(|_| entry.repo_identity.is_some()) {
-        let matches = crate::workspace_init::try_repo_identity(caller)
-            .ok()
-            .flatten()
-            .is_some_and(|identity| {
-                entry
-                    .repo_identity
-                    .as_deref()
-                    .is_some_and(|entry_identity| {
-                        crate::workspace_init::same_repo_identity(entry_identity, identity.as_str())
-                    })
-            });
+        let caller_identity = match context
+            .discovered_repository
+            .as_ref()
+            .filter(|repo| repository_matches_path(repo, caller))
+        {
+            Some(repo) => crate::workspace_init::try_repo_identity_for_repository(repo)
+                .ok()
+                .flatten(),
+            None => crate::workspace_init::try_repo_identity(caller)
+                .ok()
+                .flatten(),
+        };
+        let matches = caller_identity.is_some_and(|identity| {
+            entry
+                .repo_identity
+                .as_deref()
+                .is_some_and(|entry_identity| {
+                    crate::workspace_init::same_repo_identity(entry_identity, identity.as_str())
+                })
+        });
         if !matches {
             return Err(no_such_sidequest(&name));
         }
@@ -280,8 +402,12 @@ fn finish(
                 .to_owned(),
         )
     })?;
-    let recorded_repository = GitRepository::discover(&entry.repo_root)?;
-    let origin_path = resolve_origin_path(&entry, &registry, &recorded_repository)?;
+    let recorded_repository = take_or_discover_repository(
+        &mut context.discovered_repository,
+        Path::new(&entry.repo_root),
+    )?;
+    let (origin_path, validated_origin_repo) =
+        resolve_origin_path(&entry, &registry, &recorded_repository)?;
     let from_inside = same_path(caller, Path::new(&entry.path));
     let from_origin = same_path(caller, &origin_path);
     if !from_inside && !from_origin {
@@ -302,7 +428,10 @@ fn finish(
         &entry.stream,
         options.force,
     )?;
-    let repository = GitRepository::discover(&origin_path)?;
+    let repository = match validated_origin_repo {
+        Some(repo) => repo,
+        None => recorded_repository,
+    };
     let origin_tip = reference_target(&repository, &entry.origin_ref)?;
     let stream_ref = stream_reference(&entry.stream);
     let stream_tip = reference_target(&repository, &stream_ref)?;
@@ -317,13 +446,14 @@ fn finish(
     let sidequest_path = Path::new(&entry.path);
     let sidequest_exists = path_exists(sidequest_path)?;
     if sidequest_exists {
-        let sidequest_repository = GitRepository::discover(sidequest_path)?;
+        let sidequest_repository =
+            take_or_discover_repository(&mut context.discovered_repository, sidequest_path)?;
         ensure_clean(&sidequest_repository, &name)?;
     }
 
     if stream_tip == origin_tip || repository.is_ancestor(stream_tip, origin_tip)? {
         ensure_origin_fold_is_clean(&repository, &name, from_inside, &[])?;
-        restore_origin_git_interlock(&origin_path)?;
+        restore_origin_git_interlock(&origin_path, &repository)?;
         record_finish_bypass(home_dir, &entry, bypass.as_deref())?;
         let status = prune_sidequest(PruneSidequestInput {
             repository: &repository,
@@ -360,7 +490,7 @@ fn finish(
     ensure_origin_fold_is_clean(&repository, &name, from_inside, &merge.touched_paths)?;
 
     repository.require_commit_allowed()?;
-    restore_origin_git_interlock(&origin_path)?;
+    restore_origin_git_interlock(&origin_path, &repository)?;
     let signature = current_signature(
         home_dir,
         Path::new(&entry.repo_root),
@@ -401,18 +531,23 @@ fn finish(
     ))
 }
 
-fn restore_origin_git_interlock(origin_path: &Path) -> Result<(), SidequestFoldError> {
+fn restore_origin_git_interlock(
+    origin_path: &Path,
+    repository: &GitRepository,
+) -> Result<(), SidequestFoldError> {
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| SidequestFoldError::Clock("system clock is before Unix epoch".to_owned()))?
         .as_millis()
         .to_string();
-    crate::workspace_init::initialize(origin_path, timestamp).map_err(|error| {
-        SidequestFoldError::InvalidInput(format!(
-            "could not restore origin workspace metadata before sidequest cleanup: {error}"
-        ))
-    })?;
-    crate::interlock::inspect_git_interlock(origin_path)
+    crate::workspace_init::initialize_for_repository(repository, origin_path, timestamp).map_err(
+        |error| {
+            SidequestFoldError::InvalidInput(format!(
+                "could not restore origin workspace metadata before sidequest cleanup: {error}"
+            ))
+        },
+    )?;
+    crate::interlock::inspect_git_interlock_for_repository(repository)
         .and_then(|inspection| {
             if inspection.healthy && inspection.is_managed {
                 Ok(inspection)
@@ -486,7 +621,7 @@ fn resolve_origin_path(
     entry: &SidequestEntry,
     registry: &SidequestRegistry,
     recorded_repository: &GitRepository,
-) -> Result<PathBuf, SidequestFoldError> {
+) -> Result<(PathBuf, Option<GitRepository>), SidequestFoldError> {
     let root_path = Path::new(&entry.repo_root);
     if native_worktree_name(recorded_repository)? == entry.origin_wt_name {
         return validate_origin_path(entry, root_path, recorded_repository, false);
@@ -550,7 +685,7 @@ fn validate_origin_path(
     path: &Path,
     recorded_repository: &GitRepository,
     legacy_alias: bool,
-) -> Result<PathBuf, SidequestFoldError> {
+) -> Result<(PathBuf, Option<GitRepository>), SidequestFoldError> {
     if !path_exists(path)? {
         return Err(SidequestFoldError::Missing(format!(
             "origin worktree {} for sidequest {} is missing at {}",
@@ -558,6 +693,16 @@ fn validate_origin_path(
             entry.name,
             path.display()
         )));
+    }
+    if repository_matches_path(recorded_repository, path) {
+        if !legacy_alias && native_worktree_name(recorded_repository)? != entry.origin_wt_name {
+            return Err(SidequestFoldError::InvalidInput(format!(
+                "origin worktree at {} is not named {}",
+                path.display(),
+                entry.origin_wt_name
+            )));
+        }
+        return Ok((path.to_path_buf(), None));
     }
     let repository = GitRepository::discover(path)?;
     if !same_path(
@@ -576,7 +721,7 @@ fn validate_origin_path(
             entry.origin_wt_name
         )));
     }
-    Ok(path.to_path_buf())
+    Ok((path.to_path_buf(), Some(repository)))
 }
 
 fn is_legacy_native_origin(entry: &SidequestEntry, repository: &GitRepository) -> bool {
@@ -717,6 +862,14 @@ fn ensure_origin_fold_is_clean(
     from_inside: bool,
     footprint: &[String],
 ) -> Result<(), SidequestFoldError> {
+    if !from_inside {
+        if footprint.is_empty() {
+            return Ok(());
+        }
+        if repository.origin_footprint_is_clean(footprint)? {
+            return Ok(());
+        }
+    }
     let dirty_paths = repository
         .worktree_status()?
         .into_iter()
@@ -753,27 +906,31 @@ fn paths_collide(left: &str, right: &str) -> bool {
 }
 
 fn same_path(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
     match (left.canonicalize(), right.canonicalize()) {
         (Ok(left), Ok(right)) => left == right,
-        _ => left == right,
+        _ => false,
     }
 }
 
-fn record_refresh(home_dir: &Path, name: &str, base_sha: &str) -> Result<(), SidequestFoldError> {
-    let registry = read_global_sidequests(home_dir)?;
-    let entry = registry
-        .sidequests
-        .get(name)
-        .cloned()
-        .ok_or_else(|| no_such_sidequest(name))?;
-    crate::stream::record_refreshed_sidequest(
-        Path::new(&entry.repo_root),
-        Path::new(&entry.path),
+fn record_refresh(
+    home_dir: &Path,
+    name: &str,
+    entry: &SidequestEntry,
+    origin_repository: GitRepository,
+    sidequest_repository: &GitRepository,
+    base_sha: &str,
+) -> Result<(), SidequestFoldError> {
+    crate::stream::record_refreshed_sidequest_with_repositories(
+        origin_repository,
+        sidequest_repository,
         &entry.stream,
     )?;
     mutate_global_sidequests(home_dir, |registry| {
         if let Some(current) = registry.sidequests.get_mut(name) {
-            if current.same_instance(&entry) {
+            if current.same_instance(entry) {
                 current.base_sha = base_sha.to_owned();
             }
         }
@@ -978,6 +1135,7 @@ fn finish_batch(
                     &[String::from("refresh"), name.clone()],
                     Some(Path::new(&entry.repo_root)),
                     home_dir,
+                    FoldContext::default(),
                 )?;
                 if refreshed["status"] == "conflicted" {
                     let mut receipt = refreshed;
@@ -994,7 +1152,7 @@ fn finish_batch(
         if options.dry_run {
             args.push(String::from("-n"));
         }
-        records.push(finish(&args, repo_root, home_dir)?);
+        records.push(finish(&args, repo_root, home_dir, FoldContext::default())?);
     }
     Ok(Value::Array(records))
 }
