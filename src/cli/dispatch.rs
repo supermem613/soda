@@ -545,7 +545,7 @@ pub(super) fn run_workspace_command(
     repo_root: &Path,
     journal_event_id: Option<&str>,
     hook_journal: &mut Vec<JournalLifecycleHook>,
-    discovered_repository: Option<crate::git_engine::GitRepository>,
+    discovered_repository: &mut Option<crate::git_engine::GitRepository>,
 ) -> Result<Value, CliCommandError> {
     if !matches!(
         command,
@@ -628,14 +628,14 @@ pub(super) fn run_workspace_command(
             crate::merge::run_with_repository(
                 &[command.to_owned()],
                 repo_root,
-                discovered_repository,
+                discovered_repository.take(),
             )
             .map_err(|error| match error {
                 crate::merge::MergeError::Invalid(message) => CliCommandError::Invalid(message),
                 crate::merge::MergeError::Failed(message) => CliCommandError::Failed(message),
             })
         }
-        "merge" => crate::merge::run_with_repository(args, repo_root, discovered_repository)
+        "merge" => crate::merge::run_with_repository(args, repo_root, discovered_repository.take())
             .map_err(|error| match error {
                 crate::merge::MergeError::Invalid(message) => CliCommandError::Invalid(message),
                 crate::merge::MergeError::Failed(message) => CliCommandError::Failed(message),
@@ -653,7 +653,7 @@ pub(super) fn run_workspace_command(
             args,
             repo_root,
             journal_event_id,
-            discovered_repository,
+            discovered_repository.take(),
         )
         .map_err(|error| match error {
             crate::dpk_ops::DpkOpsError::Invalid(message) => CliCommandError::Invalid(message),
@@ -717,13 +717,13 @@ pub(super) fn run_workspace_command(
             crate::labels::LabelsError::Invalid(message) => CliCommandError::Invalid(message),
             crate::labels::LabelsError::Failed(message) => CliCommandError::Failed(message),
         }),
-        "opened" => run_opened_with_repository(args, repo_root, discovered_repository)
+        "opened" => run_opened_with_repository(args, repo_root, discovered_repository.take())
             .map(|output| output.value),
         "print" => crate::print::run(args, repo_root).map_err(|error| match error {
             crate::print::PrintError::Invalid(message) => CliCommandError::Invalid(message),
             crate::print::PrintError::Failed(message) => CliCommandError::Failed(message),
         }),
-        "shelf" => run_shelf_with_repository(args, repo_root, discovered_repository),
+        "shelf" => run_shelf_with_repository(args, repo_root, discovered_repository.take()),
         "status" => crate::status::run(args, repo_root).map_err(|error| match error {
             crate::status::StatusError::Invalid(message) => CliCommandError::Invalid(message),
             crate::status::StatusError::Failed(message) => CliCommandError::Failed(message),
@@ -734,7 +734,7 @@ pub(super) fn run_workspace_command(
             }
             crate::stream_ops::StreamOpsError::Failed(message) => CliCommandError::Failed(message),
         }),
-        "pull" | "push" | "sync" => crate::remote_sync::run_with_hook_journal_with_repository(
+        "pull" | "push" | "sync" => crate::remote_sync::run_with_hook_journal_with_repository_slot(
             command,
             args,
             repo_root,

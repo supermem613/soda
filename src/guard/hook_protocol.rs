@@ -693,7 +693,15 @@ fn lifecycle_hook_candidate_path_with_repository(
 }
 
 pub fn lifecycle_hook_path(repo_root: &Path, hook_name: &str) -> Result<Option<PathBuf>, String> {
-    match lifecycle_hook_candidate_path(repo_root, hook_name)? {
+    lifecycle_hook_path_with_repository(repo_root, hook_name, None)
+}
+
+pub(crate) fn lifecycle_hook_path_with_repository(
+    repo_root: &Path,
+    hook_name: &str,
+    open_repository: Option<&crate::git_engine::GitRepository>,
+) -> Result<Option<PathBuf>, String> {
+    match lifecycle_hook_candidate_path_with_repository(repo_root, open_repository, hook_name)? {
         LifecycleHookCandidate::Path(path) => Ok(path.is_file().then_some(path)),
         LifecycleHookCandidate::DeveloperDisabled => Ok(None),
     }

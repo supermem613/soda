@@ -489,6 +489,9 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
                 | "shelf"
         )
     );
+    let known_git_dir = discovered_repository
+        .as_ref()
+        .map(|repository| repository.info().git_dir.clone());
     let (mut status_repository, mut command_repository) = if status_defers_staged_scan {
         (discovered_repository, None)
     } else if command_takes_repository {
@@ -681,7 +684,7 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
                             .as_ref()
                             .map(|capture| capture.event_id.as_str()),
                         &mut hook_journal,
-                        command_repository.take(),
+                        &mut command_repository,
                     )
                 };
                 match command_result {
@@ -695,7 +698,17 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
                             if unchanged {
                                 dispatch.before_head.clone()
                             } else {
-                                read_repository_head(repo_root.as_ref())
+                                if command_repository.is_none() {
+                                    command_repository = open_post_command_repository(
+                                        command,
+                                        repo_root.as_ref(),
+                                        known_git_dir.as_deref(),
+                                    );
+                                }
+                                command_repository
+                                    .as_ref()
+                                    .and_then(|repository| repository.head_commit().ok())
+                                    .map(|head| head.to_string())
                             }
                         });
                         match attach_lifecycle_hook(
@@ -704,6 +717,7 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
                             lifecycle.as_ref(),
                             after_head.as_deref(),
                             repo_root.as_ref(),
+                            command_repository.as_ref(),
                             &mut hook_journal,
                         ) {
                             Ok((data, hook)) => CliOutput {
@@ -792,7 +806,12 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
                 .is_some_and(StagedIndexFingerprint::matches_current)
         })
     {
-        match prepare_staged_index(repo_root.as_ref(), &args, false) {
+        match prepare_staged_index_with_repository(
+            repo_root.as_ref(),
+            &args,
+            false,
+            command_repository.take(),
+        ) {
             Ok((Some(message), _)) if Some(&message) != staging_message.as_ref() => {
                 output.stderr.push_str("soda: ");
                 output.stderr.push_str(&message);
@@ -1021,14 +1040,6 @@ fn staged_index_warning_for_repository(repository: &GitRepository) -> Option<Str
             "warning: could not inspect staged index content: {error}"
         )),
     }
-}
-
-fn prepare_staged_index(
-    repo_root: &Path,
-    args: &[String],
-    read_only: bool,
-) -> Result<(Option<String>, Option<GitRepository>), crate::git_engine::GitRepositoryError> {
-    prepare_staged_index_with_repository(repo_root, args, read_only, None)
 }
 
 fn prepare_staged_index_with_repository(
@@ -1336,12 +1347,28 @@ fn read_repository_head(repo_root: &Path) -> Option<String> {
         .map(|head| head.to_string())
 }
 
+fn open_post_command_repository(
+    command: &str,
+    repo_root: &Path,
+    known_git_dir: Option<&Path>,
+) -> Option<GitRepository> {
+    if !matches!(command, "init" | "uninit" | "clone") {
+        if let Some(git_dir) = known_git_dir {
+            if let Ok(repository) = GitRepository::open(git_dir) {
+                return Some(repository);
+            }
+        }
+    }
+    GitRepository::discover(repo_root).ok()
+}
+
 fn attach_lifecycle_hook(
     command: &str,
     data: &Value,
     lifecycle: Option<&LifecycleDispatch>,
     after_head: Option<&str>,
     repo_root: &Path,
+    open_repository: Option<&GitRepository>,
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<(Value, Option<crate::hook_protocol::HookResultV1>), String> {
     let Some(lifecycle) = lifecycle else {
@@ -1390,7 +1417,11 @@ fn attach_lifecycle_hook(
     };
 
     if matches!(
-        crate::hook_protocol::lifecycle_hook_path(repo_root, hook_name),
+        crate::hook_protocol::lifecycle_hook_path_with_repository(
+            repo_root,
+            hook_name,
+            open_repository,
+        ),
         Ok(None)
     ) {
         return Ok((data.clone(), None));

@@ -371,7 +371,25 @@ pub(crate) fn run_with_hook_journal_with_repository(
     args: &[String],
     requested_root: &Path,
     hook_journal: &mut Vec<JournalLifecycleHook>,
-    provided_repository: Option<GitRepository>,
+    mut provided_repository: Option<GitRepository>,
+    enforce_transaction_barrier: bool,
+) -> Result<Value, RemoteSyncError> {
+    run_with_hook_journal_with_repository_slot(
+        command,
+        args,
+        requested_root,
+        hook_journal,
+        &mut provided_repository,
+        enforce_transaction_barrier,
+    )
+}
+
+pub(crate) fn run_with_hook_journal_with_repository_slot(
+    command: &str,
+    args: &[String],
+    requested_root: &Path,
+    hook_journal: &mut Vec<JournalLifecycleHook>,
+    repository_slot: &mut Option<GitRepository>,
     enforce_transaction_barrier: bool,
 ) -> Result<Value, RemoteSyncError> {
     let operation = match command {
@@ -384,7 +402,7 @@ pub(crate) fn run_with_hook_journal_with_repository(
             )))
         }
     };
-    let repository = match provided_repository {
+    let repository = match repository_slot.take() {
         Some(repository) => repository,
         None => GitRepository::discover(requested_root).map_err(|error| {
             RemoteSyncError::Failed(WorkspaceInitError::Discovery(error).to_string())
@@ -403,14 +421,21 @@ pub(crate) fn run_with_hook_journal_with_repository(
     }
     .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
     if matches!(operation, Operation::Push | Operation::Sync) {
-        crate::config::require_push_allowed(&context.repository.info().common_git_dir)
-            .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+        if let Err(error) =
+            crate::config::require_push_allowed(&context.repository.info().common_git_dir)
+                .map_err(|error| RemoteSyncError::Failed(error.to_string()))
+        {
+            *repository_slot = Some(context.repository);
+            return Err(error);
+        }
     }
-    match operation {
+    let result = match operation {
         Operation::Pull => run_pull(&context, &timestamp, parse_pull(args)?),
         Operation::Push => run_push(&context, &timestamp, parse_push(args)?, hook_journal),
         Operation::Sync => run_sync(&context, &timestamp, parse_sync(args)?, hook_journal),
-    }
+    };
+    *repository_slot = Some(context.repository);
+    result
 }
 
 fn run_pull(

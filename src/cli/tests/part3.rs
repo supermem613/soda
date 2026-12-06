@@ -1013,6 +1013,7 @@ fn lifecycle_boundaries_dispatch_expected_hooks_once_and_honor_no_hooks() {
         preview: false,
         before_head: Some(before.clone()),
     };
+    let open_repo = GitRepository::discover(root).required("open lifecycle repository");
     let mut hook_journal = Vec::new();
 
     let (pull_data, pull_hook) = attach_lifecycle_hook(
@@ -1021,6 +1022,7 @@ fn lifecycle_boundaries_dispatch_expected_hooks_once_and_honor_no_hooks() {
         Some(&dispatch),
         Some(&after),
         root,
+        None,
         &mut hook_journal,
     )
     .required("dispatch pull lifecycle hook");
@@ -1039,6 +1041,7 @@ fn lifecycle_boundaries_dispatch_expected_hooks_once_and_honor_no_hooks() {
         Some(&dispatch),
         Some(&after),
         root,
+        Some(&open_repo),
         &mut hook_journal,
     )
     .required("dispatch sync lifecycle hook");
@@ -1057,6 +1060,7 @@ fn lifecycle_boundaries_dispatch_expected_hooks_once_and_honor_no_hooks() {
         Some(&dispatch),
         Some(&after),
         root,
+        None,
         &mut hook_journal,
     )
     .required("dispatch stream lifecycle hook");
@@ -1084,6 +1088,7 @@ fn lifecycle_boundaries_dispatch_expected_hooks_once_and_honor_no_hooks() {
         Some(&no_hooks),
         Some(&after),
         root,
+        Some(&open_repo),
         &mut hook_journal,
     )
     .required("dispatch skipped lifecycle hook");
@@ -1135,6 +1140,7 @@ fn lifecycle_hook_failure_is_journaled_and_next_invocation_recovers() {
         Some(&first_dispatch),
         Some(&first_after),
         root,
+        None,
         &mut first_journal,
     )
     .required("attach failed lifecycle hook");
@@ -1177,6 +1183,7 @@ fn lifecycle_hook_failure_is_journaled_and_next_invocation_recovers() {
         Some(&second_dispatch),
         Some(&second_after),
         root,
+        None,
         &mut second_journal,
     )
     .required("attach recovered lifecycle hook");
