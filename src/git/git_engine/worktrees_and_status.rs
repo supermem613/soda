@@ -776,9 +776,13 @@ impl GitRepository {
     }
 
     pub(crate) fn staged_index_entries(&self) -> Result<Vec<GitIndexEntry>, GitRepositoryError> {
-        let index = self
+        let mut index = self
             ._repository
             .index()
+            .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
+        // WHY: Reload from disk if an atomic index transaction replaced .git/index after caching.
+        index
+            .read(false)
             .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
         let mut conflicted = BTreeSet::new();
         let conflicts = index

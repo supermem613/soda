@@ -1762,6 +1762,10 @@ impl GitRepository {
                 message: format!("{error}; original index backup: {}", backup_path.display()),
             }));
         }
+        // WHY: Force-refresh this handle's cached index so immediate staged checks see the published index.
+        if let Ok(mut index) = self._repository.index() {
+            let _ = index.read(true);
+        }
         Ok(backup_path)
     }
 
