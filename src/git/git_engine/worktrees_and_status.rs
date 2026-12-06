@@ -868,12 +868,12 @@ impl GitRepository {
         commit: Oid,
         paths: &[&str],
     ) -> Result<BTreeSet<String>, GitRepositoryError> {
-        if self.info.worktree.is_none() {
-            return Err(GitRepositoryError::Status(GitErrorDetails {
+        let worktree = self.info.worktree.as_deref().ok_or_else(|| {
+            GitRepositoryError::Status(GitErrorDetails {
                 code: "MissingWorktree".to_owned(),
                 message: "repository has no configured worktree".to_owned(),
-            }));
-        }
+            })
+        })?;
         if paths.is_empty() {
             return Ok(BTreeSet::new());
         }
@@ -884,32 +884,107 @@ impl GitRepository {
         let tree = commit
             .tree()
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let filemode_enabled = self.core_filemode_enabled()?;
+        let mut clean_session = trees_and_blobs::WorktreeCleanSession::new_read_only(self);
+        let mut changed = BTreeSet::new();
+        let mut fallback_paths = Vec::new();
+        // WHY: libgit2's diff_tree_to_workdir with include_untracked walks the entire worktree
+        // even when pathspecs are provided. Compare regular tracked blobs directly in O(|paths|)
+        // and fall back to libgit2 only for non-regular, untracked, or unreadable paths.
+        for &path in paths {
+            let path_ref = Path::new(path);
+            let Ok(entry) = tree.get_path(path_ref) else {
+                fallback_paths.push(path);
+                continue;
+            };
+            if entry.kind() != Some(git2::ObjectType::Blob)
+                || !matches!(entry.filemode(), 0o100644 | 0o100755)
+            {
+                fallback_paths.push(path);
+                continue;
+            }
+            let worktree_path = worktree.join(path_ref);
+            let metadata = match std::fs::symlink_metadata(&worktree_path) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    changed.insert(path.to_owned());
+                    continue;
+                }
+                Err(_) => {
+                    fallback_paths.push(path);
+                    continue;
+                }
+            };
+            if !metadata.file_type().is_file() {
+                changed.insert(path.to_owned());
+                continue;
+            }
+            if filemode_enabled {
+                #[cfg(unix)]
+                let worktree_executable = {
+                    use std::os::unix::fs::PermissionsExt;
+                    metadata.permissions().mode() & 0o111 != 0
+                };
+                #[cfg(not(unix))]
+                let worktree_executable = false;
+                if worktree_executable != (entry.filemode() == 0o100755) {
+                    changed.insert(path.to_owned());
+                    continue;
+                }
+            }
+            let bytes = match std::fs::read(&worktree_path) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    changed.insert(path.to_owned());
+                    continue;
+                }
+                Err(_) => {
+                    fallback_paths.push(path);
+                    continue;
+                }
+            };
+            let Ok(cleaned) = clean_session.clean_worktree_form(path_ref, &bytes) else {
+                fallback_paths.push(path);
+                continue;
+            };
+            let Ok(blob_oid) = git2::Oid::hash_object(git2::ObjectType::Blob, &cleaned) else {
+                fallback_paths.push(path);
+                continue;
+            };
+            if blob_oid != entry.id() {
+                changed.insert(path.to_owned());
+            }
+        }
+        clean_session.finish()?;
+        if fallback_paths.is_empty() {
+            return Ok(changed);
+        }
         let mut options = git2::DiffOptions::new();
         options
             .include_untracked(true)
             .recurse_untracked_dirs(true)
             .disable_pathspec_match(true);
-        for path in paths {
+        for path in fallback_paths {
             options.pathspec(path);
         }
         let diff = self
             ._repository
             .diff_tree_to_workdir(Some(&tree), Some(&mut options))
             .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
-        diff.deltas()
-            .map(|delta| {
-                delta
-                    .new_file()
-                    .path()
-                    .or_else(|| delta.old_file().path())
-                    .ok_or(GitRepositoryError::NonUtf8Path)
-                    .and_then(|path| {
-                        path.to_str()
-                            .map(str::to_owned)
-                            .ok_or(GitRepositoryError::NonUtf8Path)
-                    })
-            })
-            .collect()
+        for delta in diff.deltas() {
+            let delta_path = delta
+                .new_file()
+                .path()
+                .or_else(|| delta.old_file().path())
+                .ok_or(GitRepositoryError::NonUtf8Path)
+                .and_then(|path| {
+                    path.to_str()
+                        .map(str::to_owned)
+                        .ok_or(GitRepositoryError::NonUtf8Path)
+                })?;
+            changed.insert(delta_path);
+        }
+        Ok(changed)
     }
 
     pub(crate) fn staged_index_issues(
