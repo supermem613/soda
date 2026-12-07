@@ -125,6 +125,14 @@ struct ModuleBodySource<'a> {
     items: &'a [syn::Item],
 }
 
+struct ModuleDiscoveryContext<'a, 'b> {
+    files: &'a [ParsedFile],
+    by_canonical: &'b HashMap<PathBuf, usize>,
+    visited_files: &'b mut HashSet<PathBuf>,
+    covered_files: &'b mut HashSet<PathBuf>,
+    bodies: &'b mut Vec<ModuleBodySource<'a>>,
+}
+
 impl CrateModel {
     pub(super) fn build(
         files: &[ParsedFile],
@@ -168,16 +176,19 @@ impl CrateModel {
         let mut bodies: Vec<ModuleBodySource<'_>> = Vec::new();
         let root_items = &files[root_file_index].syntax.items;
         let root_dir = module_search_dir(&files[root_file_index].path, &[]);
-        model.discover_modules(
+        let mut discovery = ModuleDiscoveryContext {
             files,
-            &by_canonical,
+            by_canonical: &by_canonical,
+            visited_files: &mut visited_files,
+            covered_files,
+            bodies: &mut bodies,
+        };
+        model.discover_modules(
+            &mut discovery,
             root_id,
             root_file_index,
             root_items,
             &root_dir,
-            &mut visited_files,
-            covered_files,
-            &mut bodies,
         );
 
         for body in &bodies {
@@ -196,20 +207,15 @@ impl CrateModel {
         model
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn discover_modules<'a>(
         &mut self,
-        files: &'a [ParsedFile],
-        by_canonical: &HashMap<PathBuf, usize>,
+        ctx: &mut ModuleDiscoveryContext<'a, '_>,
         module_id: ModuleId,
         file_index: usize,
         items: &'a [syn::Item],
         search_dir: &Path,
-        visited_files: &mut HashSet<PathBuf>,
-        covered_files: &mut HashSet<PathBuf>,
-        bodies: &mut Vec<ModuleBodySource<'a>>,
     ) {
-        bodies.push(ModuleBodySource {
+        ctx.bodies.push(ModuleBodySource {
             module_id,
             file_index,
             items,
@@ -255,26 +261,16 @@ impl CrateModel {
                     .insert(mod_name.clone(), child_id);
 
                 let nested_dir = search_dir.join(&mod_name);
-                self.discover_modules(
-                    files,
-                    by_canonical,
-                    child_id,
-                    file_index,
-                    inline_items,
-                    &nested_dir,
-                    visited_files,
-                    covered_files,
-                    bodies,
-                );
+                self.discover_modules(ctx, child_id, file_index, inline_items, &nested_dir);
                 continue;
             }
 
             let resolved_file = resolve_external_mod_file(
-                &files[file_index].path,
+                &ctx.files[file_index].path,
                 search_dir,
                 &mod_name,
                 &item_mod.attrs,
-                by_canonical,
+                ctx.by_canonical,
             );
             let child_file_index = resolved_file.unwrap_or(file_index);
             let (decl_line, decl_column) = if resolved_file.is_some() {
@@ -304,20 +300,16 @@ impl CrateModel {
                 .insert(mod_name, child_id);
 
             if let Some(target_index) = resolved_file {
-                let canonical = files[target_index].canonical.clone();
-                if visited_files.insert(canonical.clone()) {
-                    covered_files.insert(canonical);
-                    let child_search_dir = module_search_dir(&files[target_index].path, &[]);
+                let canonical = ctx.files[target_index].canonical.clone();
+                if ctx.visited_files.insert(canonical.clone()) {
+                    ctx.covered_files.insert(canonical);
+                    let child_search_dir = module_search_dir(&ctx.files[target_index].path, &[]);
                     self.discover_modules(
-                        files,
-                        by_canonical,
+                        ctx,
                         child_id,
                         target_index,
-                        &files[target_index].syntax.items,
+                        &ctx.files[target_index].syntax.items,
                         &child_search_dir,
-                        visited_files,
-                        covered_files,
-                        bodies,
                     );
                 }
             }

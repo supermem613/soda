@@ -1,6 +1,22 @@
 use super::*;
 
+struct ReconcileInputs<FP, FS> {
+    pending_fallback: PendingState,
+    state_fallback: WorkspaceState,
+    write_pending: FP,
+    write_state: FS,
+    observe_worktree: bool,
+}
+
 impl WorkspaceStore {
+    pub fn write_pending_to_path(path: &Path, state: &PendingState) -> Result<(), SidecarError> {
+        sidecar::write_pending(path, state)
+    }
+
+    pub fn write_pending_state(&self, state: &PendingState) -> Result<(), SidecarError> {
+        Self::write_pending_to_path(&self.pending_path(), state)
+    }
+
     pub fn with_submit_lock<T, E, F>(
         &self,
         timestamp: &str,
@@ -154,11 +170,13 @@ impl WorkspaceStore {
         self.reconcile_with_writers_inner(
             repository,
             timestamp,
-            pending_fallback,
-            state_fallback,
-            sidecar::write_pending,
-            sidecar::write_state,
-            false,
+            ReconcileInputs {
+                pending_fallback,
+                state_fallback,
+                write_pending: sidecar::write_pending,
+                write_state: sidecar::write_state,
+                observe_worktree: false,
+            },
         )
     }
 
@@ -178,29 +196,33 @@ impl WorkspaceStore {
         self.reconcile_with_writers_inner(
             repository,
             timestamp,
-            pending_fallback,
-            state_fallback,
-            write_pending,
-            write_state,
-            true,
+            ReconcileInputs {
+                pending_fallback,
+                state_fallback,
+                write_pending,
+                write_state,
+                observe_worktree: true,
+            },
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn reconcile_with_writers_inner<FP, FS>(
         &self,
         repository: &crate::git_engine::GitRepository,
         timestamp: &str,
-        pending_fallback: PendingState,
-        state_fallback: WorkspaceState,
-        write_pending: FP,
-        write_state: FS,
-        observe_worktree: bool,
+        inputs: ReconcileInputs<FP, FS>,
     ) -> Result<crate::reconcile::ReconcileReport, WorkspaceStoreError>
     where
         FP: FnOnce(&Path, &PendingState) -> Result<(), SidecarError>,
         FS: FnOnce(&Path, &WorkspaceState) -> Result<(), SidecarError>,
     {
+        let ReconcileInputs {
+            pending_fallback,
+            state_fallback,
+            write_pending,
+            write_state,
+            observe_worktree,
+        } = inputs;
         let lock_path = self.lock_path();
         let pending_path = self.pending_path();
         let state_path = self.paths.state_path(&self.worktree);

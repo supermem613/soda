@@ -22,7 +22,6 @@ use crate::workspace_store::WorkspaceStore;
 
 const PERF_REPORT_RETENTION: usize = 20;
 const UNDO_HYGIENE_GRACE_MS: u128 = 5 * 60 * 1_000;
-const STREAMS_SCHEMA_VERSION: u64 = 4;
 
 #[derive(Debug)]
 pub struct DoctorResult {
@@ -655,7 +654,7 @@ fn stream_diagnostics(repo_root: &Path, fix: bool) -> Vec<Check> {
 
     let mut checks = Vec::new();
     let schema_version = object.get("schemaVersion").and_then(Value::as_u64);
-    if schema_version != Some(STREAMS_SCHEMA_VERSION) {
+    if schema_version != Some(u64::from(crate::stream::STREAMS_SCHEMA_VERSION)) {
         checks.push(Check::issue(
             "streams-schema",
             format!(
@@ -675,7 +674,7 @@ fn stream_diagnostics(repo_root: &Path, fix: bool) -> Vec<Check> {
         ));
     }
 
-    let fix = fix && schema_version == Some(STREAMS_SCHEMA_VERSION);
+    let fix = fix && schema_version == Some(u64::from(crate::stream::STREAMS_SCHEMA_VERSION));
     if object
         .get("current")
         .is_some_and(|value| !value.is_object())

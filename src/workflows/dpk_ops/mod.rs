@@ -11,7 +11,8 @@ mod path_resolver;
 use path_resolver::PackPathResolver;
 
 use crate::dpk::{
-    read_archive, write_archive, DpkAction, DpkArchive, DpkFileType, DpkManifest, DpkRecord,
+    read_archive, write_archive, DpkAction, DpkArchive, DpkFileType, DpkManifest, DpkPayloads,
+    DpkRecord,
 };
 pub use crate::dpk_transform::DpkOpsError;
 use crate::dpk_transform::{is_text, read_diff_bundle};
@@ -339,9 +340,7 @@ fn submitted_pack(
             depot_path.clone(),
             base_rev,
             depot_path,
-            orig,
-            changed,
-            None,
+            DpkPayloads::new(orig, changed, None),
         ));
     }
     if records.is_empty() {
@@ -1001,9 +1000,7 @@ fn pack_records(
             old_depot.clone(),
             1,
             old_depot,
-            delete_base,
-            None,
-            None,
+            DpkPayloads::new(delete_base, None, None),
         );
         let add_record = DpkRecord::new(
             0,
@@ -1012,9 +1009,7 @@ fn pack_records(
             new_depot.clone(),
             0,
             new_depot,
-            None,
-            Some(add_changed),
-            None,
+            DpkPayloads::new(None, Some(add_changed), None),
         );
         return Ok(vec![delete_record, add_record]);
     }
@@ -1108,9 +1103,7 @@ fn pack_record(
         depot_path.clone(),
         base_rev,
         depot_path,
-        base,
-        changed,
-        None,
+        DpkPayloads::new(base, changed, None),
     ))
 }
 

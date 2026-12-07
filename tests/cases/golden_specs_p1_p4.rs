@@ -1,0 +1,1782 @@
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use git2::{IndexAddOption, Repository, RepositoryInitOptions, Signature, Time};
+use serde_json::Value;
+use soda_rs::sidecar::PendingState;
+use soda_rs::workspace_paths::WorkspacePaths;
+use uuid::Uuid;
+
+use crate::support::oracle::{
+    assert_calibration_fails, diff_tree_digests, explore_bfs, run_history, snapshot_tree_digests,
+    Law, LawViolation, OracleDriver, ReachabilityTracker, StateMachine, TreeDigests, WriteEvent,
+};
+
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+
+struct GoldenFixture {
+    base: PathBuf,
+    root: PathBuf,
+    home: PathBuf,
+}
+
+impl GoldenFixture {
+    fn new(initial_files: &[(&str, &str)]) -> TestResult<Self> {
+        let base = std::env::temp_dir().join(format!("soda-golden-p1-p4-{}", Uuid::new_v4()));
+        let root = base.join("repo");
+        let home = base.join("home");
+        fs::create_dir_all(&root)?;
+        fs::create_dir_all(&home)?;
+        fs::write(home.join("empty.gitconfig"), "")?;
+
+        let mut options = RepositoryInitOptions::new();
+        options.initial_head("main");
+        let repository = Repository::init_opts(&root, &options)?;
+        {
+            let mut config = repository.config()?;
+            config.set_str("user.name", "Golden Oracle")?;
+            config.set_str("user.email", "golden-oracle@example.invalid")?;
+            config.set_bool("core.autocrlf", false)?;
+        }
+
+        for (relative, content) in initial_files {
+            let full = root.join(relative);
+            if let Some(parent) = full.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(full, content)?;
+        }
+
+        let mut index = repository.index()?;
+        index.add_all(["*"], IndexAddOption::DEFAULT, None)?;
+        index.write()?;
+        let tree = repository.find_tree(index.write_tree()?)?;
+        let signature = Signature::new(
+            "Golden Oracle",
+            "golden-oracle@example.invalid",
+            &Time::new(1_700_000_000, 0),
+        )?;
+        repository.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "Golden oracle seed",
+            &tree,
+            &[],
+        )?;
+        Ok(Self { base, root, home })
+    }
+
+    fn sd_raw(&self, args: &[&str]) -> (i32, String, String) {
+        crate::support::native_cli::run_in_process_cli(&self.root, &self.home, args)
+    }
+
+    fn sd_json(&self, args: &[&str]) -> TestResult<Value> {
+        let (code, stdout, stderr) = self.sd_raw(args);
+        if code != 0 {
+            return Err(format!("sd {:?} failed: stdout={stdout} stderr={stderr}", args).into());
+        }
+        let envelope: Value = serde_json::from_str(&stdout)
+            .map_err(|error| format!("sd {:?} invalid JSON: {error}; stdout={stdout}", args))?;
+        if envelope["ok"].as_bool() != Some(true) {
+            return Err(format!("sd {:?} returned ok!=true: {envelope}", args).into());
+        }
+        Ok(envelope["data"].clone())
+    }
+
+    fn write(&self, relative: &str, content: &str) -> TestResult {
+        let full = self.root.join(relative);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(full, content)?;
+        Ok(())
+    }
+
+    fn read(&self, relative: &str) -> TestResult<String> {
+        Ok(fs::read_to_string(self.root.join(relative))?)
+    }
+
+    fn snapshot_root(&self) -> TestResult<TreeDigests> {
+        Ok(snapshot_tree_digests(&self.root)?)
+    }
+
+    fn snapshot_sd(&self) -> TestResult<Option<TreeDigests>> {
+        let sd = self.root.join(".sd");
+        if sd.is_dir() {
+            Ok(Some(snapshot_tree_digests(&sd)?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn worktree_events(&self, before: &TreeDigests, after: &TreeDigests) -> Vec<WriteEvent> {
+        diff_tree_digests(before, after)
+            .into_iter()
+            .filter(|event| {
+                let path = event_path(event).replace('\\', "/");
+                !path.starts_with(".git/")
+                    && path != ".git"
+                    && !path.starts_with(".sd/")
+                    && path != ".sd"
+            })
+            .collect()
+    }
+
+    fn sd_events(before: Option<&TreeDigests>, after: Option<&TreeDigests>) -> Vec<WriteEvent> {
+        match (before, after) {
+            (None, None) => Vec::new(),
+            (None, Some(after)) => after
+                .keys()
+                .map(|path| WriteEvent::Created(path.to_string_lossy().into_owned()))
+                .collect(),
+            (Some(before), None) => before
+                .keys()
+                .map(|path| WriteEvent::Deleted(path.to_string_lossy().into_owned()))
+                .collect(),
+            (Some(before), Some(after)) => diff_tree_digests(before, after),
+        }
+    }
+
+    fn head_id(&self) -> TestResult<String> {
+        let repository = Repository::open(&self.root)?;
+        let oid = repository.head()?.peel_to_commit()?.id().to_string();
+        Ok(oid)
+    }
+
+    fn streams_json(&self) -> TestResult<Value> {
+        let bytes = fs::read(self.root.join(".sd").join("streams.json"))?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+}
+
+impl Drop for GoldenFixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.base);
+    }
+}
+
+fn event_path(event: &WriteEvent) -> &str {
+    match event {
+        WriteEvent::Created(path) | WriteEvent::Modified(path) | WriteEvent::Deleted(path) => path,
+    }
+}
+
+fn state_events(before: Option<&TreeDigests>, after: Option<&TreeDigests>) -> Vec<WriteEvent> {
+    GoldenFixture::sd_events(before, after)
+        .into_iter()
+        .filter(|event| !Path::new(event_path(event)).starts_with("journal"))
+        .collect()
+}
+
+fn violation(law_id: &str, detail: impl Into<String>, step_index: usize) -> LawViolation {
+    LawViolation {
+        law_id: law_id.to_owned(),
+        detail: detail.into(),
+        step_index,
+    }
+}
+
+fn require(
+    condition: bool,
+    law_id: &str,
+    detail: impl FnOnce() -> String,
+) -> Result<(), LawViolation> {
+    if condition {
+        Ok(())
+    } else {
+        Err(violation(law_id, detail(), 0))
+    }
+}
+
+fn history_error(error: LawViolation) -> std::io::Error {
+    std::io::Error::other(format!(
+        "{} at step {}: {}",
+        error.law_id, error.step_index, error.detail
+    ))
+}
+
+fn laws_for(path_id: &str, rows: &[(&str, &str, &str, &[&str])]) -> Vec<Law> {
+    rows.iter()
+        .map(|(id, statement, authority, limits)| Law {
+            id: (*id).to_owned(),
+            path_id: path_id.to_owned(),
+            statement: (*statement).to_owned(),
+            authority: (*authority).to_owned(),
+            limits: limits.iter().map(|limit| (*limit).to_owned()).collect(),
+        })
+        .collect()
+}
+
+fn p1_laws() -> Vec<Law> {
+    laws_for(
+        "P1",
+        &[
+            (
+                "P1-L1",
+                "Status before init reports an uninitialized repository and never creates .sd.",
+                "golden_paths P1; status lifecycle",
+                &["bounded pre-init worktree"],
+            ),
+            (
+                "P1-L2",
+                "Init creates .sd and makes later lifecycle status initialized.",
+                "golden_paths P1; init lifecycle",
+                &["one seeded repository"],
+            ),
+            (
+                "P1-L3",
+                "Clean removes untracked files and directories without deleting tracked files.",
+                "golden_paths P1; clean operation",
+                &[".git and .sd protected"],
+            ),
+            (
+                "P1-L4",
+                "Uninit removes .sd cleanly after lifecycle teardown.",
+                "golden_paths P1; uninit lifecycle",
+                &["Git repository remains"],
+            ),
+        ],
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum P1Action {
+    Status,
+    Init,
+    SeedClean,
+    Clean,
+    Uninit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct P1State {
+    initialized: bool,
+    ever_initialized: bool,
+    sd_exists: bool,
+    tracked_content: &'static str,
+    untracked_present: bool,
+    last_action: Option<P1Action>,
+}
+
+impl P1State {
+    fn new() -> Self {
+        Self {
+            initialized: false,
+            ever_initialized: false,
+            sd_exists: false,
+            tracked_content: "tracked baseline\n",
+            untracked_present: false,
+            last_action: None,
+        }
+    }
+}
+
+struct P1StateMachine {
+    broken: bool,
+}
+
+impl StateMachine for P1StateMachine {
+    type State = P1State;
+    type Action = P1Action;
+
+    fn initial_states(&self) -> Vec<Self::State> {
+        vec![P1State::new()]
+    }
+
+    fn available_actions(&self, state: &Self::State) -> Vec<Self::Action> {
+        let mut actions = vec![P1Action::Status];
+        if state.initialized {
+            actions.extend([P1Action::SeedClean, P1Action::Clean, P1Action::Uninit]);
+        } else {
+            actions.push(P1Action::Init);
+        }
+        actions
+    }
+
+    fn step(&self, state: &Self::State, action: &Self::Action) -> Self::State {
+        let mut next = state.clone();
+        next.last_action = Some(*action);
+        match action {
+            P1Action::Status => {
+                if self.broken && !state.ever_initialized {
+                    next.sd_exists = true;
+                }
+            }
+            P1Action::Init => {
+                next.initialized = true;
+                next.ever_initialized = true;
+                next.sd_exists = true;
+            }
+            P1Action::SeedClean => {
+                next.tracked_content = "tracked retained\n";
+                next.untracked_present = true;
+            }
+            P1Action::Clean => next.untracked_present = false,
+            P1Action::Uninit => {
+                next.initialized = false;
+                next.sd_exists = false;
+            }
+        }
+        next
+    }
+
+    fn check_invariants(&self, state: &Self::State, step_index: usize) -> Vec<LawViolation> {
+        let mut failures = Vec::new();
+        if !state.ever_initialized && (state.initialized || state.sd_exists) {
+            failures.push(violation(
+                "P1-L1",
+                "pre-init status created workspace state",
+                step_index,
+            ));
+        }
+        if state.last_action == Some(P1Action::Init) && (!state.initialized || !state.sd_exists)
+            || state.initialized && !state.sd_exists
+        {
+            failures.push(violation(
+                "P1-L2",
+                "initialized workspace lacks .sd",
+                step_index,
+            ));
+        }
+        if state.last_action == Some(P1Action::Clean) && state.untracked_present
+            || state.tracked_content.is_empty()
+        {
+            failures.push(violation(
+                "P1-L3",
+                "clean did not preserve tracked files or remove junk",
+                step_index,
+            ));
+        }
+        if state.ever_initialized && !state.initialized && state.sd_exists
+            || state.last_action == Some(P1Action::Uninit) && state.initialized
+        {
+            failures.push(violation(
+                "P1-L4",
+                "uninit left workspace state",
+                step_index,
+            ));
+        }
+        failures
+    }
+}
+
+#[test]
+fn p1_spec_bfs_and_calibration() -> TestResult {
+    let laws = p1_laws();
+    assert_eq!(laws.len(), 4);
+    let valid = P1StateMachine { broken: false };
+    let report = explore_bfs(&valid, 64, 8).map_err(|counterexample| {
+        std::io::Error::other(format!("P1 BFS violation: {:?}", counterexample.violation))
+    })?;
+    assert!(report.visited_states > 4 && report.max_depth_reached >= 4);
+    assert_calibration_fails("p1-broken-lifecycle", "P1-L1", || {
+        let broken = P1StateMachine { broken: true };
+        match explore_bfs(&broken, 64, 8) {
+            Err(counterexample) => {
+                assert_eq!(counterexample.trace, [P1Action::Status]);
+                Err(counterexample.violation)
+            }
+            Ok(_) => Ok(()),
+        }
+    });
+    Ok(())
+}
+
+#[derive(Clone, Debug)]
+struct P1Observed {
+    code: i32,
+    stdout: String,
+    stderr: String,
+    sd_exists: bool,
+    tracked_content: Option<String>,
+    junk_file: bool,
+    junk_dir: bool,
+    work_events: Vec<WriteEvent>,
+    sd_events: Vec<WriteEvent>,
+}
+
+struct P1OracleDriver {
+    fixture: GoldenFixture,
+    tracker: RefCell<ReachabilityTracker>,
+}
+
+impl P1OracleDriver {
+    fn new() -> TestResult<Self> {
+        Ok(Self {
+            fixture: GoldenFixture::new(&[("tracked.txt", "tracked baseline\n")])?,
+            tracker: RefCell::new(ReachabilityTracker::new()),
+        })
+    }
+}
+
+impl OracleDriver for P1OracleDriver {
+    type ModelState = P1State;
+    type Action = P1Action;
+    type Observed = P1Observed;
+
+    fn reset(&mut self) {}
+
+    fn apply_model(&mut self, state: &mut Self::ModelState, action: &Self::Action) {
+        *state = P1StateMachine { broken: false }.step(state, action);
+    }
+
+    fn apply_system(&mut self, action: &Self::Action) -> Self::Observed {
+        let before_root = self.fixture.snapshot_root().expect("P1 worktree snapshot");
+        let before_sd = self.fixture.snapshot_sd().expect("P1 .sd snapshot");
+        let (code, stdout, stderr) = match action {
+            P1Action::Status => self.fixture.sd_raw(&["status"]),
+            P1Action::Init => self.fixture.sd_raw(&["init"]),
+            P1Action::SeedClean => {
+                self.fixture
+                    .write("tracked.txt", "tracked retained\n")
+                    .expect("P1 tracked edit");
+                self.fixture
+                    .write("junk.tmp", "untracked\n")
+                    .expect("P1 untracked seed");
+                self.fixture
+                    .write("junk-dir/seed.tmp", "untracked directory\n")
+                    .expect("P1 untracked directory seed");
+                (0, String::new(), String::new())
+            }
+            P1Action::Clean => self.fixture.sd_raw(&["clean"]),
+            P1Action::Uninit => self.fixture.sd_raw(&["uninit"]),
+        };
+        let after_root = self.fixture.snapshot_root().expect("P1 worktree snapshot");
+        let after_sd = self.fixture.snapshot_sd().expect("P1 .sd snapshot");
+        P1Observed {
+            code,
+            stdout,
+            stderr,
+            sd_exists: self.fixture.root.join(".sd").exists(),
+            tracked_content: self.fixture.read("tracked.txt").ok(),
+            junk_file: self.fixture.root.join("junk.tmp").exists(),
+            junk_dir: self.fixture.root.join("junk-dir").exists(),
+            work_events: self.fixture.worktree_events(&before_root, &after_root),
+            sd_events: GoldenFixture::sd_events(before_sd.as_ref(), after_sd.as_ref()),
+        }
+    }
+
+    fn check_step(
+        &self,
+        model: &Self::ModelState,
+        observed: &Self::Observed,
+    ) -> Result<(), LawViolation> {
+        let action = model.last_action.expect("P1 model action");
+        let law = match action {
+            P1Action::Status if !model.ever_initialized => "P1-L1",
+            P1Action::Init | P1Action::Status if model.initialized => "P1-L2",
+            P1Action::SeedClean | P1Action::Clean => "P1-L3",
+            _ => "P1-L4",
+        };
+        require(observed.code == 0, law, || {
+            format!(
+                "{action:?} failed: stdout={} stderr={}",
+                observed.stdout, observed.stderr
+            )
+        })?;
+        require(
+            observed.sd_exists == model.sd_exists
+                && observed.tracked_content.as_deref() == Some(model.tracked_content)
+                && observed.junk_file == model.untracked_present
+                && observed.junk_dir == model.untracked_present,
+            law,
+            || format!("unexpected lifecycle state: model={model:?}, observed={observed:?}"),
+        )?;
+        match action {
+            P1Action::Status => {
+                let status: Value = serde_json::from_str(&observed.stdout)
+                    .map_err(|error| violation(law, format!("invalid status JSON: {error}"), 0))?;
+                require(
+                    status["ok"] == true
+                        && status["data"]["summary"]["initialized"].as_bool()
+                            == Some(model.initialized)
+                        && observed.work_events.is_empty()
+                        && (model.initialized || observed.sd_events.is_empty()),
+                    law,
+                    || format!("wrong lifecycle status or unexpected writes: {observed:?}"),
+                )?;
+            }
+            P1Action::Init | P1Action::Uninit => {
+                let event = if action == P1Action::Init {
+                    WriteEvent::Created("meta.json".to_owned())
+                } else {
+                    WriteEvent::Deleted("meta.json".to_owned())
+                };
+                require(
+                    observed.work_events.is_empty() && observed.sd_events.contains(&event),
+                    law,
+                    || format!("expected {event:?} without worktree writes: {observed:?}"),
+                )?;
+                if action == P1Action::Init {
+                    return Ok(());
+                }
+            }
+            P1Action::SeedClean => return Ok(()),
+            P1Action::Clean => {
+                require(
+                    observed.work_events.len() == 2
+                        && observed.work_events.iter().all(|event| {
+                            matches!(
+                                event, WriteEvent::Deleted(path)
+                                    if Path::new(path) == Path::new("junk.tmp")
+                                        || Path::new(path) == Path::new("junk-dir/seed.tmp")
+                            )
+                        }),
+                    law,
+                    || format!("clean did not delete exactly the seeded junk: {observed:?}"),
+                )?;
+            }
+        }
+        self.tracker.borrow_mut().record_law(law);
+        Ok(())
+    }
+}
+
+#[test]
+fn p1_oracle_write_trace() -> TestResult {
+    let laws = p1_laws();
+    assert!(laws.iter().all(|law| law.path_id == "P1"));
+    let mut driver = P1OracleDriver::new()?;
+    assert!(!driver.fixture.root.join(".sd").exists());
+    let initial_head = driver.fixture.head_id()?;
+    let actions = [
+        P1Action::Status,
+        P1Action::Init,
+        P1Action::Status,
+        P1Action::SeedClean,
+        P1Action::Clean,
+        P1Action::Uninit,
+        P1Action::Status,
+    ];
+    run_history(&mut driver, P1State::new(), &actions).map_err(history_error)?;
+    assert_eq!(driver.fixture.head_id()?, initial_head);
+    driver
+        .tracker
+        .borrow()
+        .assert_all_reached(&["P1-L1", "P1-L2", "P1-L3", "P1-L4"])?;
+    Ok(())
+}
+
+fn p2_laws() -> Vec<Law> {
+    laws_for(
+        "P2",
+        &[
+            (
+                "P2-L1",
+                "Modified worktree files auto-track into default pending changelist.",
+                "golden_paths P2; status and opened",
+                &["seeded tracked files"],
+            ),
+            (
+                "P2-L2",
+                "Assign/move remove paths from default while preserving file content.",
+                "golden_paths P2; assign and move",
+                &["named CL ownership"],
+            ),
+            (
+                "P2-L3",
+                "Submit commits only the targeted changelist and clears its pending state.",
+                "golden_paths P2; submit",
+                &["one target CL"],
+            ),
+            (
+                "P2-L4",
+                "Unsubmit restores the unpublished commit into pending state.",
+                "golden_paths P2; unsubmit",
+                &["single submitted commit"],
+            ),
+        ],
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum P2Action {
+    Change,
+    Assign,
+    Move,
+    Remove,
+    Revert,
+    Submit,
+    RevertSibling,
+    Unsubmit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct P2State {
+    default_a: bool,
+    named_path: Option<&'static str>,
+    pending_delete_c: bool,
+    sibling_pending: bool,
+    work_a: Option<&'static str>,
+    work_b: Option<&'static str>,
+    head_has_b: bool,
+    restored_b: bool,
+    last_action: Option<P2Action>,
+}
+
+const P2_EDIT: &str = "named content\n";
+
+impl P2State {
+    fn new() -> Self {
+        Self {
+            default_a: false,
+            named_path: None,
+            pending_delete_c: false,
+            sibling_pending: true,
+            work_a: Some("a baseline\n"),
+            work_b: None,
+            head_has_b: false,
+            restored_b: false,
+            last_action: None,
+        }
+    }
+}
+
+struct P2StateMachine {
+    broken: bool,
+}
+
+impl StateMachine for P2StateMachine {
+    type State = P2State;
+    type Action = P2Action;
+
+    fn initial_states(&self) -> Vec<Self::State> {
+        vec![P2State::new()]
+    }
+
+    fn available_actions(&self, state: &Self::State) -> Vec<Self::Action> {
+        if state.head_has_b {
+            if state.sibling_pending {
+                vec![P2Action::RevertSibling]
+            } else {
+                vec![P2Action::Unsubmit]
+            }
+        } else if state.restored_b {
+            vec![]
+        } else if state.default_a {
+            vec![P2Action::Assign]
+        } else {
+            match state.named_path {
+                None => vec![P2Action::Change],
+                Some("a.txt") => vec![P2Action::Move],
+                Some(_) if state.pending_delete_c => vec![P2Action::Revert],
+                Some(_) => vec![P2Action::Remove, P2Action::Submit],
+            }
+        }
+    }
+
+    fn step(&self, state: &Self::State, action: &Self::Action) -> Self::State {
+        let mut next = state.clone();
+        next.last_action = Some(*action);
+        match action {
+            P2Action::Change => {
+                next.work_a = Some(P2_EDIT);
+                next.default_a = true;
+            }
+            P2Action::Assign => {
+                next.default_a = false;
+                next.named_path = Some("a.txt");
+            }
+            P2Action::Move => {
+                next.named_path = Some("b.txt");
+                next.work_b = next.work_a.take();
+            }
+            P2Action::Remove => next.pending_delete_c = true,
+            P2Action::Revert => next.pending_delete_c = false,
+            P2Action::Submit => {
+                next.head_has_b = next.named_path.take() == Some("b.txt");
+                if self.broken {
+                    next.sibling_pending = false;
+                }
+            }
+            P2Action::RevertSibling => next.sibling_pending = false,
+            P2Action::Unsubmit => {
+                next.head_has_b = false;
+                next.restored_b = next.work_b.is_some();
+            }
+        }
+        next
+    }
+
+    fn check_invariants(&self, state: &Self::State, step_index: usize) -> Vec<LawViolation> {
+        let failure = match state.last_action {
+            Some(P2Action::Change) if !state.default_a || state.work_a != Some(P2_EDIT) => {
+                Some(("P2-L1", "edited file did not enter default"))
+            }
+            Some(P2Action::Assign)
+                if state.default_a
+                    || state.named_path != Some("a.txt")
+                    || state.work_a != Some(P2_EDIT) =>
+            {
+                Some((
+                    "P2-L2",
+                    "assign did not transfer ownership and retain bytes",
+                ))
+            }
+            Some(P2Action::Move)
+                if state.default_a
+                    || state.named_path != Some("b.txt")
+                    || state.work_b != Some(P2_EDIT)
+                    || state.work_a.is_some() =>
+            {
+                Some(("P2-L2", "move did not transfer ownership and retain bytes"))
+            }
+            Some(P2Action::Submit)
+                if !state.sibling_pending || !state.head_has_b || state.named_path.is_some() =>
+            {
+                Some(("P2-L3", "submit did not isolate the target changelist"))
+            }
+            Some(P2Action::Unsubmit)
+                if state.head_has_b || !state.restored_b || state.work_b != Some(P2_EDIT) =>
+            {
+                Some(("P2-L4", "unsubmit did not reconstruct pending work"))
+            }
+            _ => None,
+        };
+        failure
+            .into_iter()
+            .map(|(law, detail)| violation(law, detail, step_index))
+            .collect()
+    }
+}
+
+#[test]
+fn p2_spec_bfs_and_calibration() -> TestResult {
+    let laws = p2_laws();
+    assert_eq!(laws.len(), 4);
+    let valid = P2StateMachine { broken: false };
+    let report = explore_bfs(&valid, 128, 10).map_err(|counterexample| {
+        std::io::Error::other(format!("P2 BFS violation: {:?}", counterexample.violation))
+    })?;
+    assert!(report.visited_states >= 7 && report.max_depth_reached >= 6);
+    assert_calibration_fails("p2-broken-submit", "P2-L3", || {
+        let broken = P2StateMachine { broken: true };
+        match explore_bfs(&broken, 128, 10) {
+            Err(counterexample) => {
+                assert_eq!(
+                    counterexample.trace,
+                    [
+                        P2Action::Change,
+                        P2Action::Assign,
+                        P2Action::Move,
+                        P2Action::Submit
+                    ],
+                );
+                Err(counterexample.violation)
+            }
+            Ok(_) => Ok(()),
+        }
+    });
+    Ok(())
+}
+
+#[derive(Clone, Debug)]
+struct P2Observed {
+    code: i32,
+    stdout: String,
+    stderr: String,
+    status: Value,
+    pending: Option<PendingState>,
+    work_a: Option<String>,
+    work_b: Option<String>,
+    work_c: Option<String>,
+    work_d: Option<String>,
+    head_id: String,
+}
+
+struct P2OracleDriver {
+    fixture: GoldenFixture,
+    initial_head: String,
+    tracker: RefCell<ReachabilityTracker>,
+}
+
+impl P2OracleDriver {
+    fn new() -> TestResult<Self> {
+        let fixture = GoldenFixture::new(&[
+            ("a.txt", "a baseline\n"),
+            ("c.txt", "c baseline\n"),
+            ("d.txt", "d baseline\n"),
+        ])?;
+        fixture.sd_json(&["init"])?;
+        fixture.write("d.txt", "sibling edit\n")?;
+        fixture.sd_json(&["change", "sibling"])?;
+        fixture.sd_json(&["assign", "-c", "sibling", "d.txt"])?;
+        Ok(Self {
+            initial_head: fixture.head_id()?,
+            fixture,
+            tracker: RefCell::new(ReachabilityTracker::new()),
+        })
+    }
+}
+
+impl OracleDriver for P2OracleDriver {
+    type ModelState = P2State;
+    type Action = P2Action;
+    type Observed = P2Observed;
+
+    fn reset(&mut self) {}
+
+    fn apply_model(&mut self, state: &mut Self::ModelState, action: &Self::Action) {
+        *state = P2StateMachine { broken: false }.step(state, action);
+    }
+
+    fn apply_system(&mut self, action: &Self::Action) -> Self::Observed {
+        let (code, stdout, stderr) = match action {
+            P2Action::Change => {
+                self.fixture.write("a.txt", P2_EDIT).expect("P2 named edit");
+                self.fixture.sd_raw(&["change", "named"])
+            }
+            P2Action::Assign => self.fixture.sd_raw(&["assign", "-c", "named", "a.txt"]),
+            P2Action::Move => self
+                .fixture
+                .sd_raw(&["move", "-c", "named", "a.txt", "b.txt"]),
+            P2Action::Remove => self.fixture.sd_raw(&["remove", "-c", "named", "c.txt"]),
+            P2Action::Revert => self.fixture.sd_raw(&["revert", "-c", "named", "c.txt"]),
+            P2Action::Submit => {
+                self.fixture
+                    .sd_raw(&["submit", "-c", "named", "-d", "P2 named submit"])
+            }
+            P2Action::RevertSibling => self.fixture.sd_raw(&["revert", "-c", "sibling", "d.txt"]),
+            P2Action::Unsubmit => self.fixture.sd_raw(&["unsubmit"]),
+        };
+        let pending =
+            (code == 0 && matches!(action, P2Action::Submit | P2Action::Unsubmit)).then(|| {
+                let path = WorkspacePaths::from_repo_root(&self.fixture.root).pending_path("main");
+                let bytes = fs::read(path).expect("P2 persisted pending state");
+                serde_json::from_slice(&bytes).expect("P2 pending JSON")
+            });
+        P2Observed {
+            code,
+            stdout,
+            stderr,
+            status: if code == 0 {
+                self.fixture.sd_json(&["status"]).expect("P2 status")
+            } else {
+                Value::Null
+            },
+            pending,
+            work_a: self.fixture.read("a.txt").ok(),
+            work_b: self.fixture.read("b.txt").ok(),
+            work_c: self.fixture.read("c.txt").ok(),
+            work_d: self.fixture.read("d.txt").ok(),
+            head_id: self.fixture.head_id().expect("P2 HEAD"),
+        }
+    }
+
+    fn check_step(
+        &self,
+        model: &Self::ModelState,
+        observed: &Self::Observed,
+    ) -> Result<(), LawViolation> {
+        let action = model.last_action.expect("P2 model action");
+        let law = match action {
+            P2Action::Change => "P2-L1",
+            P2Action::Assign | P2Action::Move | P2Action::Remove | P2Action::Revert => "P2-L2",
+            P2Action::Submit | P2Action::RevertSibling => "P2-L3",
+            P2Action::Unsubmit => "P2-L4",
+        };
+        require(observed.code == 0, law, || {
+            format!(
+                "{action:?} failed: stdout={} stderr={}",
+                observed.stdout, observed.stderr
+            )
+        })?;
+        let files = observed.status["files"]
+            .as_array()
+            .ok_or_else(|| violation(law, "status did not report files", 0))?;
+        let in_cl = |path, cl| {
+            files
+                .iter()
+                .any(|file| file["path"] == path && file["cl"] == cl)
+        };
+        let expected_c = (!model.pending_delete_c).then_some("c baseline\n");
+        let expected_d = if model.sibling_pending {
+            "sibling edit\n"
+        } else {
+            "d baseline\n"
+        };
+        require(
+            observed.work_a.as_deref() == model.work_a
+                && observed.work_b.as_deref() == model.work_b
+                && observed.work_c.as_deref() == expected_c
+                && observed.work_d.as_deref() == Some(expected_d)
+                && in_cl("d.txt", "sibling") == model.sibling_pending
+                && (observed.head_id != self.initial_head) == model.head_has_b,
+            law,
+            || format!("{action:?} diverged: model={model:?}, observed={observed:?}"),
+        )?;
+        match action {
+            P2Action::Change => {
+                require(in_cl("a.txt", "default"), law, || {
+                    format!("default missing edited file: {files:?}")
+                })?;
+            }
+            P2Action::Assign | P2Action::Move => {
+                let target = model.named_path.expect("P2 assigned or moved path");
+                require(
+                    in_cl(target, "named")
+                        && !in_cl("a.txt", "default")
+                        && !in_cl("b.txt", "default"),
+                    law,
+                    || format!("wrong ownership after {action:?}: {files:?}"),
+                )?;
+            }
+            P2Action::Remove | P2Action::Revert => {
+                require(
+                    in_cl("c.txt", "named") == model.pending_delete_c,
+                    law,
+                    || format!("wrong pending delete state: {files:?}"),
+                )?;
+                return Ok(());
+            }
+            P2Action::Submit => {
+                let repository = Repository::open(&self.fixture.root).expect("P2 repository");
+                let head = repository
+                    .head()
+                    .and_then(|head| head.peel_to_commit())
+                    .expect("P2 commit");
+                let tree = head.tree().expect("P2 tree");
+                let blob = |path| {
+                    tree.get_name(path)
+                        .and_then(|entry| repository.find_blob(entry.id()).ok())
+                };
+                let pending = observed
+                    .pending
+                    .as_ref()
+                    .expect("P2 submitted pending state");
+                require(
+                    head.parent_count() == 1
+                        && head.parent_id(0).expect("P2 parent").to_string() == self.initial_head
+                        && tree.len() == 3
+                        && blob("a.txt").is_none()
+                        && blob("b.txt").is_some_and(|blob| blob.content() == P2_EDIT.as_bytes())
+                        && blob("c.txt").is_some_and(|blob| blob.content() == b"c baseline\n")
+                        && blob("d.txt").is_some_and(|blob| blob.content() == b"d baseline\n")
+                        && !pending.changelists.contains_key("named")
+                        && pending.changelists.get("sibling").is_some_and(|cl| {
+                            cl.files.len() == 1 && cl.files[0].depot_path == "//depot/d.txt"
+                        }),
+                    law,
+                    || {
+                        format!(
+                            "submit changed more than the target or cleared sibling: {observed:?}"
+                        )
+                    },
+                )?;
+            }
+            P2Action::RevertSibling => return Ok(()),
+            P2Action::Unsubmit => {
+                let pending = observed
+                    .pending
+                    .as_ref()
+                    .expect("P2 unsubmitted pending state");
+                require(
+                    model.restored_b
+                        && pending.changelists.iter().any(|(name, cl)| {
+                            in_cl("b.txt", name.as_str())
+                                && cl.files.len() == 2
+                                && ["//depot/a.txt", "//depot/b.txt"]
+                                    .into_iter()
+                                    .all(|path| cl.files.iter().any(|file| file.depot_path == path))
+                        }),
+                    law,
+                    || format!("unsubmit did not restore the submitted paths: {observed:?}"),
+                )?;
+            }
+        }
+        self.tracker.borrow_mut().record_law(law);
+        Ok(())
+    }
+}
+
+#[test]
+fn p2_oracle_write_trace() -> TestResult {
+    let mut driver = P2OracleDriver::new()?;
+    let actions = [
+        P2Action::Change,
+        P2Action::Assign,
+        P2Action::Move,
+        P2Action::Remove,
+        P2Action::Revert,
+        P2Action::Submit,
+        P2Action::RevertSibling,
+        P2Action::Unsubmit,
+    ];
+    run_history(&mut driver, P2State::new(), &actions).map_err(history_error)?;
+    driver
+        .tracker
+        .borrow()
+        .assert_all_reached(&["P2-L1", "P2-L2", "P2-L3", "P2-L4"])?;
+    Ok(())
+}
+
+fn p3_laws() -> Vec<Law> {
+    laws_for(
+        "P3",
+        &[
+            (
+                "P3-L1",
+                "Diff and history never mutate worktree or .sd.",
+                "golden_paths P3; diff/history",
+                &["initialized seeded repo"],
+            ),
+            (
+                "P3-L2",
+                "Describe and files never mutate worktree or .sd.",
+                "golden_paths P3; describe/files",
+                &["tracked file at HEAD"],
+            ),
+            (
+                "P3-L3",
+                "Print never materializes or rewrites worktree or .sd state.",
+                "golden_paths P3; print",
+                &["HEAD-only output"],
+            ),
+            (
+                "P3-L4",
+                "Filelog, annotate, and chunks are read-only inspection.",
+                "golden_paths P3; filelog/annotate/chunks",
+                &["tracked text file"],
+            ),
+        ],
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum P3Action {
+    Diff,
+    History,
+    Describe,
+    Files,
+    Print,
+    Filelog,
+    Annotate,
+    Chunks,
+}
+
+impl P3Action {
+    const ALL: [Self; 8] = [
+        Self::Diff,
+        Self::History,
+        Self::Describe,
+        Self::Files,
+        Self::Print,
+        Self::Filelog,
+        Self::Annotate,
+        Self::Chunks,
+    ];
+
+    fn bit(self) -> u8 {
+        1 << (self as u8)
+    }
+
+    fn law(self) -> &'static str {
+        match self {
+            Self::Diff | Self::History => "P3-L1",
+            Self::Describe | Self::Files => "P3-L2",
+            Self::Print => "P3-L3",
+            Self::Filelog | Self::Annotate | Self::Chunks => "P3-L4",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+struct P3State {
+    readonly_cmds: u8,
+    worktree_writes: u8,
+    sd_state_writes: u8,
+}
+
+struct P3StateMachine {
+    broken: bool,
+}
+
+impl StateMachine for P3StateMachine {
+    type State = P3State;
+    type Action = P3Action;
+
+    fn initial_states(&self) -> Vec<Self::State> {
+        vec![P3State::default()]
+    }
+
+    fn available_actions(&self, state: &Self::State) -> Vec<Self::Action> {
+        P3Action::ALL
+            .into_iter()
+            .filter(|action| state.readonly_cmds & action.bit() == 0)
+            .collect()
+    }
+
+    fn step(&self, state: &Self::State, action: &Self::Action) -> Self::State {
+        let mut next = state.clone();
+        next.readonly_cmds |= action.bit();
+        if self.broken && *action == P3Action::Diff {
+            next.worktree_writes |= action.bit();
+            next.sd_state_writes |= action.bit();
+        }
+        next
+    }
+
+    fn check_invariants(&self, state: &Self::State, step_index: usize) -> Vec<LawViolation> {
+        let writes = state.worktree_writes | state.sd_state_writes;
+        P3Action::ALL
+            .into_iter()
+            .filter(|action| writes & action.bit() != 0)
+            .map(|action| {
+                violation(
+                    action.law(),
+                    format!("{action:?} mutated inspection state"),
+                    step_index,
+                )
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn p3_spec_bfs_and_calibration() -> TestResult {
+    let laws = p3_laws();
+    assert_eq!(laws.len(), 4);
+    let valid = P3StateMachine { broken: false };
+    let report = explore_bfs(&valid, 512, 8).map_err(|counterexample| {
+        std::io::Error::other(format!("P3 BFS violation: {:?}", counterexample.violation))
+    })?;
+    assert_eq!(report.visited_states, 1 << P3Action::ALL.len());
+    assert_eq!(report.max_depth_reached, P3Action::ALL.len());
+    assert_calibration_fails("p3-broken-readonly", "P3-L1", || {
+        let broken = P3StateMachine { broken: true };
+        match explore_bfs(&broken, 512, 8) {
+            Err(counterexample) => {
+                assert_eq!(counterexample.trace, [P3Action::Diff]);
+                Err(counterexample.violation)
+            }
+            Ok(_) => Ok(()),
+        }
+    });
+    Ok(())
+}
+
+fn is_journal_segment(path: &Path) -> bool {
+    path.parent() == Some(Path::new("journal"))
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name.strip_suffix(".ndjson").is_some_and(|stem| {
+                    stem.len() == 10 && stem.bytes().all(|byte| byte.is_ascii_digit())
+                })
+            })
+}
+
+fn stable_meta(bytes: &[u8]) -> TestResult<serde_json::Map<String, Value>> {
+    let mut fields: serde_json::Map<String, Value> = serde_json::from_slice(bytes)?;
+    for field in [
+        "version",
+        "repoId",
+        "repoPath",
+        "originUrl",
+        "firstCommitSha",
+        "createdAt",
+        "clonePrefix",
+    ] {
+        if !fields.contains_key(field) {
+            return Err(format!("meta.json is missing {field}").into());
+        }
+    }
+    fields.remove("lastUsed");
+    Ok(fields)
+}
+
+struct P3Snapshot {
+    root: TreeDigests,
+    sd: TreeDigests,
+    meta_bytes: Vec<u8>,
+    journal: BTreeMap<PathBuf, Vec<u8>>,
+}
+
+impl P3Snapshot {
+    fn capture(fixture: &GoldenFixture) -> TestResult<Self> {
+        let paths = WorkspacePaths::from_repo_root(&fixture.root);
+        let meta_bytes = fs::read(paths.meta_path())?;
+        let sd = snapshot_tree_digests(paths.root())?;
+        let journal = sd
+            .keys()
+            .filter(|path| is_journal_segment(path))
+            .map(|path| Ok((path.clone(), fs::read(paths.root().join(path))?)))
+            .collect::<Result<_, std::io::Error>>()?;
+        Ok(Self {
+            root: fixture.snapshot_root()?,
+            sd,
+            meta_bytes,
+            journal,
+        })
+    }
+
+    fn check_unchanged(&self, after: &Self, fixture: &GoldenFixture) -> TestResult {
+        let before_meta = stable_meta(&self.meta_bytes)?;
+        let after_meta = stable_meta(&after.meta_bytes)?;
+        if before_meta != after_meta {
+            return Err(format!(
+                "meta.json changed outside lastUsed: before={before_meta:?}, after={after_meta:?}"
+            )
+            .into());
+        }
+        for (path, bytes) in &self.journal {
+            if !after
+                .journal
+                .get(path)
+                .is_some_and(|after| after.starts_with(bytes))
+            {
+                return Err(format!(
+                    "journal segment was deleted or rewritten: {}",
+                    path.display()
+                )
+                .into());
+            }
+        }
+        let work_events = fixture.worktree_events(&self.root, &after.root);
+        let sd_events: Vec<_> = diff_tree_digests(&self.sd, &after.sd)
+            .into_iter()
+            .filter(|event| {
+                !(is_journal_segment(Path::new(event_path(event)))
+                    || matches!(event, WriteEvent::Modified(path) if path == "meta.json"))
+            })
+            .collect();
+        if !work_events.is_empty() || !sd_events.is_empty() {
+            return Err(format!(
+                "inspection wrote the worktree or .sd: work={work_events:?}, sd={sd_events:?}"
+            )
+            .into());
+        }
+        Ok(())
+    }
+}
+
+struct P3Observed {
+    code: i32,
+    stdout: String,
+    stderr: String,
+    before: TestResult<P3Snapshot>,
+    after: TestResult<P3Snapshot>,
+}
+
+struct P3OracleDriver {
+    fixture: GoldenFixture,
+    tracker: RefCell<ReachabilityTracker>,
+}
+
+impl P3OracleDriver {
+    fn new() -> TestResult<Self> {
+        let fixture = GoldenFixture::new(&[("tracked.txt", "one\ntwo\nthree\n")])?;
+        fixture.sd_json(&["init"])?;
+        fixture.write("tracked.txt", "one\ntwo modified\nthree\n")?;
+        fixture.sd_json(&["opened"])?;
+        Ok(Self {
+            fixture,
+            tracker: RefCell::new(ReachabilityTracker::new()),
+        })
+    }
+}
+
+impl OracleDriver for P3OracleDriver {
+    type ModelState = P3Action;
+    type Action = P3Action;
+    type Observed = P3Observed;
+
+    fn reset(&mut self) {}
+
+    fn apply_model(&mut self, state: &mut Self::ModelState, action: &Self::Action) {
+        *state = *action;
+    }
+
+    fn apply_system(&mut self, action: &Self::Action) -> Self::Observed {
+        let before = P3Snapshot::capture(&self.fixture);
+        let args: &[&str] = match action {
+            P3Action::Diff => &["diff"],
+            P3Action::History => &["history"],
+            P3Action::Describe => &["describe", "HEAD"],
+            P3Action::Files => &["files", "..."],
+            P3Action::Print => &["print", "tracked.txt"],
+            P3Action::Filelog => &["filelog", "tracked.txt"],
+            P3Action::Annotate => &["annotate", "tracked.txt"],
+            P3Action::Chunks => &["chunks", "tracked.txt"],
+        };
+        let (code, stdout, stderr) = self.fixture.sd_raw(args);
+        P3Observed {
+            code,
+            stdout,
+            stderr,
+            before,
+            after: P3Snapshot::capture(&self.fixture),
+        }
+    }
+
+    fn check_step(
+        &self,
+        model: &Self::ModelState,
+        observed: &Self::Observed,
+    ) -> Result<(), LawViolation> {
+        let law = model.law();
+        require(observed.code == 0, law, || {
+            format!(
+                "{model:?} failed: stdout={} stderr={}",
+                observed.stdout, observed.stderr
+            )
+        })?;
+        let (before, after) = match (&observed.before, &observed.after) {
+            (Ok(before), Ok(after)) => (before, after),
+            (Err(error), _) => {
+                return Err(violation(
+                    law,
+                    format!("snapshot before {model:?}: {error}"),
+                    0,
+                ))
+            }
+            (_, Err(error)) => {
+                return Err(violation(
+                    law,
+                    format!("snapshot after {model:?}: {error}"),
+                    0,
+                ))
+            }
+        };
+        before
+            .check_unchanged(after, &self.fixture)
+            .map_err(|error| violation(law, format!("{model:?}: {error}"), 0))?;
+        self.tracker.borrow_mut().record_law(law);
+        Ok(())
+    }
+}
+
+#[test]
+fn p3_oracle_write_trace() -> TestResult {
+    let mut driver = P3OracleDriver::new()?;
+    let before = P3Snapshot::capture(&driver.fixture)?;
+    run_history(&mut driver, P3Action::Diff, &P3Action::ALL).map_err(history_error)?;
+    before.check_unchanged(&P3Snapshot::capture(&driver.fixture)?, &driver.fixture)?;
+    driver
+        .tracker
+        .borrow()
+        .assert_all_reached(&["P3-L1", "P3-L2", "P3-L3", "P3-L4"])?;
+    Ok(())
+}
+
+fn p4_laws() -> Vec<Law> {
+    laws_for(
+        "P4",
+        &[
+            ("P4-L1", "A conflicting named-stream merge enters conflict state and writes conflict markers.",
+             "golden_paths P4; merge/conflicts", &["two divergent named streams"]),
+            ("P4-L2", "Read-only inspection remains usable during conflict.",
+             "golden_paths P4; D1", &["active merge transaction"]),
+            ("P4-L3", "Resolve clears conflict markers and accepted resolution state.",
+             "golden_paths P4; resolve", &["regular text file"]),
+            ("P4-L4", "Abort restores clean state; continue completes merge and advances HEAD and stream tip.",
+             "golden_paths P4; D2", &["valid merge transaction"]),
+        ],
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum P4Action {
+    Merge,
+    Conflicts,
+    Resolve,
+    Abort,
+    MergeAgain,
+    ResolveAgain,
+    Continue,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+struct P4State {
+    in_conflict: bool,
+    markers_present: bool,
+    tx_exists: bool,
+    head_ver: u8,
+    stream_tip_ver: u8,
+    retried: bool,
+    last_action: Option<P4Action>,
+}
+
+struct P4StateMachine {
+    broken: bool,
+}
+
+impl StateMachine for P4StateMachine {
+    type State = P4State;
+    type Action = P4Action;
+
+    fn initial_states(&self) -> Vec<Self::State> {
+        vec![P4State::default()]
+    }
+
+    fn available_actions(&self, state: &Self::State) -> Vec<Self::Action> {
+        if state.in_conflict {
+            let resolve = if state.retried {
+                P4Action::ResolveAgain
+            } else {
+                P4Action::Resolve
+            };
+            vec![P4Action::Conflicts, resolve, P4Action::Abort]
+        } else if state.tx_exists {
+            vec![P4Action::Continue]
+        } else if state.last_action == Some(P4Action::Abort) && !state.retried {
+            vec![P4Action::MergeAgain]
+        } else if state.last_action.is_none() {
+            vec![P4Action::Merge]
+        } else {
+            vec![]
+        }
+    }
+
+    fn step(&self, state: &Self::State, action: &Self::Action) -> Self::State {
+        let mut next = state.clone();
+        next.last_action = Some(*action);
+        match action {
+            P4Action::Merge | P4Action::MergeAgain => {
+                next.retried = *action == P4Action::MergeAgain;
+                next.in_conflict = true;
+                next.tx_exists = true;
+                next.markers_present = !self.broken;
+            }
+            P4Action::Conflicts => {}
+            P4Action::Resolve | P4Action::ResolveAgain => {
+                next.in_conflict = false;
+                next.markers_present = false;
+            }
+            P4Action::Abort => {
+                next.in_conflict = false;
+                next.markers_present = false;
+                next.tx_exists = false;
+            }
+            P4Action::Continue => {
+                next.tx_exists = false;
+                next.head_ver += 1;
+                next.stream_tip_ver += 1;
+            }
+        }
+        next
+    }
+
+    fn check_invariants(&self, state: &Self::State, step_index: usize) -> Vec<LawViolation> {
+        let failure = match state.last_action {
+            Some(P4Action::Merge | P4Action::MergeAgain)
+                if !state.in_conflict
+                    || !state.markers_present
+                    || !state.tx_exists
+                    || state.head_ver != 0 =>
+            {
+                Some((
+                    "P4-L1",
+                    "merge did not materialize its conflict and transaction",
+                ))
+            }
+            Some(P4Action::Conflicts)
+                if !state.in_conflict || !state.markers_present || !state.tx_exists =>
+            {
+                Some(("P4-L2", "conflict inspection changed active conflict state"))
+            }
+            Some(P4Action::Resolve | P4Action::ResolveAgain)
+                if state.in_conflict || state.markers_present || !state.tx_exists =>
+            {
+                Some((
+                    "P4-L3",
+                    "resolve did not clear the conflict while keeping the transaction",
+                ))
+            }
+            Some(P4Action::Abort | P4Action::Continue)
+                if state.in_conflict
+                    || state.markers_present
+                    || state.tx_exists
+                    || state.head_ver
+                        != u8::from(state.last_action == Some(P4Action::Continue)) =>
+            {
+                Some((
+                    "P4-L4",
+                    "abort/continue did not complete transaction teardown correctly",
+                ))
+            }
+            _ if state.head_ver != state.stream_tip_ver => {
+                Some(("P4-L4", "HEAD and stream tip diverged"))
+            }
+            _ => None,
+        };
+        failure
+            .into_iter()
+            .map(|(law, detail)| violation(law, detail, step_index))
+            .collect()
+    }
+}
+
+#[test]
+fn p4_spec_bfs_and_calibration() -> TestResult {
+    let laws = p4_laws();
+    assert_eq!(laws.len(), 4);
+    let valid = P4StateMachine { broken: false };
+    let report = explore_bfs(&valid, 128, 10).map_err(|counterexample| {
+        std::io::Error::other(format!("P4 BFS violation: {:?}", counterexample.violation))
+    })?;
+    assert!(report.visited_states >= 10 && report.max_depth_reached >= 5);
+    assert_calibration_fails("p4-broken-conflict", "P4-L1", || {
+        let broken = P4StateMachine { broken: true };
+        match explore_bfs(&broken, 128, 10) {
+            Err(counterexample) => {
+                assert_eq!(counterexample.trace, [P4Action::Merge]);
+                Err(counterexample.violation)
+            }
+            Ok(_) => Ok(()),
+        }
+    });
+    Ok(())
+}
+
+const P4_TX: &str = "worktrees/main/merge-transaction.json";
+const P4_CONFLICT_STORE: &str = "worktrees/main/conflicts.json";
+const P4_CONFLICT: &str = "conflict.txt";
+
+#[derive(Clone, Debug)]
+struct P4Observed {
+    code: i32,
+    stdout: String,
+    stderr: String,
+    conflict_content: String,
+    transaction_exists: bool,
+    conflict_paths: Vec<String>,
+    head_id: String,
+    stream_tip: Option<String>,
+    work_events: Vec<WriteEvent>,
+    sd_events: Vec<WriteEvent>,
+}
+
+struct P4OracleDriver {
+    fixture: GoldenFixture,
+    tracker: RefCell<ReachabilityTracker>,
+    initial_head: String,
+}
+
+impl P4OracleDriver {
+    fn new() -> TestResult<Self> {
+        let fixture = GoldenFixture::new(&[("conflict.txt", "base\n")])?;
+        fixture.sd_json(&["init"])?;
+        fixture.sd_json(&["stream", "create", "ours"])?;
+        fixture.sd_json(&["stream", "create", "theirs"])?;
+        fixture.sd_json(&["stream", "switch", "ours"])?;
+        fixture.write("conflict.txt", "ours\n")?;
+        fixture.sd_json(&["submit", "-d", "ours stream"])?;
+        fixture.sd_json(&["stream", "switch", "theirs"])?;
+        fixture.write("conflict.txt", "theirs\n")?;
+        fixture.sd_json(&["submit", "-d", "theirs stream"])?;
+        fixture.sd_json(&["stream", "switch", "ours"])?;
+        Ok(Self {
+            initial_head: fixture.head_id()?,
+            fixture,
+            tracker: RefCell::new(ReachabilityTracker::new()),
+        })
+    }
+}
+
+impl OracleDriver for P4OracleDriver {
+    type ModelState = P4State;
+    type Action = P4Action;
+    type Observed = P4Observed;
+
+    fn reset(&mut self) {}
+
+    fn apply_model(&mut self, state: &mut Self::ModelState, action: &Self::Action) {
+        *state = P4StateMachine { broken: false }.step(state, action);
+    }
+
+    fn apply_system(&mut self, action: &Self::Action) -> Self::Observed {
+        let before_root = self.fixture.snapshot_root().expect("P4 worktree snapshot");
+        let before_sd = self.fixture.snapshot_sd().expect("P4 .sd snapshot");
+        let (code, stdout, stderr) = match action {
+            P4Action::Merge | P4Action::MergeAgain => {
+                self.fixture.sd_raw(&["merge", "theirs", "-f"])
+            }
+            P4Action::Conflicts => self.fixture.sd_raw(&["conflicts"]),
+            P4Action::Resolve | P4Action::ResolveAgain => {
+                let content = if *action == P4Action::Resolve {
+                    "resolved ours\n"
+                } else {
+                    "resolved final\n"
+                };
+                self.fixture
+                    .write(P4_CONFLICT, content)
+                    .expect("P4 resolve bytes");
+                self.fixture.sd_raw(&["resolve", P4_CONFLICT])
+            }
+            P4Action::Abort => self.fixture.sd_raw(&["abort"]),
+            P4Action::Continue => self.fixture.sd_raw(&["continue"]),
+        };
+        let after_root = self.fixture.snapshot_root().expect("P4 worktree snapshot");
+        let after_sd = self.fixture.snapshot_sd().expect("P4 .sd snapshot");
+        let paths = WorkspacePaths::from_repo_root(&self.fixture.root);
+        let conflict_path = paths.conflicts_path("main");
+        let conflict_paths = match fs::read(conflict_path) {
+            Ok(bytes) => {
+                let store: Value = serde_json::from_slice(&bytes).expect("P4 conflicts JSON");
+                store["conflicts"]
+                    .as_array()
+                    .expect("P4 conflict records")
+                    .iter()
+                    .map(|conflict| {
+                        conflict["path"]
+                            .as_str()
+                            .expect("P4 conflict record path")
+                            .to_owned()
+                    })
+                    .collect()
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => panic!("P4 reading conflict state: {error}"),
+        };
+        let stream_tip = self.fixture.streams_json().expect("P4 streams JSON")["streams"]["ours"]
+            ["tip"]
+            .as_str()
+            .map(str::to_owned);
+        P4Observed {
+            code,
+            stdout,
+            stderr,
+            conflict_content: self.fixture.read(P4_CONFLICT).expect("P4 conflict file"),
+            transaction_exists: paths.merge_transaction_path("main").exists(),
+            conflict_paths,
+            head_id: self.fixture.head_id().expect("P4 HEAD"),
+            stream_tip,
+            work_events: self.fixture.worktree_events(&before_root, &after_root),
+            sd_events: state_events(before_sd.as_ref(), after_sd.as_ref()),
+        }
+    }
+
+    fn check_step(
+        &self,
+        model: &Self::ModelState,
+        observed: &Self::Observed,
+    ) -> Result<(), LawViolation> {
+        let action = model.last_action.expect("P4 model action");
+        let law = match action {
+            P4Action::Merge | P4Action::MergeAgain => "P4-L1",
+            P4Action::Conflicts => "P4-L2",
+            P4Action::Resolve | P4Action::ResolveAgain => "P4-L3",
+            P4Action::Abort | P4Action::Continue => "P4-L4",
+        };
+        require(observed.code == 0, law, || {
+            format!(
+                "{action:?} failed: stdout={} stderr={}",
+                observed.stdout, observed.stderr
+            )
+        })?;
+        let content = &observed.conflict_content;
+        let marker_lines = ["<<<<<<<", "=======", ">>>>>>>"]
+            .map(|fence| content.lines().any(|line| line.starts_with(fence)));
+        let expected_conflicts: &[&str] = if model.in_conflict {
+            &[P4_CONFLICT]
+        } else {
+            &[]
+        };
+        require(
+            marker_lines == [model.markers_present; 3]
+                && observed.transaction_exists == model.tx_exists
+                && observed.conflict_paths == expected_conflicts
+                && observed.stream_tip.as_deref() == Some(observed.head_id.as_str())
+                && (observed.head_id == self.initial_head) == (model.head_ver == 0),
+            law,
+            || format!("{action:?} diverged: model={model:?}, observed={observed:?}"),
+        )?;
+        let work_modified = matches!(observed.work_events.as_slice(),
+            [WriteEvent::Modified(path)] if path == P4_CONFLICT);
+        let trace_ok = match action {
+            P4Action::Merge | P4Action::MergeAgain => {
+                work_modified
+                    && observed.sd_events.iter().any(|event| {
+                        matches!(
+                            event, WriteEvent::Created(path) if Path::new(path) == Path::new(P4_TX)
+                        )
+                    })
+            }
+            P4Action::Conflicts => {
+                let output: Value = serde_json::from_str(&observed.stdout).map_err(|error| {
+                    violation(law, format!("invalid conflicts JSON: {error}"), 0)
+                })?;
+                observed.work_events.is_empty()
+                    && observed.sd_events.iter().all(
+                        |event| matches!(event, WriteEvent::Modified(path) if path == "meta.json"),
+                    )
+                    && output["ok"] == true
+                    && output["data"].as_array().is_some_and(|records| {
+                        records.len() == 1 && records[0]["path"] == P4_CONFLICT
+                    })
+            }
+            P4Action::Resolve | P4Action::ResolveAgain => {
+                let expected = if model.retried {
+                    "resolved final\n"
+                } else {
+                    "resolved ours\n"
+                };
+                work_modified
+                    && observed.conflict_content == expected
+                    && observed.sd_events.iter().any(|event| {
+                        matches!(
+                            event, WriteEvent::Modified(path) if Path::new(path) == Path::new(P4_CONFLICT_STORE)
+                        )
+                    })
+            }
+            P4Action::Abort | P4Action::Continue => {
+                let removed_tx = observed.sd_events.iter().any(|event| {
+                    matches!(
+                        event, WriteEvent::Deleted(path) if Path::new(path) == Path::new(P4_TX)
+                    )
+                });
+                if action == P4Action::Abort {
+                    removed_tx && work_modified && observed.conflict_content == "ours\n"
+                } else {
+                    let expected = if model.retried {
+                        "resolved final\n"
+                    } else {
+                        "resolved ours\n"
+                    };
+                    removed_tx
+                        && observed.conflict_content == expected
+                        && observed.sd_events.iter().any(|event| {
+                            matches!(
+                                event, WriteEvent::Modified(path) if path == "streams.json"
+                            )
+                        })
+                }
+            }
+        };
+        require(trace_ok, law, || {
+            format!("unexpected {action:?} trace: {observed:?}")
+        })?;
+        let mut tracker = self.tracker.borrow_mut();
+        if action == P4Action::Abort {
+            tracker.record_branch("P4-abort");
+        } else {
+            tracker.record_law(law);
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn p4_oracle_write_trace() -> TestResult {
+    let mut driver = P4OracleDriver::new()?;
+    let actions = [
+        P4Action::Merge,
+        P4Action::Conflicts,
+        P4Action::Abort,
+        P4Action::MergeAgain,
+        P4Action::ResolveAgain,
+        P4Action::Continue,
+    ];
+    run_history(&mut driver, P4State::default(), &actions).map_err(history_error)?;
+    driver
+        .tracker
+        .borrow()
+        .assert_all_reached(&["P4-L1", "P4-L2", "P4-L3", "P4-L4", "P4-abort"])?;
+    Ok(())
+}

@@ -407,20 +407,22 @@ fn parallel_checkout_detects_non_ascii_case_collision_and_refuses_truncating_ove
     let mut cache = BoundedDeltaCache::default();
     let mut raw_buf = Vec::new();
     let mut eol_buf = Vec::new();
-    let single_result = checkout_single_item(
-        &guard_item,
-        &existing_dir,
-        &existing_dir,
-        false,
-        0,
-        &[],
-        source_repo.path(),
-        &mut loose_repo,
-        &mut inflate,
-        &mut cache,
-        &mut raw_buf,
-        &mut eol_buf,
-    );
+    let env = CheckoutEnv {
+        workdir: &existing_dir,
+        canonical_workdir: &existing_dir,
+        core_longpaths: false,
+        windows_dev: 0,
+        bundles: &[],
+        git_dir: source_repo.path(),
+    };
+    let mut scratch = CheckoutScratch {
+        loose_repo: &mut loose_repo,
+        inflate: &mut inflate,
+        cache: &mut cache,
+        raw_buf: &mut raw_buf,
+        eol_buf: &mut eol_buf,
+    };
+    let single_result = checkout_single_item(&guard_item, &env, &mut scratch);
     assert!(
         single_result.is_err(),
         "checkout_single_item must refuse to overwrite an existing file"

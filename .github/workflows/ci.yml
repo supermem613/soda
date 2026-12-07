@@ -88,6 +88,7 @@ jobs:
           }
 
           $ghProc = $null
+          $changedFiles = @()
           try {
             $ghArgs = $null
             if ($env:EVENT_NAME -eq "pull_request" -and $env:PR_NUMBER) {
@@ -185,6 +186,7 @@ jobs:
                 # GitHub compare API caps at 300 files; fail safe for both PR and push at >=300.
                 if ($records.Count -gt 0 -and $records.Count -lt 300) {
                   $changedPaths = @($records | ForEach-Object { $_ -split "`t" } | Where-Object { $_ })
+                  $changedFiles = @($changedPaths | Sort-Object -Unique)
                   $touchesExt = $changedPaths | Where-Object { $_ -like "extensions/*" -or $_ -eq ".github/workflows/ci.yml" }
                   if (-not $touchesExt) {
                     $runExtensions = "false"
@@ -197,6 +199,8 @@ jobs:
           } finally {
             if ($null -ne $ghProc) { $ghProc.Dispose() }
           }
+          $changedFilesCsv = if ($changedFiles.Count -gt 0) { $changedFiles -join "," } else { "" }
+          "changed-files=$changedFilesCsv" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           "run-extensions=$runExtensions" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           Write-Output "run-extensions=$runExtensions"
 
@@ -227,6 +231,25 @@ jobs:
             if ($mpScript -and (Test-Path $mpScript)) { Remove-Item $mpScript -Force -ErrorAction SilentlyContinue }
           }
           Write-Output ("Configure elapsed: {0:N1}s" -f $cfgTimer.Elapsed.TotalSeconds)
+      - name: Check golden paths on Windows
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          $csv = "${{ steps.env.outputs.changed-files }}"
+          if (-not [string]::IsNullOrWhiteSpace($csv)) {
+            cargo xtask check-golden-paths --protect-guards --files $csv
+          } elseif ($env:EVENT_NAME -eq "pull_request" -and $env:BASE_REF) {
+            git fetch --no-tags --depth=1 origin $env:BASE_REF
+            cargo xtask check-golden-paths --protect-guards --base "origin/$($env:BASE_REF)"
+          } elseif ($env:EVENT_NAME -eq "push" -and $env:PUSH_BEFORE -and $env:PUSH_BEFORE -notmatch '^0+$') {
+            git fetch --no-tags --depth=1 origin $env:PUSH_BEFORE
+            cargo xtask check-golden-paths --protect-guards --base $env:PUSH_BEFORE
+          } else {
+            cargo xtask check-golden-paths --protect-guards --files ""
+          }
       - name: Restore Cargo registry cache
         id: cargo-reg-cache
         if: steps.env.outputs.cold-run != 'true'
@@ -592,6 +615,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Check golden paths on Linux
+        shell: bash
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+            git fetch --no-tags --depth=1 origin "${{ github.base_ref }}"
+            cargo xtask check-golden-paths --protect-guards --base "origin/${{ github.base_ref }}"
+          elif [[ "${GITHUB_EVENT_NAME}" == "push" && -n "${PUSH_BEFORE}" && ! "${PUSH_BEFORE}" =~ ^0+$ ]]; then
+            git fetch --no-tags --depth=1 origin "${PUSH_BEFORE}"
+            cargo xtask check-golden-paths --protect-guards --base "${PUSH_BEFORE}"
+          else
+            cargo xtask check-golden-paths --protect-guards --files ""
+          fi
       - name: Compute Linux cache keys
         id: env
         shell: bash

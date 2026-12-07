@@ -3,6 +3,7 @@ use crate::conflicts::SideRef;
 use crate::git_engine::{
     GitMergeConflict, GitMergeSide, GitRepository, TestBeforeIndexLockHookGuard,
 };
+use crate::test_support::Required;
 use git2::{Repository, RepositoryInitOptions, Signature};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -159,6 +160,140 @@ fn side_ref(name: &str, current: bool) -> SideRef {
         commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
         extra: BTreeMap::new(),
     }
+}
+
+#[test]
+fn stream_merge_continue_advances_detached_head_to_merge_commit(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let temp_repo = UniqueTempRepository::new()?;
+    let root = temp_repo.path();
+    let mut options = RepositoryInitOptions::new();
+    options.initial_head("main");
+    let repo = Repository::init_opts(root, &options)?;
+    let mut config = repo.config()?;
+    config.set_str("core.autocrlf", "false")?;
+    config.set_str("core.eol", "lf")?;
+    config.set_str("core.safecrlf", "false")?;
+    config.set_str("user.name", "Stream Merge Test")?;
+    config.set_str("user.email", "stream-merge@example.invalid")?;
+
+    fs::write(root.join("tracked.txt"), b"base\n")?;
+    let mut index = repo.index()?;
+    index.add_path(Path::new("tracked.txt"))?;
+    index.write()?;
+    let base_tree = repo.find_tree(index.write_tree()?)?;
+    let signature = Signature::now("Stream Merge Test", "stream-merge@example.invalid")?;
+    let base = repo.commit(
+        Some("refs/heads/main"),
+        &signature,
+        &signature,
+        "base",
+        &base_tree,
+        &[],
+    )?;
+    repo.set_head("refs/heads/main")?;
+    repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))?;
+
+    let strings = |values: &[&str]| {
+        values
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect::<Vec<_>>()
+    };
+    crate::stream::run(&strings(&["create", "topic"]), root).required("create topic stream");
+    crate::stream::run(&strings(&["create", "source"]), root).required("create source stream");
+    crate::stream::run(&strings(&["switch", "topic"]), root).required("switch topic stream");
+
+    fs::write(root.join("tracked.txt"), b"topic\n")?;
+    let mut topic_index = repo.index()?;
+    topic_index.add_path(Path::new("tracked.txt"))?;
+    topic_index.write()?;
+    let topic_tree = repo.find_tree(topic_index.write_tree()?)?;
+    let topic_commit = repo.commit(
+        Some("HEAD"),
+        &signature,
+        &signature,
+        "topic change",
+        &topic_tree,
+        &[&repo.find_commit(base)?],
+    )?;
+    repo.reference(
+        "refs/sd/streams/topic",
+        topic_commit,
+        true,
+        "stream merge test topic tip",
+    )?;
+    repo.set_head_detached(topic_commit)?;
+    let streams_path = root.join(".sd").join("streams.json");
+    let mut streams_state: serde_json::Value = serde_json::from_slice(&fs::read(&streams_path)?)?;
+    streams_state["streams"]["topic"]["tip"] = serde_json::json!(topic_commit.to_string());
+    fs::write(&streams_path, serde_json::to_vec_pretty(&streams_state)?)?;
+
+    crate::stream::run(&strings(&["switch", "source"]), root).required("switch source stream");
+    fs::write(root.join("tracked.txt"), b"source\n")?;
+    let mut source_index = repo.index()?;
+    source_index.add_path(Path::new("tracked.txt"))?;
+    source_index.write()?;
+    let source_tree = repo.find_tree(source_index.write_tree()?)?;
+    let source_commit = repo.commit(
+        Some("HEAD"),
+        &signature,
+        &signature,
+        "source change",
+        &source_tree,
+        &[&repo.find_commit(base)?],
+    )?;
+    repo.reference(
+        "refs/sd/streams/source",
+        source_commit,
+        true,
+        "stream merge test source tip",
+    )?;
+    repo.set_head_detached(source_commit)?;
+    let mut streams_state: serde_json::Value = serde_json::from_slice(&fs::read(&streams_path)?)?;
+    streams_state["streams"]["source"]["tip"] = serde_json::json!(source_commit.to_string());
+    fs::write(&streams_path, serde_json::to_vec_pretty(&streams_state)?)?;
+
+    crate::stream::run(&strings(&["switch", "topic"]), root)
+        .required("switch back to topic stream");
+    let merge_result =
+        super::run(&strings(&["source"]), root).required("run conflicting stream merge");
+    assert_eq!(merge_result[0]["status"].as_str(), Some("conflicted"));
+
+    fs::write(root.join("tracked.txt"), b"resolved\n")?;
+    let mut resolved_index = repo.index()?;
+    resolved_index.add_path(Path::new("tracked.txt"))?;
+    resolved_index.write()?;
+
+    let context = crate::workspace_init::cli_workspace(root, "2026-12-06T21:16:38.294Z".to_owned())
+        .required("initialize stream merge test workspace");
+    let paths = crate::workspace_paths::WorkspacePaths::new(context.store.workspace_root());
+    crate::conflicts::write_conflict_store(
+        &paths.conflicts_path(&context.worktree),
+        Vec::<crate::conflicts::CarriedConflict>::new(),
+    )
+    .required("clear resolved stream merge conflicts");
+
+    let continued = super::run(&strings(&["continue"]), root).required("continue stream merge");
+    let merge_commit = git2::Oid::from_str(
+        continued[0]["commit"]
+            .as_str()
+            .required("returned stream merge commit"),
+    )?;
+    let merge_commit_text = merge_commit.to_string();
+    let reopened = Repository::open(root)?;
+    assert_eq!(reopened.head()?.target(), Some(merge_commit));
+    assert_eq!(
+        reopened.refname_to_id("refs/sd/streams/topic")?,
+        merge_commit
+    );
+    let stream_state: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(root.join(".sd").join("streams.json"))?)?;
+    assert_eq!(
+        stream_state["streams"]["topic"]["tip"].as_str(),
+        Some(merge_commit_text.as_str())
+    );
+    Ok(())
 }
 
 #[test]

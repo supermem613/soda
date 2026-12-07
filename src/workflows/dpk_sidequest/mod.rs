@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::checkout_form::{AutoCrlfPolicy, CoreEolPolicy};
 use crate::dpk::{
     verify_archive_matches_manifest, write_archive_to_writer, DpkAction, DpkFileType, DpkManifest,
-    DpkRecord,
+    DpkPayloads, DpkRecord,
 };
 use crate::dpk_transform::{is_text, DpkOpsError};
 use crate::git_engine::GitFileMode;
@@ -991,9 +991,7 @@ fn records(capture: &Capture) -> Result<Vec<DpkRecord>> {
             format!("//depot/{path}"),
             u32::from(before.is_some()),
             path.clone(),
-            orig,
-            changed.map(<[u8]>::to_vec),
-            None,
+            DpkPayloads::new(orig, changed.map(<[u8]>::to_vec), None),
         ));
     }
     Ok(records)

@@ -3,6 +3,7 @@ use std::process::{Command, ExitCode};
 
 mod capture;
 mod catalogs;
+mod golden;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -40,6 +41,8 @@ fn run(args: Vec<String>) -> Result<i32> {
             println!("Validated workspace integration-test targets.");
             Ok(0)
         }
+        "test-affected" => Ok(golden::run_test_affected(root, rest)?),
+        "check-golden-paths" => Ok(golden::run_check_golden_paths(root, rest)?),
         "capture-cli-reference" => {
             println!(
                 "{}",
@@ -56,7 +59,7 @@ fn run(args: Vec<String>) -> Result<i32> {
 }
 
 fn help_text() -> &'static str {
-    "Usage: cargo xtask <command>\n\n  ci    Run all native Rust CI checks\n  lint    Run fmt, Clippy, catalogs, test-target checks, and soda-lints without tests\n  check-catalogs    Validate the native schema and command contracts\n  check-test-targets    Reject direct workspace integration-test targets\n  capture-cli-reference <reference-executable> --write [--reference-arg <arg>] [--output <json>]"
+    "Usage: cargo xtask <command>\n\n  ci    Run all native Rust CI checks\n  lint    Run fmt, Clippy, catalogs, test-target checks, and soda-lints without tests\n  check-catalogs    Validate the native schema and command contracts\n  check-test-targets    Reject direct workspace integration-test targets\n  test-affected [--base <ref>] [--files <csv>] [--dry-run]    Run tests selected by the golden registry\n  check-golden-paths [--base <ref>] [--files <csv>] [--protect-guards]    Validate the golden registry and detect spec drift\n  capture-cli-reference <reference-executable> --write [--reference-arg <arg>] [--output <json>]"
 }
 
 fn help() {
@@ -815,6 +818,7 @@ struct StaticCiGates {
 fn run_static_ci_gates(root: &Path) -> Result<StaticCiGates> {
     let target_dir = check_test_targets(root)?;
     catalogs::check(root)?;
+    golden::check_static_guards(root)?;
     let build_start = std::time::Instant::now();
     let lint_commands = ci_lint_commands();
     let (fmt_result, build_result) = std::thread::scope(|scope| {
@@ -1398,6 +1402,27 @@ mod tests {
         assert!(
             linux_section.contains("cargo xtask ci"),
             "Linux CI job must run `cargo xtask ci`"
+        );
+        assert!(
+            linux_section.contains("check-golden-paths")
+                && linux_section.contains("--protect-guards"),
+            "Linux CI job must run protected golden-path checks"
+        );
+        let windows_section = jobs_section
+            .split_once("\n  windows:")
+            .expect("CI workflow must declare windows job")
+            .1
+            .split_once("\n  linux:")
+            .expect("CI workflow must declare linux job after windows")
+            .0;
+        assert!(
+            windows_section.contains("xtask.exe ci") || windows_section.contains("cargo xtask ci"),
+            "Windows CI job must run xtask CI"
+        );
+        assert!(
+            windows_section.contains("check-golden-paths")
+                && windows_section.contains("--protect-guards"),
+            "Windows CI job must run protected golden-path checks"
         );
         assert!(
             linux_section.contains("bash extensions/copilot-cli/test/git-safety.smoke.sh"),

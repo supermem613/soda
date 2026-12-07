@@ -3,7 +3,8 @@ use crate::support::filter_fixture::checkout_filter_command_prefix;
 use git2::{Repository, Signature, Time};
 use serde_json::{json, Value};
 use soda_rs::dpk::{
-    encode_archive, read_archive, write_archive, DpkAction, DpkFileType, DpkManifest, DpkRecord,
+    encode_archive, read_archive, write_archive, DpkAction, DpkFileType, DpkManifest, DpkPayloads,
+    DpkRecord,
 };
 use std::error::Error;
 use std::fs;
@@ -134,9 +135,7 @@ fn apply_record(seq: u32, path: &str, original: &[u8]) -> DpkRecord {
         format!("//depot/{path}"),
         1,
         format!("//depot/{path}"),
-        Some(original.to_vec()),
-        Some(NEW_CRLF.to_vec()),
-        None,
+        DpkPayloads::new(Some(original.to_vec()), Some(NEW_CRLF.to_vec()), None),
     )
 }
 
@@ -221,9 +220,7 @@ fn run_apply_safety_case(case: &str) -> Result<(), Box<dyn Error>> {
             "//depot/tracked.txt",
             1,
             "//depot/tracked.txt",
-            Some(OLD_CRLF.to_vec()),
-            None,
-            None,
+            DpkPayloads::new(Some(OLD_CRLF.to_vec()), None, None),
         )]
     } else if filtering {
         vec![
@@ -569,9 +566,7 @@ fn run_checkout_pack_byte_domain_case(case: &str) -> Result<(), Box<dyn Error>> 
                 format!("//depot/{path}"),
                 1,
                 format!("//depot/{path}"),
-                Some(old.to_vec()),
-                Some(new.to_vec()),
-                None,
+                DpkPayloads::new(Some(old.to_vec()), Some(new.to_vec()), None),
             );
             let manifest = DpkManifest::new(
                 "owned",
@@ -808,9 +803,7 @@ fn encoded_text_delete_apply_removes_file_and_records_delete() -> Result<(), Box
             "//depot/tracked.txt",
             1,
             "//depot/tracked.txt",
-            Some(b"old\n".to_vec()),
-            None,
-            None,
+            DpkPayloads::new(Some(b"old\n".to_vec()), None, None),
         )],
     );
     let package = fixture.home.parent().unwrap().join("delete.dpk");

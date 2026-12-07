@@ -32,6 +32,12 @@ impl fmt::Display for ResolveError {
 
 impl std::error::Error for ResolveError {}
 
+// INVARIANT: Every resolve-path conflict store write passes through this single persist chokepoint.
+fn persist_conflict_store(path: &Path, store: &CarriedConflictStore) -> Result<(), ResolveError> {
+    conflicts::write_conflict_store_state(path, store)
+        .map_err(|error| ResolveError::Failed(error.to_string()))
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StagedConflictGuard {
     pub conflict_fingerprint: String,
@@ -400,10 +406,7 @@ pub(crate) fn apply_staged_resolution_locked(
         repo_root,
         relative,
         input,
-        |path, store| {
-            conflicts::write_conflict_store_state(path, store)
-                .map_err(|error| ResolveError::Failed(error.to_string()))
-        },
+        persist_conflict_store,
     )
 }
 
@@ -632,9 +635,7 @@ where
         let original = error.to_string();
         let mut rollback_errors = Vec::new();
         *store = original_store.clone();
-        if let Err(store_err) =
-            conflicts::write_conflict_store_state(conflict_path, &original_store)
-        {
+        if let Err(store_err) = persist_conflict_store(conflict_path, &original_store) {
             rollback_errors.push(format!("conflict store rollback failed: {store_err}"));
         }
         if write_worktree {
@@ -655,10 +656,7 @@ where
 }
 
 fn commit_carried_resolution(commit: CarriedResolutionCommit<'_>) -> Result<(), ResolveError> {
-    commit_carried_resolution_with_writer(commit, |path, store| {
-        conflicts::write_conflict_store_state(path, store)
-            .map_err(|error| ResolveError::Failed(error.to_string()))
-    })
+    commit_carried_resolution_with_writer(commit, persist_conflict_store)
 }
 
 pub fn run_chunk(
@@ -816,13 +814,11 @@ fn resolve_carried_chunk_locked(
             store.conflicts[index].decisions = Some(decisions);
             store.conflicts[index].materialized = Some(conflicts::encode_base64(&bytes));
             store.conflicts[index].view_flushed = Some(false);
-            conflicts::write_conflict_store_state(&conflict_path, &store)
-                .map_err(|error| ResolveError::Failed(error.to_string()))?;
+            persist_conflict_store(&conflict_path, &store)?;
             merge::materialize_write(repo_root, relative, Some(&bytes), mode)
                 .map_err(|error| ResolveError::Failed(error.to_string()))?;
             store.conflicts[index].view_flushed = Some(true);
-            conflicts::write_conflict_store_state(&conflict_path, &store)
-                .map_err(|error| ResolveError::Failed(error.to_string()))?;
+            persist_conflict_store(&conflict_path, &store)?;
         }
         ChunkProjection::Content(bytes) => {
             let snapshot = capture_worktree_snapshot_on_disk(repo_root, relative)?;
@@ -1283,13 +1279,12 @@ fn resolve_locked(
 
     if existed {
         store.conflicts.retain(|conflict| conflict.path != relative);
-        conflicts::write_conflict_store_state(
+        persist_conflict_store(
             conflict_path.ok_or_else(|| {
                 ResolveError::Failed("conflict sidecar path is unavailable".to_owned())
             })?,
             &store,
-        )
-        .map_err(|error| ResolveError::Failed(error.to_string()))?;
+        )?;
     }
 
     let remaining_stages = repository
@@ -1437,8 +1432,7 @@ fn resolve_carried_whole_locked(
             Err(error) => return Err(ResolveError::Failed(error.to_string())),
         }
         store.conflicts[index].view_flushed = Some(true);
-        conflicts::write_conflict_store_state(conflict_path, store)
-            .map_err(|error| ResolveError::Failed(error.to_string()))?;
+        persist_conflict_store(conflict_path, store)?;
     }
 
     let snapshot = capture_worktree_snapshot(repository, repo_root, relative)?;

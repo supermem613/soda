@@ -15,7 +15,7 @@ use crate::git_engine::GitRepository;
 use crate::shelf::{self, ShelfArchive, ShelfFileRecord};
 use crate::shelf_manifest::{self, ShelfManifest};
 use crate::sidecar::{
-    self, OpenedFile, PendingChangelist, PendingChangelistBlock, PendingState, PENDING_VERSION,
+    OpenedFile, PendingChangelist, PendingChangelistBlock, PendingState, PENDING_VERSION,
 };
 use crate::workspace::{normalize_workspace_path, validate_changelist_name};
 use crate::workspace_init::{
@@ -729,7 +729,9 @@ where
             ));
         }
     }
-    if let Err(error) = sidecar::write_pending(&pending_path, &pending_after) {
+    if let Err(error) =
+        crate::workspace_store::WorkspaceStore::write_pending_to_path(&pending_path, &pending_after)
+    {
         let rollback_files_error = rollback_files(&snapshots);
         let rollback_conflicts_error = restore_optional_bytes(conflicts_path, conflicts_before);
         let rollback_pending_error = restore_optional_bytes(&pending_path, pending_before_bytes);

@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use git2::Oid;
-use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -14,7 +13,7 @@ use crate::git_engine::{GitMergeConflict, GitMergeResult, GitRepository, GitSign
 use crate::locks::{self, GuardedError};
 use crate::resolution_cache::{self, ResolutionCacheEntry};
 use crate::sidecar;
-use crate::stream::{self, DEFAULT_STREAM};
+use crate::stream::{self, StreamsState, DEFAULT_STREAM, STREAMS_SCHEMA_VERSION};
 pub use crate::transaction_markers::MergeTransaction;
 use crate::transaction_markers::{
     read_merge_transaction, validate_merge_conflict_store, validate_merge_restart_transaction,
@@ -24,8 +23,6 @@ use crate::transaction_markers::{
 use crate::workspace::DEFAULT_CHANGELIST;
 use crate::workspace_init::WorkspaceContext;
 use crate::workspace_paths::WorkspacePaths;
-
-const STREAMS_SCHEMA_VERSION: u32 = 4;
 
 #[derive(Debug)]
 pub enum MergeError {
@@ -47,20 +44,6 @@ impl From<crate::git_engine::GitRepositoryError> for MergeError {
     fn from(error: crate::git_engine::GitRepositoryError) -> Self {
         Self::Failed(error.to_string())
     }
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct StreamsState {
-    #[serde(rename = "schemaVersion")]
-    schema_version: u32,
-    streams: BTreeMap<String, StreamEntry>,
-    current: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct StreamEntry {
-    #[serde(default)]
-    name: String,
 }
 
 fn guarded_merge_context(requested_root: &Path) -> Result<(WorkspaceContext, String), MergeError> {
@@ -1040,10 +1023,36 @@ fn continue_merge_locked(
         .repository
         .commit_object(tree, &[current, incoming], &message, &signature, &signature)
         .map_err(|error| MergeError::Failed(error.to_string()))?;
+    let stream_merge_update = if transaction.origin == "stream-merge" {
+        Some(prepare_stream_merge_state(
+            context,
+            &transaction.target_ref,
+            commit,
+        )?)
+    } else {
+        None
+    };
     context
         .repository
         .update_reference_cas(&transaction.target_ref, commit, Some(current))
         .map_err(|error| MergeError::Failed(error.to_string()))?;
+    if let Some((streams_path, previous_state, streams_state)) = stream_merge_update {
+        if let Err(error) = advance_stream_merge_head(
+            context,
+            &transaction.target_ref,
+            commit,
+            &streams_path,
+            &previous_state,
+            &streams_state,
+        ) {
+            let _ = context.repository.update_reference_cas(
+                &transaction.target_ref,
+                current,
+                Some(commit),
+            );
+            return Err(error);
+        }
+    }
     if transaction.origin == "remote-pull" {
         if let Some(branch) = transaction.target_ref.strip_prefix("refs/heads/") {
             if !branch.is_empty() {
@@ -1348,19 +1357,62 @@ fn replay_clean_transaction(
     Ok(())
 }
 
-fn read_streams(paths: &WorkspacePaths) -> Result<StreamsState, MergeError> {
-    let fallback = StreamsState {
-        schema_version: STREAMS_SCHEMA_VERSION,
-        streams: BTreeMap::new(),
-        current: BTreeMap::new(),
-    };
-    let (state, existed) = sidecar::read_json_strict(&paths.streams_path(), fallback)
-        .map_err(|error| MergeError::Failed(error.to_string()))?;
-    if !existed {
-        return Err(MergeError::Failed(
-            "named stream state is missing; run 'sd stream' first".to_owned(),
-        ));
+fn prepare_stream_merge_state(
+    context: &WorkspaceContext,
+    target_ref: &str,
+    commit: Oid,
+) -> Result<(PathBuf, StreamsState, StreamsState), MergeError> {
+    let stream_name = target_ref.strip_prefix(STREAM_REF_PREFIX).ok_or_else(|| {
+        MergeError::Failed(format!(
+            "stream merge target is not a named stream reference: {target_ref}"
+        ))
+    })?;
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let previous_state = read_streams(&paths)?;
+    let mut next_state = previous_state.clone();
+    let entry = next_state.streams.get_mut(stream_name).ok_or_else(|| {
+        MergeError::Failed(format!(
+            "stream merge target {stream_name} is missing from streams.json"
+        ))
+    })?;
+    entry.tip = Some(commit.to_string());
+    Ok((paths.streams_path(), previous_state, next_state))
+}
+
+fn advance_stream_merge_head(
+    context: &WorkspaceContext,
+    target_ref: &str,
+    commit: Oid,
+    streams_path: &Path,
+    previous_state: &StreamsState,
+    streams_state: &StreamsState,
+) -> Result<(), MergeError> {
+    let attached_to_target = context
+        .repository
+        .info()
+        .head_name
+        .as_deref()
+        .is_some_and(|head_name| head_name == target_ref);
+    stream::write_streams_state_file(streams_path, streams_state).map_err(MergeError::Failed)?;
+    if !attached_to_target {
+        if let Err(error) = context.repository.set_head_detached(commit) {
+            let _ = stream::write_streams_state_file(streams_path, previous_state);
+            return Err(MergeError::Failed(error.to_string()));
+        }
     }
+    Ok(())
+}
+
+fn read_streams(paths: &WorkspacePaths) -> Result<StreamsState, MergeError> {
+    let state = match stream::read_streams_state_file(&paths.streams_path()) {
+        Ok(Some(state)) => state,
+        Ok(None) => {
+            return Err(MergeError::Failed(
+                "named stream state is missing; run 'sd stream' first".to_owned(),
+            ));
+        }
+        Err(error) => return Err(MergeError::Failed(error)),
+    };
     if state.schema_version != STREAMS_SCHEMA_VERSION {
         return Err(MergeError::Failed(format!(
             "unsupported stream state schema version {}",

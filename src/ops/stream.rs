@@ -1,13 +1,3 @@
-use std::collections::BTreeMap;
-use std::fmt;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use git2::Oid;
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-
 use crate::git_engine::{GitReference, GitRepository, GitRepositoryError};
 use crate::sidecar;
 use crate::workspace::validate_changelist_name;
@@ -15,11 +5,17 @@ use crate::workspace_init::{
     cli_workspace, cli_workspace_from_repository, worktree_name, WorkspaceContext,
 };
 use crate::workspace_paths::WorkspacePaths;
-
+use git2::Oid;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 pub const DEFAULT_STREAM: &str = "default";
-const STREAMS_SCHEMA_VERSION: u32 = 4;
+pub(crate) const STREAMS_SCHEMA_VERSION: u32 = 4;
 const STREAM_REF_PREFIX: &str = "refs/sd/streams/";
-
 #[derive(Debug)]
 pub enum StreamError {
     Invalid(String),
@@ -35,33 +31,32 @@ impl fmt::Display for StreamError {
 }
 
 impl std::error::Error for StreamError {}
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
-struct StreamsState {
+pub(crate) struct StreamsState {
     #[serde(rename = "schemaVersion")]
-    schema_version: u32,
-    streams: BTreeMap<String, StreamEntry>,
-    current: BTreeMap<String, String>,
+    pub(crate) schema_version: u32,
+    pub(crate) streams: BTreeMap<String, StreamEntry>,
+    pub(crate) current: BTreeMap<String, String>,
     #[serde(rename = "defaultBranch", skip_serializing_if = "Option::is_none")]
-    default_branch: Option<String>,
+    pub(crate) default_branch: Option<String>,
     #[serde(flatten)]
-    extra: BTreeMap<String, Value>,
+    pub(crate) extra: BTreeMap<String, Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-struct StreamEntry {
+pub(crate) struct StreamEntry {
     #[serde(default)]
-    name: String,
+    pub(crate) name: String,
     #[serde(rename = "createdAt")]
-    created_at: String,
+    pub(crate) created_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    tip: Option<String>,
+    pub(crate) tip: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    remote: Option<String>,
+    pub(crate) remote: Option<String>,
     #[serde(rename = "remoteBranch", skip_serializing_if = "Option::is_none")]
-    remote_branch: Option<String>,
+    pub(crate) remote_branch: Option<String>,
     #[serde(flatten)]
-    extra: BTreeMap<String, Value>,
+    pub(crate) extra: BTreeMap<String, Value>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -110,6 +105,23 @@ struct LoadedState {
     state: StreamsState,
     path: PathBuf,
     changed: bool,
+}
+pub(crate) fn read_streams_state_file(path: &Path) -> Result<Option<StreamsState>, String> {
+    match fs::read_to_string(path) {
+        Ok(contents) => serde_json::from_str(&contents)
+            .map(Some)
+            .map_err(|error| format!("could not parse stream state {}: {error}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!(
+            "could not read stream state {}: {error}",
+            path.display()
+        )),
+    }
+}
+
+pub(crate) fn write_streams_state_file(path: &Path, state: &StreamsState) -> Result<(), String> {
+    sidecar::write_json_atomic(path, state)
+        .map_err(|error| format!("could not write stream state {}: {error}", path.display()))
 }
 
 #[derive(Clone, Debug)]
@@ -239,21 +251,14 @@ fn timestamp_now() -> Result<String, StreamError> {
         .map(|duration| duration.as_millis().to_string())
         .map_err(|_| StreamError::Failed("system clock is before Unix epoch".to_owned()))
 }
-
 fn load_state(
     paths: &WorkspacePaths,
     context: &WorkspaceContext,
     timestamp: &str,
 ) -> Result<LoadedState, StreamError> {
     let path = paths.streams_path();
-    let (mut state, mut changed) = match fs::read_to_string(&path) {
-        Ok(contents) => {
-            let state: StreamsState = serde_json::from_str(&contents).map_err(|error| {
-                StreamError::Failed(format!(
-                    "could not parse stream state {}: {error}",
-                    path.display()
-                ))
-            })?;
+    let (mut state, mut changed) = match read_streams_state_file(&path) {
+        Ok(Some(state)) => {
             if state.schema_version != STREAMS_SCHEMA_VERSION {
                 return Err(StreamError::Failed(format!(
                     "unsupported stream state schema version {} at {}",
@@ -263,21 +268,15 @@ fn load_state(
             }
             (state, false)
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        Ok(None) => {
             let branch = current_branch(context.repository.info());
             (
                 StreamsState::fresh(&context.worktree, branch, timestamp),
                 true,
             )
         }
-        Err(error) => {
-            return Err(StreamError::Failed(format!(
-                "could not read stream state {}: {error}",
-                path.display()
-            )));
-        }
+        Err(error) => return Err(StreamError::Failed(error)),
     };
-
     if !state.streams.contains_key(DEFAULT_STREAM) {
         state.streams.insert(
             DEFAULT_STREAM.to_owned(),
@@ -629,7 +628,9 @@ pub fn record_published(
         .ok_or_else(|| StreamError::Failed(format!("no such current stream {name}")))?;
     entry.remote = Some(remote.to_owned());
     entry.remote_branch = Some(branch.to_owned());
-    entry.extra.insert("lastPushedTip".to_owned(), json!(tip));
+    entry
+        .extra
+        .insert("lastPushedTip".to_owned(), Value::String(tip.to_owned()));
 
     let source_ref = review_ref(branch);
     let existing_pr = entry
@@ -722,8 +723,7 @@ fn restore_head(repository: &GitRepository, location: &HeadLocation) -> Result<(
 }
 
 fn write_state(loaded: &LoadedState) -> Result<(), StreamError> {
-    sidecar::write_json_atomic(&loaded.path, &loaded.state)
-        .map_err(|error| StreamError::Failed(error.to_string()))
+    write_streams_state_file(&loaded.path, &loaded.state).map_err(StreamError::Failed)
 }
 
 fn rollback_head(

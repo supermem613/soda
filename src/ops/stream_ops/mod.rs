@@ -4,19 +4,17 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use git2::Oid;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::dpk::{self, DpkAction, DpkFileType, DpkManifest, DpkRecord};
+use crate::dpk::{self, DpkAction, DpkFileType, DpkManifest, DpkPayloads, DpkRecord};
 use crate::git_engine::{GitRepository, GitSignature};
 use crate::sidecar::{self, OpenedFile, PendingChangelist, PendingState};
-use crate::stream;
+use crate::stream::{self, StreamEntry, StreamsState, STREAMS_SCHEMA_VERSION};
 use crate::workspace::classify_workspace_file;
 use crate::workspace_init::{cli_workspace, WorkspaceContext};
 use crate::workspace_paths::WorkspacePaths;
 
 const DEFAULT_STREAM: &str = "default";
-const STREAM_SCHEMA_VERSION: u32 = 4;
 const STREAM_REF_PREFIX: &str = "refs/sd/streams/";
 const COMPACT_WARN_BYTES: usize = 50 * 1024 * 1024;
 const COMPACT_HARD_BYTES: usize = 100 * 1024 * 1024;
@@ -36,36 +34,6 @@ impl std::fmt::Display for StreamOpsError {
 }
 
 impl std::error::Error for StreamOpsError {}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-struct StreamsState {
-    #[serde(rename = "schemaVersion")]
-    schema_version: u32,
-    streams: BTreeMap<String, StreamEntry>,
-    current: BTreeMap<String, String>,
-    #[serde(rename = "defaultBranch", skip_serializing_if = "Option::is_none")]
-    default_branch: Option<String>,
-    #[serde(flatten)]
-    extra: BTreeMap<String, Value>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-struct StreamEntry {
-    #[serde(default)]
-    name: String,
-    #[serde(rename = "createdAt", default)]
-    created_at: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    tip: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    remote: Option<String>,
-    #[serde(rename = "remoteBranch", skip_serializing_if = "Option::is_none")]
-    remote_branch: Option<String>,
-    #[serde(rename = "lastPushedTip", skip_serializing_if = "Option::is_none")]
-    last_pushed_tip: Option<String>,
-    #[serde(flatten)]
-    extra: BTreeMap<String, Value>,
-}
 
 #[derive(Clone, Debug)]
 struct CompactOptions {
@@ -141,22 +109,24 @@ fn load_streams(
             tip: None,
             remote: None,
             remote_branch: None,
-            last_pushed_tip: None,
             extra: BTreeMap::new(),
         },
     );
     let mut current = BTreeMap::new();
     current.insert(context.worktree.clone(), DEFAULT_STREAM.to_owned());
     let fallback = StreamsState {
-        schema_version: STREAM_SCHEMA_VERSION,
+        schema_version: STREAMS_SCHEMA_VERSION,
         streams,
         current,
         default_branch: branch,
         extra: BTreeMap::new(),
     };
-    let (mut state, existed) = sidecar::read_json_strict(&state_path, fallback)
-        .map_err(|error| StreamOpsError::Failed(error.to_string()))?;
-    if state.schema_version != STREAM_SCHEMA_VERSION {
+    let (mut state, existed) = match crate::stream::read_streams_state_file(&state_path) {
+        Ok(Some(state)) => (state, true),
+        Ok(None) => (fallback, false),
+        Err(error) => return Err(StreamOpsError::Failed(error)),
+    };
+    if state.schema_version != STREAMS_SCHEMA_VERSION {
         return Err(StreamOpsError::Failed(format!(
             "unsupported stream state schema version {} at {}",
             state.schema_version,
@@ -172,7 +142,6 @@ fn load_streams(
             tip: None,
             remote: None,
             remote_branch: None,
-            last_pushed_tip: None,
             extra: BTreeMap::new(),
         });
     state
@@ -200,8 +169,7 @@ fn load_streams(
             });
     }
     if !existed {
-        sidecar::write_json_atomic(&state_path, &state)
-            .map_err(|error| StreamOpsError::Failed(error.to_string()))?;
+        stream::write_streams_state_file(&state_path, &state).map_err(StreamOpsError::Failed)?;
     }
     Ok((state, state_path))
 }
@@ -385,8 +353,7 @@ fn run_compact(
             entry.tip = Some(new_tip.to_string());
         }
     }
-    sidecar::write_json_atomic(&state_path, &state)
-        .map_err(|error| StreamOpsError::Failed(error.to_string()))?;
+    stream::write_streams_state_file(&state_path, &state).map_err(StreamOpsError::Failed)?;
     recovery["recoveryPath"] = json!(recovery_path);
     Ok(recovery)
 }
@@ -456,7 +423,7 @@ fn resolve_compact_base(
             .resolve_commitish(base)
             .map_err(|error| StreamOpsError::Failed(error.to_string()));
     }
-    if let Some(base) = entry.last_pushed_tip.as_deref() {
+    if let Some(base) = entry.extra.get("lastPushedTip").and_then(Value::as_str) {
         return context
             .repository
             .resolve_commitish(base)
@@ -836,7 +803,9 @@ fn reconcile_rewind_pending(
         });
     }
     changelist.updated_at = timestamp.to_owned();
-    sidecar::write_pending(&context.store.pending_path(), &pending)
+    context
+        .store
+        .write_pending_state(&pending)
         .map_err(|error| StreamOpsError::Failed(error.to_string()))
 }
 
@@ -959,9 +928,7 @@ fn run_clean(
                 format!("//depot/{path}"),
                 0,
                 path,
-                None,
-                Some(bytes),
-                None,
+                DpkPayloads::new(None, Some(bytes), None),
             ));
         }
         let manifest = DpkManifest::new(

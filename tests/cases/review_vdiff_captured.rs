@@ -4,7 +4,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use soda_rs::dpk::{self, DpkAction, DpkFileType, DpkManifest, DpkRecord};
+use soda_rs::dpk::{self, DpkAction, DpkFileType, DpkManifest, DpkPayloads, DpkRecord};
 use uuid::Uuid;
 
 const RETIREMENT_ERROR: &str = "soda: vdiff -o static HTML export has been removed. Remove -o <file> to open the viewer; captured JSON (-p/-i) and DPK inputs remain supported. Use sd diff for JSON capture.";
@@ -53,9 +53,7 @@ fn vdiff_static_export_dpk_is_retired() {
             "//depot/tracked.txt",
             1,
             "tracked.txt",
-            Some(b"before\n".to_vec()),
-            Some(b"after\n".to_vec()),
-            None,
+            DpkPayloads::new(Some(b"before\n".to_vec()), Some(b"after\n".to_vec()), None),
         )],
     );
     dpk::write_archive(&root.join("review.dpk"), &archive).expect("write DPK fixture");
@@ -305,9 +303,7 @@ fn vdiff_accepts_dash_prefixed_dpk_after_end_of_options() {
             "//depot/tracked.txt",
             1,
             "tracked.txt",
-            Some(b"before\n".to_vec()),
-            Some(b"after\n".to_vec()),
-            None,
+            DpkPayloads::new(Some(b"before\n".to_vec()), Some(b"after\n".to_vec()), None),
         )],
     );
     dpk::write_archive(&root.join("-dash.dpk"), &archive).expect("write dash-prefixed DPK fixture");

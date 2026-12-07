@@ -11,7 +11,7 @@ use serde_json::Value;
 use soda_rs::git_engine::{GitRepository, GitRepositoryError};
 
 use soda_rs::dpk::{
-    decode_archive, encode_archive, DpkAction, DpkFileType, DpkManifest, DpkRecord,
+    decode_archive, encode_archive, DpkAction, DpkFileType, DpkManifest, DpkPayloads, DpkRecord,
 };
 use soda_rs::dpk_transform::read_diff_bundle;
 use soda_rs::path_policy::{
@@ -594,9 +594,11 @@ fn manifest_from_input(input: &Value) -> Result<DpkManifest, String> {
         depot_path,
         base_rev,
         mapped_path,
-        optional_byte_array(input, "orig")?,
-        optional_byte_array(input, "changed")?,
-        optional_byte_array(input, "diff")?,
+        DpkPayloads::new(
+            optional_byte_array(input, "orig")?,
+            optional_byte_array(input, "changed")?,
+            optional_byte_array(input, "diff")?,
+        ),
     );
     let mut manifest = DpkManifest::new(
         "perforce:1666",
@@ -915,9 +917,7 @@ fn replay_generated_case(case: &GeneratedCase, case_index: usize) -> Result<(), 
                 depot_path,
                 0,
                 mapped_path,
-                None,
-                Some(vec![case_index as u8, 0, 255]),
-                None,
+                DpkPayloads::new(None, Some(vec![case_index as u8, 0, 255]), None),
             );
             let manifest = DpkManifest::new(
                 "perforce:1666",

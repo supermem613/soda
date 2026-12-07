@@ -409,25 +409,27 @@ pub(crate) fn checkout_fresh_clone_head_with_threshold(
                         break;
                     }
                     let end = (start + WORKER_CHUNK_SIZE).min(order.len());
+                    let env = CheckoutEnv {
+                        workdir,
+                        canonical_workdir,
+                        core_longpaths,
+                        windows_dev,
+                        bundles,
+                        git_dir,
+                    };
                     for &item_idx in &order[start..end] {
                         if cancelled.load(Ordering::Relaxed) {
                             break;
                         }
                         let item = &work_items[item_idx];
-                        match checkout_single_item(
-                            item,
-                            workdir,
-                            canonical_workdir,
-                            core_longpaths,
-                            windows_dev,
-                            bundles,
-                            git_dir,
-                            &mut loose_repo,
-                            &mut inflate,
-                            &mut cache,
-                            &mut raw_buf,
-                            &mut eol_buf,
-                        ) {
+                        let mut scratch = CheckoutScratch {
+                            loose_repo: &mut loose_repo,
+                            inflate: &mut inflate,
+                            cache: &mut cache,
+                            raw_buf: &mut raw_buf,
+                            eol_buf: &mut eol_buf,
+                        };
+                        match checkout_single_item(item, &env, &mut scratch) {
                             Ok(stat) => {
                                 local_stats.push((item_idx, stat));
                                 let done = completed_count.fetch_add(1, Ordering::Relaxed) + 1;
@@ -749,25 +751,27 @@ pub(crate) fn try_checkout_selected_index_entries(
                         break;
                     }
                     let end = (start + WORKER_CHUNK_SIZE).min(order.len());
+                    let env = CheckoutEnv {
+                        workdir,
+                        canonical_workdir,
+                        core_longpaths,
+                        windows_dev,
+                        bundles,
+                        git_dir,
+                    };
                     for &item_idx in &order[start..end] {
                         if cancelled.load(Ordering::Relaxed) {
                             break;
                         }
                         let item = &work_items[item_idx];
-                        match checkout_single_item(
-                            item,
-                            workdir,
-                            canonical_workdir,
-                            core_longpaths,
-                            windows_dev,
-                            bundles,
-                            git_dir,
-                            &mut loose_repo,
-                            &mut inflate,
-                            &mut cache,
-                            &mut raw_buf,
-                            &mut eol_buf,
-                        ) {
+                        let mut scratch = CheckoutScratch {
+                            loose_repo: &mut loose_repo,
+                            inflate: &mut inflate,
+                            cache: &mut cache,
+                            raw_buf: &mut raw_buf,
+                            eol_buf: &mut eol_buf,
+                        };
+                        match checkout_single_item(item, &env, &mut scratch) {
                             Ok(stat) => local_stats.push((item_idx, stat)),
                             Err(CheckoutItemError::Collision) => {
                                 collision_detected.store(true, Ordering::Relaxed);
@@ -858,21 +862,43 @@ enum CheckoutItemError {
     Fatal(ParallelCheckoutError),
 }
 
-#[allow(clippy::too_many_arguments)]
-fn checkout_single_item(
-    item: &CheckoutWorkItem,
-    workdir: &Path,
-    canonical_workdir: &Path,
+struct CheckoutEnv<'a> {
+    workdir: &'a Path,
+    canonical_workdir: &'a Path,
     core_longpaths: bool,
     windows_dev: u32,
-    bundles: &[gix_pack::Bundle],
-    git_dir: &Path,
-    loose_repo: &mut Option<Repository>,
-    inflate: &mut gix_zlib::Inflate,
-    cache: &mut BoundedDeltaCache,
-    raw_buf: &mut Vec<u8>,
-    eol_buf: &mut Vec<u8>,
+    bundles: &'a [gix_pack::Bundle],
+    git_dir: &'a Path,
+}
+
+struct CheckoutScratch<'a> {
+    loose_repo: &'a mut Option<Repository>,
+    inflate: &'a mut gix_zlib::Inflate,
+    cache: &'a mut BoundedDeltaCache,
+    raw_buf: &'a mut Vec<u8>,
+    eol_buf: &'a mut Vec<u8>,
+}
+
+fn checkout_single_item(
+    item: &CheckoutWorkItem,
+    env: &CheckoutEnv<'_>,
+    scratch: &mut CheckoutScratch<'_>,
 ) -> Result<CheckedOutStat, CheckoutItemError> {
+    let CheckoutEnv {
+        workdir,
+        canonical_workdir,
+        core_longpaths,
+        windows_dev,
+        bundles,
+        git_dir,
+    } = *env;
+    let CheckoutScratch {
+        loose_repo,
+        inflate,
+        cache,
+        raw_buf,
+        eol_buf,
+    } = scratch;
     read_blob_bytes(item, bundles, git_dir, loose_repo, inflate, cache, raw_buf)
         .map_err(CheckoutItemError::Fatal)?;
 

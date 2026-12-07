@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use git2::{Repository, Signature};
-use soda_rs::dpk::{self, DpkAction, DpkFileType, DpkManifest, DpkRecord};
+use soda_rs::dpk::{self, DpkAction, DpkFileType, DpkManifest, DpkPayloads, DpkRecord};
 use uuid::Uuid;
 
 #[test]
@@ -76,9 +76,7 @@ fn tdiff_non_interactive_worktree_uses_live_review_provider() {
                 "//depot/tracked.txt",
                 1,
                 "tracked.txt",
-                Some(b"before\n".to_vec()),
-                Some(b"after\n".to_vec()),
-                None,
+                DpkPayloads::new(Some(b"before\n".to_vec()), Some(b"after\n".to_vec()), None),
             )],
         );
         dpk::write_archive(&root.join("review.dpk"), &archive).expect("write offline archive");

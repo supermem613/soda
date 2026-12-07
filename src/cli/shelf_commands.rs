@@ -524,7 +524,9 @@ fn run_shelf_save_with_lock_options_and_repository(
             .map_err(|error| CliCommandError::Failed(error.to_string()))?;
             if reconciled_auto_discovered && source_cl == DEFAULT_CHANGELIST {
                 // WHY: Persist reconciled `default` entries after archive/manifest writes so `revert_shelved_files` sees matching targets without mutating `pending.json` on DPK failure.
-                crate::sidecar::write_pending(&context.store.pending_path(), &state)
+                context
+                    .store
+                    .write_pending_state(&state)
                     .map_err(|error| CliCommandError::Failed(error.to_string()))?;
             }
             Ok((source_cl, inferred, shelf_id, archive))

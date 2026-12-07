@@ -380,12 +380,14 @@ where
             backend,
         ) {
             DonorSelection::Ready(donor) => materialize_from_donor(
-                linked_repo,
-                worktree_path,
-                &mut index,
-                &mut all_entries,
-                &selected_indices,
-                sparse_paths,
+                DonorMaterializeContext {
+                    linked_repo,
+                    worktree_path,
+                    index: &mut index,
+                    all_entries: &mut all_entries,
+                    selected_indices: &selected_indices,
+                    sparse_paths,
+                },
                 donor,
                 &create_expected_reader,
                 backend,
@@ -555,14 +557,17 @@ fn cow_worker_count(item_count: usize) -> usize {
     available.clamp(1, MAX_PARALLEL_COW_WORKERS).min(max_useful)
 }
 
-#[allow(clippy::too_many_arguments)]
+struct DonorMaterializeContext<'a> {
+    linked_repo: &'a Repository,
+    worktree_path: &'a Path,
+    index: &'a mut git2::Index,
+    all_entries: &'a mut [IndexEntry],
+    selected_indices: &'a [usize],
+    sparse_paths: Option<&'a [&'a str]>,
+}
+
 fn materialize_from_donor<B, F, R>(
-    linked_repo: &Repository,
-    worktree_path: &Path,
-    index: &mut git2::Index,
-    all_entries: &mut [IndexEntry],
-    selected_indices: &[usize],
-    sparse_paths: Option<&[&str]>,
+    ctx: DonorMaterializeContext<'_>,
     donor: SelectedDonor<B::DirHandle>,
     create_expected_reader: &F,
     backend: &B,
@@ -572,6 +577,14 @@ where
     F: Fn() -> Result<R, String> + Sync,
     R: Fn(Oid, &Path) -> Result<Vec<u8>, String>,
 {
+    let DonorMaterializeContext {
+        linked_repo,
+        worktree_path,
+        index,
+        all_entries,
+        selected_indices,
+        sparse_paths,
+    } = ctx;
     let donor_head_tree = donor.repo.find_tree(donor.head_tree_id)?;
     let mut created_dirs: HashSet<PathBuf> = HashSet::new();
     let mut fallback_indices: Vec<usize> = Vec::new();

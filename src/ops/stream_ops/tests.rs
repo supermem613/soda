@@ -915,3 +915,78 @@ fn active_sidequest_refuses_detached_stream_switch_before_head_mutation() {
     assert_eq!(listed[0]["name"], "feature");
     assert_eq!(listed[0]["current"], true);
 }
+
+#[test]
+fn streams_state_requires_created_at_and_preserves_extra_last_pushed_tip() {
+    let missing_created_at = json!({
+        "schemaVersion": crate::stream::STREAMS_SCHEMA_VERSION,
+        "streams": {
+            "default": {
+                "name": "default"
+            }
+        },
+        "current": {}
+    });
+    assert!(
+        serde_json::from_value::<crate::stream::StreamsState>(missing_created_at).is_err(),
+        "entries without createdAt must fail deserialization"
+    );
+
+    let with_extra_tips = json!({
+        "schemaVersion": crate::stream::STREAMS_SCHEMA_VERSION,
+        "streams": {
+            "default": {
+                "name": "default",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "lastPushedTip": null
+            },
+            "feature": {
+                "name": "feature",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "lastPushedTip": 42
+            }
+        },
+        "current": {}
+    });
+    let parsed: crate::stream::StreamsState =
+        serde_json::from_value(with_extra_tips).required("parse streams state with extra tips");
+    let serialized = serde_json::to_value(&parsed).required("re-serialize streams state");
+    assert_eq!(
+        serialized["streams"]["default"]
+            .as_object()
+            .required("default entry object")
+            .get("lastPushedTip"),
+        Some(&Value::Null)
+    );
+    assert_eq!(serialized["streams"]["feature"]["lastPushedTip"], json!(42));
+}
+
+#[test]
+fn current_binding_persists_normalized_missing_stream_name() {
+    let fixture = TestRepository::new("stream-normalize-name");
+    let context =
+        crate::workspace_init::cli_workspace(&fixture.path, "2026-01-01T00:00:00Z".to_owned())
+            .required("load workspace context");
+    let _ = crate::stream::current_binding(&context, "2026-01-01T00:00:00Z")
+        .required("initialize streams.json");
+    let state_path = fixture.path.join(".sd").join("streams.json");
+    let mut state: Value =
+        serde_json::from_slice(&fs::read(&state_path).required("read streams.json"))
+            .required("parse streams.json");
+    state["streams"]["default"]
+        .as_object_mut()
+        .required("default stream object")
+        .remove("name");
+    fs::write(
+        &state_path,
+        serde_json::to_vec_pretty(&state).required("serialize streams.json"),
+    )
+    .required("write streams.json without name");
+
+    let _ = crate::stream::current_binding(&context, "2026-01-01T00:00:00Z")
+        .required("current_binding should normalize and persist missing name");
+    let reloaded: Value =
+        serde_json::from_slice(&fs::read(&state_path).required("re-read streams.json"))
+            .required("re-parse streams.json");
+    assert_eq!(reloaded["streams"]["default"]["name"], "default");
+}

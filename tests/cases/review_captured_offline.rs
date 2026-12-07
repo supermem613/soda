@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use soda_rs::dpk::{write_archive, DpkAction, DpkFileType, DpkManifest, DpkRecord};
+use soda_rs::dpk::{write_archive, DpkAction, DpkFileType, DpkManifest, DpkPayloads, DpkRecord};
 use soda_rs::dpk_diff::DpkDiffError;
 use soda_rs::review_captured::{resolve_offline_review_source, ReviewCapturedError};
 use soda_rs::review_source::{
@@ -106,9 +106,7 @@ fn positional_dpk_source_preserves_offline_metadata_and_read_only_records() {
         "//depot/src/offline.txt",
         1,
         "//depot/src/offline.txt",
-        Some(b"before\n".to_vec()),
-        Some(b"after\n".to_vec()),
-        None,
+        DpkPayloads::new(Some(b"before\n".to_vec()), Some(b"after\n".to_vec()), None),
     );
     let manifest = DpkManifest::new(
         "soda-native",
@@ -198,9 +196,7 @@ fn positional_dpk_preserves_archive_path_extension_case() {
         "//depot/src/offline-case.txt",
         1,
         "//depot/src/offline-case.txt",
-        Some(b"before\n".to_vec()),
-        Some(b"after\n".to_vec()),
-        None,
+        DpkPayloads::new(Some(b"before\n".to_vec()), Some(b"after\n".to_vec()), None),
     );
     let manifest = DpkManifest::new(
         "soda-native",

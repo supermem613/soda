@@ -951,7 +951,9 @@ pub(super) fn worktree_ledger_check(repo_root: &Path, fix: bool) -> Check {
     live_names.insert(context.worktree.clone());
     match read_json(&context.workspace.streams_path()) {
         Ok(Some(streams)) => {
-            if streams["schemaVersion"].as_u64() != Some(STREAMS_SCHEMA_VERSION) {
+            if streams["schemaVersion"].as_u64()
+                != Some(u64::from(crate::stream::STREAMS_SCHEMA_VERSION))
+            {
                 return Check::ok(
                     "worktree-ledger",
                     "ledger audit waits for stream schema repair",
@@ -1398,7 +1400,7 @@ pub(super) fn repair_orphan(
         let current = state["current"]
             .as_object()
             .ok_or("invalid current stream map")?;
-        if state["schemaVersion"].as_u64() != Some(STREAMS_SCHEMA_VERSION)
+        if state["schemaVersion"].as_u64() != Some(u64::from(crate::stream::STREAMS_SCHEMA_VERSION))
             || !state["streams"].is_object()
             || current.iter().any(|(name, stream)| {
                 stream.as_str().is_none()

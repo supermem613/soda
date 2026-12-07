@@ -42,6 +42,26 @@ impl Fixture {
         self.assert_command_findings("check-ci", &["src", "tests"], expected);
     }
 
+    fn assert_policy_fix(&self, rule: &str) {
+        let output = Command::new(env!("CARGO_BIN_EXE_soda-lints"))
+            .arg("check-policy")
+            .arg("src")
+            .arg("tests")
+            .current_dir(&self.0)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.contains(rule),
+            "missing rule {rule} in stdout: {stdout}"
+        );
+        assert!(
+            stdout.contains("Fix:"),
+            "missing Fix: guidance in stdout: {stdout}"
+        );
+    }
+
     fn assert_command_findings(
         &self,
         command: &str,
@@ -617,7 +637,7 @@ fn macro_called_helper() -> usize {
     5
 }
 
-#[allow(dead_code)]
+#[cfg(windows)]
 fn allowed_win_helper() -> usize {
     6
 }
@@ -687,6 +707,38 @@ fn windows_only_case_check() {
             ("src/lib.rs", 20, 4, "cross-platform-dead-code"),
         ],
     );
+}
+
+#[test]
+fn golden_policy_rejects_outer_allow_attribute() {
+    Fixture::new("#[allow(dead_code)]\nfn hidden() {}").assert_policy_fix("no-lint-suppression");
+}
+
+#[test]
+fn golden_policy_rejects_inner_allow_attribute() {
+    Fixture::new("#![allow(dead_code)]\nfn hidden() {}").assert_policy_fix("no-lint-suppression");
+}
+
+#[test]
+fn golden_policy_rejects_expect_attribute() {
+    Fixture::new("#[expect(dead_code)]\nfn hidden() {}").assert_policy_fix("no-lint-suppression");
+}
+
+#[test]
+fn golden_policy_rejects_ignored_test() {
+    Fixture::new("#[ignore]\nfn hidden() {}").assert_policy_fix("no-ignored-tests");
+}
+
+#[test]
+fn golden_policy_rejects_duplicate_streams_schema() {
+    Fixture::new("const STREAMS_SCHEMA_VERSION: u32 = 4;\nconst STREAMS_SCHEMA_VERSION: u32 = 5;")
+        .assert_policy_fix("single-owner-streams-schema");
+}
+
+#[test]
+fn golden_policy_rejects_unauthorized_pending_write() {
+    Fixture::new("fn save(value: Pending) { write_pending(value); }")
+        .assert_policy_fix("single-owner-pending-write");
 }
 
 #[test]

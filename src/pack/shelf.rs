@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::dpk::{decode_archive, encode_archive, DpkAction, DpkError, DpkManifest, DpkRecord};
+use crate::dpk::{
+    decode_archive, encode_archive, DpkAction, DpkError, DpkManifest, DpkPayloads, DpkRecord,
+};
 use crate::workspace_paths::WorkspacePaths;
 use uuid::Uuid;
 
@@ -214,9 +216,7 @@ pub fn encode_shelf_archive(archive: &ShelfArchive) -> Result<Vec<u8>, ShelfErro
             file.depot_path.clone(),
             base_rev,
             file.depot_path.clone(),
-            file.original.clone(),
-            file.changed.clone(),
-            None,
+            DpkPayloads::new(file.original.clone(), file.changed.clone(), None),
         ));
     }
     let manifest = DpkManifest::new(
@@ -730,9 +730,11 @@ mod tests {
                 "//depot/a.txt",
                 1,
                 "//depot/a.txt",
-                Some(b"a".to_vec()),
-                Some(b"b".to_vec()),
-                Some(b"diff".to_vec()),
+                DpkPayloads::new(
+                    Some(b"a".to_vec()),
+                    Some(b"b".to_vec()),
+                    Some(b"diff".to_vec()),
+                ),
             )],
         );
         dpk.version = 6;

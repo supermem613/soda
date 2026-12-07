@@ -1,6 +1,6 @@
 use soda_rs::dpk::{
     decode_archive, decode_archive_for_diff, encode_archive, DpkAction, DpkFileType, DpkManifest,
-    DpkRecord,
+    DpkPayloads, DpkRecord,
 };
 
 #[test]
@@ -25,9 +25,7 @@ fn wide_sequence_roundtrip() {
                 depot_path.clone(),
                 0,
                 mapped_path.clone(),
-                None,
-                Some(payload.clone()),
-                None,
+                DpkPayloads::new(None, Some(payload.clone()), None),
             )
         })
         .collect();

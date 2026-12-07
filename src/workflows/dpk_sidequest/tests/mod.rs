@@ -417,9 +417,7 @@ fn public_apply_checkout_errors_preserve_recipient_state() {
             "//depot/file.txt".to_owned(),
             1,
             "//depot/file.txt".to_owned(),
-            Some(b"base\0\n".to_vec()),
-            Some(payload.to_vec()),
-            None,
+            DpkPayloads::new(Some(b"base\0\n".to_vec()), Some(payload.to_vec()), None),
         );
         let manifest = DpkManifest::new(
             "owned",
@@ -499,9 +497,7 @@ fn public_apply_encodes_preserved_bytes_before_one_smudge() {
             "//depot/file.txt".to_owned(),
             1,
             "//depot/file.txt".to_owned(),
-            Some(b"base\0\n".to_vec()),
-            Some(changed.to_vec()),
-            None,
+            DpkPayloads::new(Some(b"base\0\n".to_vec()), Some(changed.to_vec()), None),
         );
         let manifest = DpkManifest::new(
             "owned",

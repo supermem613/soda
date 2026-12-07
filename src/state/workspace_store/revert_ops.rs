@@ -1,5 +1,14 @@
 use super::*;
 
+struct RevertRequest<'a> {
+    repo_root: &'a Path,
+    paths: &'a [String],
+    changelist: Option<&'a str>,
+    options: PendingRevertOptions<'a>,
+    timestamp: &'a str,
+    provided_repository: Option<&'a GitRepository>,
+}
+
 impl WorkspaceStore {
     pub fn create_changelist(
         &self,
@@ -60,15 +69,17 @@ impl WorkspaceStore {
         repository: &GitRepository,
     ) -> Result<Vec<workspace_ops::RevertResult>, WorkspaceStoreError> {
         self.revert_opened_files_with_options_and_repository(
-            repo_root,
-            &[],
-            Some(changelist),
-            PendingRevertOptions {
-                all: true,
-                shelved_archive: Some(archive),
+            RevertRequest {
+                repo_root,
+                paths: &[],
+                changelist: Some(changelist),
+                options: PendingRevertOptions {
+                    all: true,
+                    shelved_archive: Some(archive),
+                },
+                timestamp,
+                provided_repository: Some(repository),
             },
-            timestamp,
-            Some(repository),
             sidecar::write_pending,
         )
     }
@@ -111,30 +122,34 @@ impl WorkspaceStore {
         F: FnOnce(&Path, &PendingState) -> Result<(), SidecarError>,
     {
         self.revert_opened_files_with_options_and_repository(
-            repo_root,
-            paths,
-            changelist,
-            options,
-            timestamp,
-            None,
+            RevertRequest {
+                repo_root,
+                paths,
+                changelist,
+                options,
+                timestamp,
+                provided_repository: None,
+            },
             write_pending,
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn revert_opened_files_with_options_and_repository<F>(
         &self,
-        repo_root: &Path,
-        paths: &[String],
-        changelist: Option<&str>,
-        options: PendingRevertOptions<'_>,
-        timestamp: &str,
-        provided_repository: Option<&GitRepository>,
+        request: RevertRequest<'_>,
         write_pending: F,
     ) -> Result<Vec<workspace_ops::RevertResult>, WorkspaceStoreError>
     where
         F: FnOnce(&Path, &PendingState) -> Result<(), SidecarError>,
     {
+        let RevertRequest {
+            repo_root,
+            paths,
+            changelist,
+            options,
+            timestamp,
+            provided_repository,
+        } = request;
         let pending_path = self.pending_path();
         let lock_path = self.lock_path();
         let fallback = default_pending_state(timestamp);

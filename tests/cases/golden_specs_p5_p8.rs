@@ -1,0 +1,1729 @@
+use crate::support::native_cli::run_in_process_cli;
+use crate::support::oracle::{
+    assert_calibration_fails, diff_tree_digests, explore_bfs, run_history, snapshot_tree_digests,
+    Law, LawViolation, OracleDriver, ReachabilityTracker, StateMachine, WriteEvent,
+};
+use git2::{IndexAddOption, Oid, Repository, RepositoryInitOptions, Signature, Time};
+use serde_json::Value;
+use std::cell::RefCell;
+use std::error::Error;
+use std::fmt::Display;
+use std::fs;
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+use zip::ZipArchive;
+
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+
+/// Provides a seeded Git repository and isolated profile for real `sd` oracle replay.
+struct OracleFixture {
+    base: PathBuf,
+    root: PathBuf,
+    origin: PathBuf,
+    home: PathBuf,
+}
+
+impl OracleFixture {
+    fn new(label: &str) -> TestResult<Self> {
+        let base = std::env::temp_dir().join(format!("soda-golden-{label}-{}", Uuid::new_v4()));
+        let root = base.join("repo");
+        let origin = base.join("origin.git");
+        let home = base.join("home");
+        fs::create_dir_all(&root)?;
+        fs::create_dir_all(&home)?;
+        fs::write(home.join("gitconfig"), b"")?;
+        fs::write(home.join(".gitconfig"), b"")?;
+
+        let repository =
+            Repository::init_opts(&root, RepositoryInitOptions::new().initial_head("main"))?;
+        {
+            let mut config = repository.config()?;
+            config.set_str("user.name", "Soda Oracle")?;
+            config.set_str("user.email", "oracle@example.invalid")?;
+            config.set_bool("core.autocrlf", false)?;
+        }
+        fs::write(root.join("tracked.txt"), b"base\n")?;
+        let mut index = repository.index()?;
+        index.add_all(["*"], IndexAddOption::DEFAULT, None)?;
+        index.write()?;
+        let tree = repository.find_tree(index.write_tree()?)?;
+        let signature = Signature::new(
+            "Soda Oracle",
+            "oracle@example.invalid",
+            &Time::new(1_700_000_000, 0),
+        )?;
+        repository.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "seed oracle repository",
+            &tree,
+            &[],
+        )?;
+        drop(tree);
+        drop(index);
+        drop(repository);
+
+        git2::build::RepoBuilder::new().bare(true).clone(
+            root.to_str().ok_or("UTF-8 fixture repository path")?,
+            &origin,
+        )?;
+        {
+            let repository = Repository::open(&root)?;
+            repository.remote("origin", origin.to_str().ok_or("UTF-8 bare remote path")?)?;
+        }
+
+        let fixture = Self {
+            base,
+            root,
+            origin,
+            home,
+        };
+        let (code, stdout, stderr) = run_in_process_cli(&fixture.root, &fixture.home, ["init"]);
+        if code != 0 {
+            return Err(
+                format!("seed init failed: code={code}\nstdout={stdout}\nstderr={stderr}").into(),
+            );
+        }
+        let envelope: Value = serde_json::from_str(&stdout)?;
+        if envelope["ok"] != true {
+            return Err(format!("seed init returned unsuccessful envelope: {envelope}").into());
+        }
+        Ok(fixture)
+    }
+
+    fn raw(&self, args: &[&str]) -> (i32, String, String) {
+        run_in_process_cli(&self.root, &self.home, args.iter().copied())
+    }
+}
+
+impl Drop for OracleFixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.base);
+    }
+}
+
+fn write_path(event: &WriteEvent) -> &Path {
+    match event {
+        WriteEvent::Created(path) | WriteEvent::Modified(path) | WriteEvent::Deleted(path) => {
+            Path::new(path)
+        }
+    }
+}
+
+fn violation(law_id: &str, detail: impl Display) -> LawViolation {
+    LawViolation {
+        law_id: law_id.to_owned(),
+        detail: detail.to_string(),
+        step_index: 0,
+    }
+}
+
+fn require(law_id: &str, holds: bool, detail: impl Display) -> Result<(), LawViolation> {
+    if holds {
+        Ok(())
+    } else {
+        Err(violation(law_id, detail))
+    }
+}
+
+fn require_write(
+    law_id: &str,
+    writes: &[WriteEvent],
+    expected: WriteEvent,
+) -> Result<(), LawViolation> {
+    require(
+        law_id,
+        writes.iter().any(|event| {
+            std::mem::discriminant(event) == std::mem::discriminant(&expected)
+                && write_path(event) == write_path(&expected)
+        }),
+        format_args!("expected {expected:?}; observed {writes:?}"),
+    )
+}
+
+fn require_clean_worktree(law_id: &str, writes: &[WriteEvent]) -> Result<(), LawViolation> {
+    for event in writes {
+        let path = write_path(event);
+        require(
+            law_id,
+            path.starts_with(".sd") || path.starts_with(".git"),
+            format_args!("unexpected worktree write: {event:?}"),
+        )?;
+    }
+    Ok(())
+}
+
+fn law(id: &str, path_id: &str, statement: &str, authority: &str, limits: &[&str]) -> Law {
+    Law {
+        id: id.to_owned(),
+        path_id: path_id.to_owned(),
+        statement: statement.to_owned(),
+        authority: authority.to_owned(),
+        limits: limits.iter().map(|limit| (*limit).to_owned()).collect(),
+    }
+}
+
+mod p5 {
+    use super::*;
+
+    const LAW_SCHEMA: &str = "P5-STREAM-SCHEMA";
+    const LAW_PENDING: &str = "P5-PENDING-GUARD";
+    const LAW_REMOTE: &str = "P5-REMOTE-SYNC";
+    const STREAMS: &str = ".sd/streams.json";
+    const WORK_REF: &str = "refs/sd/streams/p5-work";
+    const WORK_REF_FILE: &str = ".git/refs/sd/streams/p5-work";
+    const REMOTE_REF: &str = "refs/heads/main";
+    const PENDING_BYTES: &[u8] = b"p5-pending\n";
+    const INCOMING_BYTES: &[u8] = b"p5-incoming\n";
+
+    /// Returns executable laws for P5 stream and remote synchronization.
+    pub fn laws() -> Vec<Law> {
+        vec![
+            law(
+                LAW_SCHEMA,
+                "P5",
+                "streams.json remains schemaVersion 4 and records createdAt values.",
+                "src/state/workspace.rs and src/workflows/remote_sync/mod.rs",
+                &[
+                    "bounded named stream state",
+                    "default stream must remain valid",
+                ],
+            ),
+            law(
+                LAW_PENDING,
+                "P5",
+                "stream switching preserves or guards pending work.",
+                "src/workflows/remote_sync/mod.rs",
+                &[
+                    "switch, bind, and unbind operations",
+                    "pending bytes must not be silently lost",
+                ],
+            ),
+            law(
+                LAW_REMOTE,
+                "P5",
+                "a successful push advances the bound local bare remote ref.",
+                "src/git/git_engine/remotes.rs",
+                &[
+                    "single local bare origin",
+                    "local ref and binding stay consistent",
+                ],
+            ),
+        ]
+    }
+
+    #[derive(Clone, Debug, Eq, Hash, PartialEq)]
+    pub struct P5State {
+        stream: u8,
+        streams_created: u8,
+        pending: bool,
+        pending_bytes: Option<&'static [u8]>,
+        bound: bool,
+        local_tip: u64,
+        remote_tip: u64,
+    }
+
+    impl P5State {
+        fn initial() -> Self {
+            Self {
+                stream: 0,
+                streams_created: 0,
+                pending: false,
+                pending_bytes: None,
+                bound: false,
+                local_tip: 1,
+                remote_tip: 1,
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum P5Action {
+        Create,
+        List,
+        SwitchDefault,
+        SwitchWork,
+        SetPending,
+        Bind,
+        Unbind,
+        Submit,
+        Push,
+        Pull,
+        DeleteWork,
+    }
+
+    /// Supplies an independent bounded P5 stream state machine.
+    pub struct P5Model {
+        broken: bool,
+    }
+
+    impl StateMachine for P5Model {
+        type State = P5State;
+        type Action = P5Action;
+
+        fn initial_states(&self) -> Vec<Self::State> {
+            vec![P5State::initial()]
+        }
+
+        fn available_actions(&self, state: &Self::State) -> Vec<Self::Action> {
+            let mut actions = vec![P5Action::List];
+            if state.streams_created == 0 {
+                actions.push(P5Action::Create);
+            } else {
+                if state.stream == 1 {
+                    if !state.pending || state.local_tip == 1 {
+                        actions.push(P5Action::SwitchDefault);
+                    }
+                    actions.extend([P5Action::Bind, P5Action::Unbind]);
+                    if state.bound && !state.pending {
+                        actions.extend([P5Action::Push, P5Action::Pull]);
+                    }
+                } else {
+                    if !state.pending || state.local_tip == 1 {
+                        actions.push(P5Action::SwitchWork);
+                    }
+                    if !state.pending {
+                        actions.push(P5Action::DeleteWork);
+                    }
+                }
+            }
+            if !state.pending {
+                actions.push(P5Action::SetPending);
+            } else if state.stream == 1 {
+                actions.push(P5Action::Submit);
+            }
+            actions
+        }
+
+        fn step(&self, state: &Self::State, action: &Self::Action) -> Self::State {
+            let mut next = state.clone();
+            match action {
+                P5Action::Create => {
+                    next.streams_created = 1;
+                    next.stream = 1;
+                    next.local_tip = 1;
+                }
+                P5Action::List => {}
+                P5Action::SwitchDefault | P5Action::SwitchWork => {
+                    next.stream = u8::from(*action == P5Action::SwitchWork);
+                    if self.broken {
+                        next.pending_bytes = None;
+                    }
+                }
+                P5Action::SetPending => {
+                    next.pending = true;
+                    next.pending_bytes = Some(PENDING_BYTES);
+                }
+                P5Action::Bind => next.bound = true,
+                P5Action::Unbind => next.bound = false,
+                P5Action::Submit => {
+                    next.pending = false;
+                    next.pending_bytes = None;
+                    next.local_tip = next.local_tip.saturating_add(1);
+                }
+                P5Action::Push if next.bound => next.remote_tip = next.local_tip,
+                P5Action::Pull if next.bound => {
+                    next.remote_tip = next.local_tip.max(next.remote_tip) + 1;
+                    next.local_tip = next.remote_tip;
+                }
+                P5Action::Push | P5Action::Pull => {}
+                P5Action::DeleteWork if next.stream != 1 && !next.pending => {
+                    next.streams_created = 0;
+                    next.bound = false;
+                }
+                P5Action::DeleteWork => {}
+            }
+            next
+        }
+
+        fn check_invariants(&self, state: &Self::State, step_index: usize) -> Vec<LawViolation> {
+            let mut violations = Vec::new();
+            if state.streams_created > 1 || state.stream > state.streams_created {
+                violations.push(LawViolation {
+                    law_id: LAW_SCHEMA.to_owned(),
+                    detail: "invalid stream cardinality".to_owned(),
+                    step_index,
+                });
+            }
+            if state.pending && state.pending_bytes != Some(PENDING_BYTES) {
+                violations.push(LawViolation {
+                    law_id: LAW_PENDING.to_owned(),
+                    detail: "pending work bytes were lost across switch".to_owned(),
+                    step_index,
+                });
+            }
+            violations
+        }
+    }
+
+    #[test]
+    fn p5_spec_bfs_and_calibration() {
+        let laws = laws();
+        assert!(laws.iter().all(|law| {
+            !law.id.is_empty()
+                && !law.statement.is_empty()
+                && !law.authority.is_empty()
+                && !law.limits.is_empty()
+        }));
+        assert_eq!(laws.len(), 3);
+
+        let valid = P5Model { broken: false };
+        let report = explore_bfs(&valid, 96, 8).expect("P5 BFS must find no violation");
+        assert!(report.visited_states > 0);
+
+        let broken = P5Model { broken: true };
+        assert_calibration_fails("p5-broken-pending-calibration", LAW_PENDING, || {
+            explore_bfs(&broken, 96, 8)
+                .map(|_| ())
+                .map_err(|error| error.violation)
+        });
+    }
+
+    #[derive(Clone, Debug)]
+    struct P5Observed {
+        code: i32,
+        stdout: String,
+        stderr: String,
+        action: P5Action,
+        writes: Vec<WriteEvent>,
+        remote_before: Oid,
+        remote_after: Oid,
+    }
+
+    struct P5OracleDriver<'a> {
+        fixture: &'a OracleFixture,
+        tracker: RefCell<ReachabilityTracker>,
+    }
+
+    fn advance_origin(origin: &Repository) -> TestResult {
+        let parent = origin.find_commit(origin.refname_to_id(REMOTE_REF)?)?;
+        let mut builder = origin.treebuilder(Some(&parent.tree()?))?;
+        builder.insert("tracked.txt", origin.blob(INCOMING_BYTES)?, 0o100644)?;
+        let tree = origin.find_tree(builder.write()?)?;
+        let signature = parent.author();
+        origin.commit(
+            Some(REMOTE_REF),
+            &signature,
+            &signature,
+            "P5 incoming change",
+            &tree,
+            &[&parent],
+        )?;
+        Ok(())
+    }
+
+    impl OracleDriver for P5OracleDriver<'_> {
+        type ModelState = P5State;
+        type Action = P5Action;
+        type Observed = P5Observed;
+
+        fn reset(&mut self) {
+            *self.tracker.get_mut() = ReachabilityTracker::new();
+        }
+
+        fn apply_model(&mut self, model_state: &mut Self::ModelState, action: &Self::Action) {
+            let model = P5Model { broken: false };
+            *model_state = model.step(model_state, action);
+        }
+
+        fn apply_system(&mut self, action: &Self::Action) -> Self::Observed {
+            let origin = Repository::open_bare(&self.fixture.origin).expect("P5 bare origin");
+            if *action == P5Action::Pull {
+                advance_origin(&origin).expect("seed an incoming commit before measuring pull");
+            }
+            let before = snapshot_tree_digests(&self.fixture.root).expect("P5 pre-action snapshot");
+            let remote_before = origin
+                .refname_to_id(REMOTE_REF)
+                .expect("P5 pre-action remote tip");
+            let (code, stdout, stderr) = match action {
+                P5Action::Create => self.fixture.raw(&["stream", "create", "p5-work"]),
+                P5Action::List => self.fixture.raw(&["stream"]),
+                P5Action::SwitchDefault => self.fixture.raw(&["stream", "switch", "default"]),
+                P5Action::SwitchWork => self.fixture.raw(&["stream", "switch", "p5-work"]),
+                P5Action::SetPending => {
+                    fs::write(self.fixture.root.join("tracked.txt"), PENDING_BYTES)
+                        .expect("P5 pending edit");
+                    let result = self.fixture.raw(&["change", "p5-pending"]);
+                    if result.0 == 0 {
+                        self.fixture
+                            .raw(&["assign", "-c", "p5-pending", "tracked.txt"])
+                    } else {
+                        result
+                    }
+                }
+                P5Action::Bind => self.fixture.raw(&["stream", "bind", "origin/main"]),
+                P5Action::Unbind => self.fixture.raw(&["stream", "unbind"]),
+                P5Action::Submit => {
+                    self.fixture
+                        .raw(&["submit", "-c", "p5-pending", "-d", "P5 pending commit"])
+                }
+                P5Action::Push => self.fixture.raw(&["push"]),
+                P5Action::Pull => self.fixture.raw(&["pull"]),
+                P5Action::DeleteWork => self.fixture.raw(&["stream", "delete", "p5-work"]),
+            };
+            let after = snapshot_tree_digests(&self.fixture.root).expect("P5 post-action snapshot");
+            P5Observed {
+                code,
+                stdout,
+                stderr,
+                action: *action,
+                writes: diff_tree_digests(&before, &after),
+                remote_before,
+                remote_after: origin
+                    .refname_to_id(REMOTE_REF)
+                    .expect("P5 post-action remote tip"),
+            }
+        }
+
+        fn check_step(
+            &self,
+            model_state: &Self::ModelState,
+            observed: &Self::Observed,
+        ) -> Result<(), LawViolation> {
+            use P5Action::*;
+            use WriteEvent::{Created, Deleted, Modified};
+
+            let law_id = match observed.action {
+                Push | Pull => LAW_REMOTE,
+                SetPending => LAW_PENDING,
+                _ => LAW_SCHEMA,
+            };
+            require(
+                law_id,
+                observed.code == 0,
+                format_args!(
+                    "{:?} failed: {}\n{}",
+                    observed.action, observed.stdout, observed.stderr
+                ),
+            )?;
+            let writes = &observed.writes;
+            let mut tracker = self.tracker.borrow_mut();
+            let expected_write = |event| require_write(law_id, writes, event);
+            match observed.action {
+                Create => {
+                    require(
+                        law_id,
+                        writes.iter().any(|event| {
+                            matches!(event, Created(_) | Modified(_))
+                                && write_path(event) == Path::new(STREAMS)
+                        }),
+                        format_args!("stream create did not write {STREAMS}: {writes:?}"),
+                    )?;
+                    expected_write(Created(WORK_REF_FILE.into()))?;
+                    expected_write(Modified(".git/HEAD".into()))?;
+                }
+                List => {
+                    require_clean_worktree(law_id, writes)?;
+                    tracker.record_branch("P5-stream-list");
+                }
+                SwitchDefault | SwitchWork => {
+                    expected_write(Modified(STREAMS.into()))?;
+                    expected_write(Modified(".git/HEAD".into()))?;
+                }
+                Bind | Unbind | Push => expected_write(Modified(STREAMS.into()))?,
+                SetPending => expected_write(Modified("tracked.txt".into()))?,
+                Submit | Pull => expected_write(Modified(WORK_REF_FILE.into()))?,
+                DeleteWork => {
+                    expected_write(Modified(STREAMS.into()))?;
+                    expected_write(Deleted(WORK_REF_FILE.into()))?;
+                }
+            }
+            if model_state.pending {
+                require(
+                    LAW_PENDING,
+                    fs::read(self.fixture.root.join("tracked.txt"))
+                        .ok()
+                        .as_deref()
+                        == Some(PENDING_BYTES),
+                    "pending work bytes were not preserved",
+                )?;
+                if matches!(observed.action, SwitchDefault | SwitchWork) {
+                    tracker.record_law(LAW_PENDING);
+                }
+            }
+            let bytes = fs::read(self.fixture.root.join(STREAMS))
+                .map_err(|error| violation(LAW_SCHEMA, error))?;
+            let state: Value =
+                serde_json::from_slice(&bytes).map_err(|error| violation(LAW_SCHEMA, error))?;
+            let streams = state["streams"]
+                .as_object()
+                .ok_or_else(|| violation(LAW_SCHEMA, "missing streams object"))?;
+            let current = if model_state.stream == 1 {
+                "p5-work"
+            } else {
+                "default"
+            };
+            require(
+                LAW_SCHEMA,
+                state["schemaVersion"] == 4
+                    && streams.contains_key("default")
+                    && streams.len() == 1 + usize::from(model_state.streams_created)
+                    && streams.contains_key("p5-work") == (model_state.streams_created == 1)
+                    && streams.values().all(|entry| {
+                        entry["createdAt"]
+                            .as_str()
+                            .is_some_and(|time| !time.is_empty())
+                    })
+                    && state["current"].as_object().is_some_and(|entries| {
+                        entries.len() == 1 && entries.values().all(|name| name == current)
+                    }),
+                format_args!("stream schema or state differs from the model: {state}"),
+            )?;
+            tracker.record_law(LAW_SCHEMA);
+            if matches!(observed.action, Bind | Unbind | Push) {
+                let entry = &state["streams"]["p5-work"];
+                let binding = (entry["remote"].as_str(), entry["remoteBranch"].as_str());
+                // WHY: `sd stream unbind` clears `remoteBranch` while keeping `remote` if previously set.
+                let binding_ok = if model_state.bound {
+                    binding == (Some("origin"), Some("main"))
+                } else {
+                    binding.1.is_none()
+                };
+                require(
+                    LAW_REMOTE,
+                    binding_ok,
+                    format_args!("unexpected binding: {binding:?}"),
+                )?;
+            }
+            if matches!(observed.action, Push | Pull) {
+                let local_tip = Repository::open(&self.fixture.root)
+                    .and_then(|repo| repo.refname_to_id(WORK_REF))
+                    .map_err(|error| violation(LAW_REMOTE, error))?;
+                require(
+                    LAW_REMOTE,
+                    local_tip == observed.remote_after,
+                    "local and remote stream tips differ",
+                )?;
+                if observed.action == Push {
+                    require(
+                        LAW_REMOTE,
+                        observed.remote_before != observed.remote_after,
+                        "push did not advance the bare remote",
+                    )?;
+                    require_clean_worktree(LAW_REMOTE, writes)?;
+                    tracker.record_law(LAW_REMOTE);
+                } else {
+                    expected_write(Modified("tracked.txt".into()))?;
+                    require(
+                        LAW_REMOTE,
+                        observed.remote_before == observed.remote_after
+                            && fs::read(self.fixture.root.join("tracked.txt"))
+                                .ok()
+                                .as_deref()
+                                == Some(INCOMING_BYTES),
+                        "pull did not check out the incoming bytes without modifying the remote",
+                    )?;
+                    tracker.record_branch("P5-pull");
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn p5_oracle_write_trace() -> TestResult {
+        let fixture = OracleFixture::new("p5")?;
+        let mut driver = P5OracleDriver {
+            fixture: &fixture,
+            tracker: RefCell::default(),
+        };
+        let actions = vec![
+            P5Action::Create,
+            P5Action::List,
+            P5Action::SetPending,
+            P5Action::SwitchDefault,
+            P5Action::SwitchWork,
+            P5Action::Bind,
+            P5Action::Unbind,
+            P5Action::Bind,
+            P5Action::Submit,
+            P5Action::Push,
+            P5Action::Pull,
+            P5Action::SwitchDefault,
+            P5Action::DeleteWork,
+        ];
+        run_history(&mut driver, P5State::initial(), &actions)
+            .map_err(|violation| format!("{violation:?}"))?;
+        driver.tracker.borrow().assert_all_reached(&[
+            LAW_SCHEMA,
+            LAW_PENDING,
+            LAW_REMOTE,
+            "P5-stream-list",
+            "P5-pull",
+        ])?;
+        assert_eq!(fs::read(fixture.root.join("tracked.txt"))?, b"base\n");
+        Ok(())
+    }
+}
+
+mod p6 {
+    use super::*;
+    use soda_rs::dpk::{
+        read_archive, write_archive, DpkAction, DpkFileType, DpkManifest, DpkRecord,
+    };
+
+    const LAW_PACK: &str = "P6-PACK-VERIFIABLE";
+    const LAW_SHELF: &str = "P6-SHELF-EXACT";
+    const LAW_LABEL: &str = "P6-LABEL-TAG";
+    const SHELF_BYTES: &[u8] = b"p6-shelf\n";
+
+    /// Returns executable laws for P6 packs, shelves, and labels.
+    pub fn laws() -> Vec<Law> {
+        vec![
+            law(
+                LAW_PACK,
+                "P6",
+                "pack writes a verifiable DPK archive without losing pending changes.",
+                "src/pack/dpk.rs and src/workflows/dpk_ops/mod.rs",
+                &[
+                    "pack and apply stay within the fixture worktree",
+                    "archive records must be readable",
+                ],
+            ),
+            law(
+                LAW_SHELF,
+                "P6",
+                "shelf save moves pending work to .sd/shelves and restore returns exact bytes.",
+                "src/pack/shelf.rs and src/ops/shelf_restore.rs",
+                &[
+                    "default changelist",
+                    "exact file bytes and one shelf archive",
+                ],
+            ),
+            law(
+                LAW_LABEL,
+                "P6",
+                "label creates and labels lists a real Git tag.",
+                "src/cli/dispatch.rs",
+                &["label name must be unique", "tag remains in refs/tags"],
+            ),
+        ]
+    }
+
+    #[derive(Clone, Debug, Eq, Hash, PartialEq)]
+    pub struct P6State {
+        pending: bool,
+        packed: bool,
+        shelf_saved: bool,
+        shelf_restored: bool,
+        restored_bytes: Option<&'static [u8]>,
+        applied: bool,
+        labeled: bool,
+    }
+
+    impl P6State {
+        fn initial() -> Self {
+            Self {
+                pending: false,
+                packed: false,
+                shelf_saved: false,
+                shelf_restored: false,
+                restored_bytes: None,
+                applied: false,
+                labeled: false,
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum P6Action {
+        AssignPending,
+        Pack,
+        Apply,
+        ShelfSave,
+        ShelfList,
+        ShelfShow,
+        ShelfRestore,
+        ShelfDelete,
+        Label,
+        Labels,
+    }
+
+    /// Supplies an independent bounded P6 pack and shelf state machine.
+    pub struct P6Model {
+        broken: bool,
+    }
+
+    impl StateMachine for P6Model {
+        type State = P6State;
+        type Action = P6Action;
+
+        fn initial_states(&self) -> Vec<Self::State> {
+            vec![P6State::initial()]
+        }
+
+        fn available_actions(&self, state: &Self::State) -> Vec<Self::Action> {
+            let mut actions = vec![P6Action::ShelfList, P6Action::Labels];
+            if !state.pending {
+                actions.push(P6Action::AssignPending);
+            } else {
+                actions.push(P6Action::Pack);
+                actions.push(P6Action::Apply);
+            }
+            if state.packed {
+                actions.push(P6Action::ShelfSave);
+            }
+            if state.shelf_saved {
+                actions.push(P6Action::ShelfShow);
+                actions.push(P6Action::ShelfRestore);
+                actions.push(P6Action::ShelfDelete);
+            }
+            actions.push(P6Action::Label);
+            actions
+        }
+
+        fn step(&self, state: &Self::State, action: &Self::Action) -> Self::State {
+            let mut next = state.clone();
+            match action {
+                P6Action::AssignPending => next.pending = true,
+                P6Action::Pack => next.packed = next.pending,
+                P6Action::Apply => next.applied = true,
+                P6Action::ShelfSave if next.pending => {
+                    next.shelf_saved = true;
+                    next.pending = false;
+                }
+                P6Action::ShelfSave => {}
+                P6Action::ShelfList | P6Action::ShelfShow => {}
+                P6Action::ShelfRestore if next.shelf_saved => {
+                    next.shelf_restored = true;
+                    next.restored_bytes = if self.broken {
+                        Some(b"wrong\n")
+                    } else {
+                        Some(SHELF_BYTES)
+                    };
+                    next.pending = true;
+                }
+                P6Action::ShelfRestore => {}
+                P6Action::ShelfDelete if next.shelf_saved => next.shelf_saved = false,
+                P6Action::ShelfDelete => {}
+                P6Action::Label => next.labeled = true,
+                P6Action::Labels => {}
+            }
+            next
+        }
+
+        fn check_invariants(&self, state: &Self::State, step_index: usize) -> Vec<LawViolation> {
+            let mut violations = Vec::new();
+            if state.shelf_restored && state.restored_bytes != Some(SHELF_BYTES) {
+                violations.push(LawViolation {
+                    law_id: LAW_SHELF.to_owned(),
+                    detail: "shelf restore did not recover exact bytes".to_owned(),
+                    step_index,
+                });
+            }
+            violations
+        }
+    }
+
+    #[test]
+    fn p6_spec_bfs_and_calibration() {
+        let laws = laws();
+        assert_eq!(laws.len(), 3);
+        assert!(laws.iter().all(|law| !law.authority.is_empty()));
+        let valid = P6Model { broken: false };
+        let report = explore_bfs(&valid, 96, 8).expect("P6 BFS must find no violation");
+        assert!(report.visited_states > 0);
+
+        let broken = P6Model { broken: true };
+        assert_calibration_fails("p6-broken-shelf-calibration", LAW_SHELF, || {
+            explore_bfs(&broken, 96, 8)
+                .map(|_| ())
+                .map_err(|error| error.violation)
+        });
+    }
+
+    #[derive(Clone, Debug)]
+    struct P6Observed {
+        code: i32,
+        stdout: String,
+        stderr: String,
+        shelf_id: Option<String>,
+        action: P6Action,
+        writes: Vec<WriteEvent>,
+    }
+
+    struct P6OracleDriver<'a> {
+        fixture: &'a OracleFixture,
+        shelf_id: Option<String>,
+        tracker: RefCell<ReachabilityTracker>,
+    }
+
+    impl OracleDriver for P6OracleDriver<'_> {
+        type ModelState = P6State;
+        type Action = P6Action;
+        type Observed = P6Observed;
+
+        fn reset(&mut self) {
+            self.shelf_id = None;
+            *self.tracker.get_mut() = ReachabilityTracker::new();
+        }
+
+        fn apply_model(&mut self, model_state: &mut Self::ModelState, action: &Self::Action) {
+            let model = P6Model { broken: false };
+            *model_state = model.step(model_state, action);
+        }
+
+        fn apply_system(&mut self, action: &Self::Action) -> Self::Observed {
+            let before = snapshot_tree_digests(&self.fixture.root).expect("P6 pre-action snapshot");
+            let previous_shelf = self.shelf_id.clone();
+            let (code, stdout, stderr) = match action {
+                P6Action::AssignPending => {
+                    fs::write(self.fixture.root.join("tracked.txt"), SHELF_BYTES)
+                        .expect("P6 pending edit");
+                    let result = self.fixture.raw(&["change", "p6-shelf"]);
+                    if result.0 == 0 {
+                        self.fixture
+                            .raw(&["assign", "-c", "p6-shelf", "tracked.txt"])
+                    } else {
+                        result
+                    }
+                }
+                P6Action::Pack => {
+                    let output = self.fixture.base.join("p6-golden.dpk");
+                    self.fixture.raw(&[
+                        "pack",
+                        "p6-shelf",
+                        "-o",
+                        output.to_str().expect("P6 archive path"),
+                    ])
+                }
+                P6Action::Apply => {
+                    let record = DpkRecord::new(
+                        0,
+                        DpkAction::Add,
+                        DpkFileType::Text,
+                        "//depot/applied.txt".to_owned(),
+                        0,
+                        "//depot/applied.txt".to_owned(),
+                        soda_rs::dpk::DpkPayloads::new(None, Some(b"applied\n".to_vec()), None),
+                    );
+                    let manifest = DpkManifest::new(
+                        "p6-golden",
+                        "Soda Oracle",
+                        "p6-golden",
+                        1_700_000_010,
+                        Vec::new(),
+                        vec![record],
+                    );
+                    let archive = self.fixture.base.join("p6-applied.dpk");
+                    if let Err(error) = write_archive(&archive, &manifest) {
+                        panic!("P6 generated DPK failed: {error}");
+                    }
+                    self.fixture.raw(&[
+                        "apply",
+                        archive.to_str().expect("P6 apply archive path"),
+                        "-c",
+                        "applied",
+                    ])
+                }
+                P6Action::ShelfSave => {
+                    let result = self.fixture.raw(&["shelf", "save", "p6-shelf"]);
+                    if result.0 == 0 {
+                        if let Ok(envelope) = serde_json::from_str::<Value>(&result.1) {
+                            self.shelf_id = envelope["data"][0]["id"].as_str().map(str::to_owned);
+                        }
+                    }
+                    result
+                }
+                P6Action::ShelfList => self.fixture.raw(&["shelf", "list"]),
+                P6Action::ShelfShow | P6Action::ShelfRestore | P6Action::ShelfDelete => {
+                    if let Some(id) = &previous_shelf {
+                        let result = match action {
+                            P6Action::ShelfShow => self.fixture.raw(&["shelf", "show", id]),
+                            P6Action::ShelfRestore => {
+                                self.fixture.raw(&["shelf", "restore", id, "-k"])
+                            }
+                            _ => self.fixture.raw(&["shelf", "delete", id]),
+                        };
+                        if result.0 == 0 && *action == P6Action::ShelfDelete {
+                            self.shelf_id = None;
+                        }
+                        result
+                    } else {
+                        (1, String::new(), "P6 shelf id missing".to_owned())
+                    }
+                }
+                P6Action::Label => self.fixture.raw(&["label", "p6-golden"]),
+                P6Action::Labels => self.fixture.raw(&["labels"]),
+            };
+            let after = snapshot_tree_digests(&self.fixture.root).expect("P6 post-action snapshot");
+            P6Observed {
+                code,
+                stdout,
+                stderr,
+                shelf_id: if *action == P6Action::ShelfSave {
+                    self.shelf_id.clone()
+                } else {
+                    previous_shelf
+                },
+                action: *action,
+                writes: diff_tree_digests(&before, &after),
+            }
+        }
+
+        fn check_step(
+            &self,
+            model_state: &Self::ModelState,
+            observed: &Self::Observed,
+        ) -> Result<(), LawViolation> {
+            use P6Action::*;
+            use WriteEvent::{Created, Deleted, Modified};
+
+            let law_id = match observed.action {
+                AssignPending | Pack | Apply => LAW_PACK,
+                Label | Labels => LAW_LABEL,
+                _ => LAW_SHELF,
+            };
+            require(
+                law_id,
+                observed.code == 0,
+                format_args!(
+                    "{:?} failed: {}\n{}",
+                    observed.action, observed.stdout, observed.stderr
+                ),
+            )?;
+            let mut tracker = self.tracker.borrow_mut();
+            let expected_write = |event| require_write(law_id, &observed.writes, event);
+            let shelf_path = || {
+                let id = observed
+                    .shelf_id
+                    .as_deref()
+                    .ok_or_else(|| violation(LAW_SHELF, "missing shelf id"))?;
+                Ok::<_, LawViolation>(format!(".sd/shelves/{id}.dpk"))
+            };
+            match observed.action {
+                AssignPending => expected_write(Modified("tracked.txt".into()))?,
+                Pack => {
+                    let archive = read_archive(&self.fixture.base.join("p6-golden.dpk"))
+                        .map_err(|error| violation(law_id, error))?;
+                    require(
+                        law_id,
+                        matches!(archive.manifest.records.as_slice(), [record]
+                        if record.depot_path == "//depot/tracked.txt" && record.changed.as_deref() == Some(SHELF_BYTES)),
+                        "pack must contain exactly the pending tracked.txt bytes",
+                    )?;
+                    require_clean_worktree(law_id, &observed.writes)?;
+                    tracker.record_law(LAW_PACK);
+                }
+                Apply => {
+                    expected_write(Created("applied.txt".into()))?;
+                    require(
+                        law_id,
+                        fs::read(self.fixture.root.join("applied.txt"))
+                            .ok()
+                            .as_deref()
+                            == Some(b"applied\n"),
+                        "apply did not materialize the DPK bytes",
+                    )?;
+                }
+                ShelfSave => {
+                    expected_write(Created(shelf_path()?))?;
+                    tracker.record_branch("P6-shelf-save");
+                }
+                ShelfRestore => {
+                    require(
+                        law_id,
+                        fs::read(self.fixture.root.join("tracked.txt"))
+                            .ok()
+                            .as_deref()
+                            == Some(SHELF_BYTES),
+                        "shelf restore changed exact tracked.txt bytes",
+                    )?;
+                    expected_write(Modified("tracked.txt".into()))?;
+                    tracker.record_law(LAW_SHELF);
+                }
+                ShelfDelete => {
+                    expected_write(Deleted(shelf_path()?))?;
+                    tracker.record_branch("P6-shelf-delete");
+                }
+                ShelfList | ShelfShow => {
+                    require_clean_worktree(law_id, &observed.writes)?;
+                    tracker.record_branch(if observed.action == ShelfList {
+                        "P6-shelf-list"
+                    } else {
+                        "P6-shelf-show"
+                    });
+                }
+                Label => expected_write(Created(".git/refs/tags/p6-golden".into()))?,
+                Labels => {
+                    require_clean_worktree(law_id, &observed.writes)?;
+                    let value: Value = serde_json::from_str(&observed.stdout)
+                        .map_err(|error| violation(law_id, error))?;
+                    require(
+                        law_id,
+                        value["data"][0]["label"] == "p6-golden",
+                        "labels did not list the created tag",
+                    )?;
+                    tracker.record_law(LAW_LABEL);
+                }
+            }
+            if model_state.shelf_saved {
+                require(
+                    LAW_SHELF,
+                    self.fixture.root.join(shelf_path()?).is_file(),
+                    "shelf archive did not persist",
+                )?;
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn p6_oracle_write_trace() -> TestResult {
+        let fixture = OracleFixture::new("p6")?;
+        let mut driver = P6OracleDriver {
+            fixture: &fixture,
+            shelf_id: None,
+            tracker: RefCell::default(),
+        };
+        let actions = vec![
+            P6Action::AssignPending,
+            P6Action::Pack,
+            P6Action::ShelfSave,
+            P6Action::ShelfList,
+            P6Action::ShelfShow,
+            P6Action::Apply,
+            P6Action::ShelfRestore,
+            P6Action::Label,
+            P6Action::Labels,
+            P6Action::ShelfDelete,
+        ];
+        run_history(&mut driver, P6State::initial(), &actions)
+            .map_err(|violation| format!("{violation:?}"))?;
+
+        driver.tracker.borrow().assert_all_reached(&[
+            LAW_PACK,
+            LAW_SHELF,
+            LAW_LABEL,
+            "P6-shelf-save",
+            "P6-shelf-delete",
+            "P6-shelf-list",
+            "P6-shelf-show",
+        ])?;
+        Ok(())
+    }
+}
+
+mod p7 {
+    use super::*;
+
+    const LAW_MUTATING_JOURNAL: &str = "P7-MUTATION-JOURNAL";
+    const LAW_READ_ONLY: &str = "P7-READONLY-JOURNAL";
+    const LAW_REPORT: &str = "P7-REPORT-ZIP";
+
+    /// Returns executable laws for P7 journal, recovery, hooks, and reports.
+    pub fn laws() -> Vec<Law> {
+        vec![
+            law(
+                LAW_MUTATING_JOURNAL,
+                "P7",
+                "mutating commands record journal entries.",
+                "src/core/journal.rs and src/cli/dispatch.rs",
+                &[
+                    "mutating fixture commands",
+                    "journal files remain in .sd/journal",
+                ],
+            ),
+            law(
+                LAW_READ_ONLY,
+                "P7",
+                "journal, hooks status, and recovery scan do not mutate the worktree.",
+                "src/ops/recovery.rs and src/guard/hooks.rs",
+                &["read-only command replay", "no tracked worktree writes"],
+            ),
+            law(
+                LAW_REPORT,
+                "P7",
+                "report create writes a readable diagnostic zip archive.",
+                "src/maintenance/report.rs",
+                &["generated temp archive", "manifest.json must be present"],
+            ),
+        ]
+    }
+
+    #[derive(Clone, Debug, Eq, Hash, PartialEq)]
+    pub struct P7State {
+        mutating_count: u32,
+        journaled_mutations: u32,
+        read_only_writes: u32,
+        report_created: bool,
+        report_has_manifest: bool,
+    }
+
+    impl P7State {
+        fn initial() -> Self {
+            Self {
+                mutating_count: 0,
+                journaled_mutations: 0,
+                read_only_writes: 0,
+                report_created: false,
+                report_has_manifest: false,
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum P7Action {
+        Mutate,
+        Journal,
+        HooksStatus,
+        RecoveryScan,
+        ReportCreate,
+    }
+
+    /// Supplies an independent bounded P7 journal and recovery state machine.
+    pub struct P7Model {
+        broken: bool,
+    }
+
+    impl StateMachine for P7Model {
+        type State = P7State;
+        type Action = P7Action;
+
+        fn initial_states(&self) -> Vec<Self::State> {
+            vec![P7State::initial()]
+        }
+
+        fn available_actions(&self, _state: &Self::State) -> Vec<Self::Action> {
+            vec![
+                P7Action::Mutate,
+                P7Action::Journal,
+                P7Action::HooksStatus,
+                P7Action::RecoveryScan,
+                P7Action::ReportCreate,
+            ]
+        }
+
+        fn step(&self, state: &Self::State, action: &Self::Action) -> Self::State {
+            let mut next = state.clone();
+            match action {
+                P7Action::Mutate => {
+                    next.mutating_count += 1;
+                    next.journaled_mutations += 1;
+                }
+                P7Action::Journal | P7Action::HooksStatus | P7Action::RecoveryScan => {
+                    next.read_only_writes += u32::from(self.broken);
+                }
+                P7Action::ReportCreate => {
+                    next.report_created = true;
+                    next.report_has_manifest = true;
+                }
+            }
+            next
+        }
+
+        fn check_invariants(&self, state: &Self::State, step_index: usize) -> Vec<LawViolation> {
+            let mut violations = Vec::new();
+            if state.mutating_count != state.journaled_mutations {
+                violations.push(LawViolation {
+                    law_id: LAW_MUTATING_JOURNAL.to_owned(),
+                    detail: "mutation was not journaled".to_owned(),
+                    step_index,
+                });
+            }
+            if state.read_only_writes != 0 {
+                violations.push(LawViolation {
+                    law_id: LAW_READ_ONLY.to_owned(),
+                    detail: "read-only command changed the worktree".to_owned(),
+                    step_index,
+                });
+            }
+            if state.report_created && !state.report_has_manifest {
+                violations.push(LawViolation {
+                    law_id: LAW_REPORT.to_owned(),
+                    detail: "report omitted its manifest".to_owned(),
+                    step_index,
+                });
+            }
+            violations
+        }
+    }
+
+    #[test]
+    fn p7_spec_bfs_and_calibration() {
+        let laws = laws();
+        assert_eq!(laws.len(), 3);
+        let valid = P7Model { broken: false };
+        let report = explore_bfs(&valid, 96, 8).expect("P7 BFS must find no violation");
+        assert!(report.visited_states > 0);
+
+        let broken = P7Model { broken: true };
+        assert_calibration_fails("p7-broken-readonly-calibration", LAW_READ_ONLY, || {
+            explore_bfs(&broken, 96, 8)
+                .map(|_| ())
+                .map_err(|error| error.violation)
+        });
+    }
+
+    #[derive(Clone, Debug)]
+    struct P7Observed {
+        code: i32,
+        stdout: String,
+        stderr: String,
+        writes: Vec<WriteEvent>,
+        action: P7Action,
+    }
+
+    struct P7OracleDriver<'a> {
+        fixture: &'a OracleFixture,
+        tracker: RefCell<ReachabilityTracker>,
+    }
+
+    impl OracleDriver for P7OracleDriver<'_> {
+        type ModelState = P7State;
+        type Action = P7Action;
+        type Observed = P7Observed;
+
+        fn reset(&mut self) {
+            *self.tracker.get_mut() = ReachabilityTracker::new();
+        }
+
+        fn apply_model(&mut self, model_state: &mut Self::ModelState, action: &Self::Action) {
+            let model = P7Model { broken: false };
+            *model_state = model.step(model_state, action);
+        }
+
+        fn apply_system(&mut self, action: &Self::Action) -> Self::Observed {
+            let before = snapshot_tree_digests(&self.fixture.root).expect("P7 pre-action snapshot");
+            let (code, stdout, stderr) = match action {
+                P7Action::Mutate => {
+                    fs::write(self.fixture.root.join("tracked.txt"), b"p7-journal\n")
+                        .expect("P7 mutating edit");
+                    let result = self.fixture.raw(&["change", "p7-journal"]);
+                    if result.0 == 0 {
+                        self.fixture
+                            .raw(&["assign", "-c", "p7-journal", "tracked.txt"])
+                    } else {
+                        result
+                    }
+                }
+                P7Action::Journal => self.fixture.raw(&["journal"]),
+                P7Action::HooksStatus => self.fixture.raw(&["hooks", "status"]),
+                P7Action::RecoveryScan => self.fixture.raw(&["recovery", "scan"]),
+                P7Action::ReportCreate => self.fixture.raw(&["report", "create"]),
+            };
+            let after = snapshot_tree_digests(&self.fixture.root).expect("P7 post-action snapshot");
+            P7Observed {
+                code,
+                stdout,
+                stderr,
+                writes: diff_tree_digests(&before, &after),
+                action: *action,
+            }
+        }
+
+        fn check_step(
+            &self,
+            _model_state: &Self::ModelState,
+            observed: &Self::Observed,
+        ) -> Result<(), LawViolation> {
+            use P7Action::*;
+
+            let law_id = match observed.action {
+                Mutate => LAW_MUTATING_JOURNAL,
+                ReportCreate => LAW_REPORT,
+                Journal | HooksStatus | RecoveryScan => LAW_READ_ONLY,
+            };
+            require(
+                law_id,
+                observed.code == 0,
+                format_args!(
+                    "{:?} failed: {}\n{}",
+                    observed.action, observed.stdout, observed.stderr
+                ),
+            )?;
+            let mut tracker = self.tracker.borrow_mut();
+            match observed.action {
+                Mutate => {
+                    require(
+                        law_id,
+                        observed.writes.iter().any(|event| {
+                            matches!(event, WriteEvent::Created(_) | WriteEvent::Modified(_))
+                                && write_path(event).starts_with(".sd/journal")
+                        }),
+                        format_args!("mutation did not write the journal: {:?}", observed.writes),
+                    )?;
+                    tracker.record_law(LAW_MUTATING_JOURNAL);
+                }
+                Journal | HooksStatus | RecoveryScan => {
+                    require_clean_worktree(law_id, &observed.writes)?;
+                    tracker.record_law(LAW_READ_ONLY);
+                }
+                ReportCreate => {
+                    require_clean_worktree(law_id, &observed.writes)?;
+                    let envelope: Value = serde_json::from_str(&observed.stdout)
+                        .map_err(|error| violation(law_id, error))?;
+                    let data = &envelope["data"];
+                    let path = data["file"]
+                        .as_str()
+                        .or_else(|| data["path"].as_str())
+                        .ok_or_else(|| {
+                            violation(law_id, format_args!("report path missing: {envelope}"))
+                        })?;
+                    let file = fs::File::open(path).map_err(|error| violation(law_id, error))?;
+                    let mut archive =
+                        ZipArchive::new(file).map_err(|error| violation(law_id, error))?;
+                    archive
+                        .by_name("manifest.json")
+                        .map_err(|error| violation(law_id, error))?;
+                    tracker.record_law(LAW_REPORT);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn p7_oracle_write_trace() -> TestResult {
+        let fixture = OracleFixture::new("p7")?;
+        let mut driver = P7OracleDriver {
+            fixture: &fixture,
+            tracker: RefCell::default(),
+        };
+        let actions = vec![
+            P7Action::Mutate,
+            P7Action::Journal,
+            P7Action::HooksStatus,
+            P7Action::RecoveryScan,
+            P7Action::ReportCreate,
+        ];
+        run_history(&mut driver, P7State::initial(), &actions)
+            .map_err(|violation| format!("{violation:?}"))?;
+
+        driver.tracker.borrow().assert_all_reached(&[
+            LAW_MUTATING_JOURNAL,
+            LAW_READ_ONLY,
+            LAW_REPORT,
+        ])?;
+        Ok(())
+    }
+}
+
+mod p8 {
+    use super::*;
+
+    const LAW_SCHEMA_HELP: &str = "P8-SCHEMA-HELP-READONLY";
+    const LAW_CONFIG: &str = "P8-CONFIG-SINGLE-OWNER";
+    const LAW_INVALID_FLAG: &str = "P8-LONG-FLAG-REJECT";
+    const CONFIG_PATH: &str = ".sd/config.json";
+
+    /// Returns executable laws for P8 schema, config, help, and diagnostics.
+    pub fn laws() -> Vec<Law> {
+        vec![
+            law(
+                LAW_SCHEMA_HELP,
+                "P8",
+                "schema and help are pure read-only commands with valid JSON/text.",
+                "src/core/schema.rs and src/core/help.rs",
+                &[
+                    "no tracked repository writes",
+                    "schema is JSON and help is text",
+                ],
+            ),
+            law(
+                LAW_CONFIG,
+                "P8",
+                "config set persists through the single config owner and config get reads it back.",
+                "src/core/config/mod.rs",
+                &["isolated profile home", "exact string value round trip"],
+            ),
+            law(
+                LAW_INVALID_FLAG,
+                "P8",
+                "unknown long flags such as --foo are rejected with exit 1.",
+                "src/cli/dispatch.rs",
+                &["invalid flag command", "no repository mutation"],
+            ),
+        ]
+    }
+
+    #[derive(Clone, Debug, Eq, Hash, PartialEq)]
+    pub struct P8State {
+        schema_read: bool,
+        help_read: bool,
+        config_set: bool,
+        config_value: Option<&'static str>,
+        dev_status: bool,
+        invalid_exit: Option<i32>,
+    }
+
+    impl P8State {
+        fn initial() -> Self {
+            Self {
+                schema_read: false,
+                help_read: false,
+                config_set: false,
+                config_value: None,
+                dev_status: false,
+                invalid_exit: None,
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum P8Action {
+        Schema,
+        Help,
+        ConfigSet,
+        ConfigGet,
+        DevStatus,
+        InvalidFlag,
+    }
+
+    /// Supplies an independent bounded P8 meta-command state machine.
+    pub struct P8Model {
+        broken: bool,
+    }
+
+    impl StateMachine for P8Model {
+        type State = P8State;
+        type Action = P8Action;
+
+        fn initial_states(&self) -> Vec<Self::State> {
+            vec![P8State::initial()]
+        }
+
+        fn available_actions(&self, _state: &Self::State) -> Vec<Self::Action> {
+            vec![
+                P8Action::Schema,
+                P8Action::Help,
+                P8Action::ConfigSet,
+                P8Action::ConfigGet,
+                P8Action::DevStatus,
+                P8Action::InvalidFlag,
+            ]
+        }
+
+        fn step(&self, state: &Self::State, action: &Self::Action) -> Self::State {
+            let mut next = state.clone();
+            match action {
+                P8Action::Schema => next.schema_read = true,
+                P8Action::Help => next.help_read = true,
+                P8Action::ConfigSet => {
+                    next.config_set = true;
+                    next.config_value = Some(if self.broken { "wrong" } else { "false" });
+                }
+                P8Action::ConfigGet => {}
+                P8Action::DevStatus => next.dev_status = true,
+                P8Action::InvalidFlag => next.invalid_exit = Some(1),
+            }
+            next
+        }
+
+        fn check_invariants(&self, state: &Self::State, step_index: usize) -> Vec<LawViolation> {
+            let mut violations = Vec::new();
+            if state.config_set && state.config_value != Some("false") {
+                violations.push(LawViolation {
+                    law_id: LAW_CONFIG.to_owned(),
+                    detail: "configuration persisted the wrong value".to_owned(),
+                    step_index,
+                });
+            }
+            if state.invalid_exit.is_some_and(|code| code != 1) {
+                violations.push(LawViolation {
+                    law_id: LAW_INVALID_FLAG.to_owned(),
+                    detail: "invalid long flag was not rejected with exit 1".to_owned(),
+                    step_index,
+                });
+            }
+            violations
+        }
+    }
+
+    #[test]
+    fn p8_spec_bfs_and_calibration() {
+        let laws = laws();
+        assert_eq!(laws.len(), 3);
+        let valid = P8Model { broken: false };
+        let report = explore_bfs(&valid, 96, 8).expect("P8 BFS must find no violation");
+        assert!(report.visited_states > 0);
+
+        let broken = P8Model { broken: true };
+        assert_calibration_fails("p8-broken-config-calibration", LAW_CONFIG, || {
+            explore_bfs(&broken, 96, 8)
+                .map(|_| ())
+                .map_err(|error| error.violation)
+        });
+    }
+
+    #[derive(Clone, Debug)]
+    struct P8Observed {
+        code: i32,
+        stdout: String,
+        stderr: String,
+        writes: Vec<WriteEvent>,
+        action: P8Action,
+    }
+
+    struct P8OracleDriver<'a> {
+        fixture: &'a OracleFixture,
+        tracker: RefCell<ReachabilityTracker>,
+    }
+
+    impl OracleDriver for P8OracleDriver<'_> {
+        type ModelState = P8State;
+        type Action = P8Action;
+        type Observed = P8Observed;
+
+        fn reset(&mut self) {
+            *self.tracker.get_mut() = ReachabilityTracker::new();
+        }
+
+        fn apply_model(&mut self, model_state: &mut Self::ModelState, action: &Self::Action) {
+            let model = P8Model { broken: false };
+            *model_state = model.step(model_state, action);
+        }
+
+        fn apply_system(&mut self, action: &Self::Action) -> Self::Observed {
+            let before = snapshot_tree_digests(&self.fixture.root).expect("P8 pre-action snapshot");
+            let (code, stdout, stderr) = match action {
+                P8Action::Schema => self.fixture.raw(&["schema"]),
+                P8Action::Help => self.fixture.raw(&["help"]),
+                P8Action::ConfigSet => {
+                    self.fixture
+                        .raw(&["config", "set", "sidequest.enabled", "false"])
+                }
+                P8Action::ConfigGet => self.fixture.raw(&["config", "get", "sidequest.enabled"]),
+                P8Action::DevStatus => self.fixture.raw(&["dev", "git-interlock", "status"]),
+                P8Action::InvalidFlag => self.fixture.raw(&["status", "--foo"]),
+            };
+            let after = snapshot_tree_digests(&self.fixture.root).expect("P8 post-action snapshot");
+            P8Observed {
+                code,
+                stdout,
+                stderr,
+                writes: diff_tree_digests(&before, &after),
+                action: *action,
+            }
+        }
+
+        fn check_step(
+            &self,
+            model_state: &Self::ModelState,
+            observed: &Self::Observed,
+        ) -> Result<(), LawViolation> {
+            use P8Action::*;
+
+            let (law_id, expected_exit) = match observed.action {
+                InvalidFlag => (
+                    LAW_INVALID_FLAG,
+                    model_state.invalid_exit.expect("invalid flag exit"),
+                ),
+                ConfigSet | ConfigGet => (LAW_CONFIG, 0),
+                Schema | Help | DevStatus => (LAW_SCHEMA_HELP, 0),
+            };
+            require(
+                law_id,
+                observed.code == expected_exit,
+                format_args!(
+                    "{:?} returned {}: {}\n{}",
+                    observed.action, observed.code, observed.stdout, observed.stderr
+                ),
+            )?;
+            require_clean_worktree(law_id, &observed.writes)?;
+            let mut tracker = self.tracker.borrow_mut();
+            match observed.action {
+                InvalidFlag => {
+                    require(
+                        law_id,
+                        observed.writes.is_empty(),
+                        format_args!("invalid flag wrote files: {:?}", observed.writes),
+                    )?;
+                    require(
+                        law_id,
+                        observed.stdout.contains("--foo") || observed.stderr.contains("--foo"),
+                        "invalid flag diagnostic did not identify --foo",
+                    )?;
+                    tracker.record_law(LAW_INVALID_FLAG);
+                }
+                Schema => {
+                    let schema: Value = serde_json::from_str(&observed.stdout)
+                        .map_err(|error| violation(law_id, error))?;
+                    require(
+                        law_id,
+                        schema["commands"]
+                            .as_array()
+                            .is_some_and(|commands| !commands.is_empty()),
+                        "schema output lacks a command catalog",
+                    )?;
+                    tracker.record_law(LAW_SCHEMA_HELP);
+                }
+                Help => {
+                    require(
+                        law_id,
+                        observed.stdout.is_empty() && !observed.stderr.trim().is_empty(),
+                        "help must emit plain text to stderr, not stdout",
+                    )?;
+                    tracker.record_branch("P8-help-text");
+                }
+                ConfigSet => {
+                    require(
+                        law_id,
+                        observed.writes.iter().any(|event| {
+                            matches!(event, WriteEvent::Created(_) | WriteEvent::Modified(_))
+                                && write_path(event) == Path::new(CONFIG_PATH)
+                        }),
+                        format_args!(
+                            "config set did not write {CONFIG_PATH}: {:?}",
+                            observed.writes
+                        ),
+                    )?;
+                    let bytes = fs::read(self.fixture.root.join(CONFIG_PATH))
+                        .map_err(|error| violation(law_id, error))?;
+                    let config: Value =
+                        serde_json::from_slice(&bytes).map_err(|error| violation(law_id, error))?;
+                    require(
+                        law_id,
+                        config["sidequest"]["enabled"].as_str() == model_state.config_value,
+                        format_args!("workspace config has the wrong value: {config}"),
+                    )?;
+                    tracker.record_branch("P8-config-set");
+                }
+                ConfigGet => {
+                    let output: Value = serde_json::from_str(&observed.stdout)
+                        .map_err(|error| violation(law_id, error))?;
+                    let expected = model_state
+                        .config_value
+                        .ok_or_else(|| violation(law_id, "missing expected config value"))?;
+                    require(
+                        law_id,
+                        output["data"][0]["value"].as_str() == Some(expected),
+                        format_args!("config get returned the wrong value: {output}"),
+                    )?;
+                    tracker.record_law(LAW_CONFIG);
+                }
+                DevStatus => {}
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn p8_oracle_write_trace() -> TestResult {
+        let fixture = OracleFixture::new("p8")?;
+        let mut driver = P8OracleDriver {
+            fixture: &fixture,
+            tracker: RefCell::default(),
+        };
+        let actions = vec![
+            P8Action::Schema,
+            P8Action::Help,
+            P8Action::ConfigSet,
+            P8Action::ConfigGet,
+            P8Action::DevStatus,
+            P8Action::InvalidFlag,
+        ];
+        run_history(&mut driver, P8State::initial(), &actions)
+            .map_err(|violation| format!("{violation:?}"))?;
+
+        driver.tracker.borrow().assert_all_reached(&[
+            LAW_SCHEMA_HELP,
+            LAW_CONFIG,
+            LAW_INVALID_FLAG,
+            "P8-help-text",
+            "P8-config-set",
+        ])?;
+        Ok(())
+    }
+}

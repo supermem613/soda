@@ -118,7 +118,10 @@ pub(super) fn rebase_unbound_stream(
     };
 
     if next_pending != *pending {
-        if let Err(error) = sidecar::write_pending(&pending_path, &next_pending) {
+        if let Err(error) = crate::workspace_store::WorkspaceStore::write_pending_to_path(
+            &pending_path,
+            &next_pending,
+        ) {
             let rollback = rollback_unbound_worktree(
                 context,
                 old_head,
@@ -1070,6 +1073,7 @@ pub(super) fn run_pre_push_guard(
 
 pub(super) fn update_target(
     context: &WorkspaceContext,
+    timestamp: &str,
     target: &StreamTarget,
     new_tip: Oid,
 ) -> Result<(), RemoteSyncError> {
@@ -1087,7 +1091,13 @@ pub(super) fn update_target(
             new_tip,
             target.stream == DEFAULT_STREAM,
         )
-        .map_err(git_error)
+        .map_err(git_error)?;
+    // WHY: Keep `.sd/streams.json` metadata tip aligned with `refs/sd/streams/<name>` after pull updates.
+    if target.stream != DEFAULT_STREAM {
+        stream::record_rebased_head(context, timestamp, &target.stream, target.ours, new_tip)
+            .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    }
+    Ok(())
 }
 
 pub(super) fn merge_remote(
@@ -1139,6 +1149,10 @@ pub(super) fn merge_remote(
                 target.stream == DEFAULT_STREAM,
             )
             .map_err(git_error)?;
+        if target.stream != DEFAULT_STREAM {
+            stream::record_rebased_head(context, timestamp, &target.stream, target.ours, commit)
+                .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+        }
         let _ = fs_remove(&transaction_path);
         let conflicts_path = paths.conflicts_path(&context.worktree);
         if conflicts_path.exists() {

@@ -1394,11 +1394,15 @@ pub(crate) fn migrate_legacy_workspace_routing_config_for_doctor(
         profile_dir: Some(routing.profile_dir),
         ..ConfigFile::default()
     };
-    crate::sidecar::write_json_atomic(path, &migrated).map_err(|error| ConfigError::Write {
+    write_config_file(path, &migrated)?;
+    Ok(true)
+}
+
+pub(crate) fn write_config_file(path: &Path, config: &ConfigFile) -> Result<(), ConfigError> {
+    write_json_atomic(path, config).map_err(|error| ConfigError::Write {
         path: path.to_owned(),
         message: error.to_string(),
-    })?;
-    Ok(true)
+    })
 }
 
 /// Returns true if `<repo>/.sd/config.json` is tracked in Git's index or HEAD

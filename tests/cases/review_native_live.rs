@@ -2126,9 +2126,11 @@ fn public_dpk_review_shows_exact_offline_source_in_both_views() {
                 "//depot/offline.txt",
                 1,
                 "offline.txt",
-                Some(b"shared\r\nDPK-OLD-SOURCE\r\n".to_vec()),
-                Some(b"shared\r\nDPK-NEW-SOURCE\r\n".to_vec()),
-                None,
+                soda_rs::dpk::DpkPayloads::new(
+                    Some(b"shared\r\nDPK-OLD-SOURCE\r\n".to_vec()),
+                    Some(b"shared\r\nDPK-NEW-SOURCE\r\n".to_vec()),
+                    None,
+                ),
             )],
         ),
     )
@@ -2905,9 +2907,11 @@ fn public_native_dpk_and_commit_sources_keep_mutation_controls_disabled() {
                     "//depot/tracked.txt",
                     1,
                     "tracked.txt",
-                    Some(b"offline-before\n".to_vec()),
-                    Some(b"offline-after\n".to_vec()),
-                    None,
+                    soda_rs::dpk::DpkPayloads::new(
+                        Some(b"offline-before\n".to_vec()),
+                        Some(b"offline-after\n".to_vec()),
+                        None,
+                    ),
                 )],
             ),
         )

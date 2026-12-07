@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value};
 
-use crate::dpk::{DpkAction, DpkFileType, DpkRecord};
+use crate::dpk::{DpkAction, DpkFileType, DpkPayloads, DpkRecord};
 
 #[derive(Debug)]
 pub enum DpkOpsError {
@@ -129,9 +129,7 @@ fn transform_diff_bundle(bundle: &Value) -> Result<DiffBundle, DpkTransformError
             depot_path.clone(),
             base_rev,
             mapped_path,
-            orig,
-            changed,
-            None,
+            DpkPayloads::new(orig, changed, None),
         ));
     }
 

@@ -69,6 +69,23 @@ impl DpkFileType {
     }
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct DpkPayloads {
+    pub orig: Option<Vec<u8>>,
+    pub changed: Option<Vec<u8>>,
+    pub diff: Option<Vec<u8>>,
+}
+
+impl DpkPayloads {
+    pub fn new(orig: Option<Vec<u8>>, changed: Option<Vec<u8>>, diff: Option<Vec<u8>>) -> Self {
+        Self {
+            orig,
+            changed,
+            diff,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DpkRecord {
     pub seqno: u32,
@@ -84,7 +101,6 @@ pub struct DpkRecord {
 }
 
 impl DpkRecord {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         seqno: u32,
         action: DpkAction,
@@ -92,10 +108,13 @@ impl DpkRecord {
         depot_path: impl Into<String>,
         base_rev: u32,
         mapped_path: impl Into<String>,
-        orig: Option<Vec<u8>>,
-        changed: Option<Vec<u8>>,
-        diff: Option<Vec<u8>>,
+        payloads: DpkPayloads,
     ) -> Self {
+        let DpkPayloads {
+            orig,
+            changed,
+            diff,
+        } = payloads;
         let ocd = canonical_ocd(&action, &file_type, diff.is_some());
         Self {
             seqno,

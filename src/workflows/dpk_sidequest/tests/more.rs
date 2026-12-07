@@ -181,9 +181,11 @@ fn assert_restore_preimage_form_uses_base_attributes(case: &str) {
                 "//depot/.gitattributes",
                 1,
                 "//depot/.gitattributes",
-                Some(base_attributes.as_bytes().to_vec()),
-                Some(b"file.txt text eol=crlf\n".to_vec()),
-                None,
+                DpkPayloads::new(
+                    Some(base_attributes.as_bytes().to_vec()),
+                    Some(b"file.txt text eol=crlf\n".to_vec()),
+                    None,
+                ),
             ),
         );
     }

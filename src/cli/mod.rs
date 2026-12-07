@@ -44,6 +44,25 @@ use crate::{
     COMMAND_ERROR_EXIT_CODE, INVALID_INPUT_EXIT_CODE, SCHEMA_VERSION, SUCCESS_EXIT_CODE, VERSION,
 };
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum JournalCapturePolicy {
+    Capture,
+    SkipSelfReferentialJournal,
+    SkipOffRampUninit,
+    SkipReadOnlyRemove,
+    SkipNonWorkspace,
+}
+
+fn journal_capture_policy(command: &str, staging_read_only: bool) -> JournalCapturePolicy {
+    match command {
+        "journal" => JournalCapturePolicy::SkipSelfReferentialJournal,
+        "uninit" => JournalCapturePolicy::SkipOffRampUninit,
+        "remove" if staging_read_only => JournalCapturePolicy::SkipReadOnlyRemove,
+        _ if !is_workspace_command(command) => JournalCapturePolicy::SkipNonWorkspace,
+        _ => JournalCapturePolicy::Capture,
+    }
+}
+
 mod dispatch;
 mod helpers;
 mod journal_and_chunks;
@@ -454,9 +473,7 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
     let mut start_diagnostics = Vec::new();
     let mut runtime_journal = if !pack_archive_inspection
         && args.first().is_some_and(|command| {
-            is_workspace_command(command)
-                && !matches!(command.as_str(), "journal" | "uninit")
-                && !(command == "remove" && staging_read_only)
+            journal_capture_policy(command, staging_read_only) == JournalCapturePolicy::Capture
         }) {
         RuntimeJournalCapture::start_with_repository(
             repo_root.as_ref(),
@@ -1859,6 +1876,31 @@ fn escape_json(value: &str) -> String {
         }
     }
     escaped
+}
+
+#[cfg(test)]
+#[test]
+fn journal_capture_policy_test() {
+    assert_eq!(
+        journal_capture_policy("status", false),
+        JournalCapturePolicy::Capture
+    );
+    assert_eq!(
+        journal_capture_policy("journal", false),
+        JournalCapturePolicy::SkipSelfReferentialJournal
+    );
+    assert_eq!(
+        journal_capture_policy("uninit", false),
+        JournalCapturePolicy::SkipOffRampUninit
+    );
+    assert_eq!(
+        journal_capture_policy("remove", true),
+        JournalCapturePolicy::SkipReadOnlyRemove
+    );
+    assert_eq!(
+        journal_capture_policy("not-a-workspace-command", false),
+        JournalCapturePolicy::SkipNonWorkspace
+    );
 }
 
 #[cfg(test)]

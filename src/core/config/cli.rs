@@ -646,10 +646,7 @@ where
             ..ConfigFile::default()
         });
         mutation(&mut config)?;
-        write_json_atomic(path, &config).map_err(|error| ConfigError::Write {
-            path: path.to_owned(),
-            message: error.to_string(),
-        })
+        write_config_file(path, &config)
     });
     match result {
         Ok(()) => Ok(()),

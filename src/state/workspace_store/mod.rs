@@ -264,7 +264,8 @@ impl<'a> SubmitWorkspace<'a> {
         &self,
         state: &PendingState,
     ) -> Result<(), WorkspaceStoreError> {
-        sidecar::write_pending(&self.store.pending_path(), state)
+        self.store
+            .write_pending_state(state)
             .map_err(WorkspaceStoreError::Sidecar)
     }
 

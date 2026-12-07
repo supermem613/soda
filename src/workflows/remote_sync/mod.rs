@@ -622,11 +622,7 @@ fn force_pull_locked(
             ));
         }
         backup_complete = true;
-        update_target(context, target, theirs)?;
-        if target.stream != DEFAULT_STREAM {
-            stream::record_rebased_head(context, timestamp, &target.stream, target.ours, theirs)
-                .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
-        }
+        update_target(context, timestamp, target, theirs)?;
         let mut pending = context
             .store
             .read(timestamp.to_owned())
@@ -635,7 +631,9 @@ fn force_pull_locked(
             changelist.files.clear();
         }
         pending.chunk_ownership = None;
-        sidecar::write_pending(&context.store.pending_path(), &pending)
+        context
+            .store
+            .write_pending_state(&pending)
             .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
         Ok(json!([{
             "status": "replaced",
@@ -978,7 +976,7 @@ fn pull_core(
                 .diff_commits(target.ours, theirs)
                 .map_err(git_error)?
                 .len();
-            update_target(context, &target, theirs)?;
+            update_target(context, timestamp, &target, theirs)?;
             Outcome {
                 status: "fast-forward".to_owned(),
                 stream: target.stream,

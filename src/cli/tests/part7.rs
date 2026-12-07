@@ -1,4 +1,5 @@
 use super::*;
+use crate::dpk::DpkPayloads;
 
 #[test]
 fn revert_tracked_delete_restores_checkout_form_bytes() {
@@ -1191,9 +1192,7 @@ fn dpk_apply_delete_and_rollback() {
                 "//depot/src/main.rs",
                 1,
                 "//depot/src/main.rs",
-                Some(base_bytes.clone()),
-                None,
-                None,
+                DpkPayloads::new(Some(base_bytes.clone()), None, None),
             )],
         )
     };
@@ -1254,9 +1253,7 @@ fn dpk_apply_delete_and_rollback() {
                 "//depot/assets",
                 0,
                 "//depot/assets",
-                None,
-                Some(b"asset file\n".to_vec()),
-                None,
+                DpkPayloads::new(None, Some(b"asset file\n".to_vec()), None),
             ),
             DpkRecord::new(
                 1,
@@ -1265,9 +1262,7 @@ fn dpk_apply_delete_and_rollback() {
                 "//depot/assets/child.txt",
                 0,
                 "//depot/assets/child.txt",
-                None,
-                Some(b"child file\n".to_vec()),
-                None,
+                DpkPayloads::new(None, Some(b"child file\n".to_vec()), None),
             ),
         ],
     );

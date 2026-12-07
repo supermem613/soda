@@ -29,6 +29,14 @@ mod dpk_legacy_diff;
 mod dpk_wide_records;
 #[path = "cases/golden_corpus.rs"]
 mod golden_corpus;
+#[path = "cases/golden_e2e_and_fuzz.rs"]
+mod golden_e2e_and_fuzz;
+#[path = "cases/golden_oracle_harness.rs"]
+mod golden_oracle_harness;
+#[path = "cases/golden_specs_p1_p4.rs"]
+mod golden_specs_p1_p4;
+#[path = "cases/golden_specs_p5_p8.rs"]
+mod golden_specs_p5_p8;
 #[path = "cases/inherited_hooks.rs"]
 mod inherited_hooks;
 #[path = "cases/legacy_recovery.rs"]

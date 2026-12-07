@@ -906,7 +906,8 @@ fn update_streams(
             path.display()
         ))
     })?;
-    root.entry("schemaVersion").or_insert(json!(4));
+    root.entry("schemaVersion")
+        .or_insert(json!(crate::stream::STREAMS_SCHEMA_VERSION));
     let default_branch = root
         .get("defaultBranch")
         .and_then(Value::as_str)

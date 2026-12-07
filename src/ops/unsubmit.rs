@@ -516,7 +516,7 @@ fn resume_transaction(
     .map_err(|error| UnsubmitError::Failed(error.to_string()))?;
     if !phase_at_least(transaction.phase, TransactionPhase::PendingRecorded) {
         record_pending(&mut pending, context, &transaction)?;
-        sidecar::write_pending(&pending_path, &pending)
+        crate::workspace_store::WorkspaceStore::write_pending_to_path(&pending_path, &pending)
             .map_err(|error| UnsubmitError::Failed(error.to_string()))?;
         transaction.phase = TransactionPhase::PendingRecorded;
         transaction.updated_at = current_timestamp()?;

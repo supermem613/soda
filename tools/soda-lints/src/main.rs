@@ -10,6 +10,7 @@ use std::sync::Mutex;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
+mod golden_guards;
 mod platform_guard;
 mod rust_style;
 mod structure;
@@ -944,6 +945,7 @@ fn lint_source_at_path(path: &Path, source: &str) -> Result<Vec<Diagnostic>, Str
     let syntax = syn::parse_file(source).map_err(|error| format!("parse error: {error}"))?;
     let mut diagnostics = lint_syntax_at_path(path, &syntax);
     diagnostics.extend(test_sleep::lint(path, &syntax));
+    diagnostics.extend(golden_guards::lint(path, &syntax));
     Ok(diagnostics)
 }
 

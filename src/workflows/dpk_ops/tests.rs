@@ -1,5 +1,5 @@
 use super::*;
-use crate::dpk::{decode_archive, DpkAction, DpkFileType, DpkManifest, DpkRecord};
+use crate::dpk::{decode_archive, DpkAction, DpkFileType, DpkManifest, DpkPayloads, DpkRecord};
 use crate::test_support::{Required, RequiredErr};
 
 #[test]
@@ -299,9 +299,7 @@ fn dpk_record_order_and_bytes_are_deterministic() {
         "//depot/b.txt",
         0,
         "//depot/b.txt",
-        None,
-        Some(b"b\n".to_vec()),
-        None,
+        DpkPayloads::new(None, Some(b"b\n".to_vec()), None),
     );
     let second = DpkRecord::new(
         0,
@@ -310,9 +308,7 @@ fn dpk_record_order_and_bytes_are_deterministic() {
         "//depot/a.txt",
         0,
         "//depot/a.txt",
-        None,
-        Some(b"a\n".to_vec()),
-        None,
+        DpkPayloads::new(None, Some(b"a\n".to_vec()), None),
     );
     let manifest = DpkManifest::new(
         "soda-native",
@@ -367,9 +363,7 @@ fn dpk_materialize_reports_default_changelist() {
                 "//depot/file.txt",
                 0,
                 "//depot/file.txt",
-                None,
-                Some(b"content\n".to_vec()),
-                None,
+                DpkPayloads::new(None, Some(b"content\n".to_vec()), None),
             )],
         ),
     };

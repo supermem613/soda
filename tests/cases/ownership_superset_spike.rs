@@ -218,9 +218,7 @@ fn lifecycle_fixture() -> DisposableFixture {
             "//depot/incoming.txt",
             0,
             "incoming.txt",
-            None,
-            Some(b"saved work\n".to_vec()),
-            None,
+            soda_rs::dpk::DpkPayloads::new(None, Some(b"saved work\n".to_vec()), None),
         )],
     );
     soda_rs::dpk::write_archive(&fixture.cwd.join("incoming.dpk"), &manifest)

@@ -19,17 +19,38 @@ pub const CARRY_JOURNAL_VERSION: u32 = 1;
 
 pub(crate) fn contains_conflict_marker(bytes: &[u8]) -> bool {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    let mut phase = 0;
+    let mut phases: BTreeMap<usize, u8> = BTreeMap::new();
     for line in bytes.split(|byte| *byte == b'\n') {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
-        match phase {
-            0 if line.starts_with(b"<<<<<<<") => phase = 1,
-            1 if line == b"=======" => phase = 2,
-            2 if line.starts_with(b">>>>>>>") => return true,
-            _ => {}
+        if let Some(size) = opening_conflict_fence_size(line) {
+            phases.entry(size).or_insert(1);
+            continue;
+        }
+        if line.len() >= 7 && line.iter().all(|byte| *byte == b'=') {
+            if let Some(phase) = phases.get_mut(&line.len()) {
+                if *phase == 1 {
+                    *phase = 2;
+                }
+            }
+            continue;
+        }
+        if let Some(size) = closing_conflict_fence_size(line) {
+            if phases.get(&size) == Some(&2) {
+                return true;
+            }
         }
     }
     false
+}
+
+fn opening_conflict_fence_size(line: &[u8]) -> Option<usize> {
+    let size = line.iter().take_while(|byte| **byte == b'<').count();
+    (size >= 7 && line.get(size).copied() != Some(b'<')).then_some(size)
+}
+
+fn closing_conflict_fence_size(line: &[u8]) -> Option<usize> {
+    let size = line.iter().take_while(|byte| **byte == b'>').count();
+    (size >= 7 && line.get(size).copied() != Some(b'>')).then_some(size)
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -108,11 +129,7 @@ struct LegacyConflictSelection {
     theirs_mode: Option<i32>,
     materialized: Option<String>,
     view_flushed: Option<bool>,
-    #[allow(dead_code)]
-    marker_bytes: Option<String>,
     triple_hash: Option<String>,
-    #[allow(dead_code)]
-    known_placeholder: bool,
 }
 
 pub const CONFLICTS_VERSION: u32 = 3;
@@ -356,7 +373,7 @@ fn parse_legacy_selection(
     let ours_mode = legacy_optional_mode(path, record_path, record, "oursMode")?;
     let theirs_mode = legacy_optional_mode(path, record_path, record, "theirsMode")?;
     let materialized = legacy_optional_encoded(path, record_path, record, "materialized")?;
-    let marker_bytes = legacy_optional_encoded(path, record_path, record, "markerBytes")?;
+    let _ = legacy_optional_encoded(path, record_path, record, "markerBytes")?;
     let view_flushed = legacy_optional_bool(path, record_path, record, "viewFlushed")?;
     let triple_hash = legacy_optional_string(path, record_path, record, "tripleHash")?;
     if let Some(decisions) = record.get("decisions") {
@@ -385,14 +402,6 @@ fn parse_legacy_selection(
             }
         }
     }
-    let known_placeholder = base.is_none()
-        && ours.is_none()
-        && theirs.is_none()
-        && current_ref.is_none()
-        && other_ref.is_none()
-        && base_mode.is_none()
-        && ours_mode.is_none()
-        && theirs_mode.is_none();
     Ok(LegacyConflictSelection {
         path: path_value,
         current_ref,
@@ -405,9 +414,7 @@ fn parse_legacy_selection(
         theirs_mode,
         materialized,
         view_flushed,
-        marker_bytes,
         triple_hash,
-        known_placeholder,
     })
 }
 
@@ -1082,14 +1089,52 @@ pub(crate) use crate::sidecar::encode_base64;
 #[cfg(test)]
 mod tests {
     use super::{
-        conflict_chunk_id, has_legacy_conflict_records, migrate_legacy_conflict_store_for_doctor,
-        read_carried_conflicts, read_carry_journal, read_conflict_store, CARRIED_CONFLICTS_VERSION,
-        CARRY_JOURNAL_VERSION,
+        conflict_chunk_id, contains_conflict_marker, has_legacy_conflict_records,
+        migrate_legacy_conflict_store_for_doctor, read_carried_conflicts, read_carry_journal,
+        read_conflict_store, CARRIED_CONFLICTS_VERSION, CARRY_JOURNAL_VERSION,
     };
     use crate::sidecar::SidecarError;
     use crate::test_support::Required;
     use serde_json::{json, Value};
     use std::fs;
+
+    #[test]
+    fn contains_conflict_marker_accepts_standard_fence() {
+        assert!(contains_conflict_marker(
+            b"<<<<<<< current\nline\n=======\nother\n>>>>>>> incoming\n"
+        ));
+    }
+
+    #[test]
+    fn contains_conflict_marker_accepts_dynamic_fence_lengths() {
+        assert!(contains_conflict_marker(
+            b"<<<<<<<< current\nline\n========\nother\n>>>>>>>> incoming\n"
+        ));
+        assert!(contains_conflict_marker(
+            b"<<<<<<<<<< current\nline\n==========\nother\n>>>>>>>>>> incoming\n"
+        ));
+    }
+
+    #[test]
+    fn contains_conflict_marker_rejects_mismatched_fence_lengths() {
+        assert!(!contains_conflict_marker(
+            b"<<<<<<<<<< current\nline\n=======\nother\n>>>>>>> incoming\n"
+        ));
+    }
+
+    #[test]
+    fn contains_conflict_marker_rejects_separator_prose() {
+        assert!(!contains_conflict_marker(
+            b"before ======= after\n=======\nprose =======\n"
+        ));
+    }
+
+    #[test]
+    fn contains_conflict_marker_detects_wider_fence_after_shorter_marker_prose() {
+        assert!(contains_conflict_marker(
+            b"<<<<<<< prose example\ncontext\n<<<<<<<< current\nours\n========\ntheirs\n>>>>>>>> incoming\n"
+        ));
+    }
 
     #[test]
     fn conflict_chunk_id_matches_golden_hash() {

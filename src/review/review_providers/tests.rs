@@ -1,5 +1,5 @@
 use super::*;
-use crate::dpk::{self, DpkAction, DpkFileType, DpkManifest, DpkRecord};
+use crate::dpk::{self, DpkAction, DpkFileType, DpkManifest, DpkPayloads, DpkRecord};
 use crate::review_source::{ResolvedReviewSource, ReviewSourceKind};
 use git2::{Repository, Signature};
 
@@ -308,9 +308,7 @@ fn commit_stream_and_dpk_sources_are_read_only() -> TestResult {
             "//depot/tracked.txt",
             1,
             "tracked.txt",
-            Some(b"one\n".to_vec()),
-            Some(b"two\n".to_vec()),
-            None,
+            DpkPayloads::new(Some(b"one\n".to_vec()), Some(b"two\n".to_vec()), None),
         )],
     );
     let dpk_path = fixture.root.join("review.dpk");

@@ -1353,6 +1353,8 @@ fn collect_findings_with_mode(
                     let mut diagnostics =
                         lint_with_rules(&parsed.path, &parsed.syntax, inherited_test, all_rules);
                     if mode == CollectMode::Ci {
+                        diagnostics
+                            .extend(crate::golden_guards::lint(&parsed.path, &parsed.syntax));
                         diagnostics.extend(super::filter_ci_lint_diagnostics(
                             &normalized,
                             super::lint_syntax_at_path_with_test_context(
@@ -1362,6 +1364,8 @@ fn collect_findings_with_mode(
                             ),
                         ));
                     } else if all_rules {
+                        diagnostics
+                            .extend(crate::golden_guards::lint(&parsed.path, &parsed.syntax));
                         diagnostics.extend(crate::rust_style::lint(
                             &parsed.path,
                             &parsed.text,

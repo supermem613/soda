@@ -1,0 +1,473 @@
+{
+  "version": 1,
+  "core_paths": [
+    "Cargo.toml",
+    "Cargo.lock",
+    "src/lib.rs",
+    "src/main.rs",
+    "src/cli/mod.rs",
+    "src/cli/dispatch.rs",
+    "src/core/mod.rs",
+    "src/core/sidecar.rs",
+    "src/core/workspace_paths.rs",
+    "src/core/locks/mod.rs",
+    "src/state/mod.rs",
+    "src/state/workspace.rs",
+    "src/git/mod.rs",
+    "src/git/git_engine/mod.rs"
+  ],
+  "guard_paths": [
+    "golden_paths.json",
+    "xtask/src/main.rs",
+    "xtask/src/golden.rs",
+    "tools/soda-lints/src/main.rs",
+    "tools/soda-lints/src/golden_guards.rs",
+    "tools/soda-lints/src/test_sleep.rs",
+    "tools/soda-lints/src/rust_style.rs",
+    "tools/soda-lints/src/test_policy.rs",
+    "tools/soda-lints/src/structure/rules.rs",
+    ".github/workflows/ci.yml"
+  ],
+  "paths": [
+    {
+      "id": "P1",
+      "name": "Workspace adoption, lifecycle, and repository status",
+      "commands": [
+        "init",
+        "clone",
+        "connect",
+        "uninit",
+        "status",
+        "opened",
+        "doctor",
+        "repair",
+        "clean",
+        "update"
+      ],
+      "entry_points": [
+        "src/lib.rs",
+        "src/main.rs",
+        "src/cli/mod.rs",
+        "src/state/workspace.rs"
+      ],
+      "mutated_state": [
+        ".sd/",
+        ".git/hooks/",
+        "working tree",
+        "Git repository identity"
+      ],
+      "owner_files": [
+        "src/lib.rs",
+        "src/main.rs",
+        "src/cli/mod.rs",
+        "src/cli/dispatch.rs",
+        "src/core/mod.rs",
+        "src/core/workspace_paths.rs",
+        "src/core/sidecar.rs",
+        "src/state/mod.rs",
+        "src/state/workspace.rs",
+        "src/state/workspace_init/mod.rs",
+        "src/state/workspace_repair.rs",
+        "src/maintenance/doctor/mod.rs",
+        "src/maintenance/repair.rs",
+        "src/maintenance/update.rs",
+        "src/ops/lifecycle.rs"
+      ],
+      "spec_module": "tests/cases/golden_specs_p1_p4.rs",
+      "spec_filter": "golden_specs_p1_p4::p1_",
+      "e2e_filter": "golden_e2e_and_fuzz::p1_e2e",
+      "fuzz_filter": "golden_e2e_and_fuzz::p1_fuzz",
+      "drift_watch_files": [
+        "src/lib.rs",
+        "src/cli/dispatch.rs",
+        "src/core/workspace_paths.rs",
+        "src/core/sidecar.rs",
+        "src/state/workspace.rs",
+        "src/state/workspace_init/mod.rs"
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Changelists and pending worktree mutation",
+      "commands": [
+        "change",
+        "change delete",
+        "reword",
+        "move",
+        "remove",
+        "revert",
+        "undo",
+        "redo",
+        "submit",
+        "unsubmit",
+        "assign"
+      ],
+      "entry_points": [
+        "src/cli/mod.rs",
+        "src/cli/dispatch.rs",
+        "src/ops/lifecycle.rs",
+        "src/state/chunks.rs"
+      ],
+      "mutated_state": [
+        ".sd/pending/",
+        ".sd/chunks/",
+        "working tree",
+        "undo and redo journals"
+      ],
+      "owner_files": [
+        "src/cli/mod.rs",
+        "src/cli/dispatch.rs",
+        "src/ops/lifecycle.rs",
+        "src/ops/move_ops.rs",
+        "src/ops/remove_ops/mod.rs",
+        "src/ops/recovery.rs",
+        "src/ops/unsubmit.rs",
+        "src/state/mod.rs",
+        "src/state/chunks.rs",
+        "src/state/workspace.rs",
+        "src/state/workspace_store/mod.rs",
+        "src/undo/mod.rs",
+        "src/undo/manifest.rs"
+      ],
+      "spec_module": "tests/cases/golden_specs_p1_p4.rs",
+      "spec_filter": "golden_specs_p1_p4::p2_",
+      "e2e_filter": "golden_e2e_and_fuzz::p2_e2e",
+      "fuzz_filter": "golden_e2e_and_fuzz::p2_fuzz",
+      "drift_watch_files": [
+        "src/cli/dispatch.rs",
+        "src/ops/lifecycle.rs",
+        "src/ops/move_ops.rs",
+        "src/ops/remove_ops/mod.rs",
+        "src/state/chunks.rs",
+        "src/undo/manifest.rs"
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Inspection, diffs, history, and file reads",
+      "commands": [
+        "chunk",
+        "chunks",
+        "diff",
+        "tdiff",
+        "vdiff",
+        "history",
+        "describe",
+        "annotate",
+        "files",
+        "print",
+        "filelog"
+      ],
+      "entry_points": [
+        "src/cli/dispatch.rs",
+        "src/inspect/mod.rs",
+        "src/review/mod.rs",
+        "src/state/chunks.rs"
+      ],
+      "mutated_state": [
+        "read-only inspection snapshots",
+        "review sessions",
+        "terminal and native viewer processes"
+      ],
+      "owner_files": [
+        "src/cli/mod.rs",
+        "src/cli/dispatch.rs",
+        "src/inspect/mod.rs",
+        "src/inspect/annotate.rs",
+        "src/inspect/describe.rs",
+        "src/inspect/diff.rs",
+        "src/inspect/filelog.rs",
+        "src/inspect/files.rs",
+        "src/inspect/history.rs",
+        "src/inspect/print.rs",
+        "src/state/chunks.rs",
+        "src/review/mod.rs",
+        "src/review/review_tdiff.rs",
+        "src/review/review_vdiff.rs"
+      ],
+      "spec_module": "tests/cases/golden_specs_p1_p4.rs",
+      "spec_filter": "golden_specs_p1_p4::p3_",
+      "e2e_filter": "golden_e2e_and_fuzz::p3_e2e",
+      "fuzz_filter": "golden_e2e_and_fuzz::p3_fuzz",
+      "drift_watch_files": [
+        "src/cli/dispatch.rs",
+        "src/inspect/diff.rs",
+        "src/inspect/history.rs",
+        "src/state/chunks.rs",
+        "src/review/review_tdiff.rs",
+        "src/review/review_vdiff.rs"
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Conflicts, merge transactions, and resolution",
+      "commands": [
+        "conflicts",
+        "resolve",
+        "continue",
+        "abort",
+        "merge",
+        "merge abort",
+        "merge continue",
+        "merge ancestry",
+        "materialize",
+        "rewind"
+      ],
+      "entry_points": [
+        "src/ops/merge.rs",
+        "src/ops/recovery.rs",
+        "src/workflows/resolve/mod.rs",
+        "src/state/conflicts.rs"
+      ],
+      "mutated_state": [
+        ".sd/conflicts/",
+        ".git/rebase-merge/",
+        "working tree",
+        "transaction markers"
+      ],
+      "owner_files": [
+        "src/cli/mod.rs",
+        "src/cli/dispatch.rs",
+        "src/ops/merge.rs",
+        "src/ops/recovery.rs",
+        "src/ops/restore/mod.rs",
+        "src/state/conflicts.rs",
+        "src/state/reconcile.rs",
+        "src/state/transaction_markers.rs",
+        "src/workflows/resolve/mod.rs",
+        "src/workflows/resolve/chunk_tests.rs"
+      ],
+      "spec_module": "tests/cases/golden_specs_p1_p4.rs",
+      "spec_filter": "golden_specs_p1_p4::p4_",
+      "e2e_filter": "golden_e2e_and_fuzz::p4_e2e",
+      "fuzz_filter": "golden_e2e_and_fuzz::p4_fuzz",
+      "drift_watch_files": [
+        "src/cli/dispatch.rs",
+        "src/ops/merge.rs",
+        "src/state/conflicts.rs",
+        "src/state/transaction_markers.rs",
+        "src/workflows/resolve/mod.rs"
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Streams, remote bindings, and synchronization",
+      "commands": [
+        "stream",
+        "stream create",
+        "stream switch",
+        "stream delete",
+        "stream bind",
+        "stream unbind",
+        "stream compact",
+        "pull",
+        "push",
+        "sync"
+      ],
+      "entry_points": [
+        "src/cli/mod.rs",
+        "src/cli/dispatch.rs",
+        "src/workflows/remote_sync/mod.rs",
+        "src/state/workspace.rs"
+      ],
+      "mutated_state": [
+        ".sd/streams/",
+        ".sd/remote bindings/",
+        "Git branches and refs",
+        "working tree"
+      ],
+      "owner_files": [
+        "src/cli/mod.rs",
+        "src/cli/dispatch.rs",
+        "src/ops/stream.rs",
+        "src/ops/stream_ops/mod.rs",
+        "src/state/mod.rs",
+        "src/state/workspace.rs",
+        "src/state/workspace_store/mod.rs",
+        "src/workflows/remote_sync/mod.rs",
+        "src/workflows/remote_sync/transport.rs",
+        "src/git/mod.rs",
+        "src/git/git_engine/mod.rs",
+        "src/git/git_engine/remotes.rs"
+      ],
+      "spec_module": "tests/cases/golden_specs_p5_p8.rs",
+      "spec_filter": "golden_specs_p5_p8::p5::",
+      "e2e_filter": "golden_e2e_and_fuzz::p5_e2e",
+      "fuzz_filter": "golden_e2e_and_fuzz::p5_fuzz",
+      "drift_watch_files": [
+        "src/cli/dispatch.rs",
+        "src/ops/stream.rs",
+        "src/ops/stream_ops/mod.rs",
+        "src/state/workspace.rs",
+        "src/workflows/remote_sync/mod.rs",
+        "src/git/git_engine/mod.rs",
+        "src/git/git_engine/remotes.rs"
+      ]
+    },
+    {
+      "id": "P6",
+      "name": "Packs, shelves, and portable replay",
+      "commands": [
+        "pack",
+        "apply",
+        "shelf",
+        "shelf save",
+        "shelf list",
+        "shelf show",
+        "shelf restore",
+        "shelf delete",
+        "label",
+        "label delete",
+        "labels"
+      ],
+      "entry_points": [
+        "src/pack/mod.rs",
+        "src/pack/dpk.rs",
+        "src/pack/shelf.rs",
+        "src/ops/shelf_restore.rs"
+      ],
+      "mutated_state": [
+        ".sd/shelves/",
+        ".dpk archives",
+        "pending changelists",
+        "Git tags"
+      ],
+      "owner_files": [
+        "src/cli/mod.rs",
+        "src/cli/dispatch.rs",
+        "src/cli/shelf_commands.rs",
+        "src/pack/mod.rs",
+        "src/pack/dpk.rs",
+        "src/pack/dpk_diff.rs",
+        "src/pack/dpk_transform.rs",
+        "src/pack/shelf.rs",
+        "src/pack/shelf_manifest.rs",
+        "src/ops/shelf_restore.rs",
+        "src/workflows/dpk_ops/mod.rs",
+        "src/workflows/dpk_sidequest/mod.rs"
+      ],
+      "spec_module": "tests/cases/golden_specs_p5_p8.rs",
+      "spec_filter": "golden_specs_p5_p8::p6::",
+      "e2e_filter": "golden_e2e_and_fuzz::p6_e2e",
+      "fuzz_filter": "golden_e2e_and_fuzz::p6_fuzz",
+      "drift_watch_files": [
+        "src/cli/dispatch.rs",
+        "src/pack/dpk.rs",
+        "src/pack/dpk_transform.rs",
+        "src/pack/shelf.rs",
+        "src/ops/shelf_restore.rs"
+      ]
+    },
+    {
+      "id": "P7",
+      "name": "Journal, recovery, hooks, and reports",
+      "commands": [
+        "journal",
+        "recovery",
+        "recovery scan",
+        "recovery export",
+        "recovery import",
+        "recovery repair",
+        "hooks",
+        "hooks rebind",
+        "hooks status",
+        "report",
+        "report create"
+      ],
+      "entry_points": [
+        "src/cli/mod.rs",
+        "src/core/journal.rs",
+        "src/guard/hooks.rs",
+        "src/maintenance/report.rs"
+      ],
+      "mutated_state": [
+        ".sd/journal/",
+        ".sd/recovery/",
+        ".git/hooks/",
+        "diagnostic report archives"
+      ],
+      "owner_files": [
+        "src/cli/mod.rs",
+        "src/cli/dispatch.rs",
+        "src/core/journal.rs",
+        "src/ops/recovery.rs",
+        "src/ops/hook_recovery.rs",
+        "src/guard/mod.rs",
+        "src/guard/hooks.rs",
+        "src/guard/hook_protocol.rs",
+        "src/guard/interlock/mod.rs",
+        "src/maintenance/report.rs",
+        "src/undo/mod.rs"
+      ],
+      "spec_module": "tests/cases/golden_specs_p5_p8.rs",
+      "spec_filter": "golden_specs_p5_p8::p7::",
+      "e2e_filter": "golden_e2e_and_fuzz::p7_e2e",
+      "fuzz_filter": "golden_e2e_and_fuzz::p7_fuzz",
+      "drift_watch_files": [
+        "src/cli/dispatch.rs",
+        "src/core/journal.rs",
+        "src/ops/recovery.rs",
+        "src/guard/hooks.rs",
+        "src/guard/interlock/mod.rs",
+        "src/maintenance/report.rs"
+      ]
+    },
+    {
+      "id": "P8",
+      "name": "Schema, help, configuration, sidequests, and developer diagnostics",
+      "commands": [
+        "sidequest",
+        "sidequest reclaim",
+        "sidequest start",
+        "sidequest status",
+        "dev",
+        "dev git-interlock status",
+        "help",
+        "schema",
+        "config",
+        "config get",
+        "config set"
+      ],
+      "entry_points": [
+        "src/core/help.rs",
+        "src/core/schema.rs",
+        "src/cli/dispatch.rs",
+        "src/workflows/sidequest_start.rs"
+      ],
+      "mutated_state": [
+        ".sd/sidequests/",
+        "worktrees/",
+        "profile configuration",
+        "developer diagnostics"
+      ],
+      "owner_files": [
+        "src/cli/mod.rs",
+        "src/cli/dispatch.rs",
+        "src/core/help.rs",
+        "src/core/schema.rs",
+        "src/core/config/mod.rs",
+        "src/core/config/cli.rs",
+        "src/state/sidequest_process.rs",
+        "src/state/sidequest_registry.rs",
+        "src/workflows/sidequest_lifecycle.rs",
+        "src/workflows/sidequest_start.rs",
+        "src/workflows/sidequest_fold/mod.rs",
+        "src/workflows/sidequest_query.rs",
+        "ui-contract/src/lib.rs",
+        "windows/src/lib.rs"
+      ],
+      "spec_module": "tests/cases/golden_specs_p5_p8.rs",
+      "spec_filter": "golden_specs_p5_p8::p8::",
+      "e2e_filter": "golden_e2e_and_fuzz::p8_e2e",
+      "fuzz_filter": "golden_e2e_and_fuzz::p8_fuzz",
+      "drift_watch_files": [
+        "src/cli/dispatch.rs",
+        "src/core/help.rs",
+        "src/core/schema.rs",
+        "src/core/config/mod.rs",
+        "src/state/sidequest_registry.rs",
+        "src/workflows/sidequest_start.rs"
+      ]
+    }
+  ]
+}

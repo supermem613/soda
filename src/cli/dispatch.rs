@@ -1,5 +1,47 @@
 use super::*;
 
+pub(crate) fn skips_transaction_barrier(command: &str) -> bool {
+    matches!(
+        command,
+        "merge"
+            | "abort"
+            | "continue"
+            | "unsubmit"
+            | "submit"
+            | "conflicts"
+            | "resolve"
+            | "init"
+            | "connect"
+            | "clone"
+            | "uninit"
+            | "describe"
+            | "diff"
+            | "files"
+            | "history"
+            | "hooks"
+            | "dev"
+            | "report"
+            | "recovery"
+            | "repair"
+            | "labels"
+            | "print"
+            | "remove"
+            | "status"
+            | "update"
+            | "pull"
+            | "push"
+            | "sync"
+            | "pack"
+            | "opened"
+            | "shelf"
+            | "annotate"
+            | "chunks"
+            | "materialize"
+            | "filelog"
+            | "journal"
+    )
+}
+
 pub(super) enum SidequestCommandFailure {
     Disabled,
     Invalid {
@@ -547,40 +589,7 @@ pub(super) fn run_workspace_command(
     hook_journal: &mut Vec<JournalLifecycleHook>,
     discovered_repository: &mut Option<crate::git_engine::GitRepository>,
 ) -> Result<Value, CliCommandError> {
-    if !matches!(
-        command,
-        "merge"
-            | "abort"
-            | "continue"
-            | "unsubmit"
-            | "submit"
-            | "conflicts"
-            | "resolve"
-            | "init"
-            | "connect"
-            | "clone"
-            | "uninit"
-            | "describe"
-            | "diff"
-            | "files"
-            | "history"
-            | "hooks"
-            | "dev"
-            | "report"
-            | "recovery"
-            | "repair"
-            | "labels"
-            | "print"
-            | "remove"
-            | "status"
-            | "update"
-            | "pull"
-            | "push"
-            | "sync"
-            | "pack"
-            | "opened"
-            | "shelf"
-    ) {
+    if !skips_transaction_barrier(command) {
         crate::workspace_init::transaction_barrier(repo_root, timestamp_now()?)
             .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     }
@@ -770,5 +779,41 @@ pub(super) fn run_workspace_command(
         _ => Err(CliCommandError::Invalid(format!(
             "unsupported command '{command}'"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::skips_transaction_barrier;
+
+    #[test]
+    fn read_only_workspace_commands_skip_transaction_barrier() {
+        for command in [
+            "status",
+            "diff",
+            "describe",
+            "files",
+            "history",
+            "labels",
+            "print",
+            "opened",
+            "conflicts",
+            "annotate",
+            "chunks",
+            "materialize",
+            "filelog",
+            "journal",
+        ] {
+            assert!(skips_transaction_barrier(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn mutating_workspace_commands_use_transaction_barrier() {
+        for command in [
+            "assign", "chunk", "move", "revert", "undo", "redo", "stream", "rewind", "clean",
+        ] {
+            assert!(!skips_transaction_barrier(command), "{command}");
+        }
     }
 }

@@ -24,9 +24,11 @@ fn record(
         depot_path,
         base_rev,
         depot_path,
-        orig.map(ToOwned::to_owned),
-        changed.map(ToOwned::to_owned),
-        None,
+        DpkPayloads::new(
+            orig.map(ToOwned::to_owned),
+            changed.map(ToOwned::to_owned),
+            None,
+        ),
     )
 }
 
