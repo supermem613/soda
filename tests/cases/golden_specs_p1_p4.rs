@@ -1364,6 +1364,51 @@ fn p3_oracle_write_trace() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn p3_live_watch_tracks_pending_ownership_metadata() {
+    use soda_rs::review_live_watch::{
+        classify_native_live_watch_path, is_pending_metadata_path, NativeLiveWatchContext,
+        NativeLiveWatchKind,
+    };
+
+    let repo_root = Path::new("p3-checkout");
+    let pending_path = Path::new("external-sd")
+        .join("worktrees")
+        .join("wt-review")
+        .join("pending.json");
+    let atomic_temp = Path::new("external-sd")
+        .join("worktrees")
+        .join("wt-review")
+        .join("pending.json.tmp.100.0");
+    let other_wt = Path::new("external-sd")
+        .join("worktrees")
+        .join("wt-other")
+        .join("pending.json");
+
+    let context = NativeLiveWatchContext {
+        repo_root,
+        git_dir: None,
+        common_git_dir: None,
+        pending_path: Some(&pending_path),
+        command_path: None,
+    };
+    assert!(is_pending_metadata_path(&pending_path, &pending_path));
+    assert!(is_pending_metadata_path(&atomic_temp, &pending_path));
+    assert!(!is_pending_metadata_path(&other_wt, &pending_path));
+    assert_eq!(
+        classify_native_live_watch_path(&pending_path, &context),
+        NativeLiveWatchKind::Refresh
+    );
+    assert_eq!(
+        classify_native_live_watch_path(&atomic_temp, &context),
+        NativeLiveWatchKind::Refresh
+    );
+    assert_eq!(
+        classify_native_live_watch_path(&other_wt, &context),
+        NativeLiveWatchKind::Ignore
+    );
+}
+
 fn p4_laws() -> Vec<Law> {
     laws_for(
         "P4",

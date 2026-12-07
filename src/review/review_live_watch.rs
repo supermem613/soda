@@ -145,7 +145,74 @@ pub struct NativeLiveWatchContext<'a> {
     pub repo_root: &'a Path,
     pub git_dir: Option<&'a Path>,
     pub common_git_dir: Option<&'a Path>,
+    pub pending_path: Option<&'a Path>,
     pub command_path: Option<&'a Path>,
+}
+
+fn strip_windows_verbatim_prefix(path: &Path) -> &Path {
+    if !cfg!(windows) {
+        return path;
+    }
+    path.to_str()
+        .and_then(|raw| raw.strip_prefix(r"\\?\"))
+        .map(Path::new)
+        .unwrap_or(path)
+}
+
+fn os_eq(left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> bool {
+    if cfg!(windows) {
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    } else {
+        left == right
+    }
+}
+
+fn paths_match(left: &Path, right: &Path) -> bool {
+    let left = strip_windows_verbatim_prefix(left);
+    let right = strip_windows_verbatim_prefix(right);
+    let mut left_components = left.components();
+    let mut right_components = right.components();
+    loop {
+        match (left_components.next(), right_components.next()) {
+            (None, None) => return true,
+            (Some(a), Some(b)) => {
+                if !os_eq(a.as_os_str(), b.as_os_str()) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// Returns true when `path` is the authoritative worktree `pending.json` file or
+/// an atomic replacement sibling (`pending.json.tmp.*`) in the same directory.
+pub fn is_pending_metadata_path(path: &Path, pending_path: &Path) -> bool {
+    let (Some(parent), Some(pending_parent)) = (path.parent(), pending_path.parent()) else {
+        return false;
+    };
+    if !paths_match(parent, pending_parent) {
+        return false;
+    }
+    let (Some(name), Some(pending_name)) = (path.file_name(), pending_path.file_name()) else {
+        return false;
+    };
+    if os_eq(name, pending_name) {
+        return true;
+    }
+    let name = name.to_string_lossy();
+    let temp_prefix = format!("{}.tmp.", pending_name.to_string_lossy());
+    let name_bytes = name.as_bytes();
+    let prefix_bytes = temp_prefix.as_bytes();
+    if name_bytes.len() <= prefix_bytes.len() {
+        return false;
+    }
+    if cfg!(windows) {
+        name_bytes[..prefix_bytes.len()].eq_ignore_ascii_case(prefix_bytes)
+    } else {
+        name_bytes.starts_with(prefix_bytes)
+    }
 }
 
 pub fn classify_native_live_watch_path(
@@ -156,6 +223,12 @@ pub fn classify_native_live_watch_path(
     // treat a worktree file named command.json as navigation.
     if context.command_path.is_some_and(|command| path == command) {
         return NativeLiveWatchKind::Navigate;
+    }
+    if context
+        .pending_path
+        .is_some_and(|pending| is_pending_metadata_path(path, pending))
+    {
+        return NativeLiveWatchKind::Refresh;
     }
     if let Some(refresh) = git_identity_event(path, context.git_dir)
         .or_else(|| git_identity_event(path, context.common_git_dir))
@@ -561,5 +634,48 @@ mod tests {
             .take_ready(start + REVIEW_WATCH_DEBOUNCE)
             .required("empty filtered event must not reset quiet window");
         assert_eq!(ready.paths, vec![PathBuf::from("tracked.rs")]);
+    }
+
+    #[test]
+    fn pending_metadata_watch_matches_authoritative_file_and_atomic_siblings() {
+        let repo_root = Path::new("worktree-root");
+        let pending_path = Path::new("shared-sd")
+            .join("worktrees")
+            .join("sidequest-a")
+            .join("pending.json");
+        let temp_sibling = Path::new("shared-sd")
+            .join("worktrees")
+            .join("sidequest-a")
+            .join("pending.json.tmp.1796662385.1");
+        let other_worktree = Path::new("shared-sd")
+            .join("worktrees")
+            .join("sidequest-b")
+            .join("pending.json");
+        let lock_file = Path::new("shared-sd").join("locks").join("pending.lock");
+
+        assert!(is_pending_metadata_path(&pending_path, &pending_path));
+        assert!(is_pending_metadata_path(&temp_sibling, &pending_path));
+        assert!(!is_pending_metadata_path(&other_worktree, &pending_path));
+        assert!(!is_pending_metadata_path(&lock_file, &pending_path));
+
+        let context = NativeLiveWatchContext {
+            repo_root,
+            git_dir: None,
+            common_git_dir: None,
+            pending_path: Some(&pending_path),
+            command_path: None,
+        };
+        assert_eq!(
+            classify_native_live_watch_path(&pending_path, &context),
+            NativeLiveWatchKind::Refresh
+        );
+        assert_eq!(
+            classify_native_live_watch_path(&temp_sibling, &context),
+            NativeLiveWatchKind::Refresh
+        );
+        assert_eq!(
+            classify_native_live_watch_path(&other_worktree, &context),
+            NativeLiveWatchKind::Ignore
+        );
     }
 }

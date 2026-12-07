@@ -507,6 +507,40 @@ mod tests {
                 &session, &fixture.0, &ref_event,
             ));
         }
+
+        let pending_path = session.pending_path().required("worktree pending path");
+        let pending_event = crate::review_live_watch::ReviewWatchEvent {
+            paths: vec![pending_path.clone()],
+        };
+        assert!(super::super::live_watch_refresh_required(
+            &session,
+            &fixture.0,
+            &pending_event,
+        ));
+        let temp_pending_event = crate::review_live_watch::ReviewWatchEvent {
+            paths: vec![PathBuf::from(format!(
+                "{}.tmp.123.0",
+                pending_path.display()
+            ))],
+        };
+        assert!(super::super::live_watch_refresh_required(
+            &session,
+            &fixture.0,
+            &temp_pending_event,
+        ));
+        let other_worktree_event = crate::review_live_watch::ReviewWatchEvent {
+            paths: vec![fixture
+                .0
+                .join(".sd")
+                .join("worktrees")
+                .join("other-worktree")
+                .join("pending.json")],
+        };
+        assert!(!super::super::live_watch_refresh_required(
+            &session,
+            &fixture.0,
+            &other_worktree_event,
+        ));
     }
 
     #[test]
@@ -940,6 +974,165 @@ mod tests {
         assert_eq!(
             selected_deleted.change_status(),
             soda_ui_contract::FileStatus::Deleted
+        );
+    }
+
+    #[test]
+    fn watcher_reloads_file_owner_after_external_changelist_assignment() {
+        let fixture = live_repo();
+        let assign_tracked = crate::render_non_interactive_at(
+            &fixture.0,
+            ["assign", "-c", "weaponize-p2", "tracked.txt"],
+        );
+        assert_eq!(
+            assign_tracked.exit_code, 0,
+            "seed named changelist failed: {}",
+            assign_tracked.stdout
+        );
+        fs::write(
+            fixture.0.join("unselected.txt"),
+            "unselected modified body\n",
+        )
+        .required("write default-owned working-tree edit");
+
+        let mut session = NativeReviewSession::open_live(&fixture.0, &[])
+            .required("open live working-set review");
+        assert!(session.select_file("tracked.txt", Some("weaponize-p2")));
+        let initial = native_source_adopt(&mut session).required("load initial source adopt");
+        assert_eq!(
+            initial.adopt.active_file_identity,
+            Some(("tracked.txt".to_owned(), "weaponize-p2".to_owned()))
+        );
+        assert!(
+            initial
+                .adopt
+                .file_identities
+                .contains(&("unselected.txt".to_owned(), "default".to_owned())),
+            "initial inventory must include unselected.txt in default: {:?}",
+            initial.adopt.file_identities
+        );
+
+        let pending = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+        let (commands, worker) =
+            spawn_native_source_runtime(session, pending.clone()).required("start source runtime");
+        let (ready_tx, ready_rx) = mpsc::channel();
+        commands
+            .send(soda_windows::SourceLiveCommand::FileAction {
+                owner: soda_windows::NativeActionOwner {
+                    source_identity: initial.source_identity.clone(),
+                    generation: initial.adopt.generation,
+                    binding_revision: initial.binding_revision,
+                    inventory_revision: initial.inventory_revision,
+                    file: "tracked.txt".to_owned(),
+                    changelist: "weaponize-p2".to_owned(),
+                    old_content: "before\n".to_owned(),
+                    new_content: "initial worktree body\n".to_owned(),
+                },
+                context: None,
+                action: soda_ui_contract::NativeFileAction::Inspect,
+                reply: ready_tx,
+            })
+            .required("synchronize runtime loop and filesystem watcher");
+        ready_rx
+            .recv_timeout(NATIVE_TEST_TIMEOUT)
+            .required("runtime worker must enter command loop before assign");
+
+        let assign_unselected = crate::render_non_interactive_at(
+            &fixture.0,
+            ["assign", "-c", "weaponize-p2", "unselected.txt"],
+        );
+        assert_eq!(
+            assign_unselected.exit_code, 0,
+            "external assign must succeed: {}",
+            assign_unselected.stdout
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut refreshed = None;
+        while Instant::now() < deadline {
+            if let Some(adopt) = pending.lock().required("native adopt queue").pop_front() {
+                if adopt.inventory_revision > initial.inventory_revision {
+                    refreshed = Some(adopt);
+                    break;
+                }
+            }
+            thread::yield_now();
+        }
+        let refreshed = match refreshed {
+            Some(adopt) => adopt,
+            None => {
+                let _ = commands.send(soda_windows::SourceLiveCommand::Shutdown);
+                let _ = worker.join();
+                panic!(
+                    "live watcher must refresh inventory after external changelist assignment \
+                     (inventory_revision stayed at {})",
+                    initial.inventory_revision
+                );
+            }
+        };
+
+        assert!(
+            refreshed
+                .adopt
+                .file_identities
+                .contains(&("unselected.txt".to_owned(), "weaponize-p2".to_owned())),
+            "refreshed inventory must advertise unselected.txt under weaponize-p2: {:?}",
+            refreshed.adopt.file_identities
+        );
+        assert!(
+            !refreshed
+                .adopt
+                .file_identities
+                .contains(&("unselected.txt".to_owned(), "default".to_owned())),
+            "refreshed inventory must not retain stale default owner: {:?}",
+            refreshed.adopt.file_identities
+        );
+
+        let target_index = refreshed
+            .adopt
+            .file_identities
+            .iter()
+            .position(|identity| identity.0 == "unselected.txt" && identity.1 == "weaponize-p2")
+            .required("locate reassigned file in refreshed inventory");
+        commands
+            .send(soda_windows::SourceLiveCommand::Select {
+                index: target_index,
+                generation: refreshed.adopt.generation,
+                source_identity: refreshed.source_identity.clone(),
+                file_identity: Some(("unselected.txt".to_owned(), "weaponize-p2".to_owned())),
+                binding_revision: refreshed.binding_revision,
+                inventory_revision: refreshed.inventory_revision,
+            })
+            .required("select reassigned file under new owner");
+
+        let select_deadline = Instant::now() + NATIVE_TEST_TIMEOUT;
+        let selected_adopt = loop {
+            if let Some(adopt) = pending.lock().required("native adopt queue").pop_front() {
+                break adopt;
+            }
+            assert!(
+                Instant::now() < select_deadline,
+                "selecting reassigned file must publish an adopt"
+            );
+            thread::yield_now();
+        };
+
+        commands
+            .send(soda_windows::SourceLiveCommand::Shutdown)
+            .required("stop source runtime");
+        worker
+            .join()
+            .required("join source runtime")
+            .required("source runtime succeeds");
+
+        let selected_file = &selected_adopt.adopt.files[selected_adopt.adopt.selected];
+        assert_eq!(selected_file.path, "unselected.txt");
+        assert_eq!(selected_file.notice, None);
+        assert_eq!(selected_file.old.text(), "before\n");
+        assert_eq!(selected_file.new.text(), "unselected modified body\n");
+        assert_eq!(
+            selected_file.change_status(),
+            soda_ui_contract::FileStatus::Modified
         );
     }
 
