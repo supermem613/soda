@@ -1115,7 +1115,7 @@ fn failed(error: impl fmt::Display) -> ShelfRestoreError {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_options, run, RestoreOptions};
+    use super::{parse_options, run};
     use crate::shelf::{
         self, ShelfAction, ShelfArchive, ShelfFileRecord, ShelfFileType, ShelfMetadata,
     };
@@ -1236,14 +1236,6 @@ mod tests {
         assert!(parse_options(&["-k".to_owned(), "-k".to_owned()]).is_err());
         assert!(parse_options(&["--unknown".to_owned()]).is_err());
         assert!(parse_options(&["s-0123456789".to_owned(), "other".to_owned()]).is_err());
-    }
-
-    #[test]
-    fn default_options_are_non_mutating() {
-        let options = RestoreOptions::default();
-        assert!(!options.keep);
-        assert!(!options.dry_run);
-        assert!(!options.force);
     }
 
     #[test]

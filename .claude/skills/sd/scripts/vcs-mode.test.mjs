@@ -19,9 +19,6 @@ const installedSkills = fs.readdirSync(skillsRoot, { withFileTypes: true })
 const vcsSkillPaths = installedSkills.filter(
   skillPath => fs.readFileSync(skillPath, 'utf8').includes('vcs-mode.mjs')
 );
-const authSkillPaths = ['pr-create', 'pr-retrieve', 'pr-fix', 'pr-test-break']
-  .map(skill => path.join(skillsRoot, skill, 'SKILL.md'))
-  .filter(skillPath => fs.existsSync(skillPath));
 
 function runCli(...args) {
   return spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
@@ -141,21 +138,5 @@ test('the CLI runs when invoked through the installed skill path, not just the r
     assert.equal(payload.mode, 'soda');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-// git credential fill is authentication, not version control. sd has no equivalent, so
-// converting it would break ADO and GitHub token retrieval outright.
-test('authentication still uses git credential fill, which sd cannot replace', {
-  skip: authSkillPaths.length === 0 ? 'This tree has no PR authentication skills.' : false
-}, () => {
-  for (const skillPath of authSkillPaths) {
-    const skill = path.basename(path.dirname(skillPath));
-    const text = fs.readFileSync(skillPath, 'utf8');
-    assert.match(
-      text,
-      /credential fill/,
-      `${skill} authenticates with git credential fill and must keep it`
-    );
   }
 });

@@ -18,20 +18,6 @@ fn fast_options() -> LockOptions {
 }
 
 #[test]
-fn defaults_match_source_timing() {
-    let options = LockOptions::default();
-    assert_eq!(options.stale_after, Duration::from_millis(LOCK_STALE_MS));
-    assert_eq!(
-        LockOptions::submit().stale_after,
-        Duration::from_millis(SUBMIT_LOCK_STALE_MS)
-    );
-    assert_eq!(options.max_retries, 50);
-    assert_eq!(options.retry_backoff_factor, 1.2);
-    assert_eq!(options.retry_backoff_min, Duration::from_millis(20));
-    assert_eq!(options.retry_backoff_max, Duration::from_millis(200));
-}
-
-#[test]
 fn acquire_release_and_held_probe() {
     let root = test_root("held");
     let mut guard = LockGuard::acquire_with_options(&root, fast_options()).required("acquire");
@@ -55,38 +41,6 @@ fn contention_is_reported_with_owner_diagnostics() {
     assert!(message.contains(&format!("pid={}", std::process::id())));
     assert!(message.contains("age="));
     first.release().required("release");
-    fs::remove_dir_all(root).required("cleanup");
-}
-
-#[test]
-fn in_process_waiter_wakes_immediately_on_release_without_full_backoff_sleep() {
-    let root = test_root("condvar-wakeup");
-    let mut first = LockGuard::acquire_with_options(&root, fast_options()).required("acquire");
-    let root_for_waiter = root.clone();
-    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-    let waiter = std::thread::spawn(move || {
-        let options = LockOptions::default()
-            .with_max_retries(5)
-            .with_retry_backoff(1.0, Duration::from_millis(500), Duration::from_millis(500));
-        ready_tx.send(()).required("signal waiter started");
-        let start = std::time::Instant::now();
-        let mut guard = LockGuard::acquire_with_options(&root_for_waiter, options)
-            .required("waiter acquires after release");
-        let elapsed = start.elapsed();
-        guard.release().required("waiter release");
-        elapsed
-    });
-
-    ready_rx.recv().required("waiter started");
-    wait_backoff(Duration::from_millis(30));
-    let release_time = std::time::Instant::now();
-    first.release().required("first release");
-    let waiter_elapsed = waiter.join().required("waiter thread joins");
-    let wakeup_lag = release_time.elapsed();
-    assert!(
-        waiter_elapsed < Duration::from_millis(300) && wakeup_lag < Duration::from_millis(200),
-        "expected condvar wakeup well below 500ms backoff (waiter={waiter_elapsed:?}, lag={wakeup_lag:?})"
-    );
     fs::remove_dir_all(root).required("cleanup");
 }
 

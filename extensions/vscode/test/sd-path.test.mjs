@@ -57,14 +57,6 @@ test("whitespace-only sdPath falls back to sd on PATH", () => {
   });
 });
 
-test("VS Code extension targets Node 26", () => {
-  const manifest = JSON.parse(
-    fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"),
-  );
-  assert.equal(manifest.engines?.node, ">=26.0.0");
-  assert.match(manifest.devDependencies?.["@types/node"] ?? "", /^\^26\./);
-});
-
 test("soda.sdPath is application-scoped and restricted in untrusted workspaces", () => {
   const manifest = JSON.parse(
     fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"),

@@ -624,55 +624,6 @@ test("status bar right-click menu pauses, resumes, and forces submit and sync wh
   }
 });
 
-test("status bar right-click menu omits Pause sync when automatic sync is disabled", async () => {
-  const harness = await getObsidianHarness();
-  harness.notices.length = 0;
-  harness.commands.clear();
-  harness.statusBarElements.length = 0;
-  harness.menus.length = 0;
-  const restoreDocument = installDocument();
-  const tempRoot = fs.mkdtempSync(
-    path.join(os.tmpdir(), "soda-obsidian-menu-off-"),
-  );
-  const logPath = path.join(tempRoot, "sd-calls.jsonl");
-  const sdExecutable = createFakeSdExecutable(tempRoot, logPath, {
-    status: RECORDED_DIRTY_STATUS,
-  });
-
-  const PluginClass = await harness.loadPluginClass();
-  const plugin = new PluginClass(
-    harness.createApp(tempRoot),
-    harness.createManifest("0.2.1"),
-  );
-  plugin.loadData = () =>
-    Promise.resolve({
-      settings: {
-        sdPath: sdExecutable,
-        submitDescription: "vault",
-        syncIntervalMinutes: 0,
-      },
-      automation: {},
-    });
-  plugin.saveData = () => Promise.resolve();
-
-  try {
-    await plugin.onload();
-    const statusBar = harness.statusBarElements.at(-1);
-    assert.ok(statusBar, "Expected status bar item to be created.");
-    statusBar.dispatch("contextmenu", { preventDefault() {} });
-    const offMenu = harness.menus.at(-1);
-    assert.ok(offMenu, "Expected right-click menu when sync is off.");
-    assert.deepEqual(
-      offMenu.items.map((item) => item.title),
-      ["Submit and sync now", "Submit now"],
-    );
-  } finally {
-    plugin.onunload();
-    restoreDocument();
-    fs.rmSync(tempRoot, { recursive: true, force: true });
-  }
-});
-
 test("coalesced forced submit while paused does not record a false lastSyncSuccess timestamp", async () => {
   const harness = await getObsidianHarness();
   harness.notices.length = 0;

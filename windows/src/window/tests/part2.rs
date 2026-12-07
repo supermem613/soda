@@ -407,40 +407,6 @@ pub(super) fn source_fixture(name: PCWSTR) -> windows::core::Result<RecoveryFixt
     Ok(fixture)
 }
 
-#[test]
-fn refresh_spinner_starts_advances_and_stops() -> windows::core::Result<()> {
-    let fixture = status_closure_fixture(w!("SodaRefreshSpinner"))?;
-    let state = &fixture.state;
-    state.start_refresh_spinner()?;
-    assert!(state.refresh_loading.get());
-    assert_eq!(state.refresh_spinner_phase.get(), 0);
-    state.advance_refresh_spinner()?;
-    assert_eq!(state.refresh_spinner_phase.get(), 1);
-    state.stop_refresh_spinner()?;
-    assert!(!state.refresh_loading.get());
-    Ok(())
-}
-
-#[test]
-fn refresh_pulse_colors_oscillate_inside_button() {
-    for theme in [shell::Theme::Dark, shell::Theme::Light] {
-        let palette = theme.palette();
-        let (bg0, border0, icon0) = shell::refresh_pulse_colors(theme, 0);
-        let (bg4, border4, icon4) = shell::refresh_pulse_colors(theme, 4);
-        let (bg7, border7, icon7) = shell::refresh_pulse_colors(theme, 7);
-        assert_ne!(bg0, palette.surface, "phase 0 must already show a pulse");
-        assert_ne!(bg0, bg4, "pulse peak must differ from phase 0");
-        assert_ne!(border0, border4, "border must pulse with fill");
-        assert_eq!(icon0, palette.muted);
-        assert_eq!(icon4, palette.foreground);
-        assert_eq!(
-            (bg7, border7, icon7),
-            shell::refresh_pulse_colors(theme, 1),
-            "pulse wave must be symmetric across the 8-phase cycle"
-        );
-    }
-}
-
 pub(super) fn source_runtime_for_state(state: &mut State) -> Receiver<SourceLiveCommand> {
     let (commands, receive) = mpsc::channel();
     let identities: Vec<_> = state

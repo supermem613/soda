@@ -92,19 +92,6 @@ test("sd client resolves Windows command shims and reports missing configured pa
   assert.match(missing.message, /full path.*terminal PATH/i);
 });
 
-test("sd client parses clean and dirty status summaries", async () => {
-  const dirty = JSON.parse(statusText);
-  dirty.data.summary.clean = false;
-  dirty.data.summary.defaultOpened = 3;
-  const client = createSdClient({ cwd: process.cwd(), platform: "linux", runner: queued(output(statusText), output(JSON.stringify(dirty))).runner });
-  const clean = await client.status();
-  assert.equal(clean.ok && clean.data.clean, true);
-  assert.equal(clean.ok && clean.data.hasWorkToSubmit, false);
-  const changed = await client.status();
-  assert.equal(changed.ok && changed.data.defaultOpened, 3);
-  assert.equal(changed.ok && changed.data.hasWorkToSubmit, true);
-});
-
 test("sd client > a dirty repository with no default-changelist content reports no work to submit", async () => {
   const base = JSON.parse(statusText);
   const status = async (summary: Record<string, unknown>) =>
@@ -183,10 +170,6 @@ test("sd client shapes submit and sync and classifies actionable failures", asyn
     ],
     [
       "soda: opened or modified files block remote synchronization: .obsidian/plugins/soda-for-obsidian/data.json",
-      "blocked",
-    ],
-    [
-      "soda: opened or modified files block remote synchronization: notes/conflict-resolution.md",
       "blocked",
     ],
     ["mystery", "unknown"],

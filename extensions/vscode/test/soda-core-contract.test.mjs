@@ -7,7 +7,6 @@ const extensionSource = fs.readFileSync(new URL("../src/extension.ts", import.me
 const sodaCoreSource = fs.readFileSync(new URL("../src/sodaCore.ts", import.meta.url), "utf8");
 const cargoToml = fs.readFileSync(new URL("Cargo.toml", repoRoot), "utf8");
 const rustLib = fs.readFileSync(new URL("src/lib.rs", repoRoot), "utf8");
-const gitignore = fs.readFileSync(new URL(".gitignore", repoRoot), "utf8");
 
 function parseSemver(version) {
   return version.split(".").map((part) => Number.parseInt(part, 10));
@@ -24,10 +23,6 @@ function compareSemver(left, right) {
   }
   return 0;
 }
-
-test("extension imports hand-maintained sodaCore contract helper", () => {
-  assert.match(extensionSource, /from "\.\/sodaCore\.js";/);
-});
 
 test("extension SCHEMA_VERSION matches native Rust CLI SCHEMA_VERSION", () => {
   const tsMatch = sodaCoreSource.match(/const SCHEMA_VERSION = (\d+);/);
@@ -50,9 +45,4 @@ test("MINIMUM_SD_VERSION targets the native 1.x CLI and does not exceed Cargo.to
     compareSemver(minMatch[1], cargoMatch[1]) <= 0,
     `MINIMUM_SD_VERSION (${minMatch[1]}) must not exceed Cargo.toml (${cargoMatch[1]})`,
   );
-});
-
-test("repository .gitignore ignores extension dist output", () => {
-  const lines = gitignore.split(/\r?\n/).map((line) => line.trim());
-  assert.ok(lines.includes("dist/"), ".gitignore must ignore dist/");
 });

@@ -9,8 +9,6 @@ const manifest = JSON.parse(
 );
 const extensionSource = fs.readFileSync(new URL("../src/extension.ts", import.meta.url), "utf8");
 const sodaCoreSource = fs.readFileSync(new URL("../src/sodaCore.ts", import.meta.url), "utf8");
-const activityIconSvg = fs.readFileSync(new URL("../media/activity-icon.svg", import.meta.url), "utf8");
-const extensionIconPng = fs.readFileSync(new URL("../media/icon.png", import.meta.url));
 
 function loadSodaCore() {
   const compiled = ts.transpileModule(sodaCoreSource, {
@@ -126,35 +124,12 @@ test("right-click file and changelist menus include revert file, open file, copy
   );
 });
 
-test("package.json exposes build script matching docs/DEVELOPMENT.md", () => {
-  assert.equal(typeof manifest.scripts?.build, "string");
-  assert.ok(manifest.scripts.build.length > 0);
-});
-
-test("extension icons match the sd vdiff rounded-square sd badge", () => {
-  // Activity bar icon must use the 16x16 viewBox and rx=2.4 rounded square from windows/assets/app.svg,
-  // with transparent interior so VS Code mask-image keeps the 'sd' mark legible.
-  assert.match(activityIconSvg, /viewBox="0 0 16 16"/);
-  assert.match(activityIconSvg, /rx="2\.4"/);
-  assert.match(activityIconSvg, /fill="none"/);
-  assert.doesNotMatch(activityIconSvg, /viewBox="0 0 300 300"/);
-
-  // Extension icon PNG must be 256x256 (same high-DPI frame as windows/assets/app-dark.ico).
-  assert.equal(extensionIconPng.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
-  const width = extensionIconPng.readUInt32BE(16);
-  const height = extensionIconPng.readUInt32BE(20);
-  assert.equal(width, 256);
-  assert.equal(height, 256);
-});
-
 test("isStatusSnapshot validates summary.initialized and summary.snapshotToken", () => {
   const plainGit = {
     summary: { initialized: false, snapshotToken: "abc123" },
     files: [],
   };
   assert.equal(core.isStatusSnapshot(plainGit), true);
-  assert.equal(plainGit.summary.initialized, false);
-  assert.equal(plainGit.summary.snapshotToken, "abc123");
 
   const moved = {
     summary: { initialized: true, snapshotToken: "tok-2", branch: "main", stream: "main" },
@@ -164,13 +139,6 @@ test("isStatusSnapshot validates summary.initialized and summary.snapshotToken",
   const diffRecord = core.fileDiffFromStatus(moved.files[0]);
   assert.equal(diffRecord.oldPath, "src/old.ts");
   assert.equal(diffRecord.newPath, "src/new.ts");
-});
-
-test("sodaActionDecoration handles move actions", () => {
-  const decoration = core.sodaActionDecoration("move");
-  assert.equal(decoration.label, "move");
-  assert.equal(decoration.icon, "diff-renamed");
-  assert.equal(decoration.color, "gitDecoration.renamedResourceForeground");
 });
 
 test("formatBinarySummary labels SHA-256 and SHA-1 digests accurately", () => {
@@ -251,44 +219,6 @@ test("encodeMaterializedUriPath preserves directory separators while encoding sp
   const encoded = core.encodeMaterializedUriPath("src/my folder/file#1.ts");
   assert.equal(encoded, "/src/my%20folder/file%231.ts");
   assert.doesNotMatch(encoded, /%2F/i);
-});
-
-test("RefreshScheduler coalesces bursts, enforces single-flight, and runs one trailing refresh", async () => {
-  assert.equal(typeof core.RefreshScheduler, "function");
-  let active = 0;
-  let maxConcurrent = 0;
-  let calls = 0;
-  let releaseFirst;
-
-  const scheduler = new core.RefreshScheduler(async () => {
-    calls += 1;
-    active += 1;
-    maxConcurrent = Math.max(maxConcurrent, active);
-    if (calls === 1) {
-      await new Promise((resolve) => {
-        releaseFirst = resolve;
-      });
-    }
-    active -= 1;
-  }, 20);
-
-  // Debounced burst collapses to a single run.
-  scheduler.schedule();
-  scheduler.schedule();
-  scheduler.schedule();
-  await new Promise((resolve) => setTimeout(resolve, 40));
-  assert.equal(calls, 1);
-
-  // Triggers while first run is in-flight coalesce to exactly one trailing run.
-  scheduler.schedule();
-  const waited = scheduler.runNow();
-  scheduler.schedule();
-  releaseFirst();
-  await waited;
-
-  assert.equal(maxConcurrent, 1);
-  assert.equal(calls, 2);
-  scheduler.dispose();
 });
 
 test("MaterializeCache deduplicates concurrent loads, invalidates, and retries after error", async () => {

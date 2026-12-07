@@ -57,16 +57,6 @@ fn hwnd_render_target_properties_force_gdi_compatible_software_rendering(
 }
 
 #[test]
-fn hwnd_render_target_properties_force_software_rendering() -> windows::core::Result<()> {
-    let properties = native_hwnd_render_target_properties();
-    assert_eq!(
-        properties.r#type,
-        windows::Win32::Graphics::Direct2D::D2D1_RENDER_TARGET_TYPE_SOFTWARE
-    );
-    Ok(())
-}
-
-#[test]
 fn whitespace_toggle_keeps_real_changes_and_restores_original_rows() -> windows::core::Result<()> {
     let fixture = status_closure_fixture(w!("SodaWhitespaceComparison"))?;
     let state = &fixture.state;

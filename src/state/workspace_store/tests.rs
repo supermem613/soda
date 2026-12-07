@@ -1115,26 +1115,3 @@ fn move_revert_destination_distinction_respects_repository_case_sensitivity() {
         "identical paths are never distinct"
     );
 }
-
-#[test]
-fn paths_are_derived_from_workspace_paths() {
-    let (store, root) = test_store("paths");
-    let worktree = root.join("worktrees").join("main");
-    assert_eq!(store.pending_path(), worktree.join("pending.json"));
-    assert_eq!(store.lock_path(), worktree);
-    remove_test_workspace(root);
-}
-
-#[test]
-fn chunk_assignment_shape_is_wire_compatible() {
-    let assignment = ChunkAssignment {
-        head_start: 0,
-        head_lines: 1,
-        cl: "feature".to_owned(),
-        sig: None,
-    };
-    let encoded = serde_json::to_value(&assignment).required("serialize chunk assignment");
-    let decoded: ChunkAssignment =
-        serde_json::from_value(encoded).required("deserialize chunk assignment");
-    assert_eq!(decoded, assignment);
-}

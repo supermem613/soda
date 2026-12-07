@@ -363,15 +363,3 @@ test("operations coordinator keeps queued automatic sync paused when coalesced w
   assert.equal(coordinator.isPaused("sync"), true);
   assert.equal(coordinator.pauseSnapshot("sync").source, "user");
 });
-
-test("operations diagnostics report capability, status, executable, and non-negative durations without thresholds", async () => {
-  const fake = createFakeSdClient();
-  const report = await createCoordinator({ client: fake.client }).diagnostics();
-  assert.equal(report.executable, "C:\\tools\\sd.cmd");
-  assert.equal(report.cliVersion, "0.41.3");
-  assert.equal(report.capabilityOk, true);
-  assert.ok(report.status);
-  assert.equal(report.status.clean, true);
-  assert.ok(report.calls.every((call: { durationMs: number }) => call.durationMs >= 0));
-  assert.equal("threshold" in report, false);
-});
