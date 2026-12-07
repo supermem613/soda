@@ -133,6 +133,10 @@ impl ReviewProviders {
         &self.options.workspace_dir
     }
 
+    pub fn pending_path(&self) -> PathBuf {
+        WorkspacePaths::new(&self.options.workspace_dir).pending_path(&self.options.wt_name)
+    }
+
     pub fn git_dirs(&self) -> Result<(PathBuf, PathBuf), ReviewProviderError> {
         let repository = self.repository()?;
         let info = repository.info();

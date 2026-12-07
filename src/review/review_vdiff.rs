@@ -157,12 +157,31 @@ fn selected_working_file_changed(
 }
 
 #[cfg(windows)]
+fn pending_metadata_changed(
+    session: &NativeReviewSession,
+    event: &crate::review_live_watch::ReviewWatchEvent,
+) -> bool {
+    if session.snapshot().source_identity != NativeSourceIdentity::WorkingSet {
+        return false;
+    }
+    let Some(pending_path) = session.pending_path() else {
+        return false;
+    };
+    event
+        .paths
+        .iter()
+        .any(|path| crate::review_live_watch::is_pending_metadata_path(path, &pending_path))
+}
+
+#[cfg(windows)]
 fn live_watch_refresh_required(
     session: &NativeReviewSession,
     watch_root: &Path,
     event: &crate::review_live_watch::ReviewWatchEvent,
 ) -> bool {
-    if selected_working_file_changed(session, watch_root, event) {
+    if selected_working_file_changed(session, watch_root, event)
+        || pending_metadata_changed(session, event)
+    {
         return true;
     }
 
@@ -254,6 +273,7 @@ fn spawn_native_source_runtime_with_diagnostics(
         .or_else(|| session.workspace_dir())
         .map(Path::to_path_buf);
     let git_dirs = session.git_dirs().ok();
+    let pending_path = session.pending_path();
     let mut watch_roots = Vec::new();
     if let Some(root) = watch_root.as_ref() {
         watch_roots.push(root.clone());
@@ -265,8 +285,23 @@ fn spawn_native_source_runtime_with_diagnostics(
             }
         }
     }
+    if let Some(pending) = pending_path.as_deref() {
+        let covered = watch_roots.iter().any(|root| pending.starts_with(root));
+        if !covered {
+            let candidate = pending
+                .parent()
+                .filter(|parent| parent.exists())
+                .or_else(|| session.workspace_dir().filter(|dir| dir.exists()));
+            if let Some(dir) = candidate {
+                if !watch_roots.iter().any(|root| root == dir) {
+                    watch_roots.push(dir.to_path_buf());
+                }
+            }
+        }
+    }
     let watch_root_for_filter = watch_root.clone();
     let git_dirs_for_filter = git_dirs.clone();
+    let pending_path_for_filter = pending_path.clone();
     let watch_roots_count = watch_roots.len();
     let worker = std::thread::Builder::new()
         .name("soda-native-vdiff-runtime".to_owned())
@@ -288,6 +323,7 @@ fn spawn_native_source_runtime_with_diagnostics(
                             common_git_dir: git_dirs_for_filter
                                 .as_ref()
                                 .map(|(_, common)| common.as_path()),
+                            pending_path: pending_path_for_filter.as_deref(),
                             command_path: None,
                         };
                         crate::review_live_watch::classify_native_live_watch_path(path, &context)

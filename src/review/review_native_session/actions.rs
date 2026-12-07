@@ -349,6 +349,10 @@ impl NativeReviewSession {
         self.providers.as_ref().map(ReviewProviders::workspace_dir)
     }
 
+    pub fn pending_path(&self) -> Option<PathBuf> {
+        self.providers.as_ref().map(ReviewProviders::pending_path)
+    }
+
     pub fn git_dirs(&self) -> Result<(PathBuf, PathBuf), NativeReviewSessionError> {
         self.providers
             .as_ref()
