@@ -1709,3 +1709,54 @@ fn diff_trees_exact_covers_subtrees_ordering_typechange_and_limit() {
             || entry.new_path.as_deref() == Some("unchanged/keep.txt")
     }));
 }
+
+#[test]
+fn select_default_clone_refspec_avoids_head_dwim_collisions() {
+    use super::super::remotes::{select_default_clone_refspec, DefaultCloneFetchPlan};
+
+    let main_oid =
+        Oid::from_str("c898d438828c20bac580ed58356e04364e64341b").required("parse main oid");
+    let colliding_oid =
+        Oid::from_str("64cd59834832909a24664cf6c13db60f202f6611").required("parse colliding oid");
+    let tag_object_oid =
+        Oid::from_str("1111111111111111111111111111111111111111").required("parse tag oid");
+
+    assert_eq!(
+        select_default_clone_refspec(None, &[]),
+        DefaultCloneFetchPlan::Empty
+    );
+    assert_eq!(
+        select_default_clone_refspec(
+            Some("refs/heads/main"),
+            &[
+                ("HEAD", main_oid),
+                ("refs/heads/HEAD", colliding_oid),
+                ("refs/heads/main", main_oid),
+            ],
+        ),
+        DefaultCloneFetchPlan::Refspec("+refs/heads/main:refs/remotes/origin/main".to_owned())
+    );
+    assert_eq!(
+        select_default_clone_refspec(None, &[("HEAD", main_oid)]),
+        DefaultCloneFetchPlan::Refspec("HEAD".to_owned())
+    );
+    assert_eq!(
+        select_default_clone_refspec(
+            None,
+            &[
+                ("HEAD", main_oid),
+                ("refs/heads/HEAD", colliding_oid),
+                ("refs/tags/release", tag_object_oid),
+                ("refs/tags/release^{}", main_oid),
+            ],
+        ),
+        DefaultCloneFetchPlan::Refspec("refs/tags/release".to_owned())
+    );
+    assert_eq!(
+        select_default_clone_refspec(
+            None,
+            &[("HEAD", main_oid), ("refs/tags/HEAD", colliding_oid)],
+        ),
+        DefaultCloneFetchPlan::DetachedHeadAnonymous
+    );
+}

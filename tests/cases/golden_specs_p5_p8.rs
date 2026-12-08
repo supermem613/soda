@@ -170,6 +170,7 @@ mod p5 {
     const LAW_SCHEMA: &str = "P5-STREAM-SCHEMA";
     const LAW_PENDING: &str = "P5-PENDING-GUARD";
     const LAW_REMOTE: &str = "P5-REMOTE-SYNC";
+    const LAW_CLONE_HEAD: &str = "P5-CLONE-DEFAULT-HEAD";
     const STREAMS: &str = ".sd/streams.json";
     const WORK_REF: &str = "refs/sd/streams/p5-work";
     const WORK_REF_FILE: &str = ".git/refs/sd/streams/p5-work";
@@ -208,6 +209,16 @@ mod p5 {
                 &[
                     "single local bare origin",
                     "local ref and binding stay consistent",
+                ],
+            ),
+            law(
+                LAW_CLONE_HEAD,
+                "P5",
+                "default clone fetches the advertised default branch via a qualified refs/heads/* refspec rather than DWIM-expanding bare HEAD.",
+                "src/git/git_engine/remotes.rs",
+                &[
+                    "single-branch default clone over smart transport",
+                    "colliding refs/heads/HEAD, refs/tags/HEAD, and refs/HEAD must not hijack default checkout",
                 ],
             ),
         ]
@@ -366,7 +377,7 @@ mod p5 {
                 && !law.authority.is_empty()
                 && !law.limits.is_empty()
         }));
-        assert_eq!(laws.len(), 3);
+        assert_eq!(laws.len(), 4);
 
         let valid = P5Model { broken: false };
         let report = explore_bfs(&valid, 96, 8).expect("P5 BFS must find no violation");

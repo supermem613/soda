@@ -183,6 +183,226 @@ fn native_https_clone_fetches_only_target_branch_and_reports_live_progress(
     Ok(())
 }
 
+/// Verifies default clone fetches the advertised default branch when colliding HEAD refs exist.
+#[test]
+fn native_https_clone_fetches_default_branch_when_remote_has_colliding_head_refs(
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    for (case_label, colliding_ref) in [
+        ("heads-head", "refs/heads/HEAD"),
+        ("tags-head", "refs/tags/HEAD"),
+        ("refs-head", "refs/HEAD"),
+    ] {
+        let temporary = TempRepository::new();
+        let bare_path = temporary.path().join("remote.git");
+        let seed_path = temporary.path().join("seed");
+        let bare = Repository::init_bare(&bare_path)?;
+        let seed = init_repository(&seed_path);
+        seed.remote("origin", bare_path.to_str().ok_or("clone remote path")?)?;
+        let colliding_commit = commit_file(&seed, "README.md", "colliding-head\n", "colliding");
+        let main_commit = commit_file(&seed, "README.md", "default-main\n", "default-main");
+        push_branch(&seed, "main");
+        bare.reference(
+            colliding_ref,
+            colliding_commit,
+            true,
+            "seed colliding HEAD ref",
+        )?;
+        bare.set_head("refs/heads/main")?;
+
+        let server = HttpsGitServer::new(&bare_path)?;
+        let _certificate_pin = crate::git_engine::TestHttpsCertificatePinGuard::new(
+            HTTPS_TEST_HOST,
+            &server.certificate_der,
+        );
+        let destination = temporary.path().join(format!("clone-{case_label}"));
+        let result = crate::git_engine::GitRepository::clone_repository_authenticated(
+            &server.url,
+            &destination,
+            None,
+        );
+        let counts = server.stop_with_counts()?;
+        let cloned = result.map_err(|error| {
+            format!("case {case_label} clone failed: {error}; counts: {counts:?}")
+        })?;
+
+        assert_eq!(
+            counts.upload_advertisement, 1,
+            "case {case_label}: default clone should reuse one info/refs advertisement"
+        );
+        assert_eq!(
+            counts.upload_pack_wants,
+            vec![main_commit.to_string()],
+            "case {case_label}: default clone must negotiate the default branch tip, not {colliding_ref}"
+        );
+        assert_eq!(
+            cloned.resolve_reference("refs/heads/main")?.target,
+            Some(main_commit),
+            "case {case_label}: refs/heads/main must point to main tip"
+        );
+        assert_eq!(
+            cloned.resolve_reference("refs/remotes/origin/main")?.target,
+            Some(main_commit),
+            "case {case_label}: refs/remotes/origin/main must point to main tip"
+        );
+        let raw_cloned = Repository::open(&destination)?;
+        assert_eq!(
+            raw_cloned
+                .find_reference("refs/remotes/origin/HEAD")?
+                .symbolic_target()?,
+            Some("refs/remotes/origin/main"),
+            "case {case_label}: refs/remotes/origin/HEAD must point to origin/main"
+        );
+        assert_eq!(
+            std::fs::read_to_string(destination.join("README.md"))?.replace("\r\n", "\n"),
+            "default-main\n",
+            "case {case_label}: worktree must check out the default main tip"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn native_https_clone_fetches_detached_head_with_colliding_head_refs(
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    for (case_label, with_annotated_tag) in [("annotated-tag", true), ("anonymous-head", false)] {
+        let temporary = TempRepository::new();
+        let bare_path = temporary.path().join("remote.git");
+        let seed_path = temporary.path().join("seed");
+        let bare = Repository::init_bare(&bare_path)?;
+        let seed = init_repository(&seed_path);
+        seed.remote("origin", bare_path.to_str().ok_or("clone remote path")?)?;
+        let colliding_commit = commit_file(&seed, "README.md", "colliding-head\n", "colliding");
+        let detached_commit = commit_file(&seed, "README.md", "detached-head\n", "detached");
+        push_branch(&seed, "main");
+        bare.reference(
+            "refs/heads/HEAD",
+            colliding_commit,
+            true,
+            "seed colliding HEAD ref",
+        )?;
+        bare.set_head_detached(detached_commit)?;
+        bare.find_reference("refs/heads/main")?.delete()?;
+        let mut expected_want = detached_commit;
+        if with_annotated_tag {
+            let signature = git2::Signature::now("Test User", "test@example.com")?;
+            let target = bare.find_object(detached_commit, Some(git2::ObjectType::Commit))?;
+            expected_want = bare.tag("release", &target, &signature, "release tag", false)?;
+        }
+
+        let server = HttpsGitServer::new(&bare_path)?;
+        let _certificate_pin = crate::git_engine::TestHttpsCertificatePinGuard::new(
+            HTTPS_TEST_HOST,
+            &server.certificate_der,
+        );
+        let destination = temporary.path().join(format!("clone-{case_label}"));
+        let result = crate::git_engine::GitRepository::clone_repository_authenticated(
+            &server.url,
+            &destination,
+            None,
+        );
+        let counts = server.stop_with_counts()?;
+        let cloned = result.map_err(|error| {
+            format!("case {case_label} clone failed: {error}; counts: {counts:?}")
+        })?;
+
+        if with_annotated_tag {
+            assert_eq!(
+                counts.upload_advertisement, 1,
+                "case {case_label}: peeled-tag match should reuse one info/refs advertisement"
+            );
+        }
+        assert_eq!(
+            counts.upload_pack_wants,
+            vec![expected_want.to_string()],
+            "case {case_label}: clone must fetch the detached HEAD target, not refs/heads/HEAD"
+        );
+        let raw_cloned = Repository::open(&destination)?;
+        assert_eq!(
+            raw_cloned.head()?.target(),
+            Some(detached_commit),
+            "case {case_label}: cloned HEAD must point to detached commit"
+        );
+        assert!(
+            raw_cloned.head_detached()?,
+            "case {case_label}: cloned HEAD must remain detached"
+        );
+        drop(cloned);
+        assert_eq!(
+            std::fs::read_to_string(destination.join("README.md"))?.replace("\r\n", "\n"),
+            "detached-head\n",
+            "case {case_label}: worktree must check out the detached HEAD commit"
+        );
+    }
+
+    let temporary = TempRepository::new();
+    let bare_path = temporary.path().join("remote-rotated.git");
+    let seed_path = temporary.path().join("seed-rotated");
+    let bare = Repository::init_bare(&bare_path)?;
+    let seed = init_repository(&seed_path);
+    seed.remote("origin", bare_path.to_str().ok_or("clone remote path")?)?;
+    let colliding_commit = commit_file(&seed, "README.md", "colliding-head\n", "colliding");
+    let stale_detached_commit = commit_file(&seed, "README.md", "stale-head\n", "stale-detached");
+    push_branch(&seed, "main");
+    let signature = git2::Signature::now("Test User", "test@example.com")?;
+    let blob_id = bare.blob(b"rotated-head\n")?;
+    let mut tree_builder = bare.treebuilder(None)?;
+    tree_builder.insert("README.md", blob_id, 0o100644)?;
+    let tree_id = tree_builder.write()?;
+    let tree = bare.find_tree(tree_id)?;
+    let rotated_detached_commit =
+        bare.commit(None, &signature, &signature, "rotated-detached", &tree, &[])?;
+    bare.reference(
+        "refs/heads/HEAD",
+        colliding_commit,
+        true,
+        "seed colliding HEAD ref",
+    )?;
+    bare.set_head_detached(stale_detached_commit)?;
+    bare.find_reference("refs/heads/main")?.delete()?;
+
+    let server = HttpsGitServer::with_auth_behavior(
+        &bare_path,
+        None,
+        HttpsAuthBehavior::RotateDetachedHeadOnSecondAdvertisement(rotated_detached_commit),
+    )?;
+    let _certificate_pin = crate::git_engine::TestHttpsCertificatePinGuard::new(
+        HTTPS_TEST_HOST,
+        &server.certificate_der,
+    );
+    let destination = temporary.path().join("clone-anonymous-head-rotated");
+    let result = crate::git_engine::GitRepository::clone_repository_authenticated(
+        &server.url,
+        &destination,
+        None,
+    );
+    let counts = server.stop_with_counts()?;
+    let cloned = result.map_err(|error| {
+        format!("case anonymous-head-rotated clone failed: {error}; counts: {counts:?}")
+    })?;
+    assert_eq!(
+        counts.upload_pack_wants,
+        vec![rotated_detached_commit.to_string()],
+        "rotated detached fallback must fetch the second advertisement's HEAD"
+    );
+    let raw_cloned = Repository::open(&destination)?;
+    assert_eq!(
+        raw_cloned.head()?.target(),
+        Some(rotated_detached_commit),
+        "rotated detached fallback must check out the fetched second advertisement HEAD"
+    );
+    assert!(
+        raw_cloned.head_detached()?,
+        "rotated detached fallback must remain detached"
+    );
+    drop(cloned);
+    assert_eq!(
+        std::fs::read_to_string(destination.join("README.md"))?.replace("\r\n", "\n"),
+        "rotated-head\n",
+        "rotated detached fallback must check out rotated commit content"
+    );
+    Ok(())
+}
+
 #[test]
 fn native_https_clone_supports_shallow_depth(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {

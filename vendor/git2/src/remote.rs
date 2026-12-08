@@ -239,6 +239,73 @@ impl<'repo> Remote<'repo> {
         })
     }
 
+    /// Open a connection to a remote with callbacks, proxy settings, redirect
+    /// policy, and custom HTTP headers.
+    ///
+    /// Returns a `RemoteConnection` that disconnects once dropped.
+    pub fn connect_auth_ext<'connection, 'cb>(
+        &'connection mut self,
+        dir: Direction,
+        cb: Option<RemoteCallbacks<'cb>>,
+        proxy_options: Option<ProxyOptions<'cb>>,
+        follow_redirects: RemoteRedirect,
+        custom_headers: &[&str],
+    ) -> Result<RemoteConnection<'repo, 'connection, 'cb>, Error> {
+        extern "C" {
+            fn git_remote_connect_ext(
+                remote: *mut raw::git_remote,
+                direction: raw::git_direction,
+                opts: *const raw::git_remote_connect_options,
+            ) -> std::os::raw::c_int;
+        }
+
+        let cb = Box::new(cb.unwrap_or_else(RemoteCallbacks::new));
+        let proxy_options = proxy_options.unwrap_or_else(ProxyOptions::new);
+        let headers: Vec<CString> = custom_headers
+            .iter()
+            .map(|&header| {
+                CString::new(header)
+                    .map_err(|_| Error::from_str("custom header contains interior NUL byte"))
+            })
+            .collect::<Result<_, _>>()?;
+        let header_ptrs: Vec<*const c_char> =
+            headers.iter().map(|header| header.as_ptr()).collect();
+        let connect_opts = raw::git_remote_connect_options {
+            version: 1,
+            callbacks: cb.raw(),
+            proxy_opts: proxy_options.raw(),
+            follow_redirects: follow_redirects.raw(),
+            custom_headers: git_strarray {
+                count: header_ptrs.len(),
+                strings: header_ptrs.as_ptr() as *mut _,
+            },
+        };
+
+        // SAFETY: `self.raw` is a valid libgit2 remote pointer, `connect_opts` matches
+        // `git_remote_connect_options` v1 from libgit2 1.9.7, `headers` and `header_ptrs` stay
+        // alive across the call while libgit2 duplicates custom headers, and `cb`/`proxy_options`
+        // remain owned by the returned `RemoteConnection` until disconnect on drop.
+        unsafe {
+            match crate::call::c_try(git_remote_connect_ext(
+                self.raw,
+                call::convert(&dir),
+                &connect_opts,
+            )) {
+                Ok(_) => {}
+                Err(err) => {
+                    crate::panic::check();
+                    return Err(err);
+                }
+            }
+        }
+
+        Ok(RemoteConnection {
+            _callbacks: cb,
+            _proxy: proxy_options,
+            remote: self,
+        })
+    }
+
     /// Check whether the remote is connected
     pub fn connected(&mut self) -> bool {
         unsafe { raw::git_remote_connected(self.raw) == 1 }

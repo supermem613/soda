@@ -977,6 +977,7 @@ enum HttpsAuthBehavior {
     #[cfg(windows)]
     Redirect,
     RejectUpdate,
+    RotateDetachedHeadOnSecondAdvertisement(Oid),
 }
 
 impl HttpsGitServer {
@@ -1244,6 +1245,18 @@ fn serve_https_git_request(
     }
 
     let repository = Repository::open_bare(bare_path)?;
+    if let HttpsAuthBehavior::RotateDetachedHeadOnSecondAdvertisement(next_head) = auth_behavior {
+        if method == "GET" && path == "/remote.git/info/refs" && query == "service=git-upload-pack"
+        {
+            let advertisement_count = counts
+                .lock()
+                .map_err(|error| std::io::Error::other(format!("lock HTTPS adv count: {error}")))?
+                .upload_advertisement;
+            if advertisement_count >= 2 {
+                repository.set_head_detached(next_head)?;
+            }
+        }
+    }
     let (status, content_type, response_body) = match (method, path, query) {
         ("GET", "/remote.git/info/refs", "service=git-upload-pack") => (
             200,
@@ -1359,13 +1372,27 @@ fn pkt_line(value: &[u8]) -> Vec<u8> {
 }
 
 fn advertisement(repository: &Repository, service: &str) -> Vec<u8> {
-    let target = repository
-        .find_reference("refs/heads/main")
-        .classified("read HTTPS advertised main")
-        .target()
-        .classified("HTTPS advertised main target");
+    let detached_upload_head =
+        service == "git-upload-pack" && repository.head_detached().unwrap_or(false);
+    let target = if detached_upload_head {
+        repository
+            .head()
+            .classified("read HTTPS advertised detached HEAD")
+            .target()
+            .classified("HTTPS advertised detached HEAD target")
+    } else {
+        repository
+            .find_reference("refs/heads/main")
+            .classified("read HTTPS advertised main")
+            .target()
+            .classified("HTTPS advertised main target")
+    };
     let capabilities = if service == "git-upload-pack" {
-        "multi_ack_detailed no-done thin-pack side-band-64k ofs-delta shallow symref=HEAD:refs/heads/main"
+        if detached_upload_head {
+            "multi_ack_detailed no-done thin-pack side-band-64k ofs-delta shallow"
+        } else {
+            "multi_ack_detailed no-done thin-pack side-band-64k ofs-delta shallow symref=HEAD:refs/heads/main"
+        }
     } else {
         "report-status"
     };
@@ -1380,7 +1407,9 @@ fn advertisement(repository: &Repository, service: &str) -> Vec<u8> {
         format!("{target} {first_ref}\0{capabilities}\n").as_bytes(),
     ));
     if service == "git-upload-pack" {
-        response.extend_from_slice(&pkt_line(format!("{target} refs/heads/main\n").as_bytes()));
+        if !detached_upload_head {
+            response.extend_from_slice(&pkt_line(format!("{target} refs/heads/main\n").as_bytes()));
+        }
         let mut extra_refs = Vec::new();
         for reference in repository
             .references()
@@ -1390,11 +1419,16 @@ fn advertisement(repository: &Repository, service: &str) -> Vec<u8> {
             let Ok(name) = reference.name() else {
                 continue;
             };
-            if name == "refs/heads/main" {
+            if !detached_upload_head && name == "refs/heads/main" {
                 continue;
             }
             if let Some(oid) = reference.target() {
                 extra_refs.push((name.to_owned(), oid));
+                if let Ok(tag) = repository.find_tag(oid) {
+                    if let Ok(peeled) = tag.peel() {
+                        extra_refs.push((format!("{name}^{{}}"), peeled.id()));
+                    }
+                }
             }
         }
         extra_refs.sort_by(|left, right| left.0.cmp(&right.0));
@@ -1547,6 +1581,17 @@ fn upload_pack(repository: &Repository, request: &[u8]) -> (Vec<String>, Option<
                     builder
                         .insert_commit(oid)
                         .classified("insert HTTPS upload wanted commit");
+                } else if let Ok(tag) = repository.find_tag(oid) {
+                    builder
+                        .insert_object(oid, None)
+                        .classified("insert HTTPS upload wanted tag");
+                    if let Ok(peeled) = tag.peel() {
+                        if repository.find_commit(peeled.id()).is_ok() {
+                            builder
+                                .insert_commit(peeled.id())
+                                .classified("insert HTTPS upload tagged commit");
+                        }
+                    }
                 } else {
                     builder
                         .insert_object(oid, None)
