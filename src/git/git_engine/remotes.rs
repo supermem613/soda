@@ -812,6 +812,52 @@ pub(super) fn configure_windows_longpaths_for_new_repository(
     Ok(())
 }
 
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum DefaultCloneFetchPlan {
+    Empty,
+    Refspec(String),
+    DetachedHeadAnonymous,
+}
+
+pub(super) fn select_default_clone_refspec(
+    default_branch: Option<&str>,
+    heads: &[(&str, Oid)],
+) -> DefaultCloneFetchPlan {
+    if heads.is_empty() {
+        return DefaultCloneFetchPlan::Empty;
+    }
+    if let Some(short_branch) = default_branch.and_then(|full| full.strip_prefix("refs/heads/")) {
+        return DefaultCloneFetchPlan::Refspec(format!(
+            "+refs/heads/{short_branch}:refs/remotes/origin/{short_branch}"
+        ));
+    }
+    let Some((_, head_oid)) = heads.iter().find(|(name, _)| *name == "HEAD") else {
+        return DefaultCloneFetchPlan::Empty;
+    };
+    let has_head_dwim_collision = heads
+        .iter()
+        .any(|(name, _)| matches!(*name, "refs/HEAD" | "refs/tags/HEAD" | "refs/heads/HEAD"));
+    if !has_head_dwim_collision {
+        return DefaultCloneFetchPlan::Refspec("HEAD".to_owned());
+    }
+    if let Some((matching_ref, _)) = heads.iter().find(|(name, oid)| {
+        name.starts_with("refs/") && !name.ends_with("^{}") && *oid == *head_oid
+    }) {
+        return DefaultCloneFetchPlan::Refspec((*matching_ref).to_owned());
+    }
+    if let Some(unpeeled_ref) = heads.iter().find_map(|(name, oid)| {
+        if *oid != *head_oid {
+            return None;
+        }
+        let unpeeled = name.strip_suffix("^{}")?;
+        (unpeeled.starts_with("refs/") && heads.iter().any(|(candidate, _)| *candidate == unpeeled))
+            .then_some(unpeeled)
+    }) {
+        return DefaultCloneFetchPlan::Refspec(unpeeled_ref.to_owned());
+    }
+    DefaultCloneFetchPlan::DetachedHeadAnonymous
+}
+
 pub(super) fn clone_single_branch_into(
     url: &str,
     destination: &Path,
@@ -830,11 +876,10 @@ pub(super) fn clone_single_branch_into(
         .remote("origin", url)
         .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
 
-    // Fetch only the requested branch (or remote HEAD) with autotags disabled so large
-    // remotes with tens of thousands of branches and tags do not stall upload-pack.
+    // WHY: Fetch only one branch with autotags off so large remotes do not stall upload-pack.
     let explicit_refspec =
         branch.map(|name| format!("+refs/heads/{name}:refs/remotes/origin/{name}"));
-    let refspecs: [&str; 1] = match &explicit_refspec {
+    let trace_refspecs: [&str; 1] = match &explicit_refspec {
         Some(spec) => [spec.as_str()],
         None => ["HEAD"],
     };
@@ -844,7 +889,7 @@ pub(super) fn clone_single_branch_into(
             Some(url),
             Some("origin"),
             branch,
-            &refspecs,
+            &trace_refspecs,
             Some("none"),
         );
     }
@@ -872,6 +917,7 @@ pub(super) fn clone_single_branch_into(
         options
     };
 
+    let mut anonymous_detached_heads: Option<Vec<(String, Oid)>> = None;
     run_remote_operation_with_winhttp_retry(
         &mut remote,
         Some(url),
@@ -879,27 +925,99 @@ pub(super) fn clone_single_branch_into(
         Rc::clone(&failure),
         trace.as_ref(),
         |remote, custom_header| {
+            anonymous_detached_heads = None;
+            if let Some(spec) = &explicit_refspec {
+                let mut options = build_options(custom_header);
+                return remote.fetch(&[spec.as_str()], Some(&mut options), Some(&reflog_message));
+            }
+            // WHY: Connect first to read default_branch() and fetch a qualified refs/heads/* refspec over the same connection instead of letting libgit2 DWIM-expand bare HEAD.
+            let connect_callbacks = authentication_callbacks(
+                provider.clone(),
+                Rc::clone(&failure),
+                None,
+                trace.clone(),
+            );
+            let (follow_redirects, headers) = match custom_header {
+                Some(header) => (git2::RemoteRedirect::None, vec![header]),
+                None => (git2::RemoteRedirect::Initial, Vec::new()),
+            };
+            let mut connection = remote.connect_auth_ext(
+                git2::Direction::Fetch,
+                Some(connect_callbacks),
+                None,
+                follow_redirects,
+                &headers,
+            )?;
+            let advertised_heads: Vec<(String, Oid)> = connection
+                .list()?
+                .iter()
+                .map(|head| (head.name().to_owned(), head.oid()))
+                .collect();
+            let head_pairs: Vec<(&str, Oid)> = advertised_heads
+                .iter()
+                .map(|(name, oid)| (name.as_str(), *oid))
+                .collect();
+            let advertised_default = connection
+                .default_branch()
+                .ok()
+                .and_then(|name| name.as_str().ok().map(str::to_owned));
+            let fetch_spec =
+                match select_default_clone_refspec(advertised_default.as_deref(), &head_pairs) {
+                    DefaultCloneFetchPlan::Empty => return Ok(()),
+                    DefaultCloneFetchPlan::Refspec(refspec) => refspec,
+                    DefaultCloneFetchPlan::DetachedHeadAnonymous => {
+                        drop(connection);
+                        let mut anonymous = repository.remote_anonymous(url)?;
+                        let mut options = build_options(custom_header);
+                        anonymous.fetch(
+                            &[] as &[&str],
+                            Some(&mut options),
+                            Some(&reflog_message),
+                        )?;
+                        anonymous_detached_heads = Some(
+                            anonymous
+                                .list()?
+                                .iter()
+                                .map(|head| (head.name().to_owned(), head.oid()))
+                                .collect(),
+                        );
+                        return Ok(());
+                    }
+                };
             let mut options = build_options(custom_header);
-            remote.fetch(&refspecs, Some(&mut options), Some(&reflog_message))
+            connection.remote().fetch(
+                &[fetch_spec.as_str()],
+                Some(&mut options),
+                Some(&reflog_message),
+            )
         },
         map_fetch_error,
     )?;
 
-    let heads = remote
-        .list()
-        .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
-    let default_branch = remote
-        .default_branch()
-        .ok()
-        .and_then(|name| name.as_str().ok().map(str::to_owned));
+    let (heads, default_branch): (Vec<(String, Oid)>, Option<String>) =
+        if let Some(anon_heads) = anonymous_detached_heads {
+            (anon_heads, None)
+        } else {
+            let remote_heads = remote
+                .list()
+                .map_err(|error| GitRepositoryError::Remote(error_details(error)))?
+                .iter()
+                .map(|head| (head.name().to_owned(), head.oid()))
+                .collect();
+            let remote_default = remote
+                .default_branch()
+                .ok()
+                .and_then(|name| name.as_str().ok().map(str::to_owned));
+            (remote_heads, remote_default)
+        };
     if let Some(trace) = &trace {
         let head_refs = heads
             .iter()
-            .filter(|head| head.name().starts_with("refs/heads/"))
+            .filter(|(name, _)| name.starts_with("refs/heads/"))
             .count();
         let tag_refs = heads
             .iter()
-            .filter(|head| head.name().starts_with("refs/tags/"))
+            .filter(|(name, _)| name.starts_with("refs/tags/"))
             .count();
         trace.refs_advertised(heads.len(), head_refs, tag_refs, default_branch.as_deref());
     }
@@ -933,28 +1051,28 @@ pub(super) fn clone_single_branch_into(
     } else {
         let head_oid = heads
             .iter()
-            .find(|head| head.name() == "HEAD")
-            .map(|head| head.oid());
+            .find(|(name, _)| name == "HEAD")
+            .map(|(_, oid)| *oid);
         if let Some(short_branch) = default_branch
             .as_deref()
             .and_then(|full| full.strip_prefix("refs/heads/"))
         {
-            let full_ref = format!("refs/heads/{short_branch}");
-            let target_oid = heads
-                .iter()
-                .find(|head| head.name() == full_ref)
-                .map(|head| head.oid())
-                .or(head_oid)
-                .ok_or_else(|| {
+            let tracking_ref = format!("refs/remotes/origin/{short_branch}");
+            let target_oid = repository
+                .find_reference(&tracking_ref)
+                .map_err(|_| {
                     GitRepositoryError::Remote(GitErrorDetails {
                         code: "MissingRemoteHead".to_owned(),
                         message: format!("remote default branch '{short_branch}' has no target"),
                     })
+                })?
+                .target()
+                .ok_or_else(|| {
+                    GitRepositoryError::Reference(GitErrorDetails {
+                        code: "MissingRemoteHead".to_owned(),
+                        message: format!("remote default branch '{short_branch}' has no target"),
+                    })
                 })?;
-            let tracking_ref = format!("refs/remotes/origin/{short_branch}");
-            repository
-                .reference(&tracking_ref, target_oid, true, &reflog_message)
-                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
             repository
                 .reference_symbolic(
                     "refs/remotes/origin/HEAD",

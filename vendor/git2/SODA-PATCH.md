@@ -11,7 +11,7 @@ metadata, and `.cargo_vcs_info.json`. Unused upstream extras (`examples/`,
 `[[example]]` manifest targets were trimmed. No registry cache file was changed.
 The upstream package records commit `dffaf272eb0e62ac15b74283c4e488252db9afc3`.
 
-Only `src/build.rs`, `src/lib.rs`, and `src/odb.rs` differ from the imported files:
+Only `src/build.rs`, `src/lib.rs`, `src/odb.rs`, and `src/remote.rs` differ from the imported files:
 
 1. `src/build.rs` adds the safe `CheckoutBuilder::dry_run_with_notifications()`
    setter. The setter clears legacy `GIT_CHECKOUT_NONE` and enables the existing
@@ -27,6 +27,14 @@ Only `src/build.rs`, `src/lib.rs`, and `src/odb.rs` differ from the imported fil
    while keeping 100% of libgit2's transport, authentication, TLS, and default
    ODB read backends intact. No dependency version or feature change is part of
    this patch.
+3. `src/remote.rs` adds `Remote::connect_auth_ext()`, a safe wrapper around
+   libgit2 1.9.7's `git_remote_connect_ext` using the existing
+   `libgit2_sys::git_remote_connect_options` layout. This allows `sd clone` to
+   open the initial authenticated connection with explicit redirect policy and
+   custom HTTP headers, inspect advertised refs and `default_branch()`, and
+   reuse the same connection for an explicit `refs/heads/*` fetch without
+   triggering libgit2's `"HEAD"` DWIM expansion or a second `/info/refs`
+   request.
 
 The root Cargo patch selects this package as a workspace path dependency
 (`vendor/git2`, opting out of workspace Clippy lints in its own `Cargo.toml`).
