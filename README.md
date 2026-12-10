@@ -22,7 +22,7 @@ cd soda
 cargo install --path . --locked --bin sd
 ```
 
-On Windows, running `install.cmd` (or `build-install.cmd`) from the repository root builds and installs `sd.exe` into Cargo's `bin` directory with `--force`. Subsequent updates run directly through `sd update`.
+On Windows, the Rust MSVC toolchain also requires Visual Studio C++ Build Tools and a Windows SDK. See the [Windows prerequisites](./docs/DEVELOPMENT.md#windows-prerequisites) for installation instructions. Running `install.cmd` (or `build-install.cmd`) from the repository root builds and installs `sd.exe` into Cargo's `bin` directory with `--force`. Subsequent updates run directly through `sd update`.
 
 Adopt any existing Git repository once with `sd init` (both `sd clone` and `sd connect` adopt automatically), then drive the daily loop through `sd`:
 

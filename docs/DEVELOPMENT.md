@@ -7,6 +7,18 @@ Soda is a native Rust workspace. Building and testing the core CLI requires a Ru
 - **Core CLI and native Windows viewer**: Rust toolchain (`cargo`, `rustc`, `rustfmt`, `clippy`) and Git.
 - **Obsidian and VS Code extensions**: Node.js 26 and npm.
 
+### Windows prerequisites
+
+For the Rust MSVC toolchain, install Visual Studio or Visual Studio Build Tools with **Desktop development with C++**, including the MSVC build tools and a Windows SDK. VS Code alone does not provide these tools. If Visual Studio is already installed, add the workload using Visual Studio Installer's **Modify** action.
+
+For a new Build Tools installation, you can use winget:
+
+```powershell
+winget install --id Microsoft.VisualStudio.2022.BuildTools -e --source winget --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+```
+
+For an ARM64 Rust target, also select the ARM64 MSVC build tools in Visual Studio Installer. After installation, open a new terminal and rerun `build-install.cmd`. A `link.exe not found` error indicates that the MSVC linker is missing or not discoverable.
+
 ## Build, test, and install
 
 From the repository root:
