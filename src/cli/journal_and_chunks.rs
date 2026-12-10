@@ -41,10 +41,16 @@ pub(super) struct JournalOperation {
 
 pub(super) fn run_journal(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
     let options = parse_journal_options(args)?;
-    let context = workspace_context(repo_root)?;
-    let history = crate::undo::read_history(context.store.undo_history_path())
+    let context = match crate::workspace_init::resolve_diagnostic_repository_context(repo_root) {
+        Ok(Some(context)) => context,
+        Ok(None) => {
+            return Err(CliCommandError::Failed("not a git repository".to_owned()));
+        }
+        Err(error) => return Err(CliCommandError::Failed(error.to_string())),
+    };
+    let history = crate::undo::read_history(context.paths.journal_undo_history_path())
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    let read = crate::journal::read_records(context.store.journal_dir(), isize::MAX);
+    let read = crate::journal::read_records(context.paths.journal_dir(), isize::MAX);
     if let Some(error) = read.io_error {
         return Err(CliCommandError::Failed(format!(
             "could not read journal: {error}"

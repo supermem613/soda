@@ -349,11 +349,24 @@ pub fn run(
 
             // Setup runs only after the registry write. A skipped or failed bootstrap
             // must not delete the worktree or the registry entry.
+            let preserved_hooks_path =
+                crate::interlock::capture_managed_hooks_path_for_setup(repo_root);
             let setup = crate::sidequest_process::run_setup(
                 &worktree_path,
                 options.setup_mode.as_deref(),
                 &options.sparse_paths,
             );
+            if let Some(expected_hooks_path) = preserved_hooks_path.as_deref() {
+                crate::interlock::restore_managed_hooks_path_after_setup(
+                    repo_root,
+                    expected_hooks_path,
+                )
+                .map_err(|error| {
+                    SidequestStartError::Repository(format!(
+                        "could not restore managed git hooks after sidequest setup: {error}"
+                    ))
+                })?;
+            }
             let setup_status = setup.status().to_owned();
             let setup_reason = setup.reason().to_owned();
             mutate_global_sidequests(home_dir, |registry| {

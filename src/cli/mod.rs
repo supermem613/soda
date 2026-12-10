@@ -58,6 +58,7 @@ fn journal_capture_policy(command: &str, staging_read_only: bool) -> JournalCapt
         "journal" => JournalCapturePolicy::SkipSelfReferentialJournal,
         "uninit" => JournalCapturePolicy::SkipOffRampUninit,
         "remove" if staging_read_only => JournalCapturePolicy::SkipReadOnlyRemove,
+        "sidequest" => JournalCapturePolicy::Capture,
         _ if !is_workspace_command(command) => JournalCapturePolicy::SkipNonWorkspace,
         _ => JournalCapturePolicy::Capture,
     }
@@ -1896,6 +1897,10 @@ fn journal_capture_policy_test() {
     assert_eq!(
         journal_capture_policy("remove", true),
         JournalCapturePolicy::SkipReadOnlyRemove
+    );
+    assert_eq!(
+        journal_capture_policy("sidequest", false),
+        JournalCapturePolicy::Capture
     );
     assert_eq!(
         journal_capture_policy("not-a-workspace-command", false),
