@@ -1409,6 +1409,29 @@ mod p7 {
         ])?;
         Ok(())
     }
+
+    #[test]
+    fn p7_journal_read_only_without_interlock_repair() -> TestResult {
+        let fixture = OracleFixture::new("p7-journal-ro")?;
+        let meta = fixture.root.join(".sd").join("git-hooks-meta.json");
+        fs::remove_file(&meta)?;
+        let config_path = fixture.root.join(".git").join("config");
+        let config_before = fs::read(&config_path)?;
+
+        let (code, stdout, stderr) = fixture.raw(&["journal", "-m", "20"]);
+        assert_eq!(
+            code, 0,
+            "journal failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        let envelope: Value = serde_json::from_str(&stdout)?;
+        assert_eq!(envelope["ok"], true, "{envelope}");
+        assert_eq!(
+            fs::read(&config_path)?,
+            config_before,
+            "journal mutated .git/config"
+        );
+        Ok(())
+    }
 }
 
 mod p8 {
@@ -1735,6 +1758,35 @@ mod p8 {
             "P8-help-text",
             "P8-config-set",
         ])?;
+        Ok(())
+    }
+
+    #[test]
+    fn p8_sidequest_command_captured_in_journal() -> TestResult {
+        let fixture = OracleFixture::new("p8-sq-journal")?;
+
+        let (code, stdout, stderr) = fixture.raw(&["sidequest", "list"]);
+        assert_eq!(
+            code, 0,
+            "sidequest list failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+
+        let (code, stdout, stderr) = fixture.raw(&["journal", "-m", "20"]);
+        assert_eq!(
+            code, 0,
+            "journal failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        let envelope: Value = serde_json::from_str(&stdout)?;
+        assert_eq!(envelope["ok"], true, "{envelope}");
+        let operations = envelope["data"]["operations"]
+            .as_array()
+            .ok_or_else(|| format!("journal operations array missing: {envelope}"))?;
+        assert!(
+            operations.iter().any(|operation| {
+                operation["command"] == "sidequest" && operation["status"] == "ok"
+            }),
+            "missing succeeded sidequest journal operation: {envelope}"
+        );
         Ok(())
     }
 }

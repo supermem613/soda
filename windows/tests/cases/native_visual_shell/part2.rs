@@ -226,6 +226,7 @@ fn reference_search_constrains_native_edit_within_the_fixed_field() {
     use windows::Win32::Foundation::{POINT, RECT};
     use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
+    let _dpi = ThreadDpi::per_monitor_v2();
     soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
@@ -544,6 +545,7 @@ fn first_menu_label_uses_the_reference_left_inset() {
     use windows::Win32::Foundation::{COLORREF, RECT};
     use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
+    let _dpi = ThreadDpi::per_monitor_v2();
     soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
@@ -664,6 +666,7 @@ fn menu_bottom_rule_matches_the_theme_after_nonclient_repaint() {
     use windows::Win32::Foundation::{POINT, RECT};
     use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
+    let _dpi = ThreadDpi::per_monitor_v2();
     soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {

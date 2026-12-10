@@ -329,23 +329,21 @@ pub(super) fn shared_baseline_protection(
     };
     let owner_workspace = WorkspacePaths::from_repo_root(&owner.path);
     let owner_metadata = read_interlock_provenance(&owner_workspace.git_interlock_meta_path())?;
-    let shared_policy = valid_metadata(
+    if !valid_metadata(
         &owner_metadata,
         &owner.path,
         &owner_workspace.git_interlock_hooks_dir(),
-    ) && paths_equal(
+    ) || !paths_equal(
         &normalize_path(&owner_metadata.resolved_managed_path),
         &configured,
-    ) && paths_equal(
-        &resolve_prior_hooks_policy(root, &own.prior_hooks_path, true)?.0,
-        &resolve_prior_hooks_policy(&owner.path, &slash_path(&configured), true)?.0,
-    );
-    if !shared_policy {
+    ) {
         return Err(GitInterlockError::Invalid(
             "shared managed hooks do not have matching authenticated fresh baselines".to_owned(),
         ));
     }
-    for metadata in [&own, &owner_metadata] {
+    let own_prior = resolve_prior_hooks_policy(root, &own.prior_hooks_path, true)?.0;
+    let owner_prior = resolve_prior_hooks_policy(&owner.path, &slash_path(&configured), true)?.0;
+    for (metadata, metadata_root) in [(&own, root), (&owner_metadata, owner.path.as_path())] {
         let pointer = metadata.resolved_managed_path.join("prior.path");
         if metadata.prior_hooks_path.is_empty() {
             match fs::symlink_metadata(&pointer) {
@@ -363,7 +361,7 @@ pub(super) fn shared_baseline_protection(
                 fs::read_to_string(&pointer).map_err(|source| io_error(&pointer, source))?;
             if !paths_equal(
                 Path::new(contents.trim_end_matches(['\r', '\n'])),
-                Path::new(&metadata.prior_hooks_path),
+                &provenance_prior_path(metadata, metadata_root),
             ) {
                 return Err(GitInterlockError::Invalid(format!(
                     "invalid fresh-baseline prior pointer: {}",
@@ -371,6 +369,9 @@ pub(super) fn shared_baseline_protection(
                 )));
             }
         }
+    }
+    if !paths_equal(&own_prior, &owner_prior) {
+        return Ok(false);
     }
     if developer_disabled_state(&owner_workspace.git_interlock_hooks_dir())?.disabled {
         return Ok(false);

@@ -351,6 +351,27 @@ pub(crate) fn inspect_git_interlock_for_repository(
     inspect_repository(repository, &absolute_path(&root)?)
 }
 
+pub(crate) fn capture_managed_hooks_path_for_setup(repo_root: &Path) -> Option<String> {
+    match inspect_git_interlock(repo_root) {
+        Ok(status) if status.healthy && status.is_managed && !status.developer_disabled => status
+            .configured_hooks_path
+            .map(|hooks_path| hooks_path.to_string_lossy().into_owned()),
+        Ok(_) | Err(_) => None,
+    }
+}
+
+pub(crate) fn restore_managed_hooks_path_after_setup(
+    repo_root: &Path,
+    expected_hooks_path: &str,
+) -> Result<(), GitInterlockError> {
+    let repository = GitRepository::discover(repo_root)?;
+    let current = repository.local_config_value("core.hooksPath")?;
+    if current.as_deref() != Some(expected_hooks_path) {
+        set_effective_hooks_path(repo_root, expected_hooks_path)?;
+    }
+    Ok(())
+}
+
 pub fn inspect_developer_git_interlock<P: AsRef<Path>>(
     repository_root: P,
 ) -> Result<GitInterlockDeveloperInspection, GitInterlockError> {
