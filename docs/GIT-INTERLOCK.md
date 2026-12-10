@@ -204,6 +204,8 @@ inspect the explicit error and retained backup before any further recovery.
 
 `sd doctor` checks the live Git config, managed provenance, and prior-hook graph across the shared workspace without changing them.
 
+- `sd sidequest start` captures origin's healthy managed `core.hooksPath` before dependency setup (`run_setup`) runs, then restores that captured policy immediately afterward if setup such as `husky` overwrites or clears shared `core.hooksPath`.
+- When two linked worktrees have intact authenticated provenance and valid `prior.path` pointers resolved against each worktree root, but their terminal prior-hook policies differ, `shared_baseline_protection` reports contention with `user-owned-hooks-path` / `hooks-path-contention`, `healthy: false`, and `protected: false`. This lets `sd hooks status`, `sd doctor`, `sd doctor fix`, and `sd sidequest finish` inspect or recover the divergence; invalid metadata, stale generations, cycles, and tampered pointers are still rejected.
 - A stolen `core.hooksPath` (`user-owned-hooks-path`) is contention. Doctor names auto-reconcile on the next sd command. Hint text: soda restores core.hooksPath on the next sd command.
 - Missing or stale managed hook files still use `sd doctor fix`.
 - Git-interlock discovery skips stale linked worktree registrations when the checkout directory no longer exists (`NotFound`) without mutating `.git/worktrees`; plain `sd doctor` reports prunable registrations under `git-worktrees`, while `sd doctor fix` prunes non-sidequest prunable registrations.

@@ -5,6 +5,10 @@ main repository's `.sd/journal`. Linked checkouts route to that shared main
 workspace for both journal and report operations; resolving the route is
 read-only and does not initialize or repair workspace state.
 `sd journal` is the public inspection surface for that append-only event stream.
+It resolves the shared `.sd/journal` and undo history through diagnostic
+repository resolution, strictly read-only: it does not initialize workspace
+state or repair the Git interlock, so broken interlock state does not prevent
+journal inspection.
 The journal is local-only and never transmitted or collected. Treat it like any
 other local developer data.
 
@@ -28,6 +32,8 @@ When an `sd` command fails or behaves unexpectedly, package local diagnostic evi
 
 Each captured command writes a begin and end record. The journal stores:
 
+- `sd sidequest` commands, with `JournalCapturePolicy::Capture` applied to both
+  succeeded and failed sidequest operations
 - command name and argv
 - cwd, worktree, stream, sidequest, and event ID
 - timestamps, exit status, and a capped preview of stdout/stderr

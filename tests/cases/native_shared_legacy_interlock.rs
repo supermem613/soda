@@ -344,16 +344,35 @@ fn write_hook(path: &Path, body: &[u8]) -> TestResult {
     Ok(())
 }
 
-fn journal_refusal_is_explicit(fixture: &Fixture, label: &str) -> TestResult {
-    let output = fixture.output(&fixture.linked, &["journal", "-m", "5"])?;
+fn legacy_linked_commands_refuse_and_journal_preserves_policy(
+    fixture: &Fixture,
+    label: &str,
+) -> TestResult {
+    let opened = fixture.output(&fixture.linked, &["opened"])?;
     assert_eq!(
-        output.status.code(),
+        opened.status.code(),
         Some(1),
-        "{label}: journal must refuse\n{}",
-        output_text(&output)
+        "{label}: normal opened command must refuse broken/unmigrated legacy interlock\n{}",
+        output_text(&opened)
     );
-    let response: Value = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(response["ok"], false, "{label}: {response}");
+    let opened_response: Value = serde_json::from_slice(&opened.stdout)?;
+    assert_eq!(
+        opened_response["ok"], false,
+        "{label}: opened refusal must report ok false: {opened_response}"
+    );
+
+    let journal = fixture.output(&fixture.linked, &["journal", "-m", "5"])?;
+    assert_eq!(
+        journal.status.code(),
+        Some(0),
+        "{label}: read-only journal must succeed\n{}",
+        output_text(&journal)
+    );
+    let journal_response: Value = serde_json::from_slice(&journal.stdout)?;
+    assert_eq!(
+        journal_response["ok"], true,
+        "{label}: journal must report ok true: {journal_response}"
+    );
     Ok(())
 }
 
@@ -517,7 +536,16 @@ fn healthy_legacy_origin_supports_sidequest_commands_without_policy_change() -> 
         "expected `sd doctor fix` hint:\n{}",
         output_text(&pre_doctor)
     );
-    journal_refusal_is_explicit(&fixture, "unmigrated linked journal")?;
+    let unmigrated_policy = fixture.policy_snapshot()?;
+    legacy_linked_commands_refuse_and_journal_preserves_policy(
+        &fixture,
+        "unmigrated linked workspace",
+    )?;
+    assert_eq!(
+        fixture.policy_snapshot()?,
+        unmigrated_policy,
+        "unmigrated linked opened and journal commands must preserve the exact shared hook policy"
+    );
 
     // Migrate cleanly through `sd doctor fix`, then verify origin and linked worktree operations.
     fixture.cli(&fixture.linked, &["doctor", "fix"])?;
@@ -743,7 +771,7 @@ fn legacy_origin_refusals_preserve_exact_policy() -> TestResult {
         }
 
         let before = fixture.policy_snapshot()?;
-        journal_refusal_is_explicit(&fixture, state.label())?;
+        legacy_linked_commands_refuse_and_journal_preserves_policy(&fixture, state.label())?;
         assert_eq!(
             fixture.policy_snapshot()?,
             before,

@@ -10,6 +10,31 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub(super) const PW_CLIENTONLY: u32 = 1;
 pub(super) const PW_RENDERFULLCONTENT: u32 = 2;
 
+pub(super) struct ThreadDpi(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT);
+
+impl ThreadDpi {
+    fn per_monitor_v2() -> Self {
+        let previous = unsafe {
+            windows::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(
+                windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            )
+        };
+        assert!(
+            !previous.0.is_null(),
+            "physical-coordinate test thread DPI awareness"
+        );
+        Self(previous)
+    }
+}
+
+impl Drop for ThreadDpi {
+    fn drop(&mut self) {
+        unsafe {
+            windows::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(self.0);
+        }
+    }
+}
+
 #[link(name = "user32")]
 unsafe extern "system" {
     fn PrintWindow(hwnd: HWND, dc: windows::Win32::Graphics::Gdi::HDC, flags: u32) -> BOOL;
@@ -783,6 +808,7 @@ pub(super) fn approved_toolbar_matches_the_sketch_command_order() {
 pub(super) fn approved_toolbar_segments_have_connected_edges() {
     use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
+    let _dpi = ThreadDpi::per_monitor_v2();
     soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
@@ -1029,6 +1055,7 @@ pub(super) fn reference_toolbar_groups_have_flat_gaps_in_both_themes() {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
+    let _dpi = ThreadDpi::per_monitor_v2();
     soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
