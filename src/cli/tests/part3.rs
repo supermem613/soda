@@ -647,13 +647,18 @@ fn reference_transaction_phases_run_in_order_and_clear_pending_state() {
         )
         .required("open submit file");
 
+    let submit_home =
+        std::env::temp_dir().join(format!("soda-submit-tx-home-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&submit_home).required("create submit transaction home");
     let result = assert_success(
-        &render_at(
+        &crate::render_at_with_home(
             root,
+            &submit_home,
             ["submit", "-c", "feature", "-d", "Add submitted file"],
         ),
         "submit",
     );
+    let _ = fs::remove_dir_all(&submit_home);
     let commit_id = result["data"][0]["commit"]
         .as_str()
         .required("submit output contains commit id");
