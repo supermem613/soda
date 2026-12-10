@@ -360,22 +360,7 @@ pub(super) fn run_submit(
                 ));
             }
             let reference = submit_target.reference.as_str();
-            let name = context
-                .repository
-                .config_value("user.name")
-                .map_err(|error| CliCommandError::Failed(error.to_string()))?
-                .filter(|name| !name.trim().is_empty())
-                .ok_or_else(|| {
-                    CliCommandError::Failed("repository user.name is not configured".to_owned())
-                })?;
-            let email = context
-                .repository
-                .config_value("user.email")
-                .map_err(|error| CliCommandError::Failed(error.to_string()))?
-                .filter(|email| !email.trim().is_empty())
-                .ok_or_else(|| {
-                    CliCommandError::Failed("repository user.email is not configured".to_owned())
-                })?;
+            let (name, email) = resolve_submit_identity(repo_root, &context.repository)?;
             let seconds = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_err(|_| {
@@ -955,4 +940,54 @@ pub(super) fn map_submit_lock_error(
         ),
         (_, error) => CliCommandError::Failed(error.to_string()),
     }
+}
+
+fn resolve_submit_identity(
+    repo_root: &Path,
+    repository: &crate::git_engine::GitRepository,
+) -> Result<(String, String), CliCommandError> {
+    let resolver = crate::config::ConfigResolver::from_platform(
+        Some(repo_root.to_path_buf()),
+        std::collections::BTreeMap::new(),
+    )
+    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let name = resolve_configured_identity_value(
+        &resolver,
+        repository,
+        crate::config::ConfigKey::UserName,
+        "user.name",
+        "repository user.name is not configured",
+    )?;
+    let email = resolve_configured_identity_value(
+        &resolver,
+        repository,
+        crate::config::ConfigKey::UserEmail,
+        "user.email",
+        "repository user.email is not configured",
+    )?;
+    Ok((name, email))
+}
+
+fn resolve_configured_identity_value(
+    resolver: &crate::config::ConfigResolver,
+    repository: &crate::git_engine::GitRepository,
+    key: crate::config::ConfigKey,
+    git_key: &str,
+    missing_message: &str,
+) -> Result<String, CliCommandError> {
+    // WHY: ConfigKey::UserName falls back to the built-in default "soda" for pack metadata, and libgit2 preserves XDG, worktreeConfig, and onbranch Git fallback.
+    if let Some(entry) = resolver
+        .resolve(key)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        .filter(|entry| {
+            entry.source != crate::config::ConfigSource::Default && !entry.value.trim().is_empty()
+        })
+    {
+        return Ok(entry.value);
+    }
+    repository
+        .config_value(git_key)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| CliCommandError::Failed(missing_message.to_owned()))
 }

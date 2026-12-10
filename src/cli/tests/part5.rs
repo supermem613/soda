@@ -609,8 +609,14 @@ fn submit_requires_default_description_repository_metadata_and_attached_head() {
             "seed",
         )
         .required("open missing metadata file");
-    let missing_metadata = render_at(
+    let missing_home = std::env::temp_dir().join(format!(
+        "soda-missing-identity-home-{}",
+        uuid::Uuid::new_v4()
+    ));
+    fs::create_dir_all(&missing_home).required("create missing identity home");
+    let missing_metadata = crate::render_at_with_home(
         missing_root,
+        &missing_home,
         ["submit", "-c", "feature", "-d", "Missing metadata"],
     );
     assert_failed(&missing_metadata, "submit");
@@ -621,8 +627,9 @@ fn submit_requires_default_description_repository_metadata_and_attached_head() {
     missing_config
         .set_str("user.name", "Submit Author")
         .required("configure name for missing email guard");
-    let missing_email = render_at(
+    let missing_email = crate::render_at_with_home(
         missing_root,
+        &missing_home,
         ["submit", "-c", "feature", "-d", "Missing email"],
     );
     assert_failed(&missing_email, "submit");
@@ -630,6 +637,7 @@ fn submit_requires_default_description_repository_metadata_and_attached_head() {
         json_output(&missing_email)["error"],
         "soda: repository user.email is not configured"
     );
+    let _ = fs::remove_dir_all(&missing_home);
 
     let detached_repository = TestRepository::new();
     let detached_root = detached_repository.path.as_path();
@@ -1217,5 +1225,354 @@ fn undo_redo_revert_command_round_trip() {
             .required("read final undo operation")
             .event_id,
         event_id
+    );
+}
+
+#[test]
+fn submit_uses_soda_config_identity_across_profile_workspace_and_cli_scopes() {
+    struct TempHome(PathBuf);
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let repository = TestRepository::new();
+    let root = repository.path.as_path();
+    let git = Repository::open(root).required("open submitted identity repository");
+    let mut git_config = git.config().required("open submit identity git config");
+    git_config
+        .set_str("user.name", "")
+        .required("mask inherited submit author name");
+    git_config
+        .set_str("user.email", "")
+        .required("mask inherited submit author email");
+    let home = TempHome(std::env::temp_dir().join(format!(
+        "soda-submit-identity-home-{}",
+        uuid::Uuid::new_v4()
+    )));
+    fs::create_dir_all(&home.0).required("create isolated home directory");
+    crate::workspace_init::cli_workspace(root, "seed").required("open submit identity workspace");
+
+    let target_path = root.join("src/identity.txt");
+    fs::write(&target_path, b"v1\n").required("write initial identity test file");
+
+    let missing_both = crate::render_at_with_home(
+        root,
+        &home.0,
+        ["submit", "-d", "Missing configured identity"],
+    );
+    assert_failed(&missing_both, "submit");
+    assert_eq!(
+        json_output(&missing_both)["error"],
+        "soda: repository user.name is not configured"
+    );
+
+    git_config
+        .set_str("user.name", "Git Author")
+        .required("set git fallback author name");
+    git_config
+        .set_str("user.email", "git@example.invalid")
+        .required("set git fallback author email");
+    let git_submit = assert_success(
+        &crate::render_at_with_home(root, &home.0, ["submit", "-d", "Git fallback submit"]),
+        "submit",
+    );
+    let git_oid = Oid::from_str(
+        git_submit["data"][0]["commit"]
+            .as_str()
+            .required("read git fallback submit commit"),
+    )
+    .required("parse git fallback submit commit");
+    let git_commit = git
+        .find_commit(git_oid)
+        .required("find git fallback submit commit");
+    assert_eq!(
+        git_commit
+            .author()
+            .name()
+            .required("read git fallback author name"),
+        "Git Author"
+    );
+    assert_eq!(
+        git_commit
+            .author()
+            .email()
+            .required("read git fallback author email"),
+        "git@example.invalid"
+    );
+
+    let head_ref = git.head().required("read identity test HEAD");
+    let head_branch = head_ref
+        .shorthand()
+        .required("read identity test HEAD branch name")
+        .to_owned();
+    let onbranch_include = root.join(".git").join("onbranch-identity.gitconfig");
+    fs::write(
+        &onbranch_include,
+        "[user]\n\tname = Branch Git Author\n\temail = branch-git@example.invalid\n",
+    )
+    .required("write onbranch identity include");
+    let local_git_config_path = root.join(".git").join("config");
+    let original_local_git_config =
+        fs::read_to_string(&local_git_config_path).required("read local git config");
+    let mut local_git_config = original_local_git_config.clone();
+    local_git_config.push_str(&format!(
+        "\n[includeIf \"onbranch:{head_branch}\"]\n\tpath = onbranch-identity.gitconfig\n"
+    ));
+    fs::write(&local_git_config_path, local_git_config)
+        .required("append onbranch include to local git config");
+    fs::write(&target_path, b"v1a\n").required("write onbranch git fallback test file");
+    let onbranch_submit = assert_success(
+        &crate::render_at_with_home(
+            root,
+            &home.0,
+            ["submit", "-d", "Onbranch git fallback submit"],
+        ),
+        "submit",
+    );
+    let onbranch_oid = Oid::from_str(
+        onbranch_submit["data"][0]["commit"]
+            .as_str()
+            .required("read onbranch submit commit"),
+    )
+    .required("parse onbranch submit commit");
+    let onbranch_commit = git
+        .find_commit(onbranch_oid)
+        .required("find onbranch submit commit");
+    assert_eq!(
+        onbranch_commit
+            .author()
+            .name()
+            .required("read onbranch author name"),
+        "Branch Git Author"
+    );
+    assert_eq!(
+        onbranch_commit
+            .author()
+            .email()
+            .required("read onbranch author email"),
+        "branch-git@example.invalid"
+    );
+    fs::write(&local_git_config_path, &original_local_git_config)
+        .required("restore local git config after onbranch check");
+
+    fs::write(&target_path, b"v1b\n").required("write mixed identity test file");
+    assert_success(
+        &crate::render_at_with_home(
+            root,
+            &home.0,
+            ["config", "set", "user.name", "Profile Author", "-p"],
+        ),
+        "config",
+    );
+    let mixed_submit = assert_success(
+        &crate::render_at_with_home(root, &home.0, ["submit", "-d", "Mixed soda and git submit"]),
+        "submit",
+    );
+    let mixed_oid = Oid::from_str(
+        mixed_submit["data"][0]["commit"]
+            .as_str()
+            .required("read mixed submit commit"),
+    )
+    .required("parse mixed submit commit");
+    let mixed_commit = git
+        .find_commit(mixed_oid)
+        .required("find mixed submit commit");
+    assert_eq!(
+        mixed_commit
+            .author()
+            .name()
+            .required("read mixed author name"),
+        "Profile Author"
+    );
+    assert_eq!(
+        mixed_commit
+            .author()
+            .email()
+            .required("read mixed author email"),
+        "git@example.invalid"
+    );
+
+    fs::write(&target_path, b"v1c\n").required("write missing email test file");
+    git_config
+        .set_str("user.email", "")
+        .required("mask git fallback author email");
+    let missing_email = crate::render_at_with_home(
+        root,
+        &home.0,
+        ["submit", "-d", "Missing email after profile user.name"],
+    );
+    assert_failed(&missing_email, "submit");
+    assert_eq!(
+        json_output(&missing_email)["error"],
+        "soda: repository user.email is not configured"
+    );
+
+    assert_success(
+        &crate::render_at_with_home(
+            root,
+            &home.0,
+            [
+                "config",
+                "set",
+                "user.email",
+                "profile@example.invalid",
+                "-p",
+            ],
+        ),
+        "config",
+    );
+    let profile_submit = assert_success(
+        &crate::render_at_with_home(root, &home.0, ["submit", "-d", "Profile identity submit"]),
+        "submit",
+    );
+    let profile_oid = Oid::from_str(
+        profile_submit["data"][0]["commit"]
+            .as_str()
+            .required("read profile submit commit"),
+    )
+    .required("parse profile submit commit");
+    let profile_commit = git
+        .find_commit(profile_oid)
+        .required("find profile submit commit");
+    assert_eq!(
+        profile_commit
+            .author()
+            .name()
+            .required("read profile author name"),
+        "Profile Author"
+    );
+    assert_eq!(
+        profile_commit
+            .author()
+            .email()
+            .required("read profile author email"),
+        "profile@example.invalid"
+    );
+    assert_eq!(
+        profile_commit
+            .committer()
+            .name()
+            .required("read profile committer name"),
+        "Profile Author"
+    );
+    assert_eq!(
+        profile_commit
+            .committer()
+            .email()
+            .required("read profile committer email"),
+        "profile@example.invalid"
+    );
+
+    fs::write(&target_path, b"v2\n").required("write workspace identity test file");
+    assert_success(
+        &crate::render_at_with_home(
+            root,
+            &home.0,
+            ["config", "set", "user.name", "Workspace Author"],
+        ),
+        "config",
+    );
+    assert_success(
+        &crate::render_at_with_home(
+            root,
+            &home.0,
+            ["config", "set", "user.email", "workspace@example.invalid"],
+        ),
+        "config",
+    );
+    let workspace_submit = assert_success(
+        &crate::render_at_with_home(root, &home.0, ["submit", "-d", "Workspace identity submit"]),
+        "submit",
+    );
+    let workspace_oid = Oid::from_str(
+        workspace_submit["data"][0]["commit"]
+            .as_str()
+            .required("read workspace submit commit"),
+    )
+    .required("parse workspace submit commit");
+    let workspace_commit = git
+        .find_commit(workspace_oid)
+        .required("find workspace submit commit");
+    assert_eq!(
+        workspace_commit
+            .author()
+            .name()
+            .required("read workspace author name"),
+        "Workspace Author"
+    );
+    assert_eq!(
+        workspace_commit
+            .author()
+            .email()
+            .required("read workspace author email"),
+        "workspace@example.invalid"
+    );
+    assert_eq!(
+        workspace_commit
+            .committer()
+            .name()
+            .required("read workspace committer name"),
+        "Workspace Author"
+    );
+    assert_eq!(
+        workspace_commit
+            .committer()
+            .email()
+            .required("read workspace committer email"),
+        "workspace@example.invalid"
+    );
+
+    fs::write(&target_path, b"v3\n").required("write cli override identity test file");
+    let cli_submit = assert_success(
+        &crate::render_at_with_home(
+            root,
+            &home.0,
+            [
+                "-g",
+                "user.name=Cli Author",
+                "-g",
+                "user.email=cli@example.invalid",
+                "submit",
+                "-d",
+                "CLI override identity submit",
+            ],
+        ),
+        "submit",
+    );
+    let cli_oid = Oid::from_str(
+        cli_submit["data"][0]["commit"]
+            .as_str()
+            .required("read cli override submit commit"),
+    )
+    .required("parse cli override submit commit");
+    let cli_commit = git
+        .find_commit(cli_oid)
+        .required("find cli override submit commit");
+    assert_eq!(
+        cli_commit.author().name().required("read cli author name"),
+        "Cli Author"
+    );
+    assert_eq!(
+        cli_commit
+            .author()
+            .email()
+            .required("read cli author email"),
+        "cli@example.invalid"
+    );
+    assert_eq!(
+        cli_commit
+            .committer()
+            .name()
+            .required("read cli committer name"),
+        "Cli Author"
+    );
+    assert_eq!(
+        cli_commit
+            .committer()
+            .email()
+            .required("read cli committer email"),
+        "cli@example.invalid"
     );
 }
