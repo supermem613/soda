@@ -33,7 +33,7 @@ function runSd(args, cwd) {
 export const SODA_COMMANDS = Object.freeze({
   status: 'sd status',
   diff: 'sd diff',
-  diffStat: 'sd status',
+  diffStat: 'sd diff -v stat',
   log: 'sd history',
   show: 'sd print <file>@<rev>',
   blame: 'sd annotate <file>',

@@ -347,7 +347,7 @@
       "path": [
         "diff"
       ],
-      "help": "Usage: sd diff [options] [files...]\n\nDiff opened files against have-revision\n\nOptions:\n  -c <cl>    filter by pending changelist or committed change\n  -s <name>  show the aggregate stream base-to-tip bundle as a read-only preview\n             (. = current stream)\n  -i <rev>   diff the committed range from this revision (read-only)\n  -t <rev>   end revision for -i range diff (default: HEAD)\n  -p <file>  diff the contents of a DPK pack (read-only)\n  -h         display help for command\n",
+      "help": "Usage: sd diff [options] [files...]\n\nDiff opened files against have-revision\n\nOptions:\n  -c <cl>    filter by pending changelist or committed change\n  -s <name>  show the aggregate stream base-to-tip bundle as a read-only preview\n             (. = current stream)\n  -i <rev>   diff the committed range from this revision (read-only)\n  -t <rev>   end revision for -i range diff (default: HEAD)\n  -p <file>  diff the contents of a DPK pack (read-only)\n  -v <view>  output projection: stat, patch, or full (default: full)\n  -h         display help for command\n",
       "arguments": [
         {
           "name": "files",
@@ -360,7 +360,8 @@
         "-s",
         "-i",
         "-t",
-        "-p"
+        "-p",
+        "-v"
       ]
     },
     {

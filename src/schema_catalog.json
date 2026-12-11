@@ -2073,6 +2073,12 @@
             "type": "string",
             "value": "<file>",
             "summary": "Diff the contents of a DPK pack (read-only)."
+          },
+          {
+            "name": "-v",
+            "type": "string",
+            "value": "<view>",
+            "summary": "Output projection: stat, patch, or full (default: full)."
           }
         ]
       },
@@ -2088,7 +2094,9 @@
         "diff -s .",
         "diff -i HEAD~3 -t HEAD",
         "diff -i main -t feature -- src/...",
-        "diff -p change.dpk"
+        "diff -p change.dpk",
+        "diff -v stat",
+        "diff -v patch"
       ],
       "arguments": [
         {
@@ -2138,6 +2146,16 @@
           "label": "Example 8",
           "command": "diff -p change.dpk",
           "explanation": "Diff opened files against have-revision."
+        },
+        {
+          "label": "Example 9",
+          "command": "diff -v stat",
+          "explanation": "Show the stat-only output projection."
+        },
+        {
+          "label": "Example 10",
+          "command": "diff -v patch",
+          "explanation": "Show the patch output projection."
         }
       ],
       "criticalCases": [
@@ -2179,6 +2197,12 @@
           "intent": "Diff the committed delta across a revision range.",
           "coverage": "full",
           "sd": "sd diff -i <a> -t <b>"
+        },
+        {
+          "git": "git diff --stat",
+          "intent": "Show a summary of changed files and line counts.",
+          "coverage": "full",
+          "sd": "sd diff -v stat"
         }
       ]
     },

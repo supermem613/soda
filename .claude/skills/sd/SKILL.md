@@ -64,6 +64,7 @@ VCS). Guard tests: `node --test scripts/vcs-mode.test.mjs` and
 | You'd reach for | Use `sd` instead |
 | --- | --- |
 | `git status` | `sd status` (or `sd status -s` for fast summary) |
+| `git diff --stat` | `sd diff -v stat` |
 | `git add <f>` | Auto-tracked in `default`; `sd assign -c <cl> <f>` / `sd chunk -c <cl> <f:a-b>` |
 | `git mv <src> <dst>` | `sd move [-f] [-n] [-c <cl>] <source...> <destination>` (handles case-only renames, CL/chunk ownership, undo) |
 | `git rm <f>` / `git rm --cached <f>` | `sd remove [-n] [-c <cl>] <path...>` / `sd remove -k [-n] [-c <cl>] <path...>` (keep-local requires an ignore rule) |
@@ -76,7 +77,7 @@ VCS). Guard tests: `node --test scripts/vcs-mode.test.mjs` and
 | `git fetch` / `pull` / `push` / sync | `sd pull -e` / `sd pull` / `sd push` / `sd sync` |
 | `git merge <branch>` | `sd merge <stream>` / `sd merge ancestry -d "..." <remote>/<branch>` |
 | `git stash` / `stash pop` | `sd shelf save [cl]` / `sd shelf restore [id]` |
-| `git log` / `show` / `diff` / `blame` | `sd history` / `sd describe` / `sd diff` / `sd filelog` / `sd annotate` / `sd print` |
+| `git log` / `show` / `diff` / `blame` | `sd history` / `sd describe` / `sd diff [-v stat\|patch\|full]` / `sd filelog` / `sd annotate` / `sd print` |
 | `git tag` | `sd label [-d "<msg>"] <name>` / `sd labels` |
 | `git rev-parse` | `sd status` (`head`, `branch`, `repoRoot`) / `sd describe <ref>` |
 
@@ -92,7 +93,7 @@ Load the reference that matches the task before running multi-step commands:
 | Resolving conflicts in any transaction | [Conflict workflow](references/conflict-workflow.md) | `conflicts`, `resolve` (`-u`/`-i`/`-b`/`-a`/`-c`), `continue`, `abort`, transaction matrix |
 | Isolated worktrees & PR-backed sidequests | [Sidequest workflows](references/sidequest/README.md) | All 15 `sidequest` verbs → [start](references/sidequest/start.md), [finish](references/sidequest/finish.md), [target-pull](references/sidequest/target-pull.md) |
 | Portable checkpoints, rewinds, shelves | [Packs and shelves](references/packs-and-shelves.md) | `pack` (`-s`/`-p`/`-i`/`-v`), `apply` (`-c`/`-f`/`-n`/`-d`), step rewind loop, `shelf` (`save`/`list`/`show`/`restore`/`delete`) |
-| Read-only history, diffs, blame, viewers | [Inspecting history](references/history-inspection.md) | `status`, `history`, `describe`, `diff` (`-c`/`-i`/`-t`/`-s`/`-p`), `files`, `print`, `filelog` (`-s`/`-l`), `annotate`, `materialize`, `tdiff`, `vdiff` |
+| Read-only history, diffs, blame, viewers | [Inspecting history](references/history-inspection.md) | `status`, `history`, `describe`, `diff` (`-c`/`-i`/`-t`/`-s`/`-p`/`-v`), `files`, `print`, `filelog` (`-s`/`-l`), `annotate`, `materialize`, `tdiff`, `vdiff` |
 | Command timeline & snapshot undo/redo | [Journal, undo, and redo](references/journal-and-undo.md) | `journal` (`undoable`/`redoable`/detail), `undo`, `redo`, undo retention hygiene |
 | Stale markers, health, archives, hooks | [Recovery cookbook](references/recovery.md) | `recovery` (`scan`/`fix`/`export`/`import`), `doctor [fix]`, `repair`, `hooks`, `report` |
 | Settings, interlock, perf, self-update | [Config and diagnostics](references/config-and-diagnostics.md) | `config` (all 22 keys, `repo-defaults`, `migrate`), `hooks`, `dev git-interlock`, `dev perf` & `-z`, `report`, `update`, `schema`, `help`, `-g <key>=<value>` |

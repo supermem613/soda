@@ -49,17 +49,19 @@ There is no single `git show <sha>` equivalent; compose two read commands.
 ```text
 sd describe <sha>   # commit message / body. Accepts a short (7-char) or full SHA
                     # from ANY author, not just your own changelists.
-sd diff -c <sha>    # per-file entries for that committed change:
-                    #   { path, action, additions, deletions, diff }
-                    # additions/deletions ARE the --stat; diff is the full patch.
+sd diff -c <sha> -v stat   # compact stat-only counts; no patch or full-body bloat
+sd diff -c <sha> -v patch  # unified hunks; no full file images
+sd diff -c <sha> -v full   # full-content view (default)
 ```
 
 - `sd describe <sha>` → the `git show <sha>` message header/body.
-- `sd diff -c <sha>` → the `git show <sha> --stat` file list + counts, plus the
-  full unified diff in the same call.
+- `sd diff -c <sha> -v stat` → compact `git show <sha> --stat`-style file list
+  and counts without patch or full-body bloat.
+- `sd diff -c <sha> -v patch` → unified hunks without full file images.
+- `sd diff -c <sha> -v full` → the complete view; `full` is the default.
 
 Known gap: `sd describe` does not itself emit a file list or diffstat, so the
-`--stat` view requires the second `sd diff -c` call. That is the intended path,
+stat view requires the second `sd diff -c <sha> -v stat` call. That is the intended path,
 not a workaround.
 
 ## A single file's revision history (`sd filelog`)
@@ -93,6 +95,9 @@ the shell does not treat `@` specially.
 
 ```text
 sd diff                          # pending worktree diff across opened files
+sd diff -v stat                  # compact per-file stat counts
+sd diff -v patch                 # unified hunks without full file images
+sd diff -v full                  # full-content view (default)
 sd diff -- <path...>             # pending worktree diff scoped to opened paths
 sd diff -c <cl-or-sha>           # diff one pending CL or one committed change (SHA/ref)
 sd diff -i <a> -t <b> [paths...] # committed range diff (<a>..<b>); -t defaults to HEAD
@@ -100,9 +105,11 @@ sd diff -s <stream>              # diff against another stream or sidequest stre
 sd diff -p <file.dpk>            # inspect the diff inside a .dpk pack file
 ```
 
-Each record carries `{ path, action, additions, deletions, diff }`, so agents
-read structured counts and patches directly. `-i` (from revision) is read-only
-and cannot combine with `-c`, `-s`, or `-p`.
+`-v <stat|patch|full>` selects the diff projection; omit it or use `full` for
+the complete view. `-v stat` gives compact stat-only counts. `-v patch` gives
+unified hunks without full file images. `sd diff -c <sha> -v stat` gives compact
+stat-only counts without patch or full-body bloat. `-i` (from revision) is
+read-only and cannot combine with `-c`, `-s`, or `-p`.
 
 ## Interactive viewers for humans (`sd tdiff`, `sd vdiff`)
 

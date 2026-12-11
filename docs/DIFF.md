@@ -180,6 +180,12 @@ actions that funnel through the conflict-resolution contract in
 ```bash
 sd diff            # all opened files, grouped by CL
 sd diff -c <cl>    # one pending CL (chunk-scoped), or one submitted CL's patch
+sd diff -v stat                 # compact per-file counts
+sd diff -v patch                # unified hunks without full file images
+sd diff -v full                 # full-content view (default)
+sd diff -c <cl> -v stat         # compact counts for one CL or commit
+sd diff -i <a> -t <b> -v patch  # patch hunks for a committed range
+sd diff -p <file.dpk> -v stat   # compact counts for a portable pack
 sd diff -- <path>
 sd diff -c <cl> -- <path>
 sd diff .          # opened files under the invocation directory
@@ -223,44 +229,26 @@ returns). See "The bundle" below for the full stream; this section documents the
 
 ### Small review views
 
-Narrow the selection first, then project the successful JSON envelope for
-display. `data` is an array of kind-discriminated records. The default
-full-content output stays unchanged; this review view omits chunk records and
-full-image facets. It is not a preservation or apply bundle. Keep the full
-bundle when reconstructing or preserving changes.
+Use `-v <stat|patch|full>` to choose the machine projection after narrowing the
+selection. `full` is the default and preserves the complete bundle:
 
-```javascript
-function reviewDiff(result) {
-  if (result.ok !== true) {
-    throw new Error(result.error);
-  }
-
-  return {
-    ...result,
-    data: result.data
-      .filter(
-        (record) => record.kind === "meta" || record.kind === "file",
-      )
-      .map((record) => {
-        if (record.kind === "meta") {
-          return record;
-        }
-
-        const {
-          kind,
-          path,
-          action,
-          cl,
-          additions,
-          deletions,
-          diff,
-        } = record;
-
-        return { kind, path, action, cl, additions, deletions, diff };
-      }),
-  };
-}
+```bash
+sd diff -v stat                 # compact per-file counts
+sd diff -v patch                # unified hunks without full file images
+sd diff -v full                 # complete full-content view
+sd diff -c <cl> -v stat         # compact counts for one CL or commit
+sd diff -i <a> -t <b> -v patch  # hunks for a committed range
+sd diff -p <file.dpk> -v stat   # compact counts for a portable pack
 ```
+
+For `stat`, each projected file record has exactly
+`kind, path, action, oldPath, newPath, type, additions, deletions`, plus `cl`
+on non-DPK records. `patch` adds `format` and `diff` to that same projection.
+Both views omit `oldContent`, `newContent`, `orig`, `changed`, `context`,
+`source`, `ocd`, `depotSpec`, `baseRev`, `mappedSpec`, `readOnly`, and
+`passthrough`. They preserve `meta` and `chunk` records. These compact views are
+for review, not preservation or apply: keep `-v full` or omit `-v` for the full
+bundle.
 
 ### File tile fields (`kind:"file"`)
 
