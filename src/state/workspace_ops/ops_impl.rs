@@ -805,6 +805,11 @@ pub fn assign_chunk(
         timestamp,
     } = request;
     require_changelist(state, changelist)?;
+    let effective_fallback = if fallback_cl == changelist {
+        DEFAULT_CHANGELIST
+    } else {
+        fallback_cl
+    };
     let opened = state
         .changelists
         .values()
@@ -812,7 +817,7 @@ pub fn assign_chunk(
         .find(|file| file.depot_path == depot_path)
         .cloned();
     if opened.is_some() {
-        require_changelist(state, fallback_cl)?;
+        require_changelist(state, effective_fallback)?;
     }
     let aligned = crate::chunks::align_lines(head, work);
     let mut change_count = 0usize;
@@ -856,7 +861,7 @@ pub fn assign_chunk(
 
     let ownership = state.chunk_ownership.get_or_insert_with(BTreeMap::new);
     let assignments = ownership.entry(depot_path.to_owned()).or_default();
-    if fallback_cl != DEFAULT_CHANGELIST {
+    if effective_fallback != DEFAULT_CHANGELIST {
         let mut change_idx = 0usize;
         for segment in &aligned {
             if let crate::chunks::DiffSegment::Change {
@@ -887,7 +892,7 @@ pub fn assign_chunk(
                         assignments.push(ChunkAssignment {
                             head_start: fallback_head_start,
                             head_lines: fallback_head_lines,
-                            cl: fallback_cl.to_owned(),
+                            cl: effective_fallback.to_owned(),
                             sig: Some(chunk_signature(head_lines, new_lines)),
                         });
                     }
@@ -900,39 +905,22 @@ pub fn assign_chunk(
         existing.head_start != assignment.head_start || existing.head_lines != assignment.head_lines
     });
     assignments.push(assignment);
-    let fallback_has_assignment = fallback_cl != DEFAULT_CHANGELIST
-        && fallback_cl != changelist
-        && assignments
-            .iter()
-            .any(|assignment| assignment.cl == fallback_cl);
     if let Some(mut file) = opened {
         file.auto = Some(false);
         file.opened_at = timestamp.to_owned();
         // WHY: File membership lets submit and revert reach chunk ownership.
         let normalized_depot_path = normalize_workspace_path(depot_path);
-        if fallback_cl != DEFAULT_CHANGELIST
-            && fallback_cl != changelist
-            && !fallback_has_assignment
+        let value = state
+            .changelists
+            .get_mut(effective_fallback)
+            .ok_or_else(|| WorkspaceOpError::MissingChangelist(effective_fallback.to_owned()))?;
+        if !value
+            .files
+            .iter()
+            .any(|entry| normalize_workspace_path(&entry.depot_path) == normalized_depot_path)
         {
-            if let Some(fallback) = state.changelists.get_mut(fallback_cl) {
-                fallback.files.retain(|entry| {
-                    normalize_workspace_path(&entry.depot_path) != normalized_depot_path
-                });
-                fallback.updated_at = timestamp.to_owned();
-            }
-        } else {
-            let value = state
-                .changelists
-                .get_mut(fallback_cl)
-                .ok_or_else(|| WorkspaceOpError::MissingChangelist(fallback_cl.to_owned()))?;
-            if !value
-                .files
-                .iter()
-                .any(|entry| normalize_workspace_path(&entry.depot_path) == normalized_depot_path)
-            {
-                value.files.push(file.clone());
-                value.updated_at = timestamp.to_owned();
-            }
+            value.files.push(file.clone());
+            value.updated_at = timestamp.to_owned();
         }
         let value = state
             .changelists
@@ -956,7 +944,7 @@ pub fn assign_chunk(
     crate::chunks::chunk_views_from_segments(
         &aligned,
         assignments_for(state, depot_path),
-        fallback_cl,
+        effective_fallback,
     )
     .into_iter()
     .nth(index)

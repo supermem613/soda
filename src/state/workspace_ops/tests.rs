@@ -594,16 +594,7 @@ fn assign_file_cleans_source_assignments_and_empty_named_source() {
         state.changelists[DEFAULT_CHANGELIST].files[0].auto,
         Some(false)
     );
-    assert_eq!(
-        state
-            .chunk_ownership
-            .as_ref()
-            .required("remaining assignments")["//depot/src/main.rs"]
-            .iter()
-            .map(|assignment| assignment.cl.as_str())
-            .collect::<Vec<_>>(),
-        vec![DEFAULT_CHANGELIST]
-    );
+    assert_eq!(state.chunk_ownership, None);
 }
 
 #[test]
