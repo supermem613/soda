@@ -1062,3 +1062,615 @@ fn doctor_fix_migrates_no_prior_generation_hooks_when_hooks_path_is_dev_null_or_
     }
     Ok(())
 }
+
+fn legacy_v1_old_flat_hook_body(blocked_verb: &str, guidance: &str) -> String {
+    [
+        "#!/bin/sh",
+        "",
+        "hook_dir=$(CDPATH= cd -- \"$(dirname \"$0\")\" && pwd)",
+        "hook_path=$0",
+        "prior_hook_path=\"$hook_path.old\"",
+        "guard_path=\"$hook_dir/.dispatching-$(basename \"$hook_path\")\"",
+        "",
+        "if [ -f \"$guard_path\" ]; then",
+        "  echo 'soda: managed hook recursion detected' >&2",
+        "  exit 1",
+        "fi",
+        "",
+        "if [ \"$(git config --bool --get soda.gitInterlock.allow 2>/dev/null)\" = \"true\" ]; then",
+        "  if [ -f \"$prior_hook_path\" ]; then",
+        "    : > \"$guard_path\"",
+        "    \"$prior_hook_path\" \"$@\"",
+        "    status=$?",
+        "    rm -f \"$guard_path\"",
+        "    exit \"$status\"",
+        "  fi",
+        "  exit 0",
+        "fi",
+        "",
+        "if [ -f \"$hook_dir/.developer-disabled\" ] || [ -f \"$hook_dir/.disabled\" ]; then",
+        "  exit 0",
+        "fi",
+        "",
+        &format!("echo 'soda: raw git {blocked_verb} blocked in this sd-powered repo' >&2"),
+        &format!("echo 'Use \"{guidance}\" instead.' >&2"),
+        "exit 1",
+        "",
+    ]
+    .join("\n")
+}
+
+fn replace_with_legacy_v1_old_flat_managed_hooks(root: &Path) -> TestResult {
+    let hooks_root = root.join(".sd").join("git-hooks");
+    if hooks_root.exists() {
+        fs::remove_dir_all(&hooks_root)?;
+    }
+    fs::create_dir_all(&hooks_root)?;
+    for (name, blocked_verb, guidance) in [
+        ("pre-commit", "commit", "sd submit"),
+        ("reference-transaction", "commit", "sd submit"),
+        ("pre-push", "push", "sd push"),
+    ] {
+        fs::write(
+            hooks_root.join(name),
+            legacy_v1_old_flat_hook_body(blocked_verb, guidance),
+        )?;
+    }
+    let metadata_path = Fixture::interlock_metadata_path(root);
+    if metadata_path.exists() {
+        fs::remove_file(&metadata_path)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn doctor_fix_migrates_legacy_old_hook_flat_guards_without_provenance() -> TestResult {
+    // WHY: Older Soda v1 flat hooks used `$hook_path.old` and no SODA_GIT_INTERLOCK_ALLOW check; doctor fix must auto-migrate when no `.old` user hook exists.
+    {
+        let fixture = Fixture::new()?;
+        replace_with_legacy_v1_old_flat_managed_hooks(&fixture.origin)?;
+        let hooks_root = fixture.origin.join(".sd").join("git-hooks");
+        {
+            let repository = Repository::open(&fixture.origin)?;
+            repository
+                .config()?
+                .set_str("core.hooksPath", &slash_path(&hooks_root))?;
+        }
+
+        let doctor = fixture.output(&fixture.origin, &["doctor"])?;
+        let doctor_json: Value = serde_json::from_slice(&doctor.stdout)?;
+        let issues = doctor_json["data"].as_array().ok_or("doctor issues")?;
+        assert!(
+            issues
+                .iter()
+                .any(|item| item["issueKind"] == "legacy-git-interlock"),
+            "older Soda v1 flat hooks must be detected as legacy-git-interlock:\n{}",
+            output_text(&doctor)
+        );
+
+        let repaired = fixture.output(&fixture.origin, &["doctor", "fix"])?;
+        assert_eq!(
+            repaired.status.code(),
+            Some(0),
+            "doctor fix must migrate older Soda v1 flat hooks automatically:\n{}",
+            output_text(&repaired)
+        );
+        let hooks_status = fixture.cli(&fixture.origin, &["hooks", "status"])?;
+        assert_eq!(hooks_status["healthy"], true, "{hooks_status}");
+        assert_eq!(hooks_status["protected"], true, "{hooks_status}");
+        let metadata: Value = serde_json::from_slice(&fs::read(
+            Fixture::interlock_metadata_path(&fixture.origin),
+        )?)?;
+        assert_eq!(metadata["priorHooksPath"], "", "{metadata}");
+        let post_doctor = fixture.cli(&fixture.origin, &["doctor"])?;
+        assert_eq!(
+            post_doctor.as_array().map(Vec::len),
+            Some(0),
+            "{post_doctor}"
+        );
+    }
+
+    // WHY: A `.old` prior hook file signals user hook content that auto-migration must not discard.
+    {
+        let fixture = Fixture::new()?;
+        replace_with_legacy_v1_old_flat_managed_hooks(&fixture.origin)?;
+        let hooks_root = fixture.origin.join(".sd").join("git-hooks");
+        let old_hook = hooks_root.join("pre-commit.old");
+        fs::write(&old_hook, "#!/bin/sh\nexit 0\n")?;
+        {
+            let repository = Repository::open(&fixture.origin)?;
+            repository
+                .config()?
+                .set_str("core.hooksPath", &slash_path(&hooks_root))?;
+        }
+
+        let refused = fixture.output(&fixture.origin, &["doctor", "fix"])?;
+        assert_eq!(
+            refused.status.code(),
+            Some(1),
+            "presence of pre-commit.old must block auto-migration:\n{}",
+            output_text(&refused)
+        );
+        assert!(
+            old_hook.is_file(),
+            "refused auto-migration must preserve pre-commit.old"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn uninit_refuses_to_delete_sd_when_managed_hooks_path_lacks_provenance() -> TestResult {
+    let fixture = Fixture::new()?;
+    replace_with_legacy_v1_old_flat_managed_hooks(&fixture.origin)?;
+    let hooks_root = fixture.origin.join(".sd").join("git-hooks");
+    let configured_hooks_path = slash_path(&hooks_root);
+    {
+        let repository = Repository::open(&fixture.origin)?;
+        repository
+            .config()?
+            .set_str("core.hooksPath", &configured_hooks_path)?;
+    }
+
+    let output = fixture.output(&fixture.origin, &["uninit"])?;
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "sd uninit must fail instead of deleting .sd while retaining a managed core.hooksPath:\n{}",
+        output_text(&output)
+    );
+    assert!(
+        fixture.origin.join(".sd").is_dir(),
+        "failed sd uninit must keep .sd intact when core.hooksPath still targets .sd/git-hooks"
+    );
+    assert!(
+        hooks_root.join("pre-commit").is_file(),
+        "failed sd uninit must preserve existing managed hook scripts in .sd/git-hooks"
+    );
+    let repository = Repository::open(&fixture.origin)?;
+    assert_eq!(
+        repository.config()?.get_string("core.hooksPath")?,
+        configured_hooks_path
+    );
+
+    // WHY: Case-folded generation spellings on Windows (e.g. GEN-*) resolve to the same active managed generation and must also block uninit.
+    {
+        let gen_fixture = Fixture::new_with_origin_provenance()?;
+        let active_gen = Fixture::managed_hooks_dir(&gen_fixture.origin);
+        let gen_name = active_gen
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("active generation name")?;
+        let configured_gen = if cfg!(windows) {
+            active_gen
+                .parent()
+                .ok_or("active generation parent")?
+                .join(format!("GEN-{}", gen_name.trim_start_matches("gen-")))
+        } else {
+            active_gen.clone()
+        };
+        let configured_gen_str = slash_path(&configured_gen);
+        fs::remove_file(Fixture::interlock_metadata_path(&gen_fixture.origin))?;
+        {
+            let repo = Repository::open(&gen_fixture.origin)?;
+            repo.config()?
+                .set_str("core.hooksPath", &configured_gen_str)?;
+        }
+
+        let gen_output = gen_fixture.output(&gen_fixture.origin, &["uninit"])?;
+        assert_eq!(
+            gen_output.status.code(),
+            Some(1),
+            "sd uninit must fail when core.hooksPath targets an active generation without provenance:\n{}",
+            output_text(&gen_output)
+        );
+        assert!(
+            gen_fixture.origin.join(".sd").is_dir(),
+            "refused sd uninit must keep .sd intact for generation hooksPath"
+        );
+        assert!(
+            active_gen.join("pre-commit").is_file(),
+            "refused sd uninit must preserve active generation hook scripts"
+        );
+    }
+
+    // WHY: An external junction or symlink targeting a subdirectory inside .sd (directly, with leading whitespace, or via `link/..`) must still block uninit from deleting .sd.
+    {
+        let link_fixture = Fixture::new()?;
+        let custom_inside_sd = link_fixture.origin.join(".sd").join("custom-hooks");
+        let nested_inside_sd = custom_inside_sd.join("nested");
+        fs::create_dir_all(&nested_inside_sd)?;
+        fs::write(custom_inside_sd.join("pre-commit"), "#!/bin/sh\nexit 0\n")?;
+        let link_path = link_fixture.origin.join("hooks-alias");
+        let spaced_link_path = link_fixture.origin.join(" hooks-alias");
+        let nested_link_path = link_fixture.origin.join("hooks-nested-alias");
+        #[cfg(windows)]
+        {
+            for (alias, target) in [
+                (&link_path, &custom_inside_sd),
+                (&spaced_link_path, &custom_inside_sd),
+                (&nested_link_path, &nested_inside_sd),
+            ] {
+                let status = std::process::Command::new("cmd")
+                    .args([
+                        "/C",
+                        "mklink",
+                        "/J",
+                        &alias.to_string_lossy(),
+                        &target.to_string_lossy(),
+                    ])
+                    .status()?;
+                assert!(status.success(), "mklink /J must succeed");
+            }
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&custom_inside_sd, &link_path)?;
+            std::os::unix::fs::symlink(&custom_inside_sd, &spaced_link_path)?;
+            std::os::unix::fs::symlink(&nested_inside_sd, &nested_link_path)?;
+        }
+
+        let managed_hooks_dir = Fixture::managed_hooks_dir(&link_fixture.origin);
+        assert!(
+            managed_hooks_dir.join("pre-commit").is_file(),
+            "fixture must start with managed pre-commit hook"
+        );
+        for configured_hooks_path in [
+            slash_path(&link_path),
+            " hooks-alias".to_owned(),
+            "hooks-nested-alias/..".to_owned(),
+        ] {
+            {
+                let repo = Repository::open(&link_fixture.origin)?;
+                repo.config()?
+                    .set_str("core.hooksPath", &configured_hooks_path)?;
+            }
+
+            let link_output = link_fixture.output(&link_fixture.origin, &["uninit"])?;
+            assert_eq!(
+                link_output.status.code(),
+                Some(1),
+                "sd uninit must refuse when `{configured_hooks_path}` resolves inside .sd:\n{}",
+                output_text(&link_output)
+            );
+            assert!(
+                custom_inside_sd.join("pre-commit").is_file(),
+                "refused sd uninit must preserve target hooks inside .sd for `{configured_hooks_path}`"
+            );
+            assert!(
+                managed_hooks_dir.join("pre-commit").is_file(),
+                "refused sd uninit must not delete managed hooks before rejecting `{configured_hooks_path}`"
+            );
+        }
+
+        #[cfg(windows)]
+        {
+            let _ = fs::remove_dir(&link_path);
+            let _ = fs::remove_dir(&spaced_link_path);
+            let _ = fs::remove_dir(&nested_link_path);
+        }
+        #[cfg(unix)]
+        {
+            let _ = fs::remove_file(&link_path);
+            let _ = fs::remove_file(&spaced_link_path);
+            let _ = fs::remove_file(&nested_link_path);
+        }
+    }
+
+    // WHY: Valid provenance restoring a prior core.hooksPath inside .sd must still prevent uninit from deleting .sd.
+    {
+        let restored_fixture = Fixture::new()?;
+        fs::remove_dir_all(restored_fixture.origin.join(".sd").join("git-hooks"))?;
+        let custom_inside_sd = restored_fixture.origin.join(".sd").join("custom-hooks");
+        fs::create_dir_all(&custom_inside_sd)?;
+        fs::write(custom_inside_sd.join("pre-commit"), "#!/bin/sh\nexit 0\n")?;
+        {
+            let repo = Repository::open(&restored_fixture.origin)?;
+            repo.config()?
+                .set_str("core.hooksPath", ".sd/custom-hooks")?;
+        }
+        restored_fixture.cli(&restored_fixture.origin, &["init"])?;
+        assert!(
+            custom_inside_sd.join("pre-commit").is_file(),
+            "sd init must leave adopted custom-hooks intact"
+        );
+        let restored_output = restored_fixture.output(&restored_fixture.origin, &["uninit"])?;
+        assert_eq!(
+            restored_output.status.code(),
+            Some(1),
+            "sd uninit must refuse when restored core.hooksPath points inside .sd:\n{}",
+            output_text(&restored_output)
+        );
+        assert!(
+            custom_inside_sd.join("pre-commit").is_file(),
+            "refused sd uninit must preserve restored hooks inside .sd"
+        );
+        assert!(
+            Fixture::managed_hooks_dir(&restored_fixture.origin)
+                .join("pre-commit")
+                .is_file(),
+            "refused sd uninit must preserve managed hooks when restored prior path targets .sd"
+        );
+    }
+
+    // WHY: Worktree-scoped config.worktree overriding core.hooksPath inside .sd must also block uninit from deleting .sd.
+    {
+        let wt_cfg_fixture = Fixture::new_with_origin_provenance()?;
+        let custom_inside_sd = wt_cfg_fixture.origin.join(".sd").join("custom-hooks");
+        fs::create_dir_all(&custom_inside_sd)?;
+        fs::write(custom_inside_sd.join("pre-commit"), "#!/bin/sh\nexit 0\n")?;
+        {
+            let repo = Repository::open(&wt_cfg_fixture.origin)?;
+            let mut config = repo.config()?;
+            config.set_bool("extensions.worktreeConfig", true)?;
+            fs::write(
+                repo.path().join("config.worktree"),
+                "[core]\n\thooksPath = .sd/custom-hooks\n",
+            )?;
+        }
+
+        let wt_output = wt_cfg_fixture.output(&wt_cfg_fixture.origin, &["uninit"])?;
+        assert_eq!(
+            wt_output.status.code(),
+            Some(1),
+            "sd uninit must refuse when config.worktree targets hooks inside .sd:\n{}",
+            output_text(&wt_output)
+        );
+        assert!(
+            custom_inside_sd.join("pre-commit").is_file(),
+            "refused sd uninit must preserve hooks targeted by config.worktree"
+        );
+        assert!(
+            Fixture::managed_hooks_dir(&wt_cfg_fixture.origin)
+                .join("pre-commit")
+                .is_file(),
+            "refused sd uninit must preserve managed hooks when config.worktree targets .sd"
+        );
+    }
+
+    // WHY: Relative shared core.hooksPath (for example `../.sd/git-hooks`) can resolve inside origin/.sd from a nested linked worktree even when it resolves outside from origin.
+    {
+        let rel_wt_fixture = Fixture::new()?;
+        replace_with_legacy_v1_old_flat_managed_hooks(&rel_wt_fixture.origin)?;
+        let nested_worktree = rel_wt_fixture.origin.join("nested-wt");
+        {
+            let origin_repo = Repository::open(&rel_wt_fixture.origin)?;
+            let commit = origin_repo.head()?.peel_to_commit()?;
+            let branch = origin_repo.branch("nested-wt-branch", &commit, false)?;
+            let mut options = WorktreeAddOptions::new();
+            options.reference(Some(branch.get()));
+            origin_repo.worktree("nested-wt", &nested_worktree, Some(&options))?;
+            origin_repo
+                .config()?
+                .set_str("core.hooksPath", "../.sd/git-hooks")?;
+        }
+
+        let rel_output = rel_wt_fixture.output(&rel_wt_fixture.origin, &["uninit"])?;
+        assert_eq!(
+            rel_output.status.code(),
+            Some(1),
+            "sd uninit must refuse when a relative shared core.hooksPath resolves inside .sd from a linked worktree:\n{}",
+            output_text(&rel_output)
+        );
+        assert!(
+            rel_wt_fixture
+                .origin
+                .join(".sd")
+                .join("git-hooks")
+                .join("pre-commit")
+                .is_file(),
+            "refused sd uninit must preserve hooks targeted via a linked worktree relative path"
+        );
+    }
+
+    // WHY: Conditional includeIf predicates skipped by libgit2 (such as hasconfig:remote.*.url:*) must still block uninit when they supply a core.hooksPath inside .sd.
+    {
+        let include_fixture = Fixture::new_with_origin_provenance()?;
+        let custom_inside_sd = include_fixture.origin.join(".sd").join("custom-hooks");
+        fs::create_dir_all(&custom_inside_sd)?;
+        fs::write(custom_inside_sd.join("pre-commit"), "#!/bin/sh\nexit 0\n")?;
+        let extra_config = include_fixture.origin.join(".git").join(" extra-hooks.cfg");
+        fs::write(&extra_config, "[core]\n\thooksPath = .sd/custom-hooks\n")?;
+        {
+            let origin_repo = Repository::open(&include_fixture.origin)?;
+            let mut config = origin_repo.config()?;
+            config.set_str(
+                "includeIf.hasconfig:remote.*.url:https://example.invalid/**.path",
+                " extra-hooks.cfg",
+            )?;
+        }
+
+        let include_output = include_fixture.output(&include_fixture.origin, &["uninit"])?;
+        assert_eq!(
+            include_output.status.code(),
+            Some(1),
+            "sd uninit must refuse when includeIf hasconfig supplies core.hooksPath inside .sd:\n{}",
+            output_text(&include_output)
+        );
+        assert!(
+            custom_inside_sd.join("pre-commit").is_file(),
+            "refused sd uninit must preserve hooks targeted by includeIf hasconfig"
+        );
+        assert!(
+            Fixture::managed_hooks_dir(&include_fixture.origin)
+                .join("pre-commit")
+                .is_file(),
+            "refused sd uninit must preserve managed hooks when includeIf targets .sd"
+        );
+    }
+
+    // WHY: Home-relative ~/ include targets must expand via platform_home_dir even when ~/.gitconfig does not exist.
+    {
+        let tilde_fixture = Fixture::new_with_origin_provenance()?;
+        let _ = fs::remove_file(tilde_fixture.home.join(".gitconfig"));
+        let custom_inside_sd = tilde_fixture.origin.join(".sd").join("custom-hooks");
+        fs::create_dir_all(&custom_inside_sd)?;
+        fs::write(custom_inside_sd.join("pre-commit"), "#!/bin/sh\nexit 0\n")?;
+        let home_include = tilde_fixture.home.join("extra-tilde-hooks.cfg");
+        fs::write(&home_include, "[core]\n\thooksPath = .sd/custom-hooks\n")?;
+        {
+            let origin_repo = Repository::open(&tilde_fixture.origin)?;
+            let mut config = origin_repo.config()?;
+            config.set_str(
+                "includeIf.hasconfig:remote.*.url:https://example.invalid/**.path",
+                "~/extra-tilde-hooks.cfg",
+            )?;
+        }
+
+        let tilde_output = tilde_fixture.output(&tilde_fixture.origin, &["uninit"])?;
+        assert_eq!(
+            tilde_output.status.code(),
+            Some(1),
+            "sd uninit must refuse when ~/ includeIf supplies core.hooksPath inside .sd without ~/.gitconfig:\n{}",
+            output_text(&tilde_output)
+        );
+        assert!(
+            custom_inside_sd.join("pre-commit").is_file(),
+            "refused sd uninit must preserve hooks targeted by ~/ includeIf"
+        );
+        assert!(
+            Fixture::managed_hooks_dir(&tilde_fixture.origin)
+                .join("pre-commit")
+                .is_file(),
+            "refused sd uninit must preserve managed hooks when ~/ includeIf targets .sd"
+        );
+    }
+
+    // WHY: When uninstall would unset core.hooksPath, Git falls back to .git/hooks; if .git/hooks is a
+    // symlink/junction pointing inside .sd, uninit must refuse before modifying config or deleting .sd.
+    {
+        let default_hooks_fixture = Fixture::new_with_origin_provenance()?;
+        let managed_hooks_dir = Fixture::managed_hooks_dir(&default_hooks_fixture.origin);
+        let custom_inside_sd = default_hooks_fixture
+            .origin
+            .join(".sd")
+            .join("custom-hooks");
+        fs::create_dir_all(&custom_inside_sd)?;
+        fs::write(custom_inside_sd.join("pre-commit"), "#!/bin/sh\nexit 0\n")?;
+        let git_hooks_dir = default_hooks_fixture.origin.join(".git").join("hooks");
+        if git_hooks_dir.exists() {
+            fs::remove_dir_all(&git_hooks_dir)?;
+        }
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &git_hooks_dir.to_string_lossy(),
+                    &custom_inside_sd.to_string_lossy(),
+                ])
+                .status()?;
+            assert!(status.success(), "mklink /J for .git/hooks must succeed");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&custom_inside_sd, &git_hooks_dir)?;
+        }
+
+        let default_output =
+            default_hooks_fixture.output(&default_hooks_fixture.origin, &["uninit"])?;
+        assert_eq!(
+            default_output.status.code(),
+            Some(1),
+            "sd uninit must refuse when .git/hooks targets inside .sd:\n{}",
+            output_text(&default_output)
+        );
+        assert!(
+            custom_inside_sd.join("pre-commit").is_file(),
+            "refused sd uninit must preserve hooks targeted by .git/hooks"
+        );
+        assert!(
+            managed_hooks_dir.join("pre-commit").is_file(),
+            "refused sd uninit must preserve managed hooks when .git/hooks targets .sd"
+        );
+
+        #[cfg(windows)]
+        let _ = fs::remove_dir(&git_hooks_dir);
+        #[cfg(unix)]
+        let _ = fs::remove_file(&git_hooks_dir);
+    }
+    Ok(())
+}
+
+#[test]
+fn init_rolls_back_fresh_sd_workspace_when_interlock_install_fails() -> TestResult {
+    let fixture = Fixture::new()?;
+    let sd_dir = fixture.origin.join(".sd");
+    let hooks_root = sd_dir.join("git-hooks");
+    let dangling_hooks_path = slash_path(&hooks_root);
+    fs::remove_dir_all(&sd_dir)?;
+    {
+        let repository = Repository::open(&fixture.origin)?;
+        repository
+            .config()?
+            .set_str("core.hooksPath", &dangling_hooks_path)?;
+    }
+
+    let output = fixture.output(&fixture.origin, &["init"])?;
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "sd init must fail when core.hooksPath targets missing managed provenance:\n{}",
+        output_text(&output)
+    );
+    assert!(
+        output_text(&output).contains("missing Git interlock provenance"),
+        "expected provenance error from sd init:\n{}",
+        output_text(&output)
+    );
+    assert!(
+        !sd_dir.exists(),
+        "failed sd init on an existing git repo must roll back the newly created .sd directory"
+    );
+
+    // WHY: Re-running sd init when .sd already existed must preserve the pre-existing workspace even if interlock install fails.
+    fs::create_dir_all(&sd_dir)?;
+    let sentinel = sd_dir.join("sentinel.txt");
+    fs::write(&sentinel, "keep-me\n")?;
+    let reinit_output = fixture.output(&fixture.origin, &["init"])?;
+    assert_eq!(
+        reinit_output.status.code(),
+        Some(1),
+        "re-init with missing managed provenance must still fail:\n{}",
+        output_text(&reinit_output)
+    );
+    assert!(
+        sentinel.is_file(),
+        "failed re-init must not delete a pre-existing .sd workspace"
+    );
+
+    // WHY: When sd init creates .git in a non-git directory that already had .sd and then fails,
+    // rollback must remove only the newly created .git and keep the pre-existing .sd intact.
+    let non_git_dir = fixture.base.join("non-git-with-sd");
+    let pre_existing_sd = non_git_dir.join(".sd");
+    fs::create_dir_all(&pre_existing_sd)?;
+    let pre_existing_sentinel = pre_existing_sd.join("sentinel.txt");
+    fs::write(&pre_existing_sentinel, "keep-non-git-sd\n")?;
+    let global_gitconfig = fixture.home.join(".gitconfig");
+    let original_gitconfig = fs::read_to_string(&global_gitconfig).unwrap_or_default();
+    fs::write(
+        &global_gitconfig,
+        format!(
+            "{original_gitconfig}\n[core]\n\thooksPath = {}\n",
+            slash_path(&pre_existing_sd.join("git-hooks"))
+        ),
+    )?;
+    let non_git_output = fixture.output(&non_git_dir, &["init"])?;
+    assert_eq!(
+        non_git_output.status.code(),
+        Some(1),
+        "sd init in non-git dir with dangling global hooksPath must fail:\n{}",
+        output_text(&non_git_output)
+    );
+    assert!(
+        !non_git_dir.join(".git").exists(),
+        "failed sd init must roll back the newly created .git directory"
+    );
+    assert!(
+        pre_existing_sentinel.is_file(),
+        "failed sd init must preserve a pre-existing .sd directory when rolling back .git"
+    );
+    Ok(())
+}

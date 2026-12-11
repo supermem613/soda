@@ -1481,6 +1481,86 @@ mod p7 {
         );
         Ok(())
     }
+
+    #[test]
+    fn p7_interlock_uninit_preserves_legacy_v1_hooks_and_doctor_fix_migrates() -> TestResult {
+        let fixture = OracleFixture::new("p7-interlock-v1-legacy")?;
+        let sd_dir = fixture.root.join(".sd");
+        let hooks_dir = sd_dir.join("git-hooks");
+        fs::remove_dir_all(&hooks_dir)?;
+        fs::create_dir_all(&hooks_dir)?;
+        fs::remove_file(sd_dir.join("git-hooks-meta.json"))?;
+        for (name, verb, guidance) in [
+            ("pre-commit", "commit", "sd submit"),
+            ("reference-transaction", "commit", "sd submit"),
+            ("pre-push", "push", "sd push"),
+        ] {
+            let body = [
+                "#!/bin/sh",
+                "",
+                "hook_dir=$(CDPATH= cd -- \"$(dirname \"$0\")\" && pwd)",
+                "hook_path=$0",
+                "prior_hook_path=\"$hook_path.old\"",
+                "guard_path=\"$hook_dir/.dispatching-$(basename \"$hook_path\")\"",
+                "",
+                "if [ -f \"$guard_path\" ]; then",
+                "  echo 'soda: managed hook recursion detected' >&2",
+                "  exit 1",
+                "fi",
+                "",
+                "if [ \"$(git config --bool --get soda.gitInterlock.allow 2>/dev/null)\" = \"true\" ]; then",
+                "  if [ -f \"$prior_hook_path\" ]; then",
+                "    : > \"$guard_path\"",
+                "    \"$prior_hook_path\" \"$@\"",
+                "    status=$?",
+                "    rm -f \"$guard_path\"",
+                "    exit \"$status\"",
+                "  fi",
+                "  exit 0",
+                "fi",
+                "",
+                "if [ -f \"$hook_dir/.developer-disabled\" ] || [ -f \"$hook_dir/.disabled\" ]; then",
+                "  exit 0",
+                "fi",
+                "",
+                &format!("echo 'soda: raw git {verb} blocked in this sd-powered repo' >&2"),
+                &format!("echo 'Use \"{guidance}\" instead.' >&2"),
+                "exit 1",
+                "",
+            ]
+            .join("\n");
+            fs::write(hooks_dir.join(name), body)?;
+        }
+        {
+            let repo = Repository::open(&fixture.root)?;
+            repo.config()?.set_str(
+                "core.hooksPath",
+                &hooks_dir.to_string_lossy().replace('\\', "/"),
+            )?;
+        }
+
+        let (uninit_code, uninit_out, _) = fixture.raw(&["uninit"]);
+        assert_eq!(
+            uninit_code, 1,
+            "uninit must refuse missing provenance: {uninit_out}"
+        );
+        assert!(
+            hooks_dir.join("pre-commit").is_file(),
+            "uninit must preserve legacy hook scripts"
+        );
+
+        let (fix_code, fix_out, fix_err) = fixture.raw(&["doctor", "fix"]);
+        assert_eq!(
+            fix_code, 0,
+            "doctor fix failed\nstdout:\n{fix_out}\nstderr:\n{fix_err}"
+        );
+        let (status_code, status_out, _) = fixture.raw(&["hooks", "status"]);
+        assert_eq!(status_code, 0, "hooks status failed: {status_out}");
+        let status_json: Value = serde_json::from_str(&status_out)?;
+        assert_eq!(status_json["data"]["healthy"], true, "{status_json}");
+        assert_eq!(status_json["data"]["protected"], true, "{status_json}");
+        Ok(())
+    }
 }
 
 mod p8 {

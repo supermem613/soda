@@ -421,12 +421,21 @@ pub(super) fn is_any_managed_hook_body(name: &str, body: &str) -> bool {
         .find(|(required_name, _, _)| *required_name == name)
         .is_some_and(|(_, blocked_verb, guidance)| {
             let legacy = legacy_flat_hook_body(blocked_verb, guidance);
-            let legacy_with_disabled = legacy.replace(
-                "if [ -f \"$hook_dir/.developer-disabled\" ]; then",
-                "if [ -f \"$hook_dir/.developer-disabled\" ] || [ -f \"$hook_dir/.disabled\" ]; then",
-            );
-            body == legacy || body == legacy_with_disabled
+            let legacy_with_disabled = with_legacy_disabled_check(&legacy);
+            let legacy_v1_old = legacy_v1_old_flat_hook_body(blocked_verb, guidance);
+            let legacy_v1_old_with_disabled = with_legacy_disabled_check(&legacy_v1_old);
+            body == legacy
+                || body == legacy_with_disabled
+                || body == legacy_v1_old
+                || body == legacy_v1_old_with_disabled
         })
+}
+
+fn with_legacy_disabled_check(body: &str) -> String {
+    body.replace(
+        "if [ -f \"$hook_dir/.developer-disabled\" ]; then",
+        "if [ -f \"$hook_dir/.developer-disabled\" ] || [ -f \"$hook_dir/.disabled\" ]; then",
+    )
 }
 
 pub(crate) fn resolve_adopted_prior_hooks_path(

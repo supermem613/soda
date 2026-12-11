@@ -561,6 +561,25 @@ fn p1_oracle_write_trace() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn p1_uninit_refuses_managed_hooks_without_provenance_and_init_rolls_back_fresh_sd() -> TestResult {
+    let fixture = GoldenFixture::new(&[("a.txt", "hello\n")])?;
+    fixture.sd_json(&["init"])?;
+    let sd_dir = fixture.root.join(".sd");
+    fs::remove_file(sd_dir.join("git-hooks-meta.json"))?;
+    Repository::open(&fixture.root)?
+        .config()?
+        .set_str("core.hooksPath", ".sd/git-hooks")?;
+    let (uninit_code, uninit_out, _) = fixture.sd_raw(&["uninit"]);
+    assert_eq!(uninit_code, 1, "uninit must refuse: {uninit_out}");
+    assert!(sd_dir.is_dir(), "refused uninit must keep .sd intact");
+    fs::remove_dir_all(&sd_dir)?;
+    let (init_code, init_out, _) = fixture.sd_raw(&["init"]);
+    assert_eq!(init_code, 1, "init must refuse dangling hooks: {init_out}");
+    assert!(!sd_dir.exists(), "failed init must roll back new .sd");
+    Ok(())
+}
+
 fn p2_laws() -> Vec<Law> {
     laws_for(
         "P2",
