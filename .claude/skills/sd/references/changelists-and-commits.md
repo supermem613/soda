@@ -136,6 +136,11 @@ sd reword -d "<description>"            # rewrite current HEAD commit message
 sd reword -d "<description>" <rev>      # rewrite commit message (current HEAD)
 ```
 
+`sd submit` returns `data[0]` as `{ submittedChange, commit, subject }`, where
+`subject` is the committed commit-summary line matching `sd history`. Callers
+can report both the hash and exact committed title directly without a follow-up
+`sd history` call.
+
 `sd submit` and `sd reword` honor `commit.blocked` (see
 [Config and diagnostics](config-and-diagnostics.md)).
 

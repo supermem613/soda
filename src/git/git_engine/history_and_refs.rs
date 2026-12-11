@@ -1,6 +1,14 @@
 use super::*;
 
 impl GitRepository {
+    pub fn commit_subject(&self, commit: Oid) -> Result<String, GitRepositoryError> {
+        let commit = self
+            ._repository
+            .find_commit(commit)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        commit_summary(&commit)
+    }
+
     pub fn list_references(&self, prefix: &str) -> Result<Vec<GitReference>, GitRepositoryError> {
         if prefix.is_empty() {
             return Err(empty_reference_input_error(

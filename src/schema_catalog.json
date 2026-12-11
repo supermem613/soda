@@ -2462,7 +2462,7 @@
       },
       "output": {
         "documented": true,
-        "schema": "SubmitResult"
+        "schema": "{ submittedChange, commit, subject }[]"
       },
       "examples": [
         "submit -d 'fix'"

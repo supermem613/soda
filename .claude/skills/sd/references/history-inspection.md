@@ -8,12 +8,15 @@ diff <sha>` never. Output is JSON-only; parse `data`.
 
 ```text
 sd history          # streams with { sha, subject } per commit + submitted tail
+sd history -m 1     # latest submitted change (never --limit or -n)
 sd history -m 20    # cap the submitted tail
 ```
 
-Replaces `git log` / `git log --oneline`. `sd history` groups by stream and adds
-a bounded submitted tail rather than a single flat list, but it carries the same
-`sha` + subject you need to pick a commit to inspect.
+Replaces `git log` / `git log --oneline`. `sd history` accepts only `-m <count>`
+(Matrix v5 rejects `--limit`, `--max-count`, `--oneline`, and `-n`). It groups
+by stream and adds a bounded submitted tail rather than a single flat list,
+carrying the `sha` + `subject` (and `submitted[].description`) you need to pick
+a commit to inspect.
 
 ## Status and revision resolution (rev-parse)
 

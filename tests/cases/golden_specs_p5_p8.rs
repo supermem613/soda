@@ -1669,6 +1669,14 @@ mod p8 {
                         observed.stdout.contains("--foo") || observed.stderr.contains("--foo"),
                         "invalid flag diagnostic did not identify --foo",
                     )?;
+                    require(
+                        law_id,
+                        observed.stdout.contains("Usage: sd status [-s]."),
+                        format_args!(
+                            "invalid flag diagnostic did not include schema usage: {}",
+                            observed.stdout
+                        ),
+                    )?;
                     tracker.record_law(LAW_INVALID_FLAG);
                 }
                 Schema => {

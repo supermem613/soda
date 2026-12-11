@@ -660,3 +660,124 @@ fn render_at_global_config_rejects_policy_locks_and_malformed_overrides() {
         );
     }
 }
+
+#[test]
+fn submit_returns_committed_subject_for_multiline_and_named_changelists() {
+    let repository = TestRepository::with_submit_identity();
+    let root = repository.path.as_path();
+    crate::workspace_init::initialize(root, "submit-subject-test")
+        .required("initialize submit subject workspace");
+
+    fs::write(root.join("note.txt"), "v1\n").required("write note.txt");
+    let submit_out = render_at(
+        root,
+        [
+            "submit",
+            "-d",
+            "Add submit subject\n\n## Problem\n- Missing title",
+        ],
+    );
+    assert_eq!(
+        submit_out.exit_code, SUCCESS_EXIT_CODE,
+        "{}",
+        submit_out.stdout
+    );
+    let submit_json: Value =
+        serde_json::from_str(&submit_out.stdout).required("parse multiline submit output");
+    assert_eq!(submit_json["data"][0]["subject"], "Add submit subject");
+
+    let history_out = render_at(root, ["history", "-m", "1"]);
+    assert_eq!(
+        history_out.exit_code, SUCCESS_EXIT_CODE,
+        "{}",
+        history_out.stdout
+    );
+    let history_json: Value =
+        serde_json::from_str(&history_out.stdout).required("parse history output");
+    assert_eq!(
+        submit_json["data"][0]["subject"],
+        history_json["data"]["submitted"][0]["description"]
+    );
+
+    let change_out = render_at(root, ["change", "named-cl"]);
+    assert_eq!(
+        change_out.exit_code, SUCCESS_EXIT_CODE,
+        "{}",
+        change_out.stdout
+    );
+    fs::write(root.join("note.txt"), "v2\n").required("update note.txt");
+    let assign_out = render_at(root, ["assign", "-c", "named-cl", "note.txt"]);
+    assert_eq!(
+        assign_out.exit_code, SUCCESS_EXIT_CODE,
+        "{}",
+        assign_out.stdout
+    );
+    let reword_out = render_at(
+        root,
+        [
+            "reword",
+            "-c",
+            "named-cl",
+            "-d",
+            "Named CL title\n\nBody text",
+        ],
+    );
+    assert_eq!(
+        reword_out.exit_code, SUCCESS_EXIT_CODE,
+        "{}",
+        reword_out.stdout
+    );
+
+    let named_submit_out = render_at(root, ["submit", "-c", "named-cl"]);
+    assert_eq!(
+        named_submit_out.exit_code, SUCCESS_EXIT_CODE,
+        "{}",
+        named_submit_out.stdout
+    );
+    let named_submit_json: Value =
+        serde_json::from_str(&named_submit_out.stdout).required("parse named submit output");
+    assert_eq!(named_submit_json["data"][0]["subject"], "Named CL title");
+}
+
+#[test]
+fn public_flag_error_includes_command_usage_from_schema_catalog() {
+    let history_err = render(["history", "--limit", "1"]);
+    assert_eq!(history_err.exit_code, INVALID_INPUT_EXIT_CODE);
+    let history_json: Value =
+        serde_json::from_str(&history_err.stdout).required("parse history flag error");
+    assert_eq!(
+        history_json["hint"],
+        "Matrix v5: no --name and no multi-character -word public flags. Usage: sd history [-m <count>]."
+    );
+    assert_eq!(history_json["schema"], "sd schema history");
+
+    let global_err = render(["--help"]);
+    assert_eq!(global_err.exit_code, INVALID_INPUT_EXIT_CODE);
+    let global_json: Value =
+        serde_json::from_str(&global_err.stdout).required("parse top-level flag error");
+    assert_eq!(
+        global_json["hint"],
+        "Matrix v5: no --name and no multi-character -word public flags. Usage: sd [-g <key>=<value>] [-h] [-V] [-z] <command>."
+    );
+    assert_eq!(global_json["schema"], "sd schema sd");
+
+    let subcmd_err = render(["stream", "compact", "--dry-run"]);
+    assert_eq!(subcmd_err.exit_code, INVALID_INPUT_EXIT_CODE);
+    let subcmd_json: Value =
+        serde_json::from_str(&subcmd_err.stdout).required("parse subcommand flag error");
+    assert_eq!(
+        subcmd_json["hint"],
+        "Matrix v5: no --name and no multi-character -word public flags. Usage: sd stream compact [-n] [-d <text>] [-b <rev>] [-t <bytes>]."
+    );
+    assert_eq!(subcmd_json["schema"], "sd schema stream compact");
+
+    let unknown_err = render(["nonexistent", "--limit", "1"]);
+    assert_eq!(unknown_err.exit_code, INVALID_INPUT_EXIT_CODE);
+    let unknown_json: Value =
+        serde_json::from_str(&unknown_err.stdout).required("parse unknown command flag error");
+    assert_eq!(
+        unknown_json["hint"],
+        "Matrix v5: no --name and no multi-character -word public flags."
+    );
+    assert_eq!(unknown_json["schema"], "sd schema nonexistent");
+}

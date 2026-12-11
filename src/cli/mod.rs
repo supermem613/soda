@@ -1291,12 +1291,19 @@ pub(crate) fn preprocess_error(
 
 pub(crate) fn public_flag_error(args: &[String], flag: &str, started_at: Instant) -> CliOutput {
     let command = command_name_from_args(args).unwrap_or("sd");
+    let (hint, schema) = match crate::schema::public_flag_usage_from_args(args) {
+        Some((schema_path, usage)) => (
+            format!("{PUBLIC_FLAG_HINT} Usage: {usage}."),
+            format!("sd schema {schema_path}"),
+        ),
+        None => (PUBLIC_FLAG_HINT.to_owned(), format!("sd schema {command}")),
+    };
     CliOutput {
         stdout: usage_error_envelope(
             command,
             &format!("soda: public flag {flag} is not allowed. Use a single-letter flag."),
-            PUBLIC_FLAG_HINT,
-            &format!("sd schema {command}"),
+            &hint,
+            &schema,
             started_at.elapsed().as_millis(),
         ),
         stderr: String::new(),

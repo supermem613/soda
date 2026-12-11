@@ -62,6 +62,124 @@ pub(crate) fn catalog() -> Result<&'static Value, SchemaError> {
     }
 }
 
+pub(crate) fn public_flag_usage_from_args(args: &[String]) -> Option<(String, String)> {
+    let catalog = catalog().ok()?;
+    let tokens = command_tokens_from_args(args);
+    if tokens.is_empty() {
+        return format_global_usage(catalog).map(|usage| ("sd".to_owned(), usage));
+    }
+
+    let commands = catalog.get("commands")?.as_array()?;
+    let mut best_match: Option<(usize, &Value)> = None;
+    for command in commands {
+        let Some(path) = command.get("path").and_then(Value::as_array) else {
+            continue;
+        };
+        if path.is_empty() || path.len() > tokens.len() {
+            continue;
+        }
+        let matches = path
+            .iter()
+            .enumerate()
+            .all(|(index, part)| part.as_str() == Some(tokens[index]));
+        if matches && best_match.is_none_or(|(best_len, _)| path.len() > best_len) {
+            best_match = Some((path.len(), command));
+        }
+    }
+
+    let (_, command) = best_match?;
+    let path = command
+        .get("path")?
+        .as_array()?
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<Vec<_>>>()?
+        .join(" ");
+    let usage = format_command_usage(&path, command);
+    Some((path, usage))
+}
+
+fn command_tokens_from_args(args: &[String]) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if arg == "--" {
+            break;
+        }
+        if arg == "-g" {
+            index += 2;
+            continue;
+        }
+        if !arg.starts_with('-') {
+            tokens.push(arg);
+        }
+        index += 1;
+    }
+    tokens
+}
+
+fn format_global_usage(catalog: &Value) -> Option<String> {
+    let flags = catalog.get("globalFlags")?.as_array()?;
+    let mut parts = vec!["sd".to_owned()];
+    for flag in flags {
+        if let Some(formatted) = format_flag_spec(flag) {
+            parts.push(formatted);
+        }
+    }
+    parts.push("<command>".to_owned());
+    Some(parts.join(" "))
+}
+
+fn format_command_usage(path: &str, command: &Value) -> String {
+    let mut parts = vec![format!("sd {path}")];
+    if let Some(input) = command.get("input") {
+        if let Some(flags) = input.get("flags").and_then(Value::as_array) {
+            for flag in flags {
+                if let Some(formatted) = format_flag_spec(flag) {
+                    parts.push(formatted);
+                }
+            }
+        }
+        if let Some(positionals) = input.get("positionals").and_then(Value::as_array) {
+            for positional in positionals {
+                if let Some(name) = positional.get("name").and_then(Value::as_str) {
+                    let required = positional
+                        .get("required")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if required {
+                        parts.push(format!("<{name}>"));
+                    } else {
+                        parts.push(format!("[{name}]"));
+                    }
+                }
+            }
+        }
+    }
+    parts.join(" ")
+}
+
+fn format_flag_spec(flag: &Value) -> Option<String> {
+    let name = flag.get("name")?.as_str()?;
+    let flag_type = flag
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("boolean");
+    if flag_type == "boolean" {
+        return Some(format!("[{name}]"));
+    }
+    let value = flag
+        .get("value")
+        .and_then(Value::as_str)
+        .unwrap_or(if name == "-g" {
+            "<key>=<value>"
+        } else {
+            "<value>"
+        });
+    Some(format!("[{name} {value}]"))
+}
+
 #[cfg(test)]
 pub(crate) fn top_level_command_names() -> Result<Vec<String>, SchemaError> {
     let commands = required_field(catalog()?, "commands")?;

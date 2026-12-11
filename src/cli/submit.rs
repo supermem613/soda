@@ -906,9 +906,19 @@ pub(super) fn run_submit(
                 )));
             }
 
+            let subject = context
+                .repository
+                .commit_subject(commit)
+                .map_err(|error| {
+                    CliCommandError::Failed(format!(
+                        "submitted {commit}, but reading commit subject failed: {error}"
+                    ))
+                })?;
+
             Ok(json!([{
                 "submittedChange": commit.to_string(),
                 "commit": commit.to_string(),
+                "subject": subject,
             }]))
         })
         .map_err(|error| map_submit_lock_error(submitted_commit.as_deref(), error))?;
