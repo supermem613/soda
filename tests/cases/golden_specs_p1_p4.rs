@@ -1426,6 +1426,72 @@ fn p3_oracle_write_trace() -> TestResult {
 }
 
 #[test]
+fn p3_diff_path_preserves_split_chunk_ownership_and_readonly_snapshot() -> TestResult {
+    // WHY: Guards P3 drift alignment for `src/inspect/diff.rs` split-ownership path diffs and
+    // compact record parity (CI run 48703599415 caught P3 drift lock on commit 3e8e3473).
+    let fixture = GoldenFixture::new(&[("tracked.txt", "one\ntwo\nthree\n")])?;
+    fixture.sd_json(&["init"])?;
+    fixture.write("tracked.txt", "one changed\ntwo\nthree changed\n")?;
+    fixture.sd_json(&["status"])?;
+    fixture.sd_json(&["change", "named"])?;
+    fixture.sd_json(&["chunk", "-c", "named", "tracked.txt:3-3"])?;
+
+    let before = P3Snapshot::capture(&fixture)?;
+    let full = fixture.sd_json(&["diff", "tracked.txt"])?;
+    let stat = fixture.sd_json(&["diff", "-v", "stat", "tracked.txt"])?;
+    let patch = fixture.sd_json(&["diff", "-v", "patch", "tracked.txt"])?;
+    before.check_unchanged(&P3Snapshot::capture(&fixture)?, &fixture)?;
+
+    fn chunk_owners(records: &Value) -> Vec<&str> {
+        let mut owners: Vec<_> = records
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|record| record["kind"] == "chunk")
+            .filter_map(|record| record["cl"].as_str())
+            .collect();
+        owners.sort_unstable();
+        owners
+    }
+    assert_eq!(chunk_owners(&full), vec!["default", "named"]);
+    assert_eq!(chunk_owners(&stat), vec!["default", "named"]);
+    assert_eq!(chunk_owners(&patch), vec!["default", "named"]);
+
+    fn file_record(records: &Value) -> &Value {
+        records
+            .as_array()
+            .expect("diff data array")
+            .iter()
+            .find(|record| record["kind"] == "file")
+            .expect("kind=file record")
+    }
+    let stat_file = file_record(&stat);
+    let patch_file = file_record(&patch);
+    for omitted in ["oldContent", "newContent", "orig", "changed", "context"] {
+        assert!(stat_file.get(omitted).is_none());
+        assert!(patch_file.get(omitted).is_none());
+    }
+    assert!(stat_file.get("diff").is_none());
+    assert!(stat_file.get("format").is_none());
+    assert!(patch_file.get("diff").is_some());
+    assert!(patch_file.get("format").is_some());
+    for shared in [
+        "path",
+        "action",
+        "oldPath",
+        "newPath",
+        "type",
+        "additions",
+        "deletions",
+        "cl",
+    ] {
+        assert_eq!(stat_file[shared], patch_file[shared]);
+    }
+    assert_eq!(stat_file["cl"], "named");
+    Ok(())
+}
+
+#[test]
 fn p3_live_watch_tracks_pending_ownership_metadata() {
     use soda_rs::review_live_watch::{
         classify_native_live_watch_path, is_pending_metadata_path, NativeLiveWatchContext,
