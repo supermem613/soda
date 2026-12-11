@@ -841,7 +841,7 @@ fn walk_workspace(
 fn is_excluded_directory(name: &str) -> bool {
     matches!(
         name,
-        "journal" | "carry-guard" | "git-hooks" | "vdiff" | "locks"
+        "journal" | "carry-guard" | "git-hooks" | "vdiff" | "locks" | "perf"
     )
 }
 
@@ -852,10 +852,13 @@ fn is_excluded_file(name: &str, relative: &str) -> bool {
             | "carry-guard"
             | "git-hooks"
             | "vdiff"
+            | "perf"
             | "meta.json"
             | "repo-id"
             | ".lock"
             | "state.json"
+            | "resolution-cache.json"
+            | "scratch.idx"
     ) || name.ends_with(".lock")
         || name.ends_with(".lock.owner")
         || relative.split('/').any(|part| part == "carry-guard")
@@ -1388,6 +1391,58 @@ mod tests {
             super::SnapshotCaptureError::Sidequests { .. }
         ));
         held.release().required("release registry lock");
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn collect_workspace_entries_excludes_resolution_cache_perf_and_scratch_index() {
+        let root = test_root("exclude-derived-workspace-files");
+        let workspace = root.join(".sd");
+        let worktree_dir = workspace.join("worktrees").join("main");
+        let perf_dir = workspace.join("perf");
+        fs::create_dir_all(&worktree_dir).required("create worktree dir");
+        fs::create_dir_all(&perf_dir).required("create perf dir");
+        fs::write(workspace.join("streams.json"), b"{}\n").required("write streams.json");
+        fs::write(
+            workspace.join("resolution-cache.json"),
+            b"{\"version\":2,\"entries\":{}}\n",
+        )
+        .required("write resolution-cache.json");
+        fs::write(perf_dir.join("2026-12-11-doctor.json"), b"{}\n").required("write perf report");
+        fs::write(
+            worktree_dir.join("pending.json"),
+            b"{\"version\":2,\"changelists\":{}}\n",
+        )
+        .required("write pending.json");
+        fs::write(worktree_dir.join("scratch.idx"), b"DIRC").required("write scratch.idx");
+
+        let entries = collect_workspace_entries(&workspace).required("collect workspace entries");
+        let names = entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>();
+        assert!(
+            names.contains(&"workspace/streams.json"),
+            "expected workspace/streams.json in {names:?}"
+        );
+        assert!(
+            names.contains(&"workspace/worktrees/main/pending.json"),
+            "expected pending.json in {names:?}"
+        );
+        assert!(
+            !names
+                .iter()
+                .any(|name| name.ends_with("resolution-cache.json")),
+            "resolution-cache.json must be excluded from undo snapshots: {names:?}"
+        );
+        assert!(
+            !names.iter().any(|name| name.contains("/perf/")),
+            "perf reports must be excluded from undo snapshots: {names:?}"
+        );
+        assert!(
+            !names.iter().any(|name| name.ends_with("scratch.idx")),
+            "scratch.idx must be excluded from undo snapshots: {names:?}"
+        );
         fs::remove_dir_all(root).required("cleanup");
     }
 }

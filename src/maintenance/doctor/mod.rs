@@ -162,9 +162,14 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
     checks.push(node_check());
     checks.push(record_step(profile_sd_structure_check(repo_root, fix)));
     checks.push(record_step(repo_sd_structure_check(repo_root, fix)));
+    checks.push(record_step(journal_structure_check(repo_root, fix)));
     checks.push(record_step(registered_temp_residue_check(repo_root, fix)));
+    checks.push(record_step(undo_retention_check(repo_root, fix)));
     checks.push(record_step(undo_hygiene_check(repo_root, fix)));
     checks.push(record_step(persistent_state_schema_check(repo_root, fix)));
+    checks.push(record_step(resolution_cache_retention_check(
+        repo_root, fix,
+    )));
     checks.push(record_step(repo_meta_check(repo_root, fix)));
     checks.push(record_step(repo_identity_check(repo_root, fix)));
     checks.push(record_step(workspace_fs_parity_check(repo_root, fix)));
@@ -175,6 +180,7 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
     checks.push(record_step(worktree_ledger_check(repo_root, fix)));
     checks.push(record_step(git_worktrees_check(repo_root, fix)));
     checks.push(record_step(perf_reports_check(repo_root, fix)));
+    checks.push(record_step(vdiff_logs_check(repo_root, fix)));
     checks.push(record_step(stale_opened_check(repo_root, fix)));
     checks.push(record_step(sidecar_opened_check(repo_root, fix)));
     checks.push(record_step(missing_workspace_opened_check(repo_root, fix)));
@@ -1265,6 +1271,80 @@ fn collect_temp_files(root: &Path, output: &mut Vec<PathBuf>) {
 
 fn is_process_alive(pid: u32) -> bool {
     crate::locks::is_process_alive(pid)
+}
+
+fn undo_retention_check(repo_root: &Path, fix: bool) -> Check {
+    let context = match repo_context(repo_root) {
+        Ok(context) if workspace_present(&context) => context,
+        Ok(_) => return Check::ok("undo-retention", "not in a repo; skipped"),
+        Err(_) => return Check::ok("undo-retention", "not in a repo; skipped"),
+    };
+    let undo_root = context.workspace.journal_undo_dir();
+    if !undo_root.exists() {
+        return Check::ok("undo-retention", "undo retention: within cap");
+    }
+    let retention = match undo::read_undo_retention(context.workspace.root()) {
+        Ok(retention) => retention,
+        Err(error) => return error_check("undo-retention", error),
+    };
+    if fix {
+        match undo::enforce_undo_retention(context.workspace.root(), &undo_root, retention) {
+            Ok(result) if result.evicted_entries == 0 => {
+                Check::ok("undo-retention", "undo retention: within cap")
+            }
+            Ok(result) => {
+                let detail = format!(
+                    "pruned {} oldest undo entry(ies), reclaimed {} byte(s)",
+                    result.evicted_entries, result.reclaimed_bytes
+                );
+                let mut receipt = fixed_record(
+                    "undo-retention",
+                    Some("undo-retention"),
+                    &detail,
+                    "pruned",
+                    Some(&undo_root),
+                    "pruned",
+                );
+                receipt["evictedEntries"] = Value::from(result.evicted_entries);
+                receipt["reclaimedBytes"] = Value::from(result.reclaimed_bytes);
+                Check {
+                    name: "undo-retention",
+                    ok: true,
+                    detail,
+                    hint: None,
+                    records: vec![receipt],
+                }
+            }
+            Err(error) => error_check("undo-retention", error),
+        }
+    } else {
+        match undo::inspect_undo_retention(context.workspace.root(), retention) {
+            Ok(scan) if scan.evictable_entries == 0 => {
+                Check::ok("undo-retention", "undo retention: within cap")
+            }
+            Ok(scan) => {
+                let detail = format!(
+                    "undo history ({} entry(ies)) exceeds retention cap ({} oldest entry(ies) prunable)",
+                    scan.total_entries, scan.evictable_entries
+                );
+                Check::issue(
+                    "undo-retention",
+                    detail.clone(),
+                    "run `sd doctor fix`",
+                    CheckRecord::new(
+                        "issue",
+                        "undo-retention",
+                        false,
+                        Some("undo-retention"),
+                        &detail,
+                        "run `sd doctor fix`",
+                        Some(&undo_root),
+                    ),
+                )
+            }
+            Err(error) => error_check("undo-retention", error),
+        }
+    }
 }
 
 fn undo_hygiene_check(repo_root: &Path, fix: bool) -> Check {

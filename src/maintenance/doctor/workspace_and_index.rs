@@ -1,5 +1,295 @@
 use super::*;
 
+pub(super) fn journal_structure_check(repo_root: &Path, fix: bool) -> Check {
+    let context = match repo_context(repo_root) {
+        Ok(context) if workspace_present(&context) => context,
+        Ok(_) => return Check::ok("journal-structure", "not in a repo; skipped"),
+        Err(_) => return Check::ok("journal-structure", "not in a repo; skipped"),
+    };
+    let journal_dir = context.workspace.journal_dir();
+    if !journal_dir.is_dir() {
+        return Check::ok(
+            "journal-structure",
+            "journal directory not present; skipped",
+        );
+    }
+    let mut entries = match fs::read_dir(&journal_dir) {
+        Ok(entries) => entries.filter_map(Result::ok).collect::<Vec<_>>(),
+        Err(error) => return error_check("journal-structure", error),
+    };
+    entries.sort_by_key(|entry| entry.file_name());
+    let issues = entries
+        .iter()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name == "undo" {
+                return !entry.file_type().is_ok_and(|kind| kind.is_dir());
+            }
+            if crate::journal::is_segment_name(&name) {
+                return !entry.file_type().is_ok_and(|kind| kind.is_file());
+            }
+            if name == ".lock" || name.ends_with(".lock") {
+                return !entry.file_type().is_ok_and(|kind| kind.is_file())
+                    || match entry.metadata() {
+                        Ok(metadata) => metadata.len() != 0,
+                        Err(_) => true,
+                    };
+            }
+            if name.ends_with(".lock.owner") {
+                return !entry.file_type().is_ok_and(|kind| kind.is_file());
+            }
+            !name.contains(".tmp.")
+        })
+        .collect::<Vec<_>>();
+    if issues.is_empty() {
+        return Check::ok("journal-structure", "journal directory layout is healthy");
+    }
+    let mut records = Vec::new();
+    let mut retained = 0usize;
+    for entry in issues {
+        let path = entry.path();
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("unknown");
+        let removal = fix.then(|| {
+            if name == ".lock" || name.ends_with(".lock") || name.ends_with(".lock.owner") {
+                return fs::remove_dir(&path);
+            }
+            entry.file_type().and_then(|kind| {
+                let is_directory = kind.is_dir();
+                #[cfg(windows)]
+                let is_directory = {
+                    use std::os::windows::fs::FileTypeExt;
+                    is_directory || kind.is_symlink_dir()
+                };
+                if is_directory {
+                    fs::remove_dir_all(&path)
+                } else {
+                    fs::remove_file(&path)
+                }
+            })
+        });
+        match removal {
+            Some(Ok(())) => {
+                records.push(fixed_record(
+                    "journal-structure",
+                    Some("unexpected-entry"),
+                    &format!("removed unexpected journal entry {name}"),
+                    "removed",
+                    Some(&path),
+                    "removed",
+                ));
+            }
+            removal => {
+                retained += 1;
+                let detail = match removal {
+                    Some(Err(error)) => {
+                        format!("could not remove unexpected journal entry {name}: {error}")
+                    }
+                    _ => format!("unexpected entry {name} in the repo journal directory"),
+                };
+                records.push(record(
+                    "issue",
+                    "journal-structure",
+                    false,
+                    Some("unexpected-entry"),
+                    &detail,
+                    if fix {
+                        "manual action required"
+                    } else {
+                        "run sd doctor fix"
+                    },
+                    Some(&path),
+                ));
+            }
+        }
+    }
+    Check {
+        name: "journal-structure",
+        ok: retained == 0,
+        detail: if fix {
+            format!(
+                "journal structure: removed {}, retained {retained}",
+                records.len() - retained
+            )
+        } else {
+            format!("{} unexpected journal entry(ies)", records.len())
+        },
+        hint: Some("resolve removal errors and rerun sd doctor fix".to_owned()),
+        records,
+    }
+}
+
+pub(super) fn vdiff_logs_check(repo_root: &Path, fix: bool) -> Check {
+    vdiff_logs_check_with_grace(repo_root, fix, UNDO_HYGIENE_GRACE_MS)
+}
+
+pub(super) fn vdiff_logs_check_with_grace(repo_root: &Path, fix: bool, grace_ms: u128) -> Check {
+    let context = match repo_context(repo_root) {
+        Ok(context) if workspace_present(&context) => context,
+        Ok(_) => return Check::ok("vdiff-logs", "not in a repo; skipped"),
+        Err(_) => return Check::ok("vdiff-logs", "not in a repo; skipped"),
+    };
+    let directory = context.workspace.root().join("vdiff");
+    if !directory.exists() {
+        return Check::ok("vdiff-logs", "no vdiff logs; skipped");
+    }
+    let now = now_ms();
+    let mut stale = fs::read_dir(&directory)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                return false;
+            }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !(name.starts_with("worker-") && name.ends_with(".log")) {
+                return false;
+            }
+            let modified_ms = entry
+                .metadata()
+                .ok()
+                .and_then(|meta| meta.modified().ok())
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_millis())
+                .unwrap_or(0);
+            now.saturating_sub(modified_ms) >= grace_ms
+        })
+        .map(|entry| entry.path())
+        .collect::<Vec<_>>();
+    stale.sort();
+    if stale.is_empty() {
+        return Check::ok("vdiff-logs", "no stale vdiff worker logs");
+    }
+    if !fix {
+        let count = stale.len();
+        return Check {
+            name: "vdiff-logs",
+            ok: false,
+            detail: format!("{count} stale vdiff worker log(s) can be removed"),
+            hint: Some("run `sd doctor fix` to remove stale vdiff worker logs".to_owned()),
+            records: vec![record(
+                "issue",
+                "vdiff-logs",
+                false,
+                Some("vdiff-logs"),
+                &format!(
+                    "{count} stale vdiff worker log(s) in {}",
+                    directory.display()
+                ),
+                "run `sd doctor fix`",
+                Some(&directory),
+            )],
+        };
+    }
+    let mut records = Vec::new();
+    let mut unresolved = 0usize;
+    let total = stale.len();
+    for path in stale {
+        if fs::remove_file(&path).is_ok() {
+            records.push(fixed_record(
+                "vdiff-logs",
+                Some("vdiff-logs"),
+                &format!("removed stale vdiff log {}", path.display()),
+                "removed",
+                Some(&path),
+                "removed",
+            ));
+        } else {
+            unresolved += 1;
+            records.push(record(
+                "issue",
+                "vdiff-logs",
+                false,
+                Some("vdiff-logs"),
+                &format!("could not remove stale vdiff log {}", path.display()),
+                "manual action required",
+                Some(&path),
+            ));
+        }
+    }
+    Check {
+        name: "vdiff-logs",
+        ok: unresolved == 0,
+        detail: format!("removed {} stale vdiff worker log(s)", total - unresolved),
+        hint: Some("some stale vdiff worker logs could not be removed".to_owned()),
+        records,
+    }
+}
+
+pub(super) fn resolution_cache_retention_check(repo_root: &Path, fix: bool) -> Check {
+    let context = match repo_context(repo_root) {
+        Ok(context) if workspace_present(&context) => context,
+        Ok(_) => return Check::ok("resolution-cache-retention", "not in a repo; skipped"),
+        Err(_) => return Check::ok("resolution-cache-retention", "not in a repo; skipped"),
+    };
+    let path = context.workspace.resolution_cache_path();
+    if !path.is_file() {
+        return Check::ok(
+            "resolution-cache-retention",
+            "no resolution cache present; skipped",
+        );
+    }
+    if !fix {
+        return match crate::resolution_cache::inspect_resolution_cache_prunable(&path) {
+            Ok((0, _)) => Check::ok(
+                "resolution-cache-retention",
+                "resolution cache is within retention limits",
+            ),
+            Ok((prunable, bytes_before)) => Check::issue(
+                "resolution-cache-retention",
+                format!(
+                    "resolution cache ({bytes_before} bytes) has {prunable} entry(ies) beyond retention limits"
+                ),
+                "run `sd doctor fix` to prune oldest resolution cache entries",
+                CheckRecord::new(
+                    "issue",
+                    "resolution-cache-retention",
+                    false,
+                    Some("resolution-cache-retention"),
+                    &format!(
+                        "resolution cache ({bytes_before} bytes) exceeds cap ({prunable} oldest entry(ies) prunable)"
+                    ),
+                    "run `sd doctor fix`",
+                    Some(&path),
+                ),
+            ),
+            Err(error) => error_check("resolution-cache-retention", error),
+        };
+    }
+    match crate::resolution_cache::prune_workspace_resolution_cache_for_doctor(&context.workspace) {
+        Ok((0, _, _)) => Check::ok(
+            "resolution-cache-retention",
+            "resolution cache is within retention limits",
+        ),
+        Ok((removed, bytes_before, bytes_after)) => {
+            let reclaimed = bytes_before.saturating_sub(bytes_after);
+            let detail = format!(
+                "pruned {removed} oldest resolution cache entry(ies), reclaimed {reclaimed} byte(s)"
+            );
+            Check {
+                name: "resolution-cache-retention",
+                ok: true,
+                detail: detail.clone(),
+                hint: None,
+                records: vec![fixed_record(
+                    "resolution-cache-retention",
+                    Some("resolution-cache-retention"),
+                    &detail,
+                    "pruned",
+                    Some(&path),
+                    "pruned",
+                )],
+            }
+        }
+        Err(error) => error_check("resolution-cache-retention", error),
+    }
+}
+
 pub(super) fn perf_reports_check(repo_root: &Path, fix: bool) -> Check {
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,

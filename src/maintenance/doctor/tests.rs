@@ -1248,3 +1248,88 @@ fn doctor_reuses_single_repo_context_in_readonly_run_and_invalidates_after_fix()
     );
     fs::remove_dir_all(root).required("remove doctor-shared-context fixture");
 }
+
+#[test]
+fn doctor_reports_and_fixes_journal_unexpected_entries_stale_vdiff_logs_and_oversized_resolution_cache(
+) {
+    let root = test_repo("doctor-disk-hygiene");
+    initialize_test_workspace(&root);
+    let paths = WorkspacePaths::from_repo_root(&root);
+    let journal_dir = paths.journal_dir();
+    fs::create_dir_all(&journal_dir).required("create journal dir");
+    let valid_segment = journal_dir.join("0000000001.ndjson");
+    let stray_dpk = journal_dir.join("pending-migration-legacy.dpk");
+    fs::write(&valid_segment, b"").required("write valid journal segment");
+    fs::write(&stray_dpk, b"legacy-dpk").required("write stray journal dpk");
+
+    let vdiff_dir = paths.root().join("vdiff");
+    fs::create_dir_all(&vdiff_dir).required("create vdiff dir");
+    let stale_log = vdiff_dir.join("worker-stale-test.log");
+    fs::write(&stale_log, b"old worker log").required("write stale vdiff log");
+
+    let mut oversized_cache = crate::resolution_cache::ResolutionCache::empty();
+    let payload = "AAAA".repeat(100_000);
+    for idx in 0..10usize {
+        oversized_cache.entries.insert(
+            format!("file:entry-{idx:02}"),
+            crate::resolution_cache::ResolutionCacheValue::Whole(
+                crate::resolution_cache::ResolutionCacheEntry {
+                    resolution: Some(payload.clone()),
+                    mode: Some("100644".to_owned()),
+                    provenance: "doctor-test".to_owned(),
+                    recorded_at: format!("2026-12-{:02}T00:00:00.000Z", idx + 1),
+                },
+            ),
+        );
+    }
+    crate::sidecar::write_json_atomic(&paths.resolution_cache_path(), &oversized_cache)
+        .required("write oversized resolution cache");
+
+    let report = run(&[], &root).required("readonly doctor report");
+    let rows = report.data.as_array().required("doctor rows array");
+    assert!(
+        rows.iter().any(|row| row["name"] == "journal-structure"
+            && row["issueKind"] == "unexpected-entry"
+            && row["ok"] == false),
+        "expected journal-structure issue in {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row["name"] == "resolution-cache-retention" && row["ok"] == false),
+        "expected resolution-cache-retention issue in {rows:?}"
+    );
+    let stale_vdiff_check =
+        super::workspace_and_index::vdiff_logs_check_with_grace(&root, false, 0);
+    assert!(
+        !stale_vdiff_check.ok,
+        "expected vdiff-logs check to flag stale worker log"
+    );
+
+    let fixed = run(&["fix".to_owned()], &root).required("doctor fix run");
+    assert!(!fixed.failed, "doctor fix must succeed: {:?}", fixed.data);
+    assert!(
+        !stray_dpk.exists(),
+        "stray journal dpk must be removed by doctor fix"
+    );
+    assert!(
+        valid_segment.is_file(),
+        "valid journal ndjson segment must be preserved"
+    );
+    let fixed_vdiff = super::workspace_and_index::vdiff_logs_check_with_grace(&root, true, 0);
+    assert!(fixed_vdiff.ok, "vdiff-logs fix must succeed");
+    assert!(
+        !stale_log.exists(),
+        "stale vdiff worker log must be removed"
+    );
+
+    let after_cache = crate::resolution_cache::read_workspace_resolution_cache(&paths)
+        .required("read pruned resolution cache");
+    assert!(
+        after_cache.entries.len() < 10,
+        "oversized resolution cache must be pruned by doctor fix"
+    );
+    assert!(after_cache.entries.contains_key("file:entry-09"));
+    assert!(!after_cache.entries.contains_key("file:entry-00"));
+
+    fs::remove_dir_all(root).required("remove doctor-disk-hygiene fixture");
+}

@@ -1432,6 +1432,55 @@ mod p7 {
         );
         Ok(())
     }
+
+    #[test]
+    fn p7_journal_and_undo_defaults_match_measured_retention_caps() -> TestResult {
+        let fixture = OracleFixture::new("p7-journal-retention-defaults")?;
+        let (code, stdout, stderr) = fixture.raw(&["config"]);
+        assert_eq!(
+            code, 0,
+            "config failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        let envelope: Value = serde_json::from_str(&stdout)?;
+        let rows = envelope["data"]
+            .as_array()
+            .ok_or("config data array missing")?;
+        let value_for = |key: &str| -> Option<&str> {
+            rows.iter()
+                .find(|row| row["key"].as_str() == Some(key))
+                .and_then(|row| row["value"].as_str())
+        };
+        assert_eq!(value_for("journal.ringMaxBytes"), Some("16777216"));
+        assert_eq!(value_for("journal.undo.maxEntries"), Some("25"));
+        assert_eq!(value_for("journal.undo.maxBytes"), Some("134217728"));
+
+        let stray = fixture
+            .root
+            .join(".sd")
+            .join("journal")
+            .join("unexpected-legacy.dpk");
+        fs::create_dir_all(stray.parent().ok_or("missing journal dir")?)?;
+        fs::write(&stray, b"stray")?;
+        let (doc_code, doc_out, _) = fixture.raw(&["doctor"]);
+        assert_eq!(
+            doc_code, 1,
+            "doctor must flag stray journal entry: {doc_out}"
+        );
+        assert!(
+            doc_out.contains("journal-structure"),
+            "expected journal-structure issue: {doc_out}"
+        );
+        let (fix_code, fix_out, fix_err) = fixture.raw(&["doctor", "fix"]);
+        assert_eq!(
+            fix_code, 0,
+            "doctor fix failed\nstdout:\n{fix_out}\nstderr:\n{fix_err}"
+        );
+        assert!(
+            !stray.exists(),
+            "doctor fix must remove stray journal entry"
+        );
+        Ok(())
+    }
 }
 
 mod p8 {
