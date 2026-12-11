@@ -185,10 +185,7 @@ pub(crate) fn reconcile_auto_discovered_submit_files_forced(
                 .map(|entry| entry.id().to_string())
                 .unwrap_or_else(|| "head".to_owned())
         };
-        let depot_path = named_files
-            .first()
-            .map(|file| file.depot_path.clone())
-            .unwrap_or_else(|| format!("//depot/{normalized_path}"));
+        let depot_path = format!("//depot/{workspace_path}");
         discovered.push(OpenedFile {
             workspace_path,
             depot_path,

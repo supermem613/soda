@@ -185,6 +185,7 @@ pub use ops_impl::{
     remove_submitted_files, remove_submitted_files_with_consumed_siblings, reopen_file,
     require_staged_index, reword_changelist, select_revert_targets, select_submit_targets,
     staged_index, staged_opened_files, staged_opened_files_from_repository, unassign_chunk,
+    whole_file_fallback_cl,
 };
 pub(crate) use ops_impl::{assign_file_from_source, has_explicit_chunk_owner};
 

@@ -227,6 +227,55 @@ pub(super) fn shelf_file_type(
     }
 }
 
+fn resolve_shelf_head_blob(
+    context: &WorkspaceContext,
+    tree: &git2::Tree<'_>,
+    head: git2::Oid,
+    relative: &str,
+    depot_path: &str,
+) -> Result<(String, Vec<u8>), String> {
+    if let Some((_, original)) = context
+        .repository
+        .read_blob_from_tree(tree, Path::new(relative))
+        .map_err(|error| error.to_string())?
+    {
+        return Ok((relative.to_owned(), original));
+    }
+
+    if cfg!(windows) {
+        let folded = normalize_workspace_path(relative);
+        let entries = context
+            .repository
+            .list_tree(head)
+            .map_err(|error| error.to_string())?;
+        let mut matches = entries.into_iter().filter(|entry| {
+            entry.kind == Some(git2::ObjectType::Blob)
+                && normalize_workspace_path(&entry.path) == folded
+        });
+        let entry = matches.next();
+        if entry.is_some() && matches.next().is_some() {
+            return Err(format!(
+                "{depot_path} - multiple HEAD paths match '{relative}'"
+            ));
+        }
+        if let Some(entry) = entry {
+            let canonical_relative = entry.path;
+            let (_, original) = context
+                .repository
+                .read_blob_from_tree(tree, Path::new(&canonical_relative))
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| {
+                    format!("{depot_path} - cannot read HEAD blob for shelf original")
+                })?;
+            return Ok((canonical_relative, original));
+        }
+    }
+
+    Err(format!(
+        "{depot_path} - cannot read HEAD blob for shelf original"
+    ))
+}
+
 pub(super) fn build_shelf_archive(
     context: &WorkspaceContext,
     state: &PendingState,
@@ -285,11 +334,17 @@ pub(super) fn build_shelf_archive(
     let needs_head_tree = files
         .iter()
         .any(|file| matches!(file.action.as_str(), "edit" | "delete"));
-    let head_tree = if needs_head_tree {
-        let head = context
-            .repository
-            .head_commit()
-            .map_err(|error| error.to_string())?;
+    let head_commit = if needs_head_tree {
+        Some(
+            context
+                .repository
+                .head_commit()
+                .map_err(|error| error.to_string())?,
+        )
+    } else {
+        None
+    };
+    let head_tree = if let Some(head) = head_commit {
         Some(
             context
                 .repository
@@ -309,7 +364,7 @@ pub(super) fn build_shelf_archive(
                 file.depot_path
             ));
         }
-        let relative =
+        let mut relative =
             repo_relative_argument_preserving_case(&context.repo_root, &file.workspace_path)
                 .map_err(|error| match error {
                     CliCommandError::Invalid(message) | CliCommandError::Failed(message) => message,
@@ -342,21 +397,36 @@ pub(super) fn build_shelf_archive(
                         file.depot_path
                     )
                 })?;
-                let (_, original) = context
-                    .repository
-                    .read_blob_from_tree(tree, Path::new(&relative))
-                    .map_err(|error| error.to_string())?
-                    .ok_or_else(|| {
-                        format!(
-                            "{} - cannot read HEAD blob for shelf original",
-                            file.depot_path
-                        )
-                    })?;
+                let head_commit = head_commit.ok_or_else(|| {
+                    format!(
+                        "{} - cannot read HEAD blob for shelf original",
+                        file.depot_path
+                    )
+                })?;
+                let (canonical_relative, original) = resolve_shelf_head_blob(
+                    context,
+                    tree,
+                    head_commit,
+                    &relative,
+                    &file.depot_path,
+                )?;
+                relative = canonical_relative;
                 let assignments = state
                     .chunk_ownership
                     .as_ref()
-                    .and_then(|ownership| ownership.get(&file.depot_path))
-                    .cloned()
+                    .and_then(|ownership| {
+                        if let Some(assignments) = ownership.get(&file.depot_path) {
+                            return Some(assignments.clone());
+                        }
+                        if cfg!(windows) {
+                            let folded = normalize_workspace_path(&file.depot_path);
+                            return ownership
+                                .iter()
+                                .find(|(key, _)| normalize_workspace_path(key) == folded)
+                                .map(|(_, assignments)| assignments.clone());
+                        }
+                        None
+                    })
                     .unwrap_or_default();
                 let changed = if file.file_type == "text" && !assignments.is_empty() {
                     let session = match checkout_session.as_mut() {
@@ -371,6 +441,19 @@ pub(super) fn build_shelf_archive(
                     let head = session
                         .worktree_form_from_bytes(Path::new(&relative), &original)
                         .map_err(|error| error.to_string())?;
+                    crate::chunks::materialize_excluding_changelist_strict(
+                        &head,
+                        &worktree,
+                        &assignments,
+                        source_cl,
+                        DEFAULT_CHANGELIST,
+                    )
+                    .map_err(|unresolved_chunks| {
+                        format!(
+                            "{} - {unresolved_chunks} unresolved chunk(s) prevent strict shelf save for changelist '{source_cl}'",
+                            file.depot_path
+                        )
+                    })?;
                     crate::chunks::materialize_with_ownership(
                         &head,
                         &worktree,
@@ -395,16 +478,20 @@ pub(super) fn build_shelf_archive(
                             file.depot_path
                         )
                     })?;
-                    let (_, original) = context
-                        .repository
-                        .read_blob_from_tree(tree, Path::new(&relative))
-                        .map_err(|error| error.to_string())?
-                        .ok_or_else(|| {
-                            format!(
-                                "{} - cannot read HEAD blob for shelf original",
-                                file.depot_path
-                            )
-                        })?;
+                    let head_commit = head_commit.ok_or_else(|| {
+                        format!(
+                            "{} - cannot read HEAD blob for shelf original",
+                            file.depot_path
+                        )
+                    })?;
+                    let (canonical_relative, original) = resolve_shelf_head_blob(
+                        context,
+                        tree,
+                        head_commit,
+                        &relative,
+                        &file.depot_path,
+                    )?;
+                    relative = canonical_relative;
                     (file_type, None, Some(original))
                 }
             }

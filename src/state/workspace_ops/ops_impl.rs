@@ -461,6 +461,85 @@ pub(crate) fn has_explicit_chunk_owner(
         })
 }
 
+pub fn whole_file_fallback_cl<'a>(state: &'a PendingState, depot_path: &str) -> &'a str {
+    let normalized_path = normalize_workspace_path(depot_path);
+    let has_chunk_assignments = state.chunk_ownership.as_ref().is_some_and(|ownership| {
+        ownership.iter().any(|(path, assignments)| {
+            normalize_workspace_path(path) == normalized_path && !assignments.is_empty()
+        })
+    });
+    if has_chunk_assignments {
+        return DEFAULT_CHANGELIST;
+    }
+
+    let mut sole_changelist = None;
+    for (name, changelist) in &state.changelists {
+        if changelist
+            .files
+            .iter()
+            .any(|file| normalize_workspace_path(&file.depot_path) == normalized_path)
+        {
+            match sole_changelist {
+                None => sole_changelist = Some(name.as_str()),
+                Some(_) => return DEFAULT_CHANGELIST,
+            }
+        }
+    }
+    match sole_changelist {
+        Some(name) => name,
+        None => DEFAULT_CHANGELIST,
+    }
+}
+
+fn destination_is_sole_owner(state: &PendingState, depot_path: &str, destination: &str) -> bool {
+    let normalized_path = normalize_workspace_path(depot_path);
+    for (name, changelist) in &state.changelists {
+        if name != destination
+            && changelist
+                .files
+                .iter()
+                .any(|file| normalize_workspace_path(&file.depot_path) == normalized_path)
+        {
+            return false;
+        }
+    }
+    if let Some(ownership) = state.chunk_ownership.as_ref() {
+        for (path, assignments) in ownership {
+            if normalize_workspace_path(path) == normalized_path
+                && assignments
+                    .iter()
+                    .any(|assignment| assignment.cl != destination)
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn clear_chunk_ownership_for_depot(state: &mut PendingState, depot_path: &str) -> bool {
+    let normalized_path = normalize_workspace_path(depot_path);
+    let mut cleared = false;
+    if let Some(ownership) = state.chunk_ownership.as_mut() {
+        ownership.retain(|path, _| {
+            if normalize_workspace_path(path) == normalized_path {
+                cleared = true;
+                false
+            } else {
+                true
+            }
+        });
+    }
+    if state
+        .chunk_ownership
+        .as_ref()
+        .is_some_and(BTreeMap::is_empty)
+    {
+        state.chunk_ownership = None;
+    }
+    cleared
+}
+
 pub(crate) fn assign_file_from_source(
     state: &mut PendingState,
     workspace_path: &str,
@@ -513,8 +592,7 @@ pub(crate) fn assign_file_from_source(
             ));
         }
     }
-    // Explicit chunk owners are intentional, not stale whole-file aliases.
-    // Moving the selected source retains the existing assign contract.
+    // WHY: Explicit chunk owners are intentional, not stale whole-file aliases.
     let owners = state
         .changelists
         .iter()
@@ -539,6 +617,15 @@ pub(crate) fn assign_file_from_source(
         })
         .sum::<usize>();
     if source == destination && rows == 1 {
+        if destination_is_sole_owner(state, &file.depot_path, destination) {
+            let cleared = clear_chunk_ownership_for_depot(state, &file.depot_path);
+            if cleared {
+                if let Some(destination_changelist) = state.changelists.get_mut(destination) {
+                    destination_changelist.updated_at = timestamp.to_owned();
+                }
+                return Ok(true);
+            }
+        }
         return Ok(false);
     }
     if !state.changelists.contains_key(destination) {
@@ -549,7 +636,7 @@ pub(crate) fn assign_file_from_source(
         .iter()
         .find(|candidate| matches_path(candidate))
         .cloned()
-        .unwrap_or(file);
+        .unwrap_or_else(|| file.clone());
     for name in &owners {
         let change = state
             .changelists
@@ -590,6 +677,9 @@ pub(crate) fn assign_file_from_source(
         .get_mut(destination)
         .ok_or_else(|| WorkspaceOpError::MissingChangelist(destination.to_owned()))?
         .updated_at = timestamp.to_owned();
+    if destination_is_sole_owner(state, &file.depot_path, destination) {
+        clear_chunk_ownership_for_depot(state, &file.depot_path);
+    }
     prune_empty_named_changelists(state);
     Ok(true)
 }
@@ -766,24 +856,95 @@ pub fn assign_chunk(
 
     let ownership = state.chunk_ownership.get_or_insert_with(BTreeMap::new);
     let assignments = ownership.entry(depot_path.to_owned()).or_default();
+    if fallback_cl != DEFAULT_CHANGELIST {
+        let mut change_idx = 0usize;
+        for segment in &aligned {
+            if let crate::chunks::DiffSegment::Change {
+                head_start,
+                head_lines,
+                new_lines,
+                ..
+            } = segment
+            {
+                if change_idx != index {
+                    let fallback_head_start = u64::try_from(*head_start).map_err(|_| {
+                        WorkspaceOpError::InvalidChunkIndex {
+                            index: change_idx,
+                            available: change_count,
+                        }
+                    })?;
+                    let fallback_head_lines = u64::try_from(head_lines.len()).map_err(|_| {
+                        WorkspaceOpError::InvalidChunkIndex {
+                            index: change_idx,
+                            available: change_count,
+                        }
+                    })?;
+                    let already_assigned = assignments.iter().any(|existing| {
+                        existing.head_start == fallback_head_start
+                            && existing.head_lines == fallback_head_lines
+                    });
+                    if !already_assigned {
+                        assignments.push(ChunkAssignment {
+                            head_start: fallback_head_start,
+                            head_lines: fallback_head_lines,
+                            cl: fallback_cl.to_owned(),
+                            sig: Some(chunk_signature(head_lines, new_lines)),
+                        });
+                    }
+                }
+                change_idx += 1;
+            }
+        }
+    }
     assignments.retain(|existing| {
         existing.head_start != assignment.head_start || existing.head_lines != assignment.head_lines
     });
     assignments.push(assignment);
+    let fallback_has_assignment = fallback_cl != DEFAULT_CHANGELIST
+        && fallback_cl != changelist
+        && assignments
+            .iter()
+            .any(|assignment| assignment.cl == fallback_cl);
     if let Some(mut file) = opened {
         file.auto = Some(false);
         file.opened_at = timestamp.to_owned();
-        // File membership lets submit and revert reach the chunk ownership.
-        // Keep the fallback entry for changes not owned by the named changelist.
-        for name in [fallback_cl, changelist] {
+        // WHY: File membership lets submit and revert reach chunk ownership.
+        let normalized_depot_path = normalize_workspace_path(depot_path);
+        if fallback_cl != DEFAULT_CHANGELIST
+            && fallback_cl != changelist
+            && !fallback_has_assignment
+        {
+            if let Some(fallback) = state.changelists.get_mut(fallback_cl) {
+                fallback.files.retain(|entry| {
+                    normalize_workspace_path(&entry.depot_path) != normalized_depot_path
+                });
+                fallback.updated_at = timestamp.to_owned();
+            }
+        } else {
             let value = state
                 .changelists
-                .get_mut(name)
-                .ok_or_else(|| WorkspaceOpError::MissingChangelist(name.to_owned()))?;
-            if !value.files.iter().any(|file| file.depot_path == depot_path) {
+                .get_mut(fallback_cl)
+                .ok_or_else(|| WorkspaceOpError::MissingChangelist(fallback_cl.to_owned()))?;
+            if !value
+                .files
+                .iter()
+                .any(|entry| normalize_workspace_path(&entry.depot_path) == normalized_depot_path)
+            {
                 value.files.push(file.clone());
                 value.updated_at = timestamp.to_owned();
             }
+        }
+        let value = state
+            .changelists
+            .get_mut(changelist)
+            .ok_or_else(|| WorkspaceOpError::MissingChangelist(changelist.to_owned()))?;
+        if !value
+            .files
+            .iter()
+            .any(|entry| normalize_workspace_path(&entry.depot_path) == normalized_depot_path)
+        {
+            value.files.push(file.clone());
+            value.updated_at = timestamp.to_owned();
         }
     }
     let changelist_state = state
@@ -1119,11 +1280,18 @@ fn repository_relative_path(repository: &GitRepository, workspace_path: &str) ->
 }
 
 fn assignments_for<'a>(state: &'a PendingState, depot_path: &str) -> &'a [ChunkAssignment] {
-    state
-        .chunk_ownership
-        .as_ref()
-        .and_then(|ownership| ownership.get(depot_path))
-        .map(Vec::as_slice)
+    let Some(ownership) = state.chunk_ownership.as_ref() else {
+        return &[];
+    };
+    if let Some(assignments) = ownership.get(depot_path) {
+        return assignments.as_slice();
+    }
+    let normalized_path = normalize_workspace_path(depot_path);
+    ownership
+        .iter()
+        .find_map(|(path, assignments)| {
+            (normalize_workspace_path(path) == normalized_path).then_some(assignments.as_slice())
+        })
         .unwrap_or(&[])
 }
 

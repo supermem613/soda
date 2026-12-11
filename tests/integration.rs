@@ -89,6 +89,8 @@ mod ownership_superset_spike;
 mod phase22_fuzz_replay;
 #[path = "cases/relay_auto_diff.rs"]
 mod relay_auto_diff;
+#[path = "cases/relay_chunk_assign_shelf_casing.rs"]
+mod relay_chunk_assign_shelf_casing;
 #[path = "cases/relay_interlock_compat.rs"]
 mod relay_interlock_compat;
 #[path = "cases/relay_nested_origin_safety.rs"]

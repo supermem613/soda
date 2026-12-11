@@ -847,7 +847,11 @@ pub(super) fn parse_chunk_spec(
             "invalid line range {start}-{end}"
         )));
     }
-    Ok((repo_relative_argument(repo_root, file)?, start, end))
+    Ok((
+        repo_relative_argument_preserving_case(repo_root, file)?,
+        start,
+        end,
+    ))
 }
 
 pub(super) fn chunk_intersects(view: &ChunkView, start: usize, end: usize) -> bool {
@@ -905,46 +909,96 @@ pub(super) fn run_chunk_with_source(
         .store
         .read(timestamp_now()?)
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    if source.is_none() && opened_entry(&state, repo_root, &requested_path).is_none() {
+    if source.is_none() && find_opened_file(&state, &requested_path).is_none() {
         auto_open_for_assign(&context, &requested_path)?;
         state = context
             .store
             .read(timestamp_now()?)
             .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     }
-    let Some((_source, _stored_path, depot_path)) =
-        opened_entry(&state, repo_root, &requested_path)
-    else {
+    let opened = state
+        .changelists
+        .values()
+        .flat_map(|changelist| changelist.files.iter())
+        .find(|file| {
+            normalize_workspace_path(&file.workspace_path)
+                == normalize_workspace_path(&requested_path)
+        });
+    let Some(_) = opened else {
         return Err(CliCommandError::Invalid(format!(
             "file is not opened: {requested_path}"
         )));
     };
-    let head_lookup_path = find_opened_file(&state, &requested_path)
-        .map(|file| state_relative_path(repo_root, file.head_workspace_path()))
+    let depot_path = opened
+        .map(|file| file.depot_path.clone())
+        .unwrap_or_else(|| format!("//depot/{requested_path}"));
+    let fallback_cl = crate::workspace_ops::whole_file_fallback_cl(&state, &depot_path).to_owned();
+    let head_lookup_path = opened
+        .map(|file| state_relative_path_preserving_case(repo_root, file.head_workspace_path()))
         .unwrap_or_else(|| requested_path.clone());
-    let head = context
+    let work_lookup_path = opened
+        .map(|file| state_relative_path_preserving_case(repo_root, &file.workspace_path))
+        .unwrap_or_else(|| requested_path.clone());
+    let mut head = context
         .repository
         .read_head_worktree_form(Path::new(&head_lookup_path))
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?
-        .ok_or_else(|| {
-            CliCommandError::Invalid(format!(
-                "{requested_path} has no HEAD version; chunk assignment needs an existing text file"
-            ))
-        })?;
-    let work = context
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    if cfg!(windows) && head.is_none() {
+        let folded = normalize_workspace_path(&requested_path);
+        if let Ok(commit) = context.repository.head_commit() {
+            if let Ok(entries) = context.repository.list_tree(commit) {
+                let mut matches = entries.into_iter().filter(|entry| {
+                    entry.kind == Some(git2::ObjectType::Blob)
+                        && normalize_workspace_path(&entry.path) == folded
+                });
+                let entry = matches.next();
+                if entry.is_some() && matches.next().is_none() {
+                    if let Some(entry) = entry {
+                        head = context
+                            .repository
+                            .read_head_worktree_form(Path::new(&entry.path))
+                            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                    }
+                }
+            }
+        }
+    }
+    let head = head.ok_or_else(|| {
+        CliCommandError::Invalid(format!(
+            "{requested_path} has no HEAD version; chunk assignment needs an existing text file"
+        ))
+    })?;
+    let mut work_lookup_path = work_lookup_path;
+    let mut work = context
         .repository
-        .read_worktree_bytes(Path::new(&requested_path))
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?
-        .ok_or_else(|| {
-            CliCommandError::Invalid(format!("{requested_path} does not exist in the worktree"))
-        })?;
-    let views = crate::workspace_ops::chunks_for_file(
-        &state,
-        &depot_path,
-        &head,
-        &work,
-        DEFAULT_CHANGELIST,
-    );
+        .read_worktree_bytes(Path::new(&work_lookup_path))
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    if cfg!(windows) && work.is_none() {
+        let folded = normalize_workspace_path(&requested_path);
+        if let Ok(commit) = context.repository.head_commit() {
+            if let Ok(entries) = context.repository.list_tree(commit) {
+                let mut matches = entries.into_iter().filter(|entry| {
+                    entry.kind == Some(git2::ObjectType::Blob)
+                        && normalize_workspace_path(&entry.path) == folded
+                });
+                let entry = matches.next();
+                if entry.is_some() && matches.next().is_none() {
+                    if let Some(entry) = entry {
+                        work_lookup_path = entry.path;
+                        work = context
+                            .repository
+                            .read_worktree_bytes(Path::new(&work_lookup_path))
+                            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                    }
+                }
+            }
+        }
+    }
+    let work = work.ok_or_else(|| {
+        CliCommandError::Invalid(format!("{requested_path} does not exist in the worktree"))
+    })?;
+    let views =
+        crate::workspace_ops::chunks_for_file(&state, &depot_path, &head, &work, &fallback_cl);
     let selected: Vec<usize> = views
         .iter()
         .filter(|view| chunk_intersects(view, start, end))
@@ -978,7 +1032,7 @@ pub(super) fn run_chunk_with_source(
                         work: &work,
                         index: *index,
                         changelist: assignment_target,
-                        fallback_cl: DEFAULT_CHANGELIST,
+                        fallback_cl: &fallback_cl,
                         timestamp: &timestamp,
                     },
                     source,
@@ -999,7 +1053,7 @@ pub(super) fn run_chunk_with_source(
 pub(super) fn run_chunks(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
     let filter = match args {
         [] => None,
-        [argument] => Some(repo_relative_argument(repo_root, argument)?),
+        [argument] => Some(repo_relative_argument_preserving_case(repo_root, argument)?),
         _ => {
             return Err(CliCommandError::Invalid(
                 "usage: chunks [<path>]".to_owned(),
@@ -1017,15 +1071,23 @@ pub(super) fn run_chunks(args: &[String], repo_root: &Path) -> Result<Value, Cli
     for changelist in state.changelists.values() {
         for file in &changelist.files {
             if matches!(file.action.as_str(), "edit" | "move") && file.file_type == "text" {
-                let path = state_relative_path(repo_root, &file.workspace_path);
+                let path = state_relative_path_preserving_case(repo_root, &file.workspace_path);
+                let normalized = normalize_workspace_path(&path);
+                let depot_path = state
+                    .changelists
+                    .values()
+                    .flat_map(|changelist| changelist.files.iter())
+                    .find(|opened| normalize_workspace_path(&opened.workspace_path) == normalized)
+                    .map(|opened| opened.depot_path.clone())
+                    .unwrap_or_else(|| format!("//depot/{path}"));
                 files
-                    .entry(path)
-                    .or_insert_with(|| (file.depot_path.clone(), file.clone()));
+                    .entry(normalized)
+                    .or_insert_with(|| (path, depot_path, file.clone()));
             }
         }
     }
     if let Some(filter) = &filter {
-        if !files.contains_key(filter) {
+        if !files.contains_key(&normalize_workspace_path(filter)) {
             return Err(CliCommandError::Invalid(format!(
                 "no opened files match {filter}"
             )));
@@ -1033,32 +1095,63 @@ pub(super) fn run_chunks(args: &[String], repo_root: &Path) -> Result<Value, Cli
     }
 
     let mut records = Vec::new();
-    for (path, (depot_path, file)) in files {
-        if filter.as_ref().is_some_and(|value| value != &path) {
+    for (normalized, (path, depot_path, file)) in files {
+        if filter
+            .as_ref()
+            .is_some_and(|value| normalize_workspace_path(value) != normalized)
+        {
             continue;
         }
-        let head_path = state_relative_path(repo_root, file.head_workspace_path());
-        let Some(head) = context
+        let mut head_path =
+            state_relative_path_preserving_case(repo_root, file.head_workspace_path());
+        let mut head = context
             .repository
             .read_head_worktree_form(Path::new(&head_path))
-            .map_err(|error| CliCommandError::Failed(error.to_string()))?
-        else {
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        if cfg!(windows) && head.is_none() {
+            let folded = normalize_workspace_path(&path);
+            if let Ok(commit) = context.repository.head_commit() {
+                if let Ok(entries) = context.repository.list_tree(commit) {
+                    let mut matches = entries.into_iter().filter(|entry| {
+                        entry.kind == Some(git2::ObjectType::Blob)
+                            && normalize_workspace_path(&entry.path) == folded
+                    });
+                    let entry = matches.next();
+                    if entry.is_some() && matches.next().is_none() {
+                        if let Some(entry) = entry {
+                            head_path = entry.path;
+                            head = context
+                                .repository
+                                .read_head_worktree_form(Path::new(&head_path))
+                                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                        }
+                    }
+                }
+            }
+        }
+        let Some(head) = head else {
             continue;
         };
-        let Some(work) = context
+        let mut work_path = path.clone();
+        let mut work = context
             .repository
-            .read_worktree_bytes(Path::new(&path))
-            .map_err(|error| CliCommandError::Failed(error.to_string()))?
-        else {
+            .read_worktree_bytes(Path::new(&work_path))
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        if cfg!(windows) && work.is_none() {
+            work_path = head_path;
+            work = context
+                .repository
+                .read_worktree_bytes(Path::new(&work_path))
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        }
+        let Some(work) = work else {
             continue;
         };
-        for view in crate::workspace_ops::chunks_for_file(
-            &state,
-            &depot_path,
-            &head,
-            &work,
-            DEFAULT_CHANGELIST,
-        ) {
+        let fallback_cl =
+            crate::workspace_ops::whole_file_fallback_cl(&state, &depot_path).to_owned();
+        for view in
+            crate::workspace_ops::chunks_for_file(&state, &depot_path, &head, &work, &fallback_cl)
+        {
             records.push(chunk_record(&path, &view));
         }
     }
