@@ -30,7 +30,7 @@ Theme changes repaint and remeasure owned controls without source adoption or
 provider retirement. No new unsafe-module exemption or safe-core dependency is
 introduced.
 
-`diff_layout.rs` contains only safe source-row, fold, lexical-token and overview
+`soda_ui_contract::diff_layout` contains only safe source-row, fold, lexical-token and overview
 geometry calculations. It owns no Windows handle or COM interface. The STA
 creates each DirectWrite source layout from the source body. Document labels
 retain their existing prefixes for UIA, while body-relative UTF-8/UTF-16

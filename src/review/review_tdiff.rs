@@ -138,14 +138,6 @@ pub fn stdin_mode_requested(args: &[String]) -> bool {
     parse_request(&option_args).is_ok_and(|request| request.source.stdin)
 }
 
-pub(crate) fn provider_options_for_request(
-    working_dir: &Path,
-    request: &ReviewTdiffRequest,
-) -> Result<(ReviewProviderOptions, ReviewActiveSource), ReviewTdiffError> {
-    let (options, active, _) = provider_options_for_request_with_repository(working_dir, request)?;
-    Ok((options, active))
-}
-
 pub(crate) fn provider_options_for_request_with_repository(
     working_dir: &Path,
     request: &ReviewTdiffRequest,

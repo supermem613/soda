@@ -1,6 +1,6 @@
 [package]
 name = "soda-rs"
-version = "1.16.1"
+version = "1.17.0"
 edition = "2021"
 license = "MIT"
 autotests = false
@@ -50,6 +50,9 @@ icu_collator = { version = "=2.2.1", features = ["compiled_data"] }
 icu_locale = { package = "icu_locale_core", version = "=2.2.0" }
 indexmap = { version = "2", features = ["serde"] }
 notify = "=8.2.0"
+ratatui-core = { version = "=0.1.2", features = ["std", "layout-cache", "underline-color"] }
+ratatui-crossterm = { version = "=0.1.2", features = ["underline-color"] }
+ratatui-widgets = "=0.3.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision", "raw_value"] }
 soda-ui-contract = { path = "ui-contract" }

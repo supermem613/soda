@@ -231,3 +231,16 @@ fn text_content<'a>(record: &'a Value, direct: &str, inline: &str) -> Option<&'a
         None
     }
 }
+
+pub fn project_captured_files(records: &[Value]) -> Vec<TextFile> {
+    records
+        .iter()
+        .filter(|record| {
+            matches!(
+                record.get("kind").and_then(Value::as_str),
+                Some("file") | Some("merge")
+            )
+        })
+        .filter_map(|record| project_captured_file(record).ok())
+        .collect()
+}

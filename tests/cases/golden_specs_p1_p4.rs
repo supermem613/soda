@@ -1536,6 +1536,33 @@ fn p3_live_watch_tracks_pending_ownership_metadata() {
     );
 }
 
+#[test]
+fn p3_shared_tdiff_and_vdiff_projection_produces_identical_text_files() -> TestResult {
+    use soda_rs::review_native_session::{project_live_files, NativeReviewSession};
+    use soda_rs::review_tdiff_interactive::TdiffApp;
+
+    let fixture = GoldenFixture::new(&[("src/shared.rs", "pub fn val() -> i32 { 1 }\n")])?;
+    fixture.sd_json(&["init"])?;
+    fixture.write("src/shared.rs", "pub fn val() -> i32 { 2 }\n")?;
+
+    let mut session =
+        NativeReviewSession::open_live(&fixture.root, &[]).map_err(|error| error.to_string())?;
+    session
+        .prepare_initial_presentation()
+        .map_err(|error| error.to_string())?;
+    let (vdiff_files, vdiff_selected, vdiff_ids) = project_live_files(&mut session)?;
+
+    let tdiff_app = TdiffApp::open(&[], &fixture.root, None)?;
+    assert_eq!(tdiff_app.selected_index(), vdiff_selected);
+    assert_eq!(tdiff_app.file_identities(), vdiff_ids.as_slice());
+    assert_eq!(tdiff_app.files().len(), vdiff_files.len());
+    assert_eq!(
+        tdiff_app.files()[vdiff_selected].rows,
+        vdiff_files[vdiff_selected].rows
+    );
+    Ok(())
+}
+
 fn p4_laws() -> Vec<Law> {
     laws_for(
         "P4",

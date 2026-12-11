@@ -61,18 +61,35 @@ sd tdiff -s .              # review the current stream
 sd tdiff ... -m 50               # review the working tree with selectable history
 ```
 
-Interactive terminals use terminal-kit behind a pure frame renderer. `j`/`k`
-navigate files; Tab and Shift+Tab move focus across Files, Original, and Modified.
-Arrow keys act on the focused pane. Mouse clicks select files or focus a diff pane,
-and each mouse-wheel tick scrolls one quarter of the visible viewport under the
-pointer. File selection and manifest refresh render immediately; selected-file
-details load in the background. Page Up/Page Down move by a viewport;
-Home/End jump to the ends. `h` selects a
-history source, and the action keys route assign, chunk,
-revert, changelist revert, submit, and both conflict-resolution forms through
-the same mutation handler used by `sd vdiff`. `q`, Escape, or Ctrl+C restores
-the terminal and exits. Destructive and conflict-resolution actions require
-confirmation. Exceptions, SIGINT, and SIGTERM also restore terminal state.
+Interactive terminals run a full cross-platform `ratatui` TUI backed by the same
+`NativeReviewSession` and `soda-ui-contract` layout, find, reviewed, inline-notes,
+and staged 3-way conflict-resolution engines used by `sd vdiff`:
+
+- **Navigation & layout**: `Tab`/`Shift+Tab` switches focus between the
+  file/changelist sidebar and diff pane; `\` or `Ctrl+B` toggles the sidebar;
+  `j`/`k` step files; arrows, `Ctrl+D`/`Ctrl+U`, `PgUp`/`PgDn`, and `Home`/`End`
+  scroll; `{`/`}`, `F7`, or `Alt+Up`/`Alt+Down` step between change bands;
+  `[`/`]` collapse/expand directories; mouse clicks select sidebar rows, expand
+  folds, or jump via the overview gutter, and wheel events scroll the hovered
+  pane.
+- **View modes**: `v` toggles Split vs. Unified diff; `A` toggles All lines vs.
+  Changes with expandable folds (`Enter`/`Space` expands a fold, `e` toggles all
+  folds); `W` toggles ignore-whitespace comparison; `w` toggles visible
+  whitespace markers (`·`/`→`); `T` toggles Dark/Light theme; `V` toggles
+  content-keyed Reviewed marks (`✓`).
+- **Search & sources**: `/` filters the file tree; `f` or `Ctrl+F` opens
+  find-in-file (auto-expanding folds when jumping to hidden matches, `Alt+C`
+  toggles case sensitivity, `Enter`/`F3` and `Shift+F3` step matches); `h` opens
+  the history/working-set source picker; `u`/`F5` reloads and `L` toggles live
+  filesystem watch.
+- **Review actions & conflicts**: `a` assigns a file to a changelist, `c` moves a
+  chunk, `r` reverts a file, `K` reverts the chunk at cursor, `R` reverts a
+  changelist, `s` submits a changelist, `b`/`B` open new/old blame,
+  `t`/`n`/`m`/`y`/`d`/`Y` manage inline notes and the thread drawer, and
+  `M`/`o`/`x` with `C`/`X` open the 3-pane staged conflict resolver and merge
+  continue/abort confirmations. `?`/`F1` shows the full keybinding help overlay.
+  `q`, `Esc`, or `Ctrl+C` restores the terminal and exits cleanly; SIGTERM and
+  panics also restore terminal state via RAII drop cleanup.
 
 When stdin or stdout is not an interactive terminal, `sd tdiff` prints
 deterministic sanitized text. This fallback is read-only and exposes no
