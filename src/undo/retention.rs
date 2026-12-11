@@ -195,30 +195,7 @@ pub(super) fn persist_successful_mutation_at_path(
     history.undo.push(operation);
     if let Some(retention) = retention {
         let evicted = evict_undo_history(&mut history, retention)?;
-        let mut cleanup_paths = cleanup_roots.iter().cloned().collect();
-        for operation in evicted {
-            for snapshot in [&operation.before, &operation.after] {
-                add_cleanup_root(
-                    &mut cleanup_roots,
-                    &mut cleanup_paths,
-                    PathBuf::from(&snapshot.file),
-                );
-            }
-            if let Some(snapshot_root) = Path::new(&operation.before.file).parent() {
-                add_cleanup_root(
-                    &mut cleanup_roots,
-                    &mut cleanup_paths,
-                    snapshot_root.join(format!("{}-current", operation.event_id)),
-                );
-            }
-            if let Some(stash) = operation.stash {
-                add_cleanup_root(
-                    &mut cleanup_roots,
-                    &mut cleanup_paths,
-                    PathBuf::from(stash.file),
-                );
-            }
-        }
+        collect_evicted_cleanup_roots(evicted, &mut cleanup_roots);
     }
 
     let cleanup_roots = rebase_cleanup_roots(snapshot_root, cleanup_roots)?;
@@ -417,6 +394,130 @@ pub fn evict_undo_history(
         .max(byte_keep_from)
         .min(history.undo.len().saturating_sub(retention.min_entries));
     Ok(history.undo.drain(..evict_count).collect())
+}
+
+fn collect_evicted_cleanup_roots(evicted: Vec<UndoOperation>, cleanup_roots: &mut Vec<PathBuf>) {
+    let mut cleanup_paths = cleanup_roots.iter().cloned().collect();
+    for operation in evicted {
+        for snapshot in [&operation.before, &operation.after] {
+            add_cleanup_root(
+                cleanup_roots,
+                &mut cleanup_paths,
+                PathBuf::from(&snapshot.file),
+            );
+        }
+        if let Some(snapshot_root) = Path::new(&operation.before.file).parent() {
+            add_cleanup_root(
+                cleanup_roots,
+                &mut cleanup_paths,
+                snapshot_root.join(format!("{}-current", operation.event_id)),
+            );
+        }
+        if let Some(stash) = operation.stash {
+            add_cleanup_root(cleanup_roots, &mut cleanup_paths, PathBuf::from(stash.file));
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UndoRetentionScan {
+    pub total_entries: usize,
+    pub evictable_entries: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UndoRetentionPrune {
+    pub evicted_entries: usize,
+    pub reclaimed_bytes: u64,
+}
+
+pub fn inspect_undo_retention(
+    workspace_root: impl AsRef<Path>,
+    retention: UndoRetention,
+) -> Result<UndoRetentionScan, UndoError> {
+    let history_path = undo_history_path(workspace_root.as_ref());
+    let mut history = read_history(&history_path)?;
+    let total_entries = history.undo.len();
+    let evicted = evict_undo_history(&mut history, retention)?;
+    Ok(UndoRetentionScan {
+        total_entries,
+        evictable_entries: evicted.len(),
+    })
+}
+
+pub fn enforce_undo_retention(
+    workspace_root: impl AsRef<Path>,
+    lock_dir: impl AsRef<Path>,
+    retention: UndoRetention,
+) -> Result<UndoRetentionPrune, UndoHygieneTransactionError> {
+    let workspace_root = workspace_root.as_ref();
+    let mut lock = LockGuard::acquire(lock_dir).map_err(UndoHygieneTransactionError::Acquire)?;
+    let operation_result = (|| {
+        let history_path = undo_history_path(workspace_root);
+        let snapshot_dir = snapshot_root(workspace_root);
+        let mut cleanup_roots = load_and_apply_redo_retention_journal_if_present(&history_path)?
+            .map(|journal| journal.cleanup_roots)
+            .unwrap_or_default();
+        let history_before = read_history(&history_path)?;
+        let mut history = history_before.clone();
+        let evicted = evict_undo_history(&mut history, retention)?;
+        let evicted_entries = evicted.len();
+        if evicted_entries == 0 && cleanup_roots.is_empty() {
+            return Ok(UndoRetentionPrune {
+                evicted_entries: 0,
+                reclaimed_bytes: 0,
+            });
+        }
+        collect_evicted_cleanup_roots(evicted, &mut cleanup_roots);
+        let cleanup_roots = rebase_cleanup_roots(&snapshot_dir, cleanup_roots)?;
+        validate_cleanup_roots(&snapshot_dir, &cleanup_roots)?;
+        let mut reclaimed_bytes: u64 = 0;
+        for root in &cleanup_roots {
+            if let Ok(measured) = measure_snapshot_tree(root, u64::MAX) {
+                reclaimed_bytes = reclaimed_bytes.saturating_add(measured.bytes);
+            }
+        }
+
+        let journal_path = redo_retention_journal_path(&history_path);
+        write_redo_retention_journal(
+            &journal_path,
+            &RedoRetentionJournal {
+                version: REDO_RETENTION_JOURNAL_VERSION,
+                history_path: history_path.to_string_lossy().into_owned(),
+                phase: RedoRetentionJournalPhase::Prepared,
+                history_before: history_before.clone(),
+                history_after: history.clone(),
+                cleanup_roots: cleanup_roots.clone(),
+            },
+        )?;
+        write_history(&history_path, &history)?;
+        let applied = RedoRetentionJournal {
+            version: REDO_RETENTION_JOURNAL_VERSION,
+            history_path: history_path.to_string_lossy().into_owned(),
+            phase: RedoRetentionJournalPhase::HistoryApplied,
+            history_before,
+            history_after: history,
+            cleanup_roots,
+        };
+        write_redo_retention_journal(&journal_path, &applied)?;
+        drain_cleanup_roots_with_journal(&history_path, &snapshot_dir, applied)?;
+        Ok(UndoRetentionPrune {
+            evicted_entries,
+            reclaimed_bytes,
+        })
+    })();
+    let release_result = lock.release();
+    match (operation_result, release_result) {
+        (Ok(result), Ok(())) => Ok(result),
+        (Err(operation), Ok(())) => {
+            Err(UndoHygieneTransactionError::Operation(Box::new(operation)))
+        }
+        (Ok(_), Err(release)) => Err(UndoHygieneTransactionError::Release(release)),
+        (Err(operation), Err(release)) => Err(UndoHygieneTransactionError::OperationAndRelease {
+            operation: Box::new(operation),
+            release,
+        }),
+    }
 }
 
 pub(super) struct MeasuredSnapshotBytes {

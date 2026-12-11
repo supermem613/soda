@@ -187,12 +187,12 @@ fails.
 
 Journal retention is controlled by `journal.*` settings:
 
-- `journal.ringMaxBytes`: total retained bytes.
+- `journal.ringMaxBytes`: total retained bytes. Default: `16777216` (16 MiB).
 - `journal.segmentMaxBytes`: per-segment size before rotation.
 - `journal.outputPreviewCapBytes`: maximum stored output preview.
-- `journal.undo.maxEntries`: maximum retained undo operations. Default: `50`.
+- `journal.undo.maxEntries`: maximum retained undo operations. Default: `25`.
 - `journal.undo.maxBytes`: maximum measured undo snapshot bytes. Default:
-  `1073741824` (1 GiB).
+  `134217728` (128 MiB).
 - `journal.undo.minEntries`: minimum newest undo operations preserved. Default:
   `10`.
 

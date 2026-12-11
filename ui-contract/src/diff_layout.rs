@@ -2,27 +2,27 @@
 
 use std::ops::Range;
 
-use soda_ui_contract::{DisplayRow, RowKind, SourceLine, TextFile};
+use crate::{DisplayRow, RowKind, SourceLine, TextFile};
 
 // Context behavior stays unchanged. Chrome dimensions come from the approved layout sketch.
-pub(crate) const CONTEXT_RADIUS: usize = 10;
-pub(crate) const OVERVIEW_WIDTH: f32 = 9.0;
-pub(crate) const OVERVIEW_LEFT: f32 = 10.0;
-pub(crate) const OVERVIEW_GUTTER: f32 = 31.0;
-pub(crate) const OVERVIEW_TOP: f32 = 12.0;
-pub(crate) const OVERVIEW_BOTTOM: f32 = 10.0;
-pub(crate) const OVERVIEW_MIN_MARK: f32 = 3.0;
-pub(crate) const EDGE_WIDTH: f32 = 3.0;
-pub(crate) const GUTTER_WIDTH: f32 = 47.0;
-pub(crate) const SPLIT_GUTTER_WIDTH: f32 = 47.0;
-pub(crate) const SIGN_WIDTH: f32 = 22.0;
-pub(crate) const TEXT_PADDING: f32 = 14.0;
-pub(crate) const ROW_HEIGHT: f32 = 21.0;
-pub(crate) const DOCUMENT_PADDING: f32 = 8.0;
-pub(crate) const CONTEXT_HEIGHT: f32 = 27.0;
-pub(crate) const CONTEXT_TEXT_LEFT: f32 = 117.0;
+pub const CONTEXT_RADIUS: usize = 10;
+pub const OVERVIEW_WIDTH: f32 = 9.0;
+pub const OVERVIEW_LEFT: f32 = 10.0;
+pub const OVERVIEW_GUTTER: f32 = 31.0;
+pub const OVERVIEW_TOP: f32 = 12.0;
+pub const OVERVIEW_BOTTOM: f32 = 10.0;
+pub const OVERVIEW_MIN_MARK: f32 = 3.0;
+pub const EDGE_WIDTH: f32 = 3.0;
+pub const GUTTER_WIDTH: f32 = 47.0;
+pub const SPLIT_GUTTER_WIDTH: f32 = 47.0;
+pub const SIGN_WIDTH: f32 = 22.0;
+pub const TEXT_PADDING: f32 = 14.0;
+pub const ROW_HEIGHT: f32 = 21.0;
+pub const DOCUMENT_PADDING: f32 = 8.0;
+pub const CONTEXT_HEIGHT: f32 = 27.0;
+pub const CONTEXT_TEXT_LEFT: f32 = 117.0;
 
-pub(crate) fn file_title(file: &TextFile) -> String {
+pub fn file_title(file: &TextFile) -> String {
     let endings = |text: &str| {
         let mut lf = false;
         let mut crlf = false;
@@ -49,7 +49,7 @@ pub(crate) fn file_title(file: &TextFile) -> String {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum VisualRow {
+pub enum VisualRow {
     Source {
         old: Option<(usize, SourceLine)>,
         new: Option<(usize, SourceLine)>,
@@ -57,12 +57,7 @@ pub(crate) enum VisualRow {
     Fold(Range<usize>),
 }
 
-pub(crate) fn rows(
-    file: &TextFile,
-    all: bool,
-    expanded: &[Range<usize>],
-    split: bool,
-) -> Vec<VisualRow> {
+pub fn rows(file: &TextFile, all: bool, expanded: &[Range<usize>], split: bool) -> Vec<VisualRow> {
     let show_all = all || file.rows.iter().all(|row| row.kind == RowKind::Context);
     let mut shown = vec![show_all; file.rows.len()];
     for (index, row) in file.rows.iter().enumerate() {
@@ -137,7 +132,7 @@ pub(crate) fn rows(
     result
 }
 
-pub(crate) fn whitespace_comparison(file: &TextFile) -> Vec<DisplayRow> {
+pub fn whitespace_comparison(file: &TextFile) -> Vec<DisplayRow> {
     if file.notice.is_some() {
         return file.rows.clone();
     }
@@ -225,7 +220,7 @@ pub(crate) fn whitespace_comparison(file: &TextFile) -> Vec<DisplayRow> {
     result
 }
 
-pub(crate) fn fold_label(range: &Range<usize>) -> String {
+pub fn fold_label(range: &Range<usize>) -> String {
     format!(
         "... {} unchanged lines hidden ...   Expand context",
         range.len(),
@@ -468,7 +463,7 @@ fn changed_words_measured(old: &str, new: &str) -> (WordChanges, WordDiffStats) 
     )
 }
 
-pub(crate) fn word_highlights(file: &TextFile) -> Vec<Vec<Range<usize>>> {
+pub fn word_highlights(file: &TextFile) -> Vec<Vec<Range<usize>>> {
     let mut highlights = vec![Vec::new(); file.rows.len()];
     for row in rows(file, true, &[], true) {
         if let VisualRow::Source {
@@ -502,7 +497,7 @@ pub(crate) fn word_highlights(file: &TextFile) -> Vec<Vec<Range<usize>>> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SyntaxKind {
+pub enum SyntaxKind {
     Keyword,
     String,
     Number,
@@ -510,12 +505,12 @@ pub(crate) enum SyntaxKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Token {
+pub struct Token {
     pub range: Range<usize>,
     pub kind: SyntaxKind,
 }
 
-pub(crate) fn tokens(path: &str, text: &str) -> Vec<Token> {
+pub fn tokens(path: &str, text: &str) -> Vec<Token> {
     let extension = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     let hash_comment = matches!(
         extension.as_str(),
@@ -678,7 +673,7 @@ pub(crate) fn tokens(path: &str, text: &str) -> Vec<Token> {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct ChangeBand {
+pub struct ChangeBand {
     pub row: usize,
     pub top: f32,
     pub bottom: f32,
@@ -686,7 +681,7 @@ pub(crate) struct ChangeBand {
 }
 
 #[derive(Default)]
-pub(crate) struct Overview {
+pub struct Overview {
     pub left: f32,
     pub top: f32,
     pub bottom: f32,
@@ -721,7 +716,7 @@ impl Overview {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soda_ui_contract::{DisplayRow, TextSnapshot, Utf8Offset};
+    use crate::{DisplayRow, TextSnapshot, Utf8Offset};
 
     fn snapshot(text: &str) -> (TextSnapshot, Vec<SourceLine>) {
         let mut offset = 0;
@@ -1006,7 +1001,7 @@ mod tests {
 
     #[test]
     fn word_highlights_handles_invalid_and_mid_utf8_offsets_without_panicking() {
-        use soda_ui_contract::{TextSnapshot, Utf8Offset};
+        use crate::{TextSnapshot, Utf8Offset};
 
         let old = TextSnapshot::new("世界\n".to_owned());
         let new = TextSnapshot::new("世界!\n".to_owned());

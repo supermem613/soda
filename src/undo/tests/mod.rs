@@ -1145,4 +1145,83 @@ fn snapshot_manifest_persists_total_bytes_and_retention_reads_it_in_o1() {
     fs::remove_dir_all(root).required("cleanup");
 }
 
+#[test]
+fn inspect_and_enforce_undo_retention_evicts_oldest_entries_and_deletes_snapshots() {
+    let root = test_root("undo-retention-enforce");
+    let workspace = root.join(".sd");
+    let undo_dir = workspace.join("journal").join("undo");
+    let snapshots = undo_dir.join("snapshots");
+    fs::create_dir_all(&snapshots).required("create snapshots dir");
+
+    let mut ops = Vec::new();
+    for idx in 1..=4usize {
+        let before_dir = snapshots.join(format!("ev-{idx}-before"));
+        let after_dir = snapshots.join(format!("ev-{idx}-after"));
+        fs::create_dir_all(&before_dir).required("create before dir");
+        fs::create_dir_all(&after_dir).required("create after dir");
+        fs::write(before_dir.join("data.bin"), vec![b'a'; 1024]).required("write before");
+        fs::write(after_dir.join("data.bin"), vec![b'b'; 1024]).required("write after");
+
+        let mut op = operation();
+        op.event_id = format!("ev-{idx}");
+        op.before = snapshot_ref_at(
+            &before_dir.to_string_lossy(),
+            &format!("snapshots/ev-{idx}-before"),
+            "before-hash",
+        );
+        op.after = snapshot_ref_at(
+            &after_dir.to_string_lossy(),
+            &format!("snapshots/ev-{idx}-after"),
+            "after-hash",
+        );
+        ops.push(op);
+    }
+
+    let history_path = undo_dir.join("history.json");
+    write_history(
+        &history_path,
+        &UndoHistory {
+            version: UNDO_VERSION,
+            extra: BTreeMap::new(),
+            undo: ops,
+            redo: Vec::new(),
+            stashes: None,
+        },
+    )
+    .required("write undo history");
+
+    let retention = UndoRetention {
+        max_entries: 2,
+        max_bytes: 1024 * 1024,
+        min_entries: 1,
+    };
+    let scan = inspect_undo_retention(&workspace, retention).required("inspect undo retention");
+    assert_eq!(scan.total_entries, 4);
+    assert_eq!(scan.evictable_entries, 2);
+
+    let pruned =
+        enforce_undo_retention(&workspace, &undo_dir, retention).required("enforce undo retention");
+    assert_eq!(pruned.evicted_entries, 2);
+    assert!(pruned.reclaimed_bytes >= 4096);
+
+    let after = read_history(&history_path).required("read pruned undo history");
+    assert_eq!(
+        after
+            .undo
+            .iter()
+            .map(|op| op.event_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["ev-3", "ev-4"]
+    );
+    assert!(!snapshots.join("ev-1-before").exists());
+    assert!(!snapshots.join("ev-2-after").exists());
+    assert!(snapshots.join("ev-3-before").is_dir());
+    assert!(snapshots.join("ev-4-after").is_dir());
+
+    let rescan = inspect_undo_retention(&workspace, retention).required("rescan undo retention");
+    assert_eq!(rescan.evictable_entries, 0);
+
+    fs::remove_dir_all(root).required("cleanup");
+}
+
 mod more;

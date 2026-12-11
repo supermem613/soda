@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use soda_ui_contract::{RowKind, TextFile};
+use crate::{RowKind, TextFile};
 
 use crate::diff_layout::{self, VisualRow};
 
@@ -363,9 +363,7 @@ pub fn find_line_matches(body: &str, query: &str, case_sensitive: bool) -> Vec<(
 
 #[cfg(test)]
 mod tests {
-    use soda_ui_contract::{
-        DisplayRow, FileStatus, RowKind, SourceLine, TextFile, TextSnapshot, Utf8Offset,
-    };
+    use crate::{DisplayRow, FileStatus, RowKind, SourceLine, TextFile, TextSnapshot, Utf8Offset};
 
     use super::*;
 

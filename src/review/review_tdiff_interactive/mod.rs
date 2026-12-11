@@ -1,19 +1,11 @@
 use std::collections::BTreeSet;
-use std::io::{self, Stdout, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crossterm::cursor::{Hide, MoveTo, Show};
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use crossterm::style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor};
-use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
-use crossterm::{execute, queue};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use serde_json::{json, Value};
 
-use crate::review_app::ReviewApp;
-use crate::review_captured::resolve_offline_review_source;
 use crate::review_export::{OfflineCommentStore, ReviewAnchor, ReviewTask, ReviewTaskStatus};
 use crate::review_file_navigation::{
     build_review_file_index, build_review_path_tree, create_review_file_identifier,
@@ -22,17 +14,21 @@ use crate::review_file_navigation::{
     ReviewCompletenessStyle, ReviewFileIndex, ReviewFileIndexEntry, ReviewPathTreeFlatRow,
 };
 use crate::review_live_watch::{
-    watch_review_path, ReviewLiveMode, ReviewLiveSession, ReviewLiveSnapshot, ReviewLiveState,
-    ReviewWatchHandle, ReviewWatchReceiveError, REVIEW_WATCH_DEBOUNCE,
+    ReviewLiveMode, ReviewLiveSnapshot, ReviewLiveState, ReviewWatchHandle,
+    ReviewWatchReceiveError, REVIEW_WATCH_DEBOUNCE,
 };
-use crate::review_providers::{
-    create_review_providers, ReviewDiffOptions, ReviewProviderOptions, VdiffSource,
+use crate::review_tdiff::sanitize_terminal_text;
+
+mod app;
+mod app_modals;
+mod terminal;
+mod ui;
+
+pub use app::{
+    DiffCache, FileEntrySummary, FocusPane, LayoutRegions, PendingConfirmAction, SourcePickerItem,
+    TdiffApp, TdiffModal, TdiffTheme,
 };
-use crate::review_records::normalize_vdiff_records;
-use crate::review_source::{ResolvedReviewSource, ReviewActiveSource, ReviewSourceKind};
-use crate::review_tdiff::{
-    parse_request, provider_options_for_request, sanitize_terminal_text, ReviewTdiffRequest,
-};
+pub use ui::render_app;
 
 const THREAD_PANEL_ROWS: u16 = 6;
 
@@ -313,6 +309,14 @@ impl ReviewFileNavigation {
             }
         }
         Ok(false)
+    }
+
+    pub fn expand_directory_path(&mut self, path: &str) -> bool {
+        self.expanded_paths.insert(path.to_owned())
+    }
+
+    pub fn collapse_directory_path(&mut self, path: &str) -> bool {
+        self.expanded_paths.remove(path)
     }
 
     pub fn project(
@@ -614,6 +618,12 @@ impl ReviewSelection {
             self.key = Some(id.to_owned());
         }
     }
+
+    pub fn select_key(&mut self, id: &str, records: &[Value]) -> Result<(), String> {
+        let index = review_file_index(records)?;
+        self.select_id(&index, id);
+        Ok(())
+    }
 }
 
 pub trait TerminalLifecycle {
@@ -859,508 +869,46 @@ pub fn run(
     working_dir: &Path,
     stdin_text: Option<&str>,
 ) -> Result<InteractiveRunOutcome, String> {
-    let request = parse_request(args).map_err(|error| error.to_string())?;
-    let mut review = InteractiveReview::load(&request, working_dir, stdin_text)?;
-    let mut selection = ReviewSelection::default();
-    selection.reconcile(&review.records)?;
-    let mut navigation = ReviewFileNavigation::default();
-    let mut viewport = ReviewViewport::default();
+    let mut app = TdiffApp::open(args, working_dir, stdin_text)?;
     let sigterm = SigtermRegistration::register()?;
-    let mut terminal = CrosstermTerminal::new();
-    with_terminal_session(&mut terminal, |terminal| {
-        run_loop(
-            terminal,
-            &mut review,
-            &mut selection,
-            &mut navigation,
-            &mut viewport,
-            sigterm.requested(),
-        )
-    })
+    terminal::run_tui(&mut app, sigterm.requested())
 }
 
-fn run_loop(
-    terminal: &mut CrosstermTerminal,
-    review: &mut InteractiveReview,
-    selection: &mut ReviewSelection,
-    navigation: &mut ReviewFileNavigation,
-    viewport: &mut ReviewViewport,
-    sigterm: &AtomicBool,
-) -> Result<InteractiveRunOutcome, String> {
-    let mut status = "ready".to_owned();
-    let mut live = ReviewLiveSession::new();
-    let mut thread_panel = ReviewThreadPanel::default();
-    let mut watcher: Option<ReviewWatchHandle> = None;
-    let loop_result = (|| -> Result<InteractiveRunOutcome, String> {
-        loop {
-            if let Some(outcome) = sigterm_outcome(sigterm) {
-                break Ok(outcome);
-            }
-            terminal.draw(ReviewDrawInput {
-                review,
-                selection,
-                navigation,
-                viewport,
-                status: &status,
-                live: &live.snapshot(),
-                thread_panel: &thread_panel,
-            })?;
-            let command = terminal.next_command(REVIEW_WATCH_DEBOUNCE)?;
-            if let Some(outcome) = sigterm_outcome(sigterm) {
-                break Ok(outcome);
-            }
-            let Some(command) = command else {
-                if live.snapshot().mode == ReviewLiveMode::On {
-                    if let Some(watcher) = watcher.as_ref() {
-                        match poll_live_watch(watcher) {
-                            Ok(true) => {
-                                live.mark_stale("workspace changed");
-                                status = "workspace changed".to_owned();
-                                terminal.draw(ReviewDrawInput {
-                                    review,
-                                    selection,
-                                    navigation,
-                                    viewport,
-                                    status: &status,
-                                    live: &live.snapshot(),
-                                    thread_panel: &thread_panel,
-                                })?;
-                                status = reload_review(ReloadReviewInput {
-                                    terminal,
-                                    review,
-                                    selection,
-                                    navigation,
-                                    viewport,
-                                    live: &mut live,
-                                    thread_panel: &mut thread_panel,
-                                    success_status: "Live updated",
-                                })?;
-                            }
-                            Ok(false) => {}
-                            Err(error) => {
-                                live.end_refresh_error(error.clone());
-                                status = error;
-                            }
-                        }
-                    }
-                }
-                continue;
-            };
-            match command {
-                InteractiveCommand::Exit => break Ok(InteractiveRunOutcome::Completed),
-                InteractiveCommand::Next => {
-                    if navigation.move_selection(&review.records, selection, 1)? {
-                        viewport.reset();
-                        status = "next file".to_owned();
-                    } else {
-                        status = "no matching files".to_owned();
-                    }
-                }
-                InteractiveCommand::Previous => {
-                    if navigation.move_selection(&review.records, selection, -1)? {
-                        viewport.reset();
-                        status = "previous file".to_owned();
-                    } else {
-                        status = "no matching files".to_owned();
-                    }
-                }
-                InteractiveCommand::ScrollDown
-                | InteractiveCommand::ScrollUp
-                | InteractiveCommand::PageDown
-                | InteractiveCommand::PageUp
-                | InteractiveCommand::ScrollTop
-                | InteractiveCommand::ScrollBottom => {
-                    viewport.apply(
-                        command,
-                        terminal.content_height(thread_panel.is_open())?,
-                        selected_diff_line_count(review, selection)?,
-                    );
-                    status = format!("scroll {}", viewport.offset());
-                }
-                InteractiveCommand::Reload => {
-                    status = reload_review(ReloadReviewInput {
-                        terminal,
-                        review,
-                        selection,
-                        navigation,
-                        viewport,
-                        live: &mut live,
-                        thread_panel: &mut thread_panel,
-                        success_status: "reloaded",
-                    })?;
-                }
-                InteractiveCommand::ToggleLive => {
-                    if live.snapshot().mode == ReviewLiveMode::On {
-                        close_watcher(&mut watcher)?;
-                        live.set_enabled(false);
-                        status = "Live off".to_owned();
-                    } else {
-                        live.set_enabled(true);
-                        let root = match review.watch_root() {
-                            Some(root) => root,
-                            None => {
-                                let error = "soda: Live is unavailable for captured tdiff input."
-                                    .to_owned();
-                                live.end_refresh_error(error.clone());
-                                status = error;
-                                continue;
-                            }
-                        };
-                        match watch_review_path(root) {
-                            Ok(handle) => {
-                                watcher = Some(handle);
-                                status = reload_review(ReloadReviewInput {
-                                    terminal,
-                                    review,
-                                    selection,
-                                    navigation,
-                                    viewport,
-                                    live: &mut live,
-                                    thread_panel: &mut thread_panel,
-                                    success_status: "Live on",
-                                })?;
-                            }
-                            Err(error) => {
-                                let error = format!("soda: {error}");
-                                live.end_refresh_error(error.clone());
-                                status = error;
-                            }
-                        }
-                    }
-                }
-                InteractiveCommand::Source => {
-                    let source = terminal.prompt("source id")?;
-                    if source.trim().is_empty() {
-                        status = "source selection cancelled".to_owned();
-                        continue;
-                    }
-                    match review.select_source(source.trim()) {
-                        Ok(()) => {
-                            selection.reconcile(&review.records)?;
-                            navigation.reconcile_selection(&review.records, selection)?;
-                            viewport.reset();
-                            status = format!("source {}", source.trim());
-                        }
-                        Err(error) => status = error,
-                    }
-                }
-                InteractiveCommand::SearchFiles => {
-                    let query = terminal.prompt("file filter")?;
-                    navigation.set_query(&query, &review.records, selection)?;
-                    viewport.reset();
-                    let projection = navigation.project(
-                        &review.records,
-                        selection,
-                        terminal.content_height(thread_panel.is_open())?,
-                    )?;
-                    status = if navigation.query().is_empty() {
-                        "file filter cleared".to_owned()
-                    } else {
-                        format!(
-                            "filter {} ({}/{})",
-                            sanitize_terminal_text(navigation.query()),
-                            projection.visible,
-                            projection.total
-                        )
-                    };
-                }
-                InteractiveCommand::CollapseDirectory => {
-                    status = if navigation.collapse_selected(&review.records, selection)? {
-                        "directory collapsed".to_owned()
-                    } else {
-                        "selected hierarchy already collapsed".to_owned()
-                    };
-                }
-                InteractiveCommand::ExpandDirectory => {
-                    status = if navigation.expand_selected(&review.records, selection)? {
-                        "directory expanded".to_owned()
-                    } else {
-                        "selected hierarchy already expanded".to_owned()
-                    };
-                }
-                InteractiveCommand::ThreadOverlay
-                | InteractiveCommand::ThreadCompose
-                | InteractiveCommand::ThreadReply
-                | InteractiveCommand::ThreadResolve
-                | InteractiveCommand::ThreadAbandon => {
-                    if matches!(
-                        command,
-                        InteractiveCommand::ThreadReply
-                            | InteractiveCommand::ThreadResolve
-                            | InteractiveCommand::ThreadAbandon
-                    ) {
-                        thread_panel.sync_selection();
-                        if thread_panel.selected_task_id().is_none() {
-                            status = "soda: no selected review thread.".to_owned();
-                            continue;
-                        }
-                    }
-                    let message = match command {
-                        InteractiveCommand::ThreadCompose => Some(terminal.prompt("note")?),
-                        InteractiveCommand::ThreadReply => Some(terminal.prompt("reply")?),
-                        InteractiveCommand::ThreadResolve => {
-                            Some(terminal.prompt("resolve message")?)
-                        }
-                        InteractiveCommand::ThreadAbandon => {
-                            Some(terminal.prompt("abandon message")?)
-                        }
-                        _ => None,
-                    };
-                    let selected_file = selection.selected(&review.records)?.map(record_path);
-                    status = match apply_thread_command(
-                        &mut thread_panel,
-                        command,
-                        selected_file,
-                        message.as_deref(),
-                    ) {
-                        Ok(message) => message,
-                        Err(error) => error,
-                    };
-                }
-                action => {
-                    let selected = selection.selected(&review.records)?.cloned();
-                    let Some(selected) = selected else {
-                        status = "soda: no selected review file.".to_owned();
-                        continue;
-                    };
-                    let input = action_input(action, terminal)?;
-                    match build_action(action, &selected, &input) {
-                        Ok(payload) => {
-                            if action_requires_confirmation(action)
-                                && !terminal.confirm(&format!(
-                                    "confirm {}",
-                                    sanitize_terminal_text(&payload.to_string())
-                                ))?
-                            {
-                                status = format!("{} cancelled", action_label(action));
-                                continue;
-                            }
-                            match review.dispatch(&payload) {
-                                Ok(()) => {
-                                    selection.reconcile(&review.records)?;
-                                    navigation.reconcile_selection(&review.records, selection)?;
-                                    viewport.reconcile(
-                                        selected_diff_line_count(review, selection)?,
-                                        terminal.content_height(thread_panel.is_open())?,
-                                    );
-                                    status = format!("{} complete", action_label(action));
-                                }
-                                Err(error) => status = error,
-                            }
-                        }
-                        Err(error) => status = error,
-                    }
-                }
-            }
+pub fn poll_live_watch(watcher: &ReviewWatchHandle) -> Result<bool, String> {
+    match watcher.recv_timeout(REVIEW_WATCH_DEBOUNCE) {
+        Ok(_) => Ok(true),
+        Err(ReviewWatchReceiveError::Timeout) => Ok(false),
+        Err(ReviewWatchReceiveError::Closed) => Err("soda: Live review watch closed.".to_owned()),
+        Err(ReviewWatchReceiveError::Notify(message)) => {
+            Err(format!("soda: Live review watch failed: {message}"))
         }
-    })();
-    let close_result = close_watcher(&mut watcher);
-    match (loop_result, close_result) {
-        (Ok(outcome), Ok(())) => Ok(outcome),
-        (Err(error), Ok(())) => Err(error),
-        (Ok(_), Err(error)) => Err(error),
-        (Err(error), Err(close_error)) => Err(format!("{error}; {close_error}")),
+        Err(ReviewWatchReceiveError::DebouncerPoisoned) => {
+            Err("soda: Live review watch debouncer is unavailable.".to_owned())
+        }
     }
 }
 
-fn action_input(
-    command: InteractiveCommand,
-    terminal: &mut CrosstermTerminal,
-) -> Result<ActionInput, String> {
-    let mut input = ActionInput::default();
-    match command {
-        InteractiveCommand::Assign => {
-            input.changelist = Some(terminal.prompt("target changelist")?);
-        }
-        InteractiveCommand::Chunk => {
-            input.changelist = Some(terminal.prompt("target changelist")?);
-            input.line = Some(terminal.prompt("worktree line")?);
-        }
-        InteractiveCommand::ResolveTakeReference => {
-            input.reference = Some(terminal.prompt("reference")?);
-        }
-        InteractiveCommand::ResolveTakeChunk => {
-            input.chunk = Some(terminal.prompt("chunk id")?);
-            input.reference = Some(terminal.prompt("reference")?);
-        }
-        _ => {}
+fn parse_positive_line(value: &str) -> Result<u64, String> {
+    let digits = value.strip_prefix('+').unwrap_or(value);
+    let digit_count = digits
+        .as_bytes()
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    if digit_count == 0 {
+        return Err("line must be a positive integer".to_owned());
     }
-    Ok(input)
+    let line = digits[..digit_count]
+        .parse::<u64>()
+        .map_err(|_| "line must be a positive integer".to_owned())?;
+    if line == 0 {
+        return Err("line must be a positive integer".to_owned());
+    }
+    Ok(line)
 }
 
-fn action_label(command: InteractiveCommand) -> &'static str {
-    match command {
-        InteractiveCommand::Assign => "assign",
-        InteractiveCommand::Chunk => "chunk",
-        InteractiveCommand::Revert => "revert",
-        InteractiveCommand::RevertChangelist => "revert changelist",
-        InteractiveCommand::SubmitChangelist => "submit changelist",
-        InteractiveCommand::ResolveTakeReference => "resolve reference",
-        InteractiveCommand::ResolveTakeChunk => "resolve chunk",
-        _ => "command",
-    }
-}
-
-struct InteractiveReview {
-    records: Vec<Value>,
-    sources: Vec<VdiffSource>,
-    options: Option<ReviewProviderOptions>,
-    history_options: Option<ReviewProviderOptions>,
-    active_source: ReviewActiveSource,
-    selected_history_source: Option<String>,
-}
-
-impl InteractiveReview {
-    fn load(
-        request: &ReviewTdiffRequest,
-        working_dir: &Path,
-        stdin_text: Option<&str>,
-    ) -> Result<Self, String> {
-        if request.source.stdin || request.source.from_diff.is_some() {
-            let captured = resolve_offline_review_source(
-                "tdiff",
-                None,
-                &request.source,
-                stdin_text,
-                working_dir,
-            )
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| "soda: no captured diff was supplied.".to_owned())?;
-            return Ok(Self {
-                records: normalize_vdiff_records(&captured.records, None),
-                sources: Vec::new(),
-                options: None,
-                history_options: None,
-                active_source: ReviewActiveSource::Captured,
-                selected_history_source: None,
-            });
-        }
-        let (options, active_source) = provider_options_for_request(working_dir, request)
-            .map_err(|error| error.to_string())?;
-        let providers = create_review_providers(options.clone());
-        let records = providers
-            .get_bundle()
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .map(Value::Object)
-            .collect::<Vec<_>>();
-        let sources = providers
-            .get_sources()
-            .map_err(|error| error.to_string())?
-            .unwrap_or_default();
-        Ok(Self {
-            records: normalize_vdiff_records(&records, None),
-            sources,
-            history_options: request.history_alias.then(|| options.clone()),
-            options: Some(options),
-            active_source,
-            selected_history_source: None,
-        })
-    }
-
-    fn reload(&mut self) -> Result<(), String> {
-        let Some(options) = self.options.clone() else {
-            return Err("soda: captured tdiff input is static and cannot reload.".to_owned());
-        };
-        if let Some(source) = self.selected_history_source.clone() {
-            let base = self
-                .history_options
-                .as_ref()
-                .ok_or_else(|| "soda: review source selection is unavailable.".to_owned())?;
-            let providers = create_review_providers(base.clone());
-            let records = providers
-                .get_source(&source)
-                .map_err(|error| error.to_string())?
-                .ok_or_else(|| "soda: review source selection is unavailable.".to_owned())?;
-            self.records = normalize_vdiff_records(
-                &records.into_iter().map(Value::Object).collect::<Vec<_>>(),
-                None,
-            );
-            self.sources = providers
-                .get_sources()
-                .map_err(|error| error.to_string())?
-                .unwrap_or_default();
-            return Ok(());
-        }
-        let providers = create_review_providers(options);
-        let records = providers
-            .get_bundle()
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .map(Value::Object)
-            .collect::<Vec<_>>();
-        self.records = normalize_vdiff_records(&records, None);
-        if self.history_options.is_some() {
-            self.sources = providers
-                .get_sources()
-                .map_err(|error| error.to_string())?
-                .unwrap_or_default();
-        }
-        Ok(())
-    }
-
-    fn select_source(&mut self, source: &str) -> Result<(), String> {
-        let base = self
-            .history_options
-            .as_ref()
-            .ok_or_else(|| "soda: review source selection is unavailable.".to_owned())?;
-        let providers = create_review_providers(base.clone());
-        let records = providers
-            .get_source(source)
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| "soda: review source selection is unavailable.".to_owned())?;
-        self.records = normalize_vdiff_records(
-            &records.into_iter().map(Value::Object).collect::<Vec<_>>(),
-            None,
-        );
-        let mut selected = base.clone();
-        selected.active_diff_options = ReviewDiffOptions {
-            c: Some(source.to_owned()),
-            stream: None,
-        };
-        selected.resolved_source = Some(ResolvedReviewSource {
-            kind: ReviewSourceKind::Commit,
-            id: source.to_owned(),
-            stream: None,
-            c: Some(source.to_owned()),
-            dpk_path: None,
-        });
-        selected.committed_preview_mode = true;
-        self.options = Some(selected);
-        self.active_source = ReviewActiveSource::HistoryCommit(source.to_owned());
-        self.selected_history_source = Some(source.to_owned());
-        Ok(())
-    }
-
-    fn dispatch(&mut self, action: &Value) -> Result<(), String> {
-        let options = self
-            .options
-            .clone()
-            .ok_or_else(|| "soda: captured input is read-only and cannot mutate.".to_owned())?;
-        ReviewApp::new(options, self.active_source.clone()).dispatch(action)?;
-        self.reload()
-            .map_err(|error| format!("soda: review action applied but reload failed: {error}"))
-    }
-
-    fn source_label(&self) -> String {
-        match &self.active_source {
-            ReviewActiveSource::WorkingTree => "working tree".to_owned(),
-            ReviewActiveSource::PendingChangelist(id) => format!("changelist {id}"),
-            ReviewActiveSource::Commit(id) | ReviewActiveSource::HistoryCommit(id) => {
-                format!("commit {id}")
-            }
-            ReviewActiveSource::Stream(id) => format!("stream {id}"),
-            ReviewActiveSource::Dpk(id) => format!("DPK {id}"),
-            ReviewActiveSource::Captured => "captured input".to_owned(),
-            ReviewActiveSource::HistoryWorkingSet => "history working set".to_owned(),
-        }
-    }
-
-    fn watch_root(&self) -> Option<&Path> {
-        self.options
-            .as_ref()
-            .map(|options| options.repo_root.as_path())
-    }
+fn truncate_to_width(value: &str, width: u16) -> String {
+    value.chars().take(usize::from(width)).collect()
 }
 
 fn review_file_navigation_error(
@@ -1373,11 +921,12 @@ fn review_file_index(records: &[Value]) -> Result<ReviewFileIndex, String> {
     build_review_file_index(records).map_err(review_file_navigation_error)
 }
 
-fn review_record_by_id<'a>(records: &'a [Value], id: &str) -> Option<&'a Value> {
-    records.iter().find(|record| {
-        record.get("kind").and_then(Value::as_str) == Some("file")
-            && create_review_file_identifier(record) == id
-    })
+fn selected_index_entry(
+    records: &[Value],
+    selection: &ReviewSelection,
+) -> Result<Option<ReviewFileIndexEntry>, String> {
+    let index = review_file_index(records)?;
+    Ok(selected_index_entry_from_index(&index, selection).cloned())
 }
 
 fn selected_index_entry_from_index<'a>(
@@ -1390,12 +939,11 @@ fn selected_index_entry_from_index<'a>(
         .or_else(|| index.files.get(selection.index()))
 }
 
-fn selected_index_entry(
-    records: &[Value],
-    selection: &ReviewSelection,
-) -> Result<Option<ReviewFileIndexEntry>, String> {
-    let index = review_file_index(records)?;
-    Ok(selected_index_entry_from_index(&index, selection).cloned())
+fn review_record_by_id<'a>(records: &'a [Value], id: &str) -> Option<&'a Value> {
+    records.iter().find(|record| {
+        record.get("kind").and_then(Value::as_str) == Some("file")
+            && create_review_file_identifier(record) == id
+    })
 }
 
 fn review_path_ancestors(path: &str) -> Vec<String> {
@@ -1451,18 +999,6 @@ fn centered_viewport_start(selected: usize, total: usize, viewport: usize) -> us
         .min(total.saturating_sub(viewport))
 }
 
-fn record_path(record: &Value) -> &str {
-    record.get("path").and_then(Value::as_str).unwrap_or("")
-}
-
-fn record_changelist(record: &Value) -> &str {
-    record
-        .get("cl")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("default")
-}
-
 fn required_string(value: Option<&str>, name: &str) -> Result<String, String> {
     value
         .map(|value| value.trim().to_owned())
@@ -1473,121 +1009,3 @@ fn required_string(value: Option<&str>, name: &str) -> Result<String, String> {
 fn max_scroll(content_lines: usize, visible_lines: usize) -> usize {
     content_lines.saturating_sub(visible_lines)
 }
-
-fn selected_diff_line_count(
-    review: &InteractiveReview,
-    selection: &ReviewSelection,
-) -> Result<usize, String> {
-    Ok(selection
-        .selected(&review.records)?
-        .and_then(|record| record.get("diff"))
-        .and_then(Value::as_str)
-        .map(str::lines)
-        .map(Iterator::count)
-        .unwrap_or(0))
-}
-
-struct ReloadReviewInput<'a> {
-    terminal: &'a mut CrosstermTerminal,
-    review: &'a mut InteractiveReview,
-    selection: &'a mut ReviewSelection,
-    navigation: &'a ReviewFileNavigation,
-    viewport: &'a mut ReviewViewport,
-    live: &'a mut ReviewLiveSession,
-    thread_panel: &'a mut ReviewThreadPanel,
-    success_status: &'a str,
-}
-
-fn reload_review(input: ReloadReviewInput<'_>) -> Result<String, String> {
-    let ReloadReviewInput {
-        terminal,
-        review,
-        selection,
-        navigation,
-        viewport,
-        live,
-        thread_panel,
-        success_status,
-    } = input;
-    live.begin_refresh();
-    terminal.draw(ReviewDrawInput {
-        review,
-        selection,
-        navigation,
-        viewport,
-        status: "refreshing",
-        live: &live.snapshot(),
-        thread_panel,
-    })?;
-    let result = review.reload().and_then(|()| {
-        selection.reconcile(&review.records)?;
-        navigation.reconcile_selection(&review.records, selection)?;
-        viewport.reconcile(
-            selected_diff_line_count(review, selection)?,
-            terminal.content_height(thread_panel.is_open())?,
-        );
-        thread_panel.sync_selection();
-        Ok(())
-    });
-    match result {
-        Ok(()) => {
-            let at = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|error| format!("soda: cannot read Live refresh time: {error}"))?
-                .as_millis();
-            let at = u64::try_from(at)
-                .map_err(|_| "soda: Live refresh time exceeds the supported range.".to_owned())?;
-            live.end_refresh_ok(at);
-            Ok(success_status.to_owned())
-        }
-        Err(error) => {
-            live.end_refresh_error(error.clone());
-            Ok(error)
-        }
-    }
-}
-
-pub fn poll_live_watch(watcher: &ReviewWatchHandle) -> Result<bool, String> {
-    match watcher.recv_timeout(REVIEW_WATCH_DEBOUNCE) {
-        Ok(_) => Ok(true),
-        Err(ReviewWatchReceiveError::Timeout) => Ok(false),
-        Err(ReviewWatchReceiveError::Closed) => Err("soda: Live review watch closed.".to_owned()),
-        Err(ReviewWatchReceiveError::Notify(message)) => {
-            Err(format!("soda: Live review watch failed: {message}"))
-        }
-        Err(ReviewWatchReceiveError::DebouncerPoisoned) => {
-            Err("soda: Live review watch debouncer is unavailable.".to_owned())
-        }
-    }
-}
-
-fn close_watcher(watcher: &mut Option<ReviewWatchHandle>) -> Result<(), String> {
-    let Some(mut watcher) = watcher.take() else {
-        return Ok(());
-    };
-    watcher
-        .close()
-        .map_err(|error| format!("soda: could not close Live review watch: {error}"))
-}
-
-fn parse_positive_line(value: &str) -> Result<u64, String> {
-    let digits = value.strip_prefix('+').unwrap_or(value);
-    let digit_count = digits
-        .as_bytes()
-        .iter()
-        .take_while(|byte| byte.is_ascii_digit())
-        .count();
-    if digit_count == 0 {
-        return Err("line must be a positive integer".to_owned());
-    }
-    let line = digits[..digit_count]
-        .parse::<u64>()
-        .map_err(|_| "line must be a positive integer".to_owned())?;
-    if line == 0 {
-        return Err("line must be a positive integer".to_owned());
-    }
-    Ok(line)
-}
-
-mod crossterm_backend;
-use crossterm_backend::{truncate_to_width, CrosstermTerminal, ReviewDrawInput};

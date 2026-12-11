@@ -1520,7 +1520,7 @@ fn config_list_and_get_show_net_config_without_files_across_scopes() {
     );
     assert_eq!(
         find_row(profile_rows, "journal.ringMaxBytes")["value"],
-        "67108864"
+        "16777216"
     );
     assert_eq!(
         find_row(profile_rows, "journal.segmentMaxBytes")["value"],
@@ -1532,11 +1532,11 @@ fn config_list_and_get_show_net_config_without_files_across_scopes() {
     );
     assert_eq!(
         find_row(profile_rows, "journal.undo.maxEntries")["value"],
-        "50"
+        "25"
     );
     assert_eq!(
         find_row(profile_rows, "journal.undo.maxBytes")["value"],
-        "1073741824"
+        "134217728"
     );
     assert_eq!(
         find_row(profile_rows, "journal.undo.minEntries")["value"],

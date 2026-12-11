@@ -16,7 +16,6 @@ path = "tests/integration.rs"
 test-probe = []
 
 [dependencies]
-sha2 = "0.11.0"
 soda-ui-contract = { path = "../ui-contract" }
 
 [target.'cfg(windows)'.dependencies]

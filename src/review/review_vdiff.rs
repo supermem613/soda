@@ -12,20 +12,19 @@ use serde_json::Value;
 
 use crate::review_captured::{resolve_offline_review_source, ReviewCapturedError};
 #[cfg(windows)]
-use crate::review_display::project_captured_file;
+use crate::review_display::project_captured_files as native_captured_files;
 #[cfg(windows)]
-use crate::review_native_session::{NativeReviewSession, SourceIdentity as NativeSourceIdentity};
-#[cfg(windows)]
-use soda_ui_contract::TextFile;
+use crate::review_native_session::{
+    live_watch_refresh_required, project_live_files as native_live_files,
+    to_contract_source_identity as native_source_identity, NativeReviewSession,
+    SourceIdentity as NativeSourceIdentity,
+};
 #[cfg(windows)]
 use soda_ui_contract::ViewerAdopt;
 #[cfg(windows)]
 use soda_windows::{
     SourceIdentity as WindowsSourceIdentity, SourceLiveCommand, SourceRuntime, SourceViewerAdopt,
 };
-
-#[cfg(windows)]
-type NativeLiveInventory = (Vec<TextFile>, usize, Vec<(String, String)>);
 
 #[derive(Debug)]
 pub enum ReviewVdiffError {
@@ -65,142 +64,6 @@ fn windows_source_identity(identity: &WindowsSourceIdentity) -> NativeSourceIden
         }
         WindowsSourceIdentity::Unspecified => NativeSourceIdentity::Unspecified,
     }
-}
-
-#[cfg(windows)]
-fn native_source_identity(identity: &NativeSourceIdentity) -> WindowsSourceIdentity {
-    match identity {
-        NativeSourceIdentity::WorkingSet => WindowsSourceIdentity::WorkingSet,
-        NativeSourceIdentity::History { oid } => {
-            WindowsSourceIdentity::History { oid: oid.clone() }
-        }
-        NativeSourceIdentity::Unspecified => WindowsSourceIdentity::Unspecified,
-    }
-}
-
-#[cfg(windows)]
-fn native_captured_files(records: &[serde_json::Value]) -> Vec<TextFile> {
-    records
-        .iter()
-        .filter(|record| {
-            matches!(
-                record.get("kind").and_then(Value::as_str),
-                Some("file") | Some("merge")
-            )
-        })
-        .filter_map(|record| project_captured_file(record).ok())
-        .collect()
-}
-
-#[cfg(windows)]
-fn native_live_files(session: &mut NativeReviewSession) -> Result<NativeLiveInventory, String> {
-    let snapshot = session.snapshot();
-    let mut files = Vec::with_capacity(snapshot.files.len());
-    let mut identities = Vec::with_capacity(snapshot.files.len());
-    let mut selected = 0;
-    for (index, file) in snapshot.files.iter().enumerate() {
-        let is_selected = snapshot
-            .selected
-            .as_ref()
-            .is_some_and(|(path, cl)| path == &file.path && cl == &file.cl);
-        if is_selected {
-            selected = index;
-        }
-        identities.push((file.path.clone(), file.cl.clone()));
-        let record = if is_selected {
-            session
-                .hydrate_selected(snapshot.generation)
-                .map_err(|error| error.to_string())?
-        } else {
-            None
-        };
-        let projected = match record {
-            Some(record) => project_captured_file(&record)
-                .or_else(|_| {
-                    project_captured_file(&serde_json::json!({
-                        "kind": "file",
-                        "path": file.path,
-                        "action": file.action,
-                    }))
-                })
-                .map_err(|error| error.to_string())?,
-            None => project_captured_file(&serde_json::json!({
-                "kind": "file",
-                "path": file.path,
-                "action": file.action,
-            }))
-            .map_err(|error| error.to_string())?,
-        };
-        files.push(projected);
-    }
-    Ok((files, selected, identities))
-}
-
-#[cfg(windows)]
-fn selected_working_file_changed(
-    session: &NativeReviewSession,
-    watch_root: &Path,
-    event: &crate::review_live_watch::ReviewWatchEvent,
-) -> bool {
-    let snapshot = session.snapshot();
-    if snapshot.source_identity != NativeSourceIdentity::WorkingSet {
-        return false;
-    }
-    let Some((selected_path, _)) = snapshot.selected.as_ref() else {
-        return false;
-    };
-    let selected_path = Path::new(selected_path);
-    event.paths.iter().any(|path| {
-        let relative = path.strip_prefix(watch_root).unwrap_or(path);
-        relative.components().eq(selected_path.components())
-    })
-}
-
-#[cfg(windows)]
-fn pending_metadata_changed(
-    session: &NativeReviewSession,
-    event: &crate::review_live_watch::ReviewWatchEvent,
-) -> bool {
-    if session.snapshot().source_identity != NativeSourceIdentity::WorkingSet {
-        return false;
-    }
-    let Some(pending_path) = session.pending_path() else {
-        return false;
-    };
-    event
-        .paths
-        .iter()
-        .any(|path| crate::review_live_watch::is_pending_metadata_path(path, &pending_path))
-}
-
-#[cfg(windows)]
-fn live_watch_refresh_required(
-    session: &NativeReviewSession,
-    watch_root: &Path,
-    event: &crate::review_live_watch::ReviewWatchEvent,
-) -> bool {
-    if selected_working_file_changed(session, watch_root, event)
-        || pending_metadata_changed(session, event)
-    {
-        return true;
-    }
-
-    let Ok((git_dir, common_git_dir)) = session.git_dirs() else {
-        return false;
-    };
-    event.paths.iter().any(|path| {
-        let relative = path
-            .strip_prefix(&git_dir)
-            .ok()
-            .or_else(|| path.strip_prefix(&common_git_dir).ok());
-        relative.is_some_and(|relative| match relative.components().next() {
-            Some(std::path::Component::Normal(name)) => {
-                let name = name.to_string_lossy();
-                name != "objects" && name != "hooks" && name != "logs"
-            }
-            _ => false,
-        })
-    })
 }
 
 #[cfg(windows)]

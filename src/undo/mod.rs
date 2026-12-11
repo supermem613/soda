@@ -16,8 +16,11 @@ pub const SNAPSHOT_VERSION: u32 = 1;
 pub const SNAPSHOT_KIND: &str = "soda-undo-snapshot";
 pub const HISTORY_RESTORE_JOURNAL_VERSION: u32 = 1;
 pub const REDO_RETENTION_JOURNAL_VERSION: u32 = 1;
-pub const DEFAULT_UNDO_MAX_ENTRIES: usize = 50;
-pub const DEFAULT_UNDO_MAX_BYTES: u64 = 1024 * 1024 * 1024;
+/// Measured on active repo after excluding derived files: avg snapshot is 250 KiB (max 2.4 MiB).
+/// Retaining 25 undo entries (50 snapshots) and capping at 128 MiB covers typical work (~12.5 MiB)
+/// with generous headroom for large edits while avoiding multi-hundred-MiB accumulation.
+pub const DEFAULT_UNDO_MAX_ENTRIES: usize = 25;
+pub const DEFAULT_UNDO_MAX_BYTES: u64 = 128 * 1024 * 1024;
 pub const DEFAULT_UNDO_MIN_ENTRIES: usize = 10;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1420,12 +1423,13 @@ pub use retention::{
     cleanup_snapshot_roots, discard_redo_retaining_stashes,
     discard_redo_retaining_stashes_and_cleanup_at_path,
     discard_redo_retaining_stashes_and_cleanup_with_lock, discard_redo_retaining_stashes_at_path,
-    evict_undo_history, read_redo_retention_journal, reclaim_undo_hygiene,
-    record_successful_mutation_with_lock, record_successful_mutation_with_retention,
-    recover_redo_retaining_stashes, recover_redo_retaining_stashes_with_lock,
-    redo_retention_journal_path, scan_undo_hygiene, write_redo_retention_journal,
-    MutationHistoryTransactionError, RedoRetentionJournal, RedoRetentionJournalPhase,
-    RedoRetentionTransactionError,
+    enforce_undo_retention, evict_undo_history, inspect_undo_retention,
+    read_redo_retention_journal, reclaim_undo_hygiene, record_successful_mutation_with_lock,
+    record_successful_mutation_with_retention, recover_redo_retaining_stashes,
+    recover_redo_retaining_stashes_with_lock, redo_retention_journal_path, scan_undo_hygiene,
+    write_redo_retention_journal, MutationHistoryTransactionError, RedoRetentionJournal,
+    RedoRetentionJournalPhase, RedoRetentionTransactionError, UndoRetentionPrune,
+    UndoRetentionScan,
 };
 
 #[cfg(test)]

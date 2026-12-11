@@ -2,17 +2,92 @@ use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui_core::backend::TestBackend;
+use ratatui_core::terminal::Terminal;
 use serde_json::{json, Value};
+use soda_rs::review_display::project_captured_files;
 use soda_rs::review_export::{ReviewMessageRole, ReviewTaskStatus};
 use soda_rs::review_live_watch::{watch_review_path, ReviewLiveSession, REVIEW_WATCH_DEBOUNCE};
 use soda_rs::review_tdiff_interactive::{
     action_requires_confirmation, apply_thread_command, build_action, command_for_key,
-    format_live_status, poll_live_watch, review_terminal_layout, sigterm_outcome,
-    thread_overlay_rows, with_terminal_session, ActionInput, InteractiveCommand,
+    format_live_status, poll_live_watch, render_app, review_terminal_layout, sigterm_outcome,
+    thread_overlay_rows, with_terminal_session, ActionInput, FocusPane, InteractiveCommand,
     InteractiveRunOutcome, ReviewFileNavigation, ReviewSelection, ReviewThreadPanel,
-    ReviewViewport, TerminalControl, TerminalLifecycle, TerminalSessionState,
+    ReviewViewport, TdiffApp, TdiffModal, TdiffTheme, TerminalControl, TerminalLifecycle,
+    TerminalSessionState,
 };
+use soda_ui_contract::VisualRow;
+use uuid::Uuid;
+
+struct TempSodaRepo {
+    base: std::path::PathBuf,
+    root: std::path::PathBuf,
+}
+
+impl TempSodaRepo {
+    fn new(initial_files: &[(&str, &str)]) -> Self {
+        let base = std::env::temp_dir().join(format!("soda-tdiff-tui-{}", Uuid::new_v4()));
+        let root = base.join("repo");
+        let home = base.join("home");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join("empty.gitconfig"), "").unwrap();
+
+        let mut options = git2::RepositoryInitOptions::new();
+        options.initial_head("main");
+        let repo = git2::Repository::init_opts(&root, &options).unwrap();
+        {
+            let mut config = repo.config().unwrap();
+            config.set_str("user.name", "Tdiff Test").unwrap();
+            config
+                .set_str("user.email", "tdiff@example.invalid")
+                .unwrap();
+            config.set_bool("core.autocrlf", false).unwrap();
+        }
+        for (rel, content) in initial_files {
+            let full = root.join(rel);
+            if let Some(parent) = full.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(full, content).unwrap();
+        }
+        {
+            let mut index = repo.index().unwrap();
+            index
+                .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
+                .unwrap();
+            let tree_id = index.write_tree().unwrap();
+            let tree = repo.find_tree(tree_id).unwrap();
+            let sig = git2::Signature::new(
+                "Tdiff Test",
+                "tdiff@example.invalid",
+                &git2::Time::new(1_700_000_000, 0),
+            )
+            .unwrap();
+            repo.commit(Some("HEAD"), &sig, &sig, "initial", &tree, &[])
+                .unwrap();
+        }
+        let (code, stdout, stderr) =
+            crate::support::native_cli::run_in_process_cli(&root, &home, ["init"]);
+        assert_eq!(code, 0, "sd init failed: {stdout}\n{stderr}");
+        Self { base, root }
+    }
+
+    fn write(&self, rel: &str, content: &str) {
+        let full = self.root.join(rel);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(full, content).unwrap();
+    }
+}
+
+impl Drop for TempSodaRepo {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.base);
+    }
+}
 
 #[test]
 fn maps_navigation_reload_exit_and_action_keys() {
@@ -740,4 +815,360 @@ fn records(files: &[(&str, &str)]) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+fn render_to_string(app: &mut TdiffApp, width: u16, height: u16) -> String {
+    let backend = TestBackend::new(width, height);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|frame| render_app(frame, app)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let mut out = String::new();
+    for y in 0..height {
+        for x in 0..width {
+            out.push_str(buffer[(x, y)].symbol());
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn send_key(app: &mut TdiffApp, code: KeyCode, modifiers: KeyModifiers) {
+    let _ = app.handle_key(KeyEvent::new(code, modifiers));
+}
+
+fn send_text(app: &mut TdiffApp, text: &str) {
+    for ch in text.chars() {
+        send_key(app, KeyCode::Char(ch), KeyModifiers::NONE);
+    }
+}
+
+fn captured_app_from_pairs(pairs: &[(&str, &str, &str)]) -> TdiffApp {
+    let raw_records: Vec<Value> = pairs
+        .iter()
+        .map(|(path, old, new)| {
+            json!({
+                "kind": "file",
+                "path": path,
+                "cl": "default",
+                "action": "edit",
+                "type": "text",
+                "oldContent": old,
+                "newContent": new,
+            })
+        })
+        .collect();
+    let files = project_captured_files(&raw_records);
+    TdiffApp::from_captured_files(files, "captured test".to_owned())
+}
+
+#[test]
+fn tui_renders_split_unified_and_themes_with_test_backend() {
+    let mut app = captured_app_from_pairs(&[
+        (
+            "src/alpha.rs",
+            "fn greet() {\n    println!(\"old\");\n}\n",
+            "fn greet() {\n    println!(\"new\");\n}\n",
+        ),
+        ("src/beta.rs", "const A: i32 = 1;\n", "const A: i32 = 2;\n"),
+    ]);
+
+    let initial = render_to_string(&mut app, 120, 32);
+    assert!(initial.contains("sd tdiff"));
+    assert!(initial.contains("[Split]"));
+    assert!(initial.contains("src/alpha.rs"));
+    assert!(initial.contains("alpha.rs"));
+    assert!(initial.contains("beta.rs"));
+
+    send_key(&mut app, KeyCode::Char('v'), KeyModifiers::NONE);
+    assert!(!app.split);
+    let unified = render_to_string(&mut app, 120, 32);
+    assert!(unified.contains("[Unified]"));
+
+    send_key(&mut app, KeyCode::Char('T'), KeyModifiers::SHIFT);
+    assert_eq!(app.theme, TdiffTheme::Light);
+    assert_eq!(app.status, "Theme: Light");
+
+    assert_eq!(app.focus, FocusPane::Diff);
+    send_key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(app.focus, FocusPane::Files);
+    send_key(&mut app, KeyCode::Char('\\'), KeyModifiers::NONE);
+    assert!(!app.sidebar_visible);
+    assert_eq!(app.focus, FocusPane::Diff);
+
+    send_key(&mut app, KeyCode::Char('?'), KeyModifiers::NONE);
+    assert!(matches!(app.modal, Some(TdiffModal::Help { .. })));
+    let help = render_to_string(&mut app, 120, 32);
+    assert!(help.contains("sd tdiff Keybindings"));
+    send_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.modal.is_none());
+}
+
+#[test]
+fn tui_expands_folds_toggles_whitespace_and_finds_inside_collapsed_context() {
+    let mut old_lines = Vec::new();
+    let mut new_lines = Vec::new();
+    for i in 1..=60 {
+        if i == 2 {
+            old_lines.push("    let alpha = 1;\n".to_owned());
+            new_lines.push("    let alpha = 2;\n".to_owned());
+        } else if i == 4 {
+            old_lines.push("    let spaced = 1;\n".to_owned());
+            new_lines.push("        let spaced = 1;\n".to_owned());
+        } else if i == 45 {
+            old_lines.push("\tlet hidden_needle = 42;\n".to_owned());
+            new_lines.push("\tlet hidden_needle = 42;\n".to_owned());
+        } else {
+            let line = format!("let line_{i} = {i};\n");
+            old_lines.push(line.clone());
+            new_lines.push(line);
+        }
+    }
+
+    let mut app =
+        captured_app_from_pairs(&[("src/long.rs", &old_lines.concat(), &new_lines.concat())]);
+
+    assert!(
+        app.cache()
+            .visual_rows
+            .iter()
+            .any(|row| matches!(row, VisualRow::Fold(_))),
+        "long unchanged tail must fold in Changes mode"
+    );
+    let folded_frame = render_to_string(&mut app, 120, 30);
+    assert!(folded_frame.contains("⋯"));
+
+    send_key(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL);
+    assert!(app.find.open);
+    send_text(&mut app, "hidden_needle");
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(
+        !app.find.matches.is_empty(),
+        "find must match hidden_needle inside folded region"
+    );
+    let after_find = render_to_string(&mut app, 120, 30);
+    assert!(after_find.contains("hidden_needle"));
+    send_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(!app.find.open);
+
+    let before_ignore = app.cache().change_bands.len();
+    send_key(&mut app, KeyCode::Char('W'), KeyModifiers::SHIFT);
+    assert!(app.ignore_whitespace);
+    assert!(app.cache().change_bands.len() <= before_ignore);
+
+    send_key(&mut app, KeyCode::Char('w'), KeyModifiers::NONE);
+    assert!(app.show_whitespace);
+    send_key(&mut app, KeyCode::Char('A'), KeyModifiers::SHIFT);
+    assert!(app.all_lines);
+    let ws_frame = render_to_string(&mut app, 120, 30);
+    assert!(ws_frame.contains('·'));
+    assert!(ws_frame.contains("[All]"));
+    assert!(ws_frame.contains("[IgnoreWS]"));
+    assert!(ws_frame.contains("[ShowWS]"));
+}
+
+#[test]
+fn tui_tracks_reviewed_state_and_offline_inline_notes_end_to_end() {
+    let mut app = captured_app_from_pairs(&[(
+        "src/lib.rs",
+        "fn work() -> i32 {\n    1\n}\n",
+        "fn work() -> i32 {\n    2\n}\n",
+    )]);
+
+    assert!(!app.is_selected_reviewed());
+    send_key(&mut app, KeyCode::Char('V'), KeyModifiers::SHIFT);
+    assert!(app.is_selected_reviewed());
+    let reviewed_frame = render_to_string(&mut app, 120, 30);
+    assert!(reviewed_frame.contains('✓'));
+
+    send_key(&mut app, KeyCode::Char('n'), KeyModifiers::NONE);
+    assert!(matches!(app.modal, Some(TdiffModal::NoteCompose { .. })));
+    send_text(&mut app, "check return value");
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.modal.is_none());
+    assert_eq!(app.selected_file_threads().len(), 1);
+
+    let with_note = render_to_string(&mut app, 120, 32);
+    assert!(with_note.contains("check return value"));
+    assert!(with_note.contains("1 note(s)"));
+
+    assert!(app.thread_drawer_open);
+    let with_drawer = render_to_string(&mut app, 120, 32);
+    assert!(with_drawer.contains("Notes"));
+    send_key(&mut app, KeyCode::Char('t'), KeyModifiers::NONE);
+    assert!(!app.thread_drawer_open);
+    send_key(&mut app, KeyCode::Char('t'), KeyModifiers::NONE);
+    assert!(app.thread_drawer_open);
+
+    send_key(&mut app, KeyCode::Char('m'), KeyModifiers::NONE);
+    assert!(matches!(app.modal, Some(TdiffModal::NoteReply { .. })));
+    send_text(&mut app, "looks good");
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(app.selected_file_threads()[0].messages.len(), 2);
+
+    send_key(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+    assert!(app.selected_file_threads()[0].resolved);
+    send_key(&mut app, KeyCode::Char('Y'), KeyModifiers::SHIFT);
+    assert!(app.status.contains("Unresolved notes: 0"));
+}
+
+#[test]
+fn tui_handles_file_filter_mouse_clicks_and_zero_idle_redraw_contract() {
+    let mut app = captured_app_from_pairs(&[
+        ("src/one.rs", "a\n", "b\n"),
+        ("docs/readme.md", "hello\n", "world\n"),
+    ]);
+
+    let _ = render_to_string(&mut app, 120, 30);
+    app.clear_dirty();
+    assert!(!app.is_dirty());
+    assert!(!app.poll_watcher_once());
+    assert!(!app.is_dirty());
+
+    send_key(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+    assert!(app.filter_open);
+    send_text(&mut app, "readme");
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(!app.filter_open);
+    assert_eq!(
+        app.selected_file().map(|file| file.path.as_str()),
+        Some("docs/readme.md")
+    );
+    assert!(app.is_dirty());
+
+    let _ = render_to_string(&mut app, 120, 30);
+    app.clear_dirty();
+    let changed = app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 60,
+        row: 10,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert!(changed);
+    assert!(app.is_dirty());
+
+    assert_eq!(app.focus, FocusPane::Diff);
+    let _ = app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 5,
+        row: 4,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert_eq!(app.focus, FocusPane::Files);
+}
+
+#[test]
+fn tui_live_session_opens_source_picker_blame_and_actions_on_real_repo() {
+    let repo = TempSodaRepo::new(&[("src/main.rs", "fn main() {\n    println!(\"v1\");\n}\n")]);
+    repo.write("src/main.rs", "fn main() {\n    println!(\"v2\");\n}\n");
+
+    let mut app = TdiffApp::open(&[], &repo.root, None).unwrap();
+    assert!(app.supports_actions());
+    assert_eq!(
+        app.selected_file().map(|file| file.path.as_str()),
+        Some("src/main.rs")
+    );
+
+    let frame = render_to_string(&mut app, 120, 32);
+    assert!(frame.contains("src/main.rs"));
+    assert!(frame.contains("working set"));
+
+    send_key(&mut app, KeyCode::Char('h'), KeyModifiers::NONE);
+    assert!(matches!(app.modal, Some(TdiffModal::SourcePicker { .. })));
+    let picker = render_to_string(&mut app, 120, 32);
+    assert!(picker.contains("Source"));
+    send_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.modal.is_none());
+
+    send_key(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+    assert!(matches!(app.modal, Some(TdiffModal::Blame { .. })));
+    let blame = render_to_string(&mut app, 120, 32);
+    assert!(blame.contains("Blame"));
+    send_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+    send_key(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+    assert!(matches!(app.modal, Some(TdiffModal::AssignPicker { .. })));
+    let assign = render_to_string(&mut app, 120, 32);
+    assert!(assign.contains("Assign"));
+    send_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+    send_key(&mut app, KeyCode::Char('q'), KeyModifiers::NONE);
+    assert!(app.should_exit);
+}
+
+#[test]
+fn tui_sidebar_highlights_selected_file_and_tracks_navigation() {
+    let mut app = captured_app_from_pairs(&[
+        ("src/alpha.rs", "const A: i32 = 1;\n", "const A: i32 = 2;\n"),
+        ("src/beta.rs", "const B: i32 = 1;\n", "const B: i32 = 2;\n"),
+    ]);
+
+    let first_frame = render_to_string(&mut app, 120, 24);
+    let alpha_line_before = first_frame
+        .lines()
+        .find(|line| line.contains("alpha.rs") && !line.contains("src/alpha.rs"))
+        .unwrap();
+    let beta_line_before = first_frame
+        .lines()
+        .find(|line| line.contains("beta.rs") && !line.contains("src/beta.rs"))
+        .unwrap();
+    assert!(
+        alpha_line_before.contains('▌'),
+        "selected file row must show ▌ marker; got: {alpha_line_before}"
+    );
+    assert!(
+        !beta_line_before.contains('▌'),
+        "unselected file row must not show ▌ marker; got: {beta_line_before}"
+    );
+
+    send_key(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+    assert_eq!(
+        app.selected_file().map(|file| file.path.as_str()),
+        Some("src/beta.rs")
+    );
+
+    let backend = TestBackend::new(120, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|frame| render_app(frame, &mut app)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let mut second_frame = String::new();
+    let mut beta_y = None;
+    let mut alpha_y = None;
+    for y in 0..24u16 {
+        let mut line = String::new();
+        for x in 0..32u16 {
+            line.push_str(buffer[(x, y)].symbol());
+        }
+        if line.contains("alpha.rs") {
+            alpha_y = Some(y);
+        }
+        if line.contains("beta.rs") {
+            beta_y = Some(y);
+        }
+        second_frame.push_str(&line);
+        second_frame.push('\n');
+    }
+
+    let alpha_row = alpha_y.expect("alpha.rs visible in sidebar");
+    let beta_row = beta_y.expect("beta.rs visible in sidebar");
+    assert_ne!(
+        buffer[(2, beta_row)].bg,
+        buffer[(2, alpha_row)].bg,
+        "selected beta.rs row must have distinct highlight background from unselected alpha.rs"
+    );
+    let beta_line_after = second_frame
+        .lines()
+        .find(|line| line.contains("beta.rs"))
+        .unwrap();
+    let alpha_line_after = second_frame
+        .lines()
+        .find(|line| line.contains("alpha.rs"))
+        .unwrap();
+    assert!(
+        beta_line_after.contains('▌'),
+        "selection marker must move to beta.rs after j; got: {beta_line_after}"
+    );
+    assert!(
+        !alpha_line_after.contains('▌'),
+        "selection marker must leave alpha.rs after j; got: {alpha_line_after}"
+    );
 }

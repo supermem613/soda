@@ -1,9 +1,9 @@
-use soda_ui_contract::{NativeInlineThread, NativeNoteRange, NativeNoteSide, RowKind, TextFile};
+use crate::{NativeInlineThread, NativeNoteRange, NativeNoteSide, RowKind, TextFile};
 
 use crate::diff_layout::VisualRow;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ChunkRevertSpan {
+pub struct ChunkRevertSpan {
     pub old_start: usize,
     pub old_end: usize,
     pub new_start: usize,
@@ -12,7 +12,7 @@ pub(crate) struct ChunkRevertSpan {
 
 /// Returns the 0-based half-open old/new line spans of the contiguous changed
 /// chunk containing `row_index`, or `None` if `row_index` is a context row.
-pub(crate) fn find_chunk_span_at_row(file: &TextFile, row_index: usize) -> Option<ChunkRevertSpan> {
+pub fn find_chunk_span_at_row(file: &TextFile, row_index: usize) -> Option<ChunkRevertSpan> {
     let row = file.rows.get(row_index)?;
     if row.kind == RowKind::Context {
         return None;
@@ -85,7 +85,7 @@ pub(crate) fn find_chunk_span_at_row(file: &TextFile, row_index: usize) -> Optio
 /// render immediately beneath its anchored line. Threads whose anchor line is
 /// folded or absent fall back to the nearest visible row (or `usize::MAX` for
 /// file-level / unanchored comments rendered at the bottom).
-pub(crate) fn anchor_inline_threads(
+pub fn anchor_inline_threads(
     visual_rows: &[VisualRow],
     threads: &[NativeInlineThread],
 ) -> Vec<(usize, usize)> {
@@ -112,7 +112,7 @@ pub(crate) fn anchor_inline_threads(
 }
 
 /// Finds the visual row index that displays `line` on `side`.
-pub(crate) fn find_visual_row_for_line(
+pub fn find_visual_row_for_line(
     visual_rows: &[VisualRow],
     side: NativeNoteSide,
     line: u64,
@@ -133,7 +133,7 @@ pub(crate) fn find_visual_row_for_line(
     None
 }
 
-pub(crate) fn format_range_label(range: NativeNoteRange) -> String {
+pub fn format_range_label(range: NativeNoteRange) -> String {
     let side_suffix = match range.side {
         NativeNoteSide::Old => " (old)",
         NativeNoteSide::New => "",
@@ -148,7 +148,7 @@ pub(crate) fn format_range_label(range: NativeNoteRange) -> String {
     }
 }
 
-pub(crate) fn format_thread_anchor(thread: &NativeInlineThread) -> String {
+pub fn format_thread_anchor(thread: &NativeInlineThread) -> String {
     if thread.start_line == 0 && thread.end_line == 0 {
         return "File comment".to_owned();
     }
@@ -169,14 +169,14 @@ pub(crate) fn format_thread_anchor(thread: &NativeInlineThread) -> String {
     })
 }
 
-pub(crate) fn copy_all_badge_text(open_count: usize) -> Option<String> {
+pub fn copy_all_badge_text(open_count: usize) -> Option<String> {
     (open_count > 0).then(|| open_count.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soda_ui_contract::{
+    use crate::{
         DisplayRow, FileStatus, NativeInlineMessage, SourceLine, TextSnapshot, Utf8Offset,
     };
 

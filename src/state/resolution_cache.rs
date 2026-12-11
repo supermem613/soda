@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -11,6 +11,10 @@ use crate::sidecar::{self, SidecarError};
 use crate::workspace_paths::WorkspacePaths;
 
 pub const RESOLUTION_CACHE_VERSION: u32 = 2;
+/// Measured on active repo: 193 entries (median 7.5 KiB, avg 27.4 KiB) grew to 5.18 MiB over 5 months.
+/// Capping at 256 entries and 2 MiB keeps recent conflict resolutions while preventing unbounded growth.
+pub const DEFAULT_RESOLUTION_CACHE_MAX_ENTRIES: usize = 256;
+pub const DEFAULT_RESOLUTION_CACHE_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ResolutionCache {
@@ -232,16 +236,25 @@ pub fn record_resolutions_batch(
     let mut guard = locks::acquire_resource(&resource, LockOptions::default())?;
     let write_result = (|| -> Result<(), ResolutionCacheError> {
         let mut cache = read_workspace_resolution_cache(paths)?;
+        let mut pinned = BTreeSet::new();
         if let Some((key, entry)) = whole_keyed {
+            pinned.insert(key.clone());
             cache
                 .entries
                 .insert(key, ResolutionCacheValue::Whole(entry));
         }
         for (key, entry) in chunk_entries {
+            pinned.insert(key.clone());
             cache
                 .entries
                 .insert(key, ResolutionCacheValue::Chunk(entry));
         }
+        prune_resolution_cache_entries(
+            &mut cache,
+            DEFAULT_RESOLUTION_CACHE_MAX_ENTRIES,
+            DEFAULT_RESOLUTION_CACHE_MAX_BYTES,
+            &pinned,
+        );
         sidecar::write_json_atomic(&paths.resolution_cache_path(), &cache)?;
         Ok(())
     })();
@@ -470,6 +483,134 @@ pub(crate) fn migrate_legacy_resolution_cache_for_doctor(
     validate_cache(&updated)?;
     sidecar::write_json_atomic(path, &updated)?;
     Ok(true)
+}
+
+fn entry_recorded_at(value: &ResolutionCacheValue) -> &str {
+    match value {
+        ResolutionCacheValue::Whole(entry) => &entry.recorded_at,
+        ResolutionCacheValue::Chunk(entry) => &entry.recorded_at,
+    }
+}
+
+fn serialized_cache_bytes(cache: &ResolutionCache) -> usize {
+    serde_json::to_vec_pretty(cache)
+        .map(|bytes| bytes.len().saturating_add(1))
+        .unwrap_or(0)
+}
+
+fn serialized_entry_bytes(key: &str, value: &ResolutionCacheValue) -> usize {
+    serde_json::to_vec_pretty(value)
+        .map(|bytes| bytes.len().saturating_add(key.len()).saturating_add(10))
+        .unwrap_or(key.len())
+}
+
+/// Evicts oldest entries by `recordedAt` (tie-breaking by key) until entry count and pretty-JSON
+/// byte size fit within `max_entries` and `max_bytes`, preserving `pinned_keys`.
+pub fn prune_resolution_cache_entries(
+    cache: &mut ResolutionCache,
+    max_entries: usize,
+    max_bytes: usize,
+    pinned_keys: &BTreeSet<String>,
+) -> usize {
+    let mut current_bytes = serialized_cache_bytes(cache);
+    if cache.entries.len() <= max_entries && current_bytes <= max_bytes {
+        return 0;
+    }
+
+    let mut candidates = cache
+        .entries
+        .iter()
+        .filter(|(key, _)| !pinned_keys.contains(key.as_str()))
+        .map(|(key, value)| {
+            (
+                entry_recorded_at(value).to_owned(),
+                key.clone(),
+                serialized_entry_bytes(key, value),
+            )
+        })
+        .collect::<Vec<_>>();
+    candidates.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+
+    let mut removed = 0usize;
+    let mut index = 0usize;
+    while index < candidates.len()
+        && (cache.entries.len() > max_entries || current_bytes > max_bytes)
+    {
+        if cache.entries.len() <= 1 && max_entries >= 1 {
+            break;
+        }
+        let (_, key, est_bytes) = &candidates[index];
+        if cache.entries.remove(key).is_some() {
+            removed += 1;
+            current_bytes = current_bytes.saturating_sub(*est_bytes);
+        }
+        index += 1;
+    }
+
+    // WHY: Per-entry indentation overhead estimates can slightly over-subtract; verify exact pretty
+    // JSON size and trim any remaining oldest unpinned entries so on-disk size stays within budget.
+    if cache.entries.len() > 1 && serialized_cache_bytes(cache) > max_bytes {
+        while index < candidates.len() && cache.entries.len() > 1 {
+            let (_, key, _) = &candidates[index];
+            index += 1;
+            if cache.entries.remove(key).is_some() {
+                removed += 1;
+                if serialized_cache_bytes(cache) <= max_bytes {
+                    break;
+                }
+            }
+        }
+    }
+
+    removed
+}
+
+pub(crate) fn inspect_resolution_cache_prunable(
+    path: &Path,
+) -> Result<(usize, usize), ResolutionCacheError> {
+    if !path.is_file() {
+        return Ok((0, 0));
+    }
+    let mut cache = read_resolution_cache(path)?;
+    let bytes_before = serialized_cache_bytes(&cache);
+    let removed = prune_resolution_cache_entries(
+        &mut cache,
+        DEFAULT_RESOLUTION_CACHE_MAX_ENTRIES,
+        DEFAULT_RESOLUTION_CACHE_MAX_BYTES,
+        &BTreeSet::new(),
+    );
+    Ok((removed, bytes_before))
+}
+
+pub(crate) fn prune_workspace_resolution_cache_for_doctor(
+    paths: &WorkspacePaths,
+) -> Result<(usize, usize, usize), ResolutionCacheError> {
+    let path = paths.resolution_cache_path();
+    if !path.is_file() {
+        return Ok((0, 0, 0));
+    }
+    let resource = LockResource::repo_resolution_cache(paths.root());
+    let mut guard = locks::acquire_resource(&resource, LockOptions::default())?;
+    let result = (|| -> Result<(usize, usize, usize), ResolutionCacheError> {
+        let mut cache = read_workspace_resolution_cache(paths)?;
+        let bytes_before = serialized_cache_bytes(&cache);
+        let removed = prune_resolution_cache_entries(
+            &mut cache,
+            DEFAULT_RESOLUTION_CACHE_MAX_ENTRIES,
+            DEFAULT_RESOLUTION_CACHE_MAX_BYTES,
+            &BTreeSet::new(),
+        );
+        if removed == 0 {
+            return Ok((0, bytes_before, bytes_before));
+        }
+        let bytes_after = serialized_cache_bytes(&cache);
+        sidecar::write_json_atomic(&path, &cache)?;
+        Ok((removed, bytes_before, bytes_after))
+    })();
+    let release_result = guard.release();
+    let outcome = result?;
+    release_result?;
+    Ok(outcome)
 }
 
 fn validate_legacy_entries(cache: &ResolutionCache) -> Result<(), ResolutionCacheError> {
@@ -890,5 +1031,77 @@ mod tests {
             "every concurrent write must be preserved without lost updates"
         );
         fs::remove_dir_all(root).required("remove concurrent resolution cache test directory");
+    }
+
+    #[test]
+    fn prune_resolution_cache_evicts_oldest_by_entry_and_byte_caps_while_keeping_pinned() {
+        let mut cache = ResolutionCache::empty();
+        for idx in 0..5usize {
+            let key = format!("file:entry-{idx}");
+            let payload = vec![b'a' + (idx as u8); 1024];
+            cache.entries.insert(
+                key,
+                ResolutionCacheValue::Whole(ResolutionCacheEntry {
+                    resolution: Some(encode_base64(&payload)),
+                    mode: Some("100644".to_owned()),
+                    provenance: "test".to_owned(),
+                    recorded_at: format!("2026-12-0{}T00:00:00.000Z", idx + 1),
+                }),
+            );
+        }
+        let mut pinned = BTreeSet::new();
+        pinned.insert("file:entry-0".to_owned());
+
+        let removed = prune_resolution_cache_entries(&mut cache, 3, 100 * 1024, &pinned);
+        assert_eq!(removed, 2);
+        assert!(cache.entries.contains_key("file:entry-0"));
+        assert!(!cache.entries.contains_key("file:entry-1"));
+        assert!(!cache.entries.contains_key("file:entry-2"));
+        assert!(cache.entries.contains_key("file:entry-3"));
+        assert!(cache.entries.contains_key("file:entry-4"));
+
+        let removed_by_bytes =
+            prune_resolution_cache_entries(&mut cache, 10, 2000, &BTreeSet::new());
+        assert_eq!(removed_by_bytes, 2);
+        assert_eq!(cache.entries.len(), 1);
+        assert!(cache.entries.contains_key("file:entry-4"));
+    }
+
+    #[test]
+    fn doctor_prune_shrinks_oversized_resolution_cache_on_disk() {
+        let (paths, root) = test_paths();
+        let mut cache = ResolutionCache::empty();
+        let big_payload = encode_base64(&vec![b'x'; 256 * 1024]);
+        for idx in 0..10usize {
+            cache.entries.insert(
+                format!("file:big-{idx:02}"),
+                ResolutionCacheValue::Whole(ResolutionCacheEntry {
+                    resolution: Some(big_payload.clone()),
+                    mode: Some("100644".to_owned()),
+                    provenance: "test".to_owned(),
+                    recorded_at: format!("2026-12-{:02}T00:00:00.000Z", idx + 1),
+                }),
+            );
+        }
+        sidecar::write_json_atomic(&paths.resolution_cache_path(), &cache)
+            .required("write oversized resolution cache");
+
+        let (prunable, bytes_before) =
+            inspect_resolution_cache_prunable(&paths.resolution_cache_path())
+                .required("inspect prunable cache");
+        assert!(prunable > 0, "expected prunable entries in oversized cache");
+        assert!(bytes_before > DEFAULT_RESOLUTION_CACHE_MAX_BYTES);
+
+        let (removed, _, bytes_after) =
+            prune_workspace_resolution_cache_for_doctor(&paths).required("prune cache for doctor");
+        assert_eq!(removed, prunable);
+        assert!(
+            bytes_after <= DEFAULT_RESOLUTION_CACHE_MAX_BYTES,
+            "bytes_after={bytes_after} must fit within cap"
+        );
+        let after = read_workspace_resolution_cache(&paths).required("read pruned cache");
+        assert!(after.entries.contains_key("file:big-09"));
+        assert!(!after.entries.contains_key("file:big-00"));
+        fs::remove_dir_all(root).required("cleanup oversized resolution cache test");
     }
 }

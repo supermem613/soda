@@ -5,27 +5,50 @@ pub mod file_id;
 pub mod process;
 
 #[cfg(windows)]
-mod conflict_draft;
+pub(crate) mod conflict_draft {
+    pub use soda_ui_contract::ConflictDraft;
+}
 #[cfg(any(windows, test))]
-mod conflict_preview;
+pub(crate) mod conflict_preview {
+    pub use soda_ui_contract::{build_three_pane_preview, three_pane_columns};
+}
 
 #[cfg(windows)]
 mod dialogs;
 
 #[cfg(windows)]
-mod diff_layout;
+pub(crate) mod diff_layout {
+    pub use soda_ui_contract::{
+        file_title, fold_label, layout_rows as rows, syntax_tokens as tokens,
+        whitespace_comparison, word_highlights, ChangeBand, Overview, SyntaxKind, VisualRow,
+        CONTEXT_HEIGHT, CONTEXT_RADIUS, CONTEXT_TEXT_LEFT, DOCUMENT_PADDING, EDGE_WIDTH,
+        GUTTER_WIDTH, OVERVIEW_BOTTOM, OVERVIEW_GUTTER, OVERVIEW_LEFT, OVERVIEW_TOP,
+        OVERVIEW_WIDTH, ROW_HEIGHT, SIGN_WIDTH, SPLIT_GUTTER_WIDTH, TEXT_PADDING,
+    };
+}
 
 #[cfg(windows)]
-mod find_in_file;
+pub(crate) mod find_in_file {
+    pub use soda_ui_contract::FindState;
+}
 
 #[cfg(windows)]
-mod inline_comments;
+pub(crate) mod inline_comments {
+    pub use soda_ui_contract::{
+        anchor_inline_threads, copy_all_badge_text, find_chunk_span_at_row,
+        find_visual_row_for_line, format_range_label, format_thread_anchor,
+    };
+}
 
 #[cfg(windows)]
 mod picker;
 
 #[cfg(windows)]
-mod reviewed;
+pub(crate) mod reviewed {
+    pub use soda_ui_contract::{
+        ContractSourceIdentity as SourceIdentity, ReviewedDiffOptions, ReviewedKey, ReviewedTracker,
+    };
+}
 
 #[cfg(windows)]
 mod window;

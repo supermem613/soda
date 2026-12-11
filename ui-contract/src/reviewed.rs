@@ -2,8 +2,8 @@
 
 use std::collections::HashSet;
 
+use crate::TextFile;
 use sha2::{Digest, Sha256};
-use soda_ui_contract::TextFile;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum SourceIdentity {
@@ -50,7 +50,7 @@ impl ReviewedTracker {
         ReviewedKey {
             source_identity: source_identity.clone(),
             changelist: changelist.to_owned(),
-            path: file.path.replace('\\', "/"),
+            path: file.normalized_path(),
             old_sha256: sha256_bytes(file.old.text().as_bytes()),
             new_sha256: sha256_bytes(file.new.text().as_bytes()),
             options,
@@ -91,7 +91,7 @@ impl ReviewedTracker {
 
 #[cfg(test)]
 mod tests {
-    use soda_ui_contract::{DisplayRow, RowKind, SourceLine, TextFile, TextSnapshot, Utf8Offset};
+    use crate::{DisplayRow, RowKind, SourceLine, TextFile, TextSnapshot, Utf8Offset};
 
     use super::*;
 

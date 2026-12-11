@@ -5,7 +5,9 @@ use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 pub const JOURNAL_SCHEMA_VERSION: u8 = 1;
-pub const DEFAULT_RING_MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// Measured on active repo: 4 MiB segments hold ~2,000-3,900 NDJSON records (~1,000-1,950 commands).
+/// 16 MiB retains 4 full segments (~8,000-15,000 records) while cutting disk usage by 75% from 64 MiB.
+pub const DEFAULT_RING_MAX_BYTES: u64 = 16 * 1024 * 1024;
 pub const DEFAULT_SEGMENT_MAX_BYTES: u64 = 4 * 1024 * 1024;
 pub const DEFAULT_OUTPUT_PREVIEW_MAX_BYTES: usize = 32 * 1024;
 /// Normal `End` record with 32 KiB preview + metadata serializes to ~36 KiB; 64 KiB bounds total line size.
@@ -584,7 +586,7 @@ fn segment_names(dir: &Path) -> io::Result<Vec<String>> {
     Ok(names)
 }
 
-fn is_segment_name(name: &str) -> bool {
+pub fn is_segment_name(name: &str) -> bool {
     let bytes = name.as_bytes();
     bytes.len() == 17 && name.ends_with(".ndjson") && bytes[..10].iter().all(u8::is_ascii_digit)
 }

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use soda_ui_contract::{
+use crate::{
     NativeConflictSegment, NativeFileAction, NativeStagedConflict, NativeStagedConflictGuard,
     NativeStagedPick,
 };
@@ -668,7 +668,7 @@ impl ConflictDraft {
 
 #[cfg(test)]
 mod tests {
-    use soda_ui_contract::{
+    use crate::{
         NativeConflictSegment, NativeFileAction, NativeStagedConflict, NativeStagedConflictGuard,
         NativeStagedPick,
     };

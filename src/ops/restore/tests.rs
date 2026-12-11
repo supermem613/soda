@@ -1431,3 +1431,77 @@ fn restore_validates_plan_before_mutating_head_or_deleting_files() {
         "workspace files must remain untouched on failed plan"
     );
 }
+
+#[test]
+fn restore_snapshot_preserves_excluded_resolution_cache_perf_and_scratch_index() {
+    let fixture = GitFixture::new("restore-preserves-excluded");
+    let root = fixture
+        .root
+        .parent()
+        .required("fixture parent")
+        .to_path_buf();
+    let workspace = root.join("workspace");
+    let snapshot = root.join("snapshot");
+    let worktree_dir = workspace.join("worktrees").join("main");
+    let perf_dir = workspace.join("perf");
+    fs::create_dir_all(&worktree_dir).required("create worktree dir");
+    fs::create_dir_all(&perf_dir).required("create perf dir");
+
+    let resolution_cache = workspace.join("resolution-cache.json");
+    let perf_report = perf_dir.join("2026-12-11-doctor.json");
+    let scratch_index = worktree_dir.join("scratch.idx");
+    fs::write(&resolution_cache, b"{\"version\":2,\"entries\":{}}\n")
+        .required("write resolution cache");
+    fs::write(&perf_report, b"{\"ok\":true}\n").required("write perf report");
+    fs::write(&scratch_index, b"DIRC").required("write scratch index");
+
+    let pending = empty_pending();
+    let head = fixture.second_head.to_string();
+    let manifest = capture_snapshot(
+        &snapshot,
+        &SnapshotCaptureInput {
+            workspace_root: &workspace,
+            repo_root: &fixture.root,
+            worktree: "default",
+            head: Some(&head),
+            ref_name: Some("refs/heads/main"),
+            created_at: "2026-12-11T00:00:00Z",
+            pending: &pending,
+            sidequests_json: b"",
+            state_info: None,
+        },
+    )
+    .required("capture snapshot");
+    assert!(
+        !manifest
+            .workspace_files
+            .iter()
+            .any(|entry| entry.rel.ends_with("resolution-cache.json")
+                || entry.rel.contains("/perf/")
+                || entry.rel.ends_with("scratch.idx")),
+        "excluded workspace files must not enter snapshot manifest"
+    );
+
+    super::restore_snapshot_payload_with_manifest(
+        &SnapshotRestoreInput {
+            snapshot_dir: &snapshot,
+            workspace_root: &workspace,
+            repo_root: &fixture.root,
+            pending: &pending,
+            sidequests_path: None,
+        },
+        &manifest,
+        false,
+    )
+    .required("restore snapshot");
+
+    assert!(
+        resolution_cache.is_file(),
+        "restore must preserve resolution-cache.json"
+    );
+    assert!(perf_report.is_file(), "restore must preserve perf reports");
+    assert!(
+        scratch_index.is_file(),
+        "restore must preserve worktree scratch.idx"
+    );
+}

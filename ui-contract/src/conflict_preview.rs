@@ -1,6 +1,6 @@
 //! Read-only three-pane conflict preview model for native vdiff.
 
-use soda_ui_contract::{NativeActionContext, NativeMergeSide};
+use crate::{NativeActionContext, NativeMergeSide};
 
 const ABSENT_TEXT: &str = "(Source is absent or text is unavailable.)";
 
@@ -108,7 +108,7 @@ pub fn three_pane_columns(total_width: i32, gap: i32) -> [(i32, i32); 3] {
 
 #[cfg(test)]
 mod tests {
-    use soda_ui_contract::{NativeActionContext, NativeMergeChunk, NativeMergeSide};
+    use crate::{NativeActionContext, NativeMergeChunk, NativeMergeSide};
 
     use super::*;
 
@@ -121,7 +121,7 @@ mod tests {
             new_content: "<<<<<<<\nours\n=======\ntheirs\n>>>>>>>\n".to_owned(),
             changelist_files: vec!["src/lib.rs".to_owned()],
             available_changelists: vec!["default".to_owned()],
-            assignable_files: vec![soda_ui_contract::NativeAssignableFile {
+            assignable_files: vec![crate::NativeAssignableFile {
                 path: "src/lib.rs".to_owned(),
                 changelist: "default".to_owned(),
             }],

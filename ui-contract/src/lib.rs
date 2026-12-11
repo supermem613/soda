@@ -1,4 +1,29 @@
-//! Owned review display contracts shared by the safe core and private UI adapter.
+//! Owned review display contracts shared by the safe core and UI adapters (native Windows and TUI).
+
+mod conflict_draft;
+mod conflict_preview;
+mod diff_layout;
+mod find_in_file;
+mod inline_comments;
+mod reviewed;
+
+pub use conflict_draft::{encode_manual_edit_bytes, ConflictDraft};
+pub use conflict_preview::{build_three_pane_preview, three_pane_columns, ThreePanePreview};
+pub use diff_layout::{
+    file_title, fold_label, rows as layout_rows, tokens as syntax_tokens, whitespace_comparison,
+    word_highlights, ChangeBand, Overview, SyntaxKind, Token, VisualRow, CONTEXT_HEIGHT,
+    CONTEXT_RADIUS, CONTEXT_TEXT_LEFT, DOCUMENT_PADDING, EDGE_WIDTH, GUTTER_WIDTH, OVERVIEW_BOTTOM,
+    OVERVIEW_GUTTER, OVERVIEW_LEFT, OVERVIEW_MIN_MARK, OVERVIEW_TOP, OVERVIEW_WIDTH, ROW_HEIGHT,
+    SIGN_WIDTH, SPLIT_GUTTER_WIDTH, TEXT_PADDING,
+};
+pub use find_in_file::{find_line_matches, find_matches_in_file, FindMatch, FindState};
+pub use inline_comments::{
+    anchor_inline_threads, copy_all_badge_text, find_chunk_span_at_row, find_visual_row_for_line,
+    format_range_label, format_thread_anchor, ChunkRevertSpan,
+};
+pub use reviewed::{
+    ReviewedDiffOptions, ReviewedKey, ReviewedTracker, SourceIdentity as ContractSourceIdentity,
+};
 
 use std::fmt;
 
@@ -352,6 +377,10 @@ pub struct TextFile {
 }
 
 impl TextFile {
+    pub fn normalized_path(&self) -> String {
+        self.path.replace('\\', "/")
+    }
+
     pub fn change_status(&self) -> FileStatus {
         if let Some(status) = self.status {
             return status;

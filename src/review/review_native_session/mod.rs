@@ -1349,5 +1349,132 @@ fn splice_chunk_revert(
     Ok(result)
 }
 
+pub type NativeLiveInventory = (
+    Vec<soda_ui_contract::TextFile>,
+    usize,
+    Vec<(String, String)>,
+);
+
+pub fn to_contract_source_identity(
+    identity: &SourceIdentity,
+) -> soda_ui_contract::ContractSourceIdentity {
+    match identity {
+        SourceIdentity::WorkingSet => soda_ui_contract::ContractSourceIdentity::WorkingSet,
+        SourceIdentity::History { oid } => {
+            soda_ui_contract::ContractSourceIdentity::History { oid: oid.clone() }
+        }
+        SourceIdentity::Unspecified => soda_ui_contract::ContractSourceIdentity::Unspecified,
+    }
+}
+
+pub fn project_live_files(
+    session: &mut NativeReviewSession,
+) -> Result<NativeLiveInventory, String> {
+    let snapshot = session.snapshot();
+    let mut files = Vec::with_capacity(snapshot.files.len());
+    let mut identities = Vec::with_capacity(snapshot.files.len());
+    let mut selected = 0;
+    for (index, file) in snapshot.files.iter().enumerate() {
+        let is_selected = snapshot
+            .selected
+            .as_ref()
+            .is_some_and(|(path, cl)| path == &file.path && cl == &file.cl);
+        if is_selected {
+            selected = index;
+        }
+        identities.push((file.path.clone(), file.cl.clone()));
+        let record = if is_selected {
+            session
+                .hydrate_selected(snapshot.generation)
+                .map_err(|error| error.to_string())?
+        } else {
+            None
+        };
+        let projected = match record {
+            Some(record) => crate::review_display::project_captured_file(&record)
+                .or_else(|_| {
+                    crate::review_display::project_captured_file(&serde_json::json!({
+                        "kind": "file",
+                        "path": file.path,
+                        "action": file.action,
+                    }))
+                })
+                .map_err(|error| error.to_string())?,
+            None => crate::review_display::project_captured_file(&serde_json::json!({
+                "kind": "file",
+                "path": file.path,
+                "action": file.action,
+            }))
+            .map_err(|error| error.to_string())?,
+        };
+        files.push(projected);
+    }
+    Ok((files, selected, identities))
+}
+
+fn selected_working_file_changed(
+    session: &NativeReviewSession,
+    watch_root: &Path,
+    event: &crate::review_live_watch::ReviewWatchEvent,
+) -> bool {
+    let snapshot = session.snapshot();
+    if snapshot.source_identity != SourceIdentity::WorkingSet {
+        return false;
+    }
+    let Some((selected_path, _)) = snapshot.selected.as_ref() else {
+        return false;
+    };
+    let selected_path = Path::new(selected_path);
+    event.paths.iter().any(|path| {
+        let relative = path.strip_prefix(watch_root).unwrap_or(path);
+        relative.components().eq(selected_path.components())
+    })
+}
+
+fn pending_metadata_changed(
+    session: &NativeReviewSession,
+    event: &crate::review_live_watch::ReviewWatchEvent,
+) -> bool {
+    if session.snapshot().source_identity != SourceIdentity::WorkingSet {
+        return false;
+    }
+    let Some(pending_path) = session.pending_path() else {
+        return false;
+    };
+    event
+        .paths
+        .iter()
+        .any(|path| crate::review_live_watch::is_pending_metadata_path(path, &pending_path))
+}
+
+pub fn live_watch_refresh_required(
+    session: &NativeReviewSession,
+    watch_root: &Path,
+    event: &crate::review_live_watch::ReviewWatchEvent,
+) -> bool {
+    if selected_working_file_changed(session, watch_root, event)
+        || pending_metadata_changed(session, event)
+    {
+        return true;
+    }
+
+    let Ok((git_dir, common_git_dir)) = session.git_dirs() else {
+        return false;
+    };
+    event.paths.iter().any(|path| {
+        let relative = path
+            .strip_prefix(&git_dir)
+            .ok()
+            .or_else(|| path.strip_prefix(&common_git_dir).ok());
+        relative.is_some_and(|relative| match relative.components().next() {
+            Some(std::path::Component::Normal(name)) => {
+                let name = name.to_string_lossy();
+                name != "objects" && name != "hooks" && name != "logs"
+            }
+            _ => false,
+        })
+    })
+}
+
 #[cfg(test)]
 mod inline_and_chunk_tests;
