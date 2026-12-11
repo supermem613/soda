@@ -524,6 +524,36 @@ fn p3_e2e_inspection_readonly() -> TestResult {
     fixture.sd_success(&["chunk", "-c", "inspect-feature", "tracked.txt:1-1"])?;
     let diff = fixture.sd_success(&["diff", "-c", "inspect-feature"])?;
     assert!(diff.is_array());
+    let stat = fixture.sd_success(&["diff", "-c", "inspect-feature", "-v", "stat"])?;
+    assert!(stat.is_array());
+    let stat_files: Vec<_> = stat
+        .as_array()
+        .expect("stat diff must return an array")
+        .iter()
+        .filter(|record| record["kind"] == "file")
+        .collect();
+    assert!(!stat_files.is_empty());
+    for file in stat_files {
+        assert!(file.get("oldContent").is_none());
+        assert!(file.get("newContent").is_none());
+        assert!(file.get("diff").is_none());
+        assert!(file.get("format").is_none());
+    }
+    let patch = fixture.sd_success(&["diff", "-c", "inspect-feature", "-v", "patch"])?;
+    assert!(patch.is_array());
+    let patch_files: Vec<_> = patch
+        .as_array()
+        .expect("patch diff must return an array")
+        .iter()
+        .filter(|record| record["kind"] == "file")
+        .collect();
+    assert!(!patch_files.is_empty());
+    for file in patch_files {
+        assert!(file.get("oldContent").is_none());
+        assert!(file.get("newContent").is_none());
+        assert!(file.get("diff").is_some());
+        assert!(file.get("format").is_some());
+    }
     let chunks = fixture.sd_success(&["chunks", "tracked.txt"])?;
     assert!(chunks.is_array());
     let describe = fixture.sd_success(&["describe", "HEAD"])?;
@@ -731,11 +761,17 @@ fn p3_fuzz_inspection_rev_and_diff_selectors() -> TestResult {
     for value in &hostile_pool(0x5033_0003, &fixture.outside) {
         oracle.reject(&["describe", value])?;
         oracle.reject(&["diff", "-i", value])?;
+        if !matches!(value.as_str(), "stat" | "patch" | "full") {
+            oracle.reject(&["diff", "-v", value])?;
+        }
         // WHY: An empty files selector means all tracked paths, not a missing path.
         if !value.is_empty() {
             oracle.check(&["print", value], BoundaryResponse::PrintErrors)?;
             oracle.check(&["files", value], BoundaryResponse::EmptyList)?;
         }
+    }
+    for value in ["", "-v", "summary", "compact"] {
+        oracle.reject(&["diff", "-v", value])?;
     }
     for value in ["-X", "not-a-count", "18446744073709551616"] {
         oracle.reject(&["history", "-m", value])?;
@@ -745,6 +781,8 @@ fn p3_fuzz_inspection_rev_and_diff_selectors() -> TestResult {
     }
     oracle.finish();
     fixture.sd_success(&["diff"])?;
+    fixture.sd_success(&["diff", "-v", "stat"])?;
+    fixture.sd_success(&["diff", "-v", "patch"])?;
     fixture.sd_success(&["describe", "HEAD"])?;
     fixture.sd_success(&["print", "tracked.txt"])?;
     fixture.sd_success(&["files", "tracked.txt"])?;

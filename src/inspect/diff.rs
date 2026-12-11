@@ -21,6 +21,21 @@ pub enum DiffError {
     Failed(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffProjection {
+    Full,
+    Patch,
+    Stat,
+}
+
+struct PendingSelection<'a> {
+    pending: &'a PendingState,
+    opened_file: Option<&'a OpenedFile>,
+    owner: &'a str,
+    selected: &'a str,
+    projection: DiffProjection,
+}
+
 impl fmt::Display for DiffError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -31,18 +46,87 @@ impl fmt::Display for DiffError {
 
 impl std::error::Error for DiffError {}
 
+fn extract_projection(args: &[String]) -> Result<(DiffProjection, Vec<String>), DiffError> {
+    let mut projection = DiffProjection::Full;
+    let mut projected = false;
+    let mut cleaned = Vec::with_capacity(args.len());
+    let mut index = 0;
+    while index < args.len() {
+        let argument = args[index].as_str();
+        if argument == "--" {
+            cleaned.extend(args[index..].iter().cloned());
+            break;
+        }
+        if matches!(
+            argument,
+            "-c" | "--changelist"
+                | "-s"
+                | "--stream"
+                | "-i"
+                | "--from"
+                | "-t"
+                | "--to"
+                | "-p"
+                | "--from-dpk"
+        ) {
+            cleaned.push(args[index].clone());
+            if let Some(value) = args.get(index + 1) {
+                cleaned.push(value.clone());
+                index += 2;
+            } else {
+                index += 1;
+            }
+            continue;
+        }
+        if argument == "-v" {
+            if projected {
+                return Err(DiffError::Invalid(
+                    "-v accepts only one projection".to_owned(),
+                ));
+            }
+            let value = args
+                .get(index + 1)
+                .filter(|value| !value.is_empty() && !value.starts_with('-'))
+                .ok_or_else(|| DiffError::Invalid("-v requires stat, patch, or full".to_owned()))?;
+            projection = match value.as_str() {
+                "stat" => DiffProjection::Stat,
+                "patch" => DiffProjection::Patch,
+                "full" => DiffProjection::Full,
+                _ => {
+                    return Err(DiffError::Invalid(
+                        "invalid -v projection; expected stat, patch, or full".to_owned(),
+                    ));
+                }
+            };
+            projected = true;
+            index += 2;
+            continue;
+        }
+        cleaned.push(args[index].clone());
+        index += 1;
+    }
+    Ok((projection, cleaned))
+}
+
 pub fn run(args: &[String], requested_root: &Path) -> Result<Value, DiffError> {
+    let (projection, args) = extract_projection(args)?;
+    let args = args.as_slice();
     if let Some(range) = parse_revision_range(args)? {
-        return render_committed_range(&range, requested_root);
+        return render_committed_range(&range, requested_root, projection);
     }
     if let Some(path) = parse_dpk_path(args)? {
-        return dpk_diff::render(&path, requested_root).map_err(|error| match error {
+        let value = dpk_diff::render(&path, requested_root).map_err(|error| match error {
             dpk_diff::DpkDiffError::Invalid(message) => DiffError::Invalid(message),
             dpk_diff::DpkDiffError::Failed(message) => DiffError::Failed(message),
+        })?;
+        return Ok(if projection == DiffProjection::Full {
+            value
+        } else {
+            project_dpk_records(&value, projection)
         });
     }
     if let Some((changelist, path)) = parse_changelist_selector(args)? {
-        return render_worktree_diff(requested_root, Some(changelist), path);
+        return render_worktree_diff(requested_root, Some(changelist), path, projection);
     }
     let (arguments, terminated_paths) = args
         .iter()
@@ -60,9 +144,85 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, DiffError> {
         }
     };
     if let Some(path) = path {
-        return render_pending_path_diff(path, requested_root);
+        return render_pending_path_diff(path, requested_root, projection);
     }
-    render_worktree_diff(requested_root, None, None)
+    render_worktree_diff(requested_root, None, None, projection)
+}
+
+fn project_dpk_records(value: &Value, projection: DiffProjection) -> Value {
+    let Value::Array(records) = value else {
+        return value.clone();
+    };
+    let mut projected = Vec::with_capacity(records.len());
+    for record in records {
+        if record.get("kind").and_then(Value::as_str) != Some("file") {
+            projected.push(record.clone());
+            continue;
+        }
+        let mut fields = serde_json::Map::new();
+        fields.insert("kind".to_owned(), Value::String("file".to_owned()));
+        fields.insert(
+            "path".to_owned(),
+            record
+                .get("path")
+                .cloned()
+                .unwrap_or(Value::String(String::new())),
+        );
+        fields.insert(
+            "action".to_owned(),
+            record
+                .get("action")
+                .cloned()
+                .unwrap_or(Value::String(String::new())),
+        );
+        fields.insert(
+            "oldPath".to_owned(),
+            record
+                .get("oldPath")
+                .cloned()
+                .unwrap_or(Value::String(String::new())),
+        );
+        fields.insert(
+            "newPath".to_owned(),
+            record
+                .get("newPath")
+                .cloned()
+                .unwrap_or(Value::String(String::new())),
+        );
+        fields.insert(
+            "type".to_owned(),
+            record
+                .get("type")
+                .cloned()
+                .unwrap_or(Value::String(String::new())),
+        );
+        fields.insert(
+            "additions".to_owned(),
+            record.get("additions").cloned().unwrap_or(Value::Null),
+        );
+        fields.insert(
+            "deletions".to_owned(),
+            record.get("deletions").cloned().unwrap_or(Value::Null),
+        );
+        if projection == DiffProjection::Patch {
+            fields.insert(
+                "format".to_owned(),
+                record
+                    .get("format")
+                    .cloned()
+                    .unwrap_or_else(|| Value::String("unified".to_owned())),
+            );
+            fields.insert(
+                "diff".to_owned(),
+                record
+                    .get("diff")
+                    .cloned()
+                    .unwrap_or(Value::String(String::new())),
+            );
+        }
+        projected.push(Value::Object(fields));
+    }
+    Value::Array(projected)
 }
 
 struct RevisionRange {
@@ -131,6 +291,7 @@ fn render_worktree_diff(
     requested_root: &Path,
     selected_cl: Option<&str>,
     selected_path: Option<&str>,
+    projection: DiffProjection,
 ) -> Result<Value, DiffError> {
     let discovered = GitRepository::discover(requested_root)
         .map_err(|error| DiffError::Failed(error.to_string()))?;
@@ -156,7 +317,7 @@ fn render_worktree_diff(
                 "unknown changelist or revision {changelist}: {error}"
             ))
         })?;
-        return render_committed_diff(&discovered, commit, path_filter.as_ref());
+        return render_committed_diff(&discovered, commit, path_filter.as_ref(), projection);
     }
     let mut suppressed_native_exact = HashSet::new();
     let mut suppressed_native_folded = HashSet::new();
@@ -302,10 +463,13 @@ fn render_worktree_diff(
                 &synthetic_entry,
                 next_record_index,
                 &discovered,
-                &pending,
-                opened,
-                owner,
-                selected,
+                PendingSelection {
+                    pending: &pending,
+                    opened_file: opened,
+                    owner,
+                    selected,
+                    projection,
+                },
             )? {
                 next_record_index += 1;
                 records.extend(selected_records);
@@ -326,6 +490,7 @@ fn render_worktree_diff(
             owner,
             old_bytes,
             new_bytes,
+            projection,
         )?);
         next_record_index += 1;
     }
@@ -353,10 +518,13 @@ fn render_worktree_diff(
                 entry,
                 record_index,
                 &discovered,
-                &pending,
-                pending_match.map(|(_, file)| file),
-                owner,
-                selected,
+                PendingSelection {
+                    pending: &pending,
+                    opened_file: pending_match.map(|(_, file)| file),
+                    owner,
+                    selected,
+                    projection,
+                },
             )? {
                 next_record_index += 1;
                 records.extend(selected_records);
@@ -370,6 +538,7 @@ fn render_worktree_diff(
             &discovered,
             patches.get(&path),
             owner,
+            projection,
         )?);
         next_record_index += 1;
     }
@@ -380,6 +549,7 @@ fn render_committed_diff(
     repository: &GitRepository,
     commit: Oid,
     path_filter: Option<&(String, bool)>,
+    projection: DiffProjection,
 ) -> Result<Value, DiffError> {
     let entries = repository
         .diff_commit_from_first_parent(commit)
@@ -390,6 +560,7 @@ fn render_committed_diff(
         entries,
         &changelist,
         CommittedDiffMode::Commit { path_filter },
+        projection,
     )
 }
 
@@ -406,6 +577,7 @@ enum CommittedDiffMode<'a> {
 fn render_committed_range(
     range: &RevisionRange,
     requested_root: &Path,
+    projection: DiffProjection,
 ) -> Result<Value, DiffError> {
     let discovered = GitRepository::discover(requested_root)
         .map_err(|error| DiffError::Failed(error.to_string()))?;
@@ -444,6 +616,7 @@ fn render_committed_range(
             base: &base_name,
             selectors: &selectors,
         },
+        projection,
     )
 }
 
@@ -534,6 +707,7 @@ fn render_committed_entries(
     entries: Vec<GitDiffEntry>,
     head: &str,
     mode: CommittedDiffMode<'_>,
+    projection: DiffProjection,
 ) -> Result<Value, DiffError> {
     let mut records = match &mode {
         CommittedDiffMode::Commit { .. } => vec![json!({
@@ -583,24 +757,27 @@ fn render_committed_entries(
             head,
             old_bytes,
             new_bytes,
+            projection,
         )?;
-        match &mode {
-            CommittedDiffMode::Commit { .. } => {
-                record["source"]["origin"] = json!("commit");
-                record["context"] = json!({
-                    "recordIndex": record_index,
-                    "commit": head,
-                    "readOnly": true,
-                });
-            }
-            CommittedDiffMode::Range { base, .. } => {
-                record["source"]["origin"] = json!("range");
-                record["context"] = json!({
-                    "recordIndex": record_index,
-                    "base": base,
-                    "tip": head,
-                    "readOnly": true,
-                });
+        if projection == DiffProjection::Full {
+            match &mode {
+                CommittedDiffMode::Commit { .. } => {
+                    record["source"]["origin"] = json!("commit");
+                    record["context"] = json!({
+                        "recordIndex": record_index,
+                        "commit": head,
+                        "readOnly": true,
+                    });
+                }
+                CommittedDiffMode::Range { base, .. } => {
+                    record["source"]["origin"] = json!("range");
+                    record["context"] = json!({
+                        "recordIndex": record_index,
+                        "base": base,
+                        "tip": head,
+                        "readOnly": true,
+                    });
+                }
             }
         }
         records.push(record);
@@ -619,11 +796,15 @@ fn render_selected_pending_file(
     entry: &GitDiffEntry,
     record_index: usize,
     repository: &GitRepository,
-    pending: &PendingState,
-    opened_file: Option<&OpenedFile>,
-    owner: &str,
-    selected: &str,
+    selection: PendingSelection<'_>,
 ) -> Result<Option<Vec<Value>>, DiffError> {
+    let PendingSelection {
+        pending,
+        opened_file,
+        owner,
+        selected,
+        projection,
+    } = selection;
     let path = entry_key(entry);
     let depot_path = opened_file
         .map(|file| file.depot_path.clone())
@@ -689,6 +870,7 @@ fn render_selected_pending_file(
         selected,
         old_bytes,
         new_bytes,
+        projection,
     )?];
     records.extend(selected_chunks.iter().map(|view| chunk_record(&path, view)));
     Ok(Some(records))
@@ -782,11 +964,11 @@ fn selected_path_filter(
     Ok(Some((path, prefix.is_some())))
 }
 
-fn render_pending_path_diff(argument: &str, requested_root: &Path) -> Result<Value, DiffError> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| DiffError::Failed("system clock is before Unix epoch".to_owned()))?;
-    let produced_at = iso_timestamp(now)?;
+fn render_pending_path_diff(
+    argument: &str,
+    requested_root: &Path,
+    projection: DiffProjection,
+) -> Result<Value, DiffError> {
     let discovered = GitRepository::discover(requested_root)
         .map_err(|error| DiffError::Failed(error.to_string()))?;
     let repo_root =
@@ -833,16 +1015,23 @@ fn render_pending_path_diff(argument: &str, requested_root: &Path) -> Result<Val
         &discovered,
         patches.get(&entry_key(entry)),
         opened.map_or(DEFAULT_CHANGELIST, |(owner, _)| owner),
+        projection,
     )?;
-    if let Some((_, opened_file)) = opened {
-        render_pending_file_metadata(
-            &mut file_record,
-            opened_file,
-            &path,
-            record_index,
-            repo_root,
-            &produced_at,
-        )?;
+    if projection == DiffProjection::Full {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| DiffError::Failed("system clock is before Unix epoch".to_owned()))?;
+        let produced_at = iso_timestamp(now)?;
+        if let Some((_, opened_file)) = opened {
+            render_pending_file_metadata(
+                &mut file_record,
+                opened_file,
+                &path,
+                record_index,
+                repo_root,
+                &produced_at,
+            )?;
+        }
     }
 
     let mut records = vec![json!({ "kind": "meta", "head": head })];
@@ -888,19 +1077,22 @@ fn pending_file<'a>(
     path: &str,
 ) -> Option<(&'a str, &'a OpenedFile)> {
     let path = normalize_workspace_path(path);
-    state
-        .changelists
-        .iter()
-        .flat_map(|(owner, changelist)| {
-            changelist
-                .files
-                .iter()
-                .map(move |file| (owner.as_str(), file))
-        })
-        .find(|(_, file)| {
-            workspace_relative_path(repo_root, &file.workspace_path).as_deref()
+    let mut default_match = None;
+    for (owner, changelist) in &state.changelists {
+        for file in &changelist.files {
+            if workspace_relative_path(repo_root, &file.workspace_path).as_deref()
                 == Some(path.as_str())
-        })
+            {
+                if owner != DEFAULT_CHANGELIST {
+                    return Some((owner.as_str(), file));
+                }
+                if default_match.is_none() {
+                    default_match = Some((owner.as_str(), file));
+                }
+            }
+        }
+    }
+    default_match
 }
 
 fn render_pending_file_metadata(
@@ -1140,6 +1332,7 @@ fn render_file(
     repository: &GitRepository,
     raw_patch: Option<&RenderedPatch>,
     changelist: &str,
+    projection: DiffProjection,
 ) -> Result<Value, DiffError> {
     // Worktree-form bytes are exposed in `oldContent`/`newContent` for viewers, while modified
     // text patches are computed in canonical repository form (clean worktree vs base blob).
@@ -1188,6 +1381,7 @@ fn render_file(
         changelist,
         old_bytes,
         new_bytes,
+        projection,
     )
 }
 
@@ -1198,6 +1392,7 @@ fn render_file_contents(
     changelist: &str,
     old_bytes: Option<Vec<u8>>,
     new_bytes: Option<Vec<u8>>,
+    projection: DiffProjection,
 ) -> Result<Value, DiffError> {
     let path = entry_key(entry);
     let old_path = entry.old_path.as_deref().map(normalize_path);
@@ -1213,23 +1408,55 @@ fn render_file_contents(
         "text"
     };
     let action = action_for(entry);
-    let (patch, additions, deletions) = rendered_patch.map_or_else(
-        || (String::new(), 0, 0),
-        |rendered| {
-            (
-                rendered.body.clone(),
-                rendered.additions,
-                rendered.deletions,
-            )
-        },
-    );
+    let (patch, additions, deletions) = match (projection, rendered_patch) {
+        (DiffProjection::Stat, Some(rendered)) => {
+            (String::new(), rendered.additions, rendered.deletions)
+        }
+        (_, Some(rendered)) => (
+            rendered.body.clone(),
+            rendered.additions,
+            rendered.deletions,
+        ),
+        (_, None) => (String::new(), 0, 0),
+    };
+    let old_path_value = old_path.as_deref().unwrap_or("/dev/null");
+    let new_path_value = new_path.as_deref().unwrap_or("/dev/null");
+    match projection {
+        DiffProjection::Stat => {
+            return Ok(json!({
+                "kind": "file",
+                "path": path,
+                "action": action,
+                "oldPath": old_path_value,
+                "newPath": new_path_value,
+                "type": file_type,
+                "additions": additions,
+                "deletions": deletions,
+                "cl": changelist,
+            }));
+        }
+        DiffProjection::Patch => {
+            return Ok(json!({
+                "kind": "file",
+                "path": path,
+                "action": action,
+                "oldPath": old_path_value,
+                "newPath": new_path_value,
+                "type": file_type,
+                "additions": additions,
+                "deletions": deletions,
+                "cl": changelist,
+                "format": "unified",
+                "diff": patch,
+            }));
+        }
+        DiffProjection::Full => {}
+    }
     let produced_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| DiffError::Failed("system clock is before Unix epoch".to_owned()))?
         .as_millis()
         .to_string();
-    let old_path_value = old_path.as_deref().unwrap_or("/dev/null");
-    let new_path_value = new_path.as_deref().unwrap_or("/dev/null");
     let depot_spec = path.clone();
     let old_content = old_bytes
         .as_deref()
@@ -1453,6 +1680,7 @@ mod tests {
             "default",
             Some(old_bytes),
             Some(new_bytes),
+            DiffProjection::Full,
         )
         .required("render file record");
         assert_eq!(record["additions"], 1);

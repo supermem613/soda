@@ -1049,6 +1049,8 @@ fn p3_laws() -> Vec<Law> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum P3Action {
     Diff,
+    DiffStat,
+    DiffPatch,
     History,
     Describe,
     Files,
@@ -1059,8 +1061,10 @@ enum P3Action {
 }
 
 impl P3Action {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 10] = [
         Self::Diff,
+        Self::DiffStat,
+        Self::DiffPatch,
         Self::History,
         Self::Describe,
         Self::Files,
@@ -1070,13 +1074,13 @@ impl P3Action {
         Self::Chunks,
     ];
 
-    fn bit(self) -> u8 {
-        1 << (self as u8)
+    fn bit(self) -> u16 {
+        1 << (self as u16)
     }
 
     fn law(self) -> &'static str {
         match self {
-            Self::Diff | Self::History => "P3-L1",
+            Self::Diff | Self::DiffStat | Self::DiffPatch | Self::History => "P3-L1",
             Self::Describe | Self::Files => "P3-L2",
             Self::Print => "P3-L3",
             Self::Filelog | Self::Annotate | Self::Chunks => "P3-L4",
@@ -1086,9 +1090,9 @@ impl P3Action {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 struct P3State {
-    readonly_cmds: u8,
-    worktree_writes: u8,
-    sd_state_writes: u8,
+    readonly_cmds: u16,
+    worktree_writes: u16,
+    sd_state_writes: u16,
 }
 
 struct P3StateMachine {
@@ -1113,7 +1117,12 @@ impl StateMachine for P3StateMachine {
     fn step(&self, state: &Self::State, action: &Self::Action) -> Self::State {
         let mut next = state.clone();
         next.readonly_cmds |= action.bit();
-        if self.broken && *action == P3Action::Diff {
+        if self.broken
+            && matches!(
+                action,
+                P3Action::Diff | P3Action::DiffStat | P3Action::DiffPatch
+            )
+        {
             next.worktree_writes |= action.bit();
             next.sd_state_writes |= action.bit();
         }
@@ -1141,14 +1150,14 @@ fn p3_spec_bfs_and_calibration() -> TestResult {
     let laws = p3_laws();
     assert_eq!(laws.len(), 4);
     let valid = P3StateMachine { broken: false };
-    let report = explore_bfs(&valid, 512, 8).map_err(|counterexample| {
+    let report = explore_bfs(&valid, 2048, 10).map_err(|counterexample| {
         std::io::Error::other(format!("P3 BFS violation: {:?}", counterexample.violation))
     })?;
     assert_eq!(report.visited_states, 1 << P3Action::ALL.len());
     assert_eq!(report.max_depth_reached, P3Action::ALL.len());
     assert_calibration_fails("p3-broken-readonly", "P3-L1", || {
         let broken = P3StateMachine { broken: true };
-        match explore_bfs(&broken, 512, 8) {
+        match explore_bfs(&broken, 2048, 10) {
             Err(counterexample) => {
                 assert_eq!(counterexample.trace, [P3Action::Diff]);
                 Err(counterexample.violation)
@@ -1296,6 +1305,8 @@ impl OracleDriver for P3OracleDriver {
         let before = P3Snapshot::capture(&self.fixture);
         let args: &[&str] = match action {
             P3Action::Diff => &["diff"],
+            P3Action::DiffStat => &["diff", "-v", "stat"],
+            P3Action::DiffPatch => &["diff", "-v", "patch"],
             P3Action::History => &["history"],
             P3Action::Describe => &["describe", "HEAD"],
             P3Action::Files => &["files", "..."],
@@ -1326,6 +1337,56 @@ impl OracleDriver for P3OracleDriver {
                 observed.stdout, observed.stderr
             )
         })?;
+        if matches!(model, P3Action::DiffStat | P3Action::DiffPatch) {
+            let response: Value = serde_json::from_str(&observed.stdout).map_err(|error| {
+                violation(
+                    law,
+                    format!(
+                        "{model:?} invalid JSON: {error}; stdout={}",
+                        observed.stdout
+                    ),
+                    0,
+                )
+            })?;
+            let data = response
+                .get("data")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    violation(law, format!("{model:?} data must be a record array"), 0)
+                })?;
+            let file = data
+                .iter()
+                .find(|record| record.get("kind").and_then(Value::as_str) == Some("file"));
+            require(file.is_some(), law, || {
+                format!("{model:?} data must contain a kind=file record")
+            })?;
+            let file = file.expect("kind=file record checked above");
+            require(file.get("oldContent").is_none(), law, || {
+                format!("{model:?} file record must omit oldContent")
+            })?;
+            require(file.get("newContent").is_none(), law, || {
+                format!("{model:?} file record must omit newContent")
+            })?;
+            match model {
+                P3Action::DiffStat => {
+                    require(file.get("diff").is_none(), law, || {
+                        format!("{model:?} stat file record must omit diff")
+                    })?;
+                    require(file.get("format").is_none(), law, || {
+                        format!("{model:?} stat file record must omit format")
+                    })?;
+                }
+                P3Action::DiffPatch => {
+                    require(file.get("diff").is_some(), law, || {
+                        format!("{model:?} patch file record must contain diff")
+                    })?;
+                    require(file.get("format").is_some(), law, || {
+                        format!("{model:?} patch file record must contain format")
+                    })?;
+                }
+                _ => unreachable!("diff projection match guard"),
+            }
+        }
         let (before, after) = match (&observed.before, &observed.after) {
             (Ok(before), Ok(after)) => (before, after),
             (Err(error), _) => {

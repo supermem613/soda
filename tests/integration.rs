@@ -19,6 +19,8 @@ mod cli_public_parity;
 mod cli_schema_contract;
 #[path = "cases/config_compatibility.rs"]
 mod config_compatibility;
+#[path = "cases/diff_compact_projection.rs"]
+mod diff_compact_projection;
 #[path = "cases/doctor_worktree_repairs.rs"]
 mod doctor_worktree_repairs;
 #[path = "cases/dpk_large_workflow.rs"]
