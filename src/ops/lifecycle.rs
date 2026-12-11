@@ -68,14 +68,20 @@ pub fn init(invocation_root: &Path, args: &[String]) -> Result<Value, LifecycleE
 }
 
 pub fn connect(invocation_root: &Path, args: &[String]) -> Result<Value, LifecycleError> {
-    let repository_root = discover_worktree(invocation_root)?;
+    let repository = GitRepository::discover(invocation_root)
+        .map_err(|error| failed(format!("could not discover repository: {error}")))?;
+    let (repository_root, _) = extract_worktree_and_branch(&repository)?;
     let remote = match args {
         [] => None,
         [source] => Some(resolve_remote_source(invocation_root, source)?),
         _ => return Err(usage("connect [repository-or-url]")),
     };
 
-    let metadata = initialize(&repository_root)?;
+    let rollback = existing_repo_init_rollback(&repository, &repository_root);
+    let metadata = match initialize(&repository_root) {
+        Ok(metadata) => metadata,
+        Err(error) => return Err(rollback_init(&rollback, &repository_root, error)),
+    };
     if let Some(remote) = remote {
         let repository = GitRepository::discover(&repository_root)
             .map_err(|error| failed(format!("could not open repository: {error}")))?;
@@ -254,8 +260,38 @@ pub fn uninit(invocation_root: &Path, args: &[String]) -> Result<Value, Lifecycl
         }
     }
 
+    let worktree_hooks_dir =
+        WorkspacePaths::from_repo_root(&repository_root).git_interlock_hooks_dir();
+    let common_hooks_dir = paths.git_interlock_hooks_dir();
+    let default_hooks_dir = repository.info().common_git_dir.join("hooks");
+    // WHY: Refuse BEFORE uninstalling the interlock whenever any active, default (.git/hooks), or post-uninstall
+    // hooks path would target inside .sd so refused uninit leaves managed hook scripts and config untouched.
+    let mut preflight_hooks_paths =
+        crate::interlock::preflight_uninit_hooks_paths(&repository, &repository_root)
+            .map_err(|error| failed(format!("could not inspect core.hooksPath: {error}")))?;
+    preflight_hooks_paths.push((repository_root.clone(), default_hooks_dir.clone()));
+    ensure_no_hooks_paths_inside_workspace(
+        &preflight_hooks_paths,
+        &workspace_root,
+        &common_hooks_dir,
+        &worktree_hooks_dir,
+    )?;
+
     let interlock = crate::interlock::uninstall_git_interlock(&repository_root)
         .map_err(|error| failed(format!("could not uninstall git interlock: {error}")))?;
+    let mut active_hooks_paths =
+        crate::interlock::configured_hooks_paths_for_repository(&repository, &repository_root)
+            .map_err(|error| failed(format!("could not inspect core.hooksPath: {error}")))?;
+    if let Some(retained_path) = interlock.retained_configured_hooks_path.as_ref() {
+        active_hooks_paths.push((repository_root.clone(), retained_path.clone()));
+    }
+    active_hooks_paths.push((repository_root.clone(), default_hooks_dir));
+    ensure_no_hooks_paths_inside_workspace(
+        &active_hooks_paths,
+        &workspace_root,
+        &common_hooks_dir,
+        &worktree_hooks_dir,
+    )?;
     fs::remove_dir_all(&workspace_root).map_err(|error| {
         failed(format!(
             "could not remove workspace {}: {error}",
@@ -275,6 +311,39 @@ pub fn uninit(invocation_root: &Path, args: &[String]) -> Result<Value, Lifecycl
     Ok(output)
 }
 
+fn ensure_no_hooks_paths_inside_workspace(
+    hooks_paths: &[(PathBuf, PathBuf)],
+    workspace_root: &Path,
+    common_hooks_dir: &Path,
+    worktree_hooks_dir: &Path,
+) -> Result<(), LifecycleError> {
+    for (base_root, configured_path) in hooks_paths {
+        let within_workspace =
+            crate::interlock::is_configured_path_within(base_root, configured_path, workspace_root)
+                .map_err(|error| failed(format!("could not inspect core.hooksPath: {error}")))?;
+        let targets_common_hooks = crate::interlock::is_configured_managed_hooks_path(
+            base_root,
+            configured_path,
+            common_hooks_dir,
+        )
+        .map_err(|error| failed(format!("could not inspect core.hooksPath: {error}")))?;
+        let targets_worktree_hooks = crate::interlock::is_configured_managed_hooks_path(
+            base_root,
+            configured_path,
+            worktree_hooks_dir,
+        )
+        .map_err(|error| failed(format!("could not inspect core.hooksPath: {error}")))?;
+        if within_workspace || targets_common_hooks || targets_worktree_hooks {
+            return Err(failed(format!(
+                "refusing to remove workspace {} while core.hooksPath still targets {} inside the workspace; update core.hooksPath or run `sd doctor fix` first",
+                workspace_root.display(),
+                configured_path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn initialize(repository_root: &Path) -> Result<RepoMeta, LifecycleError> {
     let timestamp = timestamp_now()?;
     let metadata = initialize_or_adopt(repository_root, timestamp.clone())
@@ -291,13 +360,37 @@ fn initialize(repository_root: &Path) -> Result<RepoMeta, LifecycleError> {
 enum InitRollback {
     None,
     CreatedDirectory(PathBuf),
-    CreatedGitDir(PathBuf),
+    CreatedGitDir {
+        git_dir: PathBuf,
+        created_workspaces: Vec<PathBuf>,
+    },
+    CreatedWorkspace(Vec<PathBuf>),
 }
 
 struct PreparedInitWorktree {
     repository_root: PathBuf,
     branch: String,
     rollback: InitRollback,
+}
+
+fn existing_repo_init_rollback(repository: &GitRepository, repository_root: &Path) -> InitRollback {
+    let mut created = Vec::new();
+    let worktree_sd = repository_root.join(".sd");
+    if !worktree_sd.exists() {
+        created.push(worktree_sd.clone());
+    }
+    if let Some(common_sd) = WorkspacePaths::from_common_git_dir(&repository.info().common_git_dir)
+        .map(|paths| paths.root().to_path_buf())
+    {
+        if !common_sd.exists() && !crate::workspace_paths::paths_equal(&common_sd, &worktree_sd) {
+            created.push(common_sd);
+        }
+    }
+    if created.is_empty() {
+        InitRollback::None
+    } else {
+        InitRollback::CreatedWorkspace(created)
+    }
 }
 
 fn prepare_init_worktree(
@@ -318,10 +411,11 @@ fn prepare_init_worktree(
             match GitRepository::discover(invocation_root) {
                 Ok(repository) => {
                     let (repository_root, branch) = extract_worktree_and_branch(&repository)?;
+                    let rollback = existing_repo_init_rollback(&repository, &repository_root);
                     Ok(PreparedInitWorktree {
                         repository_root,
                         branch,
-                        rollback: InitRollback::None,
+                        rollback,
                     })
                 }
                 Err(GitRepositoryError::Discover(ref details)) if details.code == "NotFound" => {
@@ -344,10 +438,12 @@ fn prepare_init_worktree(
                         Ok(repository) => {
                             let (repository_root, branch) =
                                 extract_worktree_and_branch(&repository)?;
+                            let rollback =
+                                existing_repo_init_rollback(&repository, &repository_root);
                             Ok(PreparedInitWorktree {
                                 repository_root,
                                 branch,
-                                rollback: InitRollback::None,
+                                rollback,
                             })
                         }
                         Err(GitRepositoryError::Discover(ref details))
@@ -388,6 +484,7 @@ fn prepare_init_worktree(
 fn init_in_existing_directory(target: &Path) -> Result<PreparedInitWorktree, LifecycleError> {
     let git_dir = target.join(".git");
     let git_existed = git_dir.exists();
+    let sd_existed = target.join(".sd").exists();
     let repository = match GitRepository::init(target) {
         Ok(repository) => repository,
         Err(error) => {
@@ -400,12 +497,19 @@ fn init_in_existing_directory(target: &Path) -> Result<PreparedInitWorktree, Lif
     };
     let (repository_root, branch) = extract_worktree_and_branch(&repository)?;
     Ok(PreparedInitWorktree {
-        repository_root,
+        repository_root: repository_root.clone(),
         branch,
         rollback: if git_existed {
-            InitRollback::None
+            existing_repo_init_rollback(&repository, &repository_root)
         } else {
-            InitRollback::CreatedGitDir(git_dir)
+            let mut created_workspaces = Vec::new();
+            if !sd_existed {
+                created_workspaces.push(repository_root.join(".sd"));
+            }
+            InitRollback::CreatedGitDir {
+                git_dir,
+                created_workspaces,
+            }
         },
     })
 }
@@ -418,11 +522,32 @@ fn rollback_init(
     match rollback {
         InitRollback::None => primary_error,
         InitRollback::CreatedDirectory(path) => cleanup_after_failure(path, false, primary_error),
-        InitRollback::CreatedGitDir(git_dir) => {
+        InitRollback::CreatedWorkspace(sd_dirs) => {
             let mut cleanup_errors = Vec::new();
-            let sd_dir = repository_root.join(".sd");
-            if let Err(error) = cleanup_created_destination(&sd_dir, false) {
-                cleanup_errors.push(format!("{}: {error}", sd_dir.display()));
+            for sd_dir in sd_dirs {
+                if let Err(error) = cleanup_created_destination(sd_dir, false) {
+                    cleanup_errors.push(format!("{}: {error}", sd_dir.display()));
+                }
+            }
+            if cleanup_errors.is_empty() {
+                primary_error
+            } else {
+                failed(format!(
+                    "{primary_error}; additionally could not clean up {}: {}",
+                    repository_root.display(),
+                    cleanup_errors.join("; ")
+                ))
+            }
+        }
+        InitRollback::CreatedGitDir {
+            git_dir,
+            created_workspaces,
+        } => {
+            let mut cleanup_errors = Vec::new();
+            for sd_dir in created_workspaces {
+                if let Err(error) = cleanup_created_destination(sd_dir, false) {
+                    cleanup_errors.push(format!("{}: {error}", sd_dir.display()));
+                }
             }
             if let Err(error) = cleanup_created_destination(git_dir, false) {
                 cleanup_errors.push(format!("{}: {error}", git_dir.display()));

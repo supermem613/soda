@@ -1,4 +1,5 @@
 use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
 
@@ -20,37 +21,67 @@ pub(crate) fn normalize_path(path: &Path) -> PathBuf {
     normalized
 }
 
-#[cfg(windows)]
-pub(crate) fn canonical_existing_path(path: &Path) -> PathBuf {
-    let normalized = normalize_path(path);
-    if let Ok(canonical) = fs::canonicalize(&normalized) {
-        return strip_windows_verbatim(&canonical);
-    }
-    let mut missing = Vec::new();
-    let mut current = normalized.as_path();
-    while let Some(parent) = current.parent() {
-        if let Some(name) = current.file_name() {
-            missing.push(name.to_os_string());
-        }
-        if parent.as_os_str().is_empty() {
-            break;
-        }
-        if let Ok(canonical_ancestor) = fs::canonicalize(parent) {
-            let mut resolved = strip_windows_verbatim(&canonical_ancestor);
-            for component in missing.into_iter().rev() {
-                resolved.push(component);
-            }
-            return resolved;
-        }
-        current = parent;
-    }
-    normalized
+fn is_missing_path_error(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
 }
 
-#[cfg(windows)]
+pub(crate) fn try_canonical_existing_path(path: &Path) -> io::Result<PathBuf> {
+    let has_parent_dir = path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir));
+    if !has_parent_dir {
+        match fs::canonicalize(path) {
+            Ok(canonical) => return Ok(strip_windows_verbatim(&canonical)),
+            Err(error) if is_missing_path_error(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    // WHY: Resolve symlink/junction prefixes before folding `..` so `link/..`
+    // resolves relative to the link target instead of collapsing lexically first.
+    let mut resolved = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => resolved.push(prefix.as_os_str()),
+            Component::RootDir => resolved.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !resolved.as_os_str().is_empty() {
+                    match fs::canonicalize(&resolved) {
+                        Ok(canonical) => resolved = strip_windows_verbatim(&canonical),
+                        Err(error) if is_missing_path_error(&error) => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                if !resolved.pop() {
+                    resolved.push(component.as_os_str());
+                }
+            }
+            Component::Normal(part) => {
+                resolved.push(part);
+                match fs::canonicalize(&resolved) {
+                    Ok(canonical) => resolved = strip_windows_verbatim(&canonical),
+                    Err(error) if is_missing_path_error(&error) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    }
+    match fs::canonicalize(&resolved) {
+        Ok(canonical) => Ok(strip_windows_verbatim(&canonical)),
+        Err(error) if is_missing_path_error(&error) => Ok(resolved),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn canonical_existing_path(path: &Path) -> PathBuf {
+    try_canonical_existing_path(path).unwrap_or_else(|_| normalize_path(path))
+}
+
 fn strip_windows_verbatim(path: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
+    if cfg!(windows) {
         let text = path.to_string_lossy();
         if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
             return PathBuf::from(format!(r"\\{unc}"));
