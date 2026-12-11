@@ -702,9 +702,75 @@ fn windows_only_case_check() {
         &["src"],
         &[
             ("src/dpk/mod.rs", 5, 4, "cross-platform-dead-code"),
+            ("src/dpk/tests.rs", 1, 12, "cross-platform-dead-code"),
             ("src/lib.rs", 3, 4, "cross-platform-dead-code"),
             ("src/lib.rs", 7, 4, "cross-platform-dead-code"),
             ("src/lib.rs", 20, 4, "cross-platform-dead-code"),
+        ],
+    );
+}
+
+#[test]
+fn cross_platform_dead_code_flags_imports_and_crate_private_reexports() {
+    // WHY: Guards against Linux CI run 48809311827 where `#[cfg(any(windows, test))] pub(crate) mod conflict_preview` re-exported items only called from `#[cfg(windows)]`, tripping `-D unused-imports` on Linux test builds while passing on Windows.
+    let fixture = Fixture::new(
+        r#"use dep::win_only_helper;
+use dep::AnonymousTrait as _;
+use dep::*;
+
+pub use dep::PublicApi;
+
+#[cfg(windows)]
+pub(crate) mod conflict_draft {
+    pub use dep::ConflictDraft;
+}
+
+#[cfg(any(windows, test))]
+pub(crate) mod conflict_preview {
+    pub use dep::{build_three_pane_preview, three_pane_columns};
+}
+
+#[cfg(windows)]
+mod window;
+mod peer;
+mod sub;
+
+#[cfg(windows)]
+pub fn run_win() -> usize {
+    win_only_helper() + PublicApi::value()
+}
+"#,
+    );
+    fs::write(
+        fixture.0.join("src").join("window.rs"),
+        r#"pub fn draw(_draft: crate::conflict_draft::ConflictDraft) -> usize {
+    crate::conflict_preview::build_three_pane_preview()
+        + crate::conflict_preview::three_pane_columns()
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.join("src").join("sub.rs"),
+        r#"pub(crate) use dep::SharedType;
+
+#[cfg(windows)]
+pub fn only_win(_v: SharedType) {}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.join("src").join("peer.rs"),
+        r#"pub fn cross_platform(_v: crate::sub::SharedType) {}
+"#,
+    )
+    .unwrap();
+    fixture.assert_findings_in(
+        &["src"],
+        &[
+            ("src/lib.rs", 1, 10, "cross-platform-dead-code"),
+            ("src/lib.rs", 14, 19, "cross-platform-dead-code"),
+            ("src/lib.rs", 14, 45, "cross-platform-dead-code"),
         ],
     );
 }

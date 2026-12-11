@@ -8,7 +8,7 @@ pub mod process;
 pub(crate) mod conflict_draft {
     pub use soda_ui_contract::ConflictDraft;
 }
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 pub(crate) mod conflict_preview {
     pub use soda_ui_contract::{build_three_pane_preview, three_pane_columns};
 }
