@@ -28,6 +28,17 @@ pub enum DiffProjection {
     Stat,
 }
 
+struct CompactFileRecord<'a> {
+    path: &'a str,
+    action: &'a str,
+    old_path: &'a str,
+    new_path: &'a str,
+    file_type: &'a str,
+    additions: Option<u64>,
+    deletions: Option<u64>,
+    cl: Option<&'a str>,
+}
+
 struct PendingSelection<'a> {
     pending: &'a PendingState,
     opened_file: Option<&'a OpenedFile>,
@@ -159,70 +170,70 @@ fn project_dpk_records(value: &Value, projection: DiffProjection) -> Value {
             projected.push(record.clone());
             continue;
         }
-        let mut fields = serde_json::Map::new();
-        fields.insert("kind".to_owned(), Value::String("file".to_owned()));
-        fields.insert(
-            "path".to_owned(),
-            record
-                .get("path")
-                .cloned()
-                .unwrap_or(Value::String(String::new())),
-        );
-        fields.insert(
-            "action".to_owned(),
-            record
-                .get("action")
-                .cloned()
-                .unwrap_or(Value::String(String::new())),
-        );
-        fields.insert(
-            "oldPath".to_owned(),
-            record
-                .get("oldPath")
-                .cloned()
-                .unwrap_or(Value::String(String::new())),
-        );
-        fields.insert(
-            "newPath".to_owned(),
-            record
-                .get("newPath")
-                .cloned()
-                .unwrap_or(Value::String(String::new())),
-        );
-        fields.insert(
-            "type".to_owned(),
-            record
-                .get("type")
-                .cloned()
-                .unwrap_or(Value::String(String::new())),
-        );
-        fields.insert(
-            "additions".to_owned(),
-            record.get("additions").cloned().unwrap_or(Value::Null),
-        );
-        fields.insert(
-            "deletions".to_owned(),
-            record.get("deletions").cloned().unwrap_or(Value::Null),
-        );
-        if projection == DiffProjection::Patch {
-            fields.insert(
-                "format".to_owned(),
-                record
-                    .get("format")
-                    .cloned()
-                    .unwrap_or_else(|| Value::String("unified".to_owned())),
-            );
-            fields.insert(
-                "diff".to_owned(),
-                record
-                    .get("diff")
-                    .cloned()
-                    .unwrap_or(Value::String(String::new())),
-            );
-        }
-        projected.push(Value::Object(fields));
+        let format = record
+            .get("format")
+            .and_then(Value::as_str)
+            .unwrap_or("text");
+        let patch = (projection == DiffProjection::Patch).then(|| {
+            let diff = record.get("diff").and_then(Value::as_str).unwrap_or("");
+            (format, diff)
+        });
+        projected.push(build_compact_file_record(
+            CompactFileRecord {
+                path: record.get("path").and_then(Value::as_str).unwrap_or(""),
+                action: record.get("action").and_then(Value::as_str).unwrap_or(""),
+                old_path: record.get("oldPath").and_then(Value::as_str).unwrap_or(""),
+                new_path: record.get("newPath").and_then(Value::as_str).unwrap_or(""),
+                file_type: record.get("type").and_then(Value::as_str).unwrap_or(""),
+                additions: record.get("additions").and_then(Value::as_u64),
+                deletions: record.get("deletions").and_then(Value::as_u64),
+                cl: None,
+            },
+            projection,
+            patch,
+        ));
     }
     Value::Array(projected)
+}
+
+fn build_compact_file_record(
+    record: CompactFileRecord<'_>,
+    projection: DiffProjection,
+    patch: Option<(&str, &str)>,
+) -> Value {
+    let mut fields = serde_json::Map::new();
+    fields.insert("kind".to_owned(), Value::String("file".to_owned()));
+    fields.insert("path".to_owned(), Value::String(record.path.to_owned()));
+    fields.insert("action".to_owned(), Value::String(record.action.to_owned()));
+    fields.insert(
+        "oldPath".to_owned(),
+        Value::String(record.old_path.to_owned()),
+    );
+    fields.insert(
+        "newPath".to_owned(),
+        Value::String(record.new_path.to_owned()),
+    );
+    fields.insert(
+        "type".to_owned(),
+        Value::String(record.file_type.to_owned()),
+    );
+    fields.insert(
+        "additions".to_owned(),
+        record.additions.map_or(Value::Null, Value::from),
+    );
+    fields.insert(
+        "deletions".to_owned(),
+        record.deletions.map_or(Value::Null, Value::from),
+    );
+    if let Some(changelist) = record.cl {
+        fields.insert("cl".to_owned(), Value::String(changelist.to_owned()));
+    }
+    if projection == DiffProjection::Patch {
+        let (format, diff) = patch.unwrap_or(("unified", ""));
+        fields.insert("format".to_owned(), Value::String(format.to_owned()));
+        fields.insert("diff".to_owned(), Value::String(diff.to_owned()));
+    }
+    Value::Object(fields)
 }
 
 struct RevisionRange {
@@ -1008,13 +1019,15 @@ fn render_pending_path_diff(
         .or(entry.old_path.as_deref())
         .unwrap_or(path.as_str());
     let patches = native_patch_bodies(repository, &tree, Some(&[patch_path]))?;
+    let fallback_owner = opened.map_or(DEFAULT_CHANGELIST, |(owner, _)| owner);
+    let file_cl = compact_pending_cl(&state, repo_root, &path, fallback_owner, projection);
     let mut file_record = render_file(
         entry,
         record_index,
         repo_root,
         &discovered,
         patches.get(&entry_key(entry)),
-        opened.map_or(DEFAULT_CHANGELIST, |(owner, _)| owner),
+        file_cl,
         projection,
     )?;
     if projection == DiffProjection::Full {
@@ -1077,22 +1090,64 @@ fn pending_file<'a>(
     path: &str,
 ) -> Option<(&'a str, &'a OpenedFile)> {
     let path = normalize_workspace_path(path);
-    let mut default_match = None;
+    state
+        .changelists
+        .iter()
+        .flat_map(|(owner, changelist)| {
+            changelist
+                .files
+                .iter()
+                .map(move |file| (owner.as_str(), file))
+        })
+        .find(|(_, file)| {
+            workspace_relative_path(repo_root, &file.workspace_path).as_deref()
+                == Some(path.as_str())
+        })
+}
+
+fn compact_pending_cl<'a>(
+    state: &'a PendingState,
+    repo_root: &Path,
+    path: &str,
+    fallback_owner: &'a str,
+    projection: DiffProjection,
+) -> &'a str {
+    if projection == DiffProjection::Full {
+        return fallback_owner;
+    }
+    let path = normalize_workspace_path(path);
+    let mut depot_path = None;
     for (owner, changelist) in &state.changelists {
         for file in &changelist.files {
             if workspace_relative_path(repo_root, &file.workspace_path).as_deref()
-                == Some(path.as_str())
+                != Some(path.as_str())
             {
-                if owner != DEFAULT_CHANGELIST {
-                    return Some((owner.as_str(), file));
-                }
-                if default_match.is_none() {
-                    default_match = Some((owner.as_str(), file));
-                }
+                continue;
+            }
+            if depot_path.is_none() {
+                depot_path = Some(file.depot_path.as_str());
+            }
+            if owner != DEFAULT_CHANGELIST {
+                return owner.as_str();
             }
         }
     }
-    default_match
+    let depot_path = depot_path
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("//depot/{}", path));
+    if let Some(assignments) = state
+        .chunk_ownership
+        .as_ref()
+        .and_then(|ownership| ownership.get(&depot_path))
+    {
+        if let Some(owner) = assignments
+            .iter()
+            .find(|assignment| assignment.cl != DEFAULT_CHANGELIST)
+        {
+            return owner.cl.as_str();
+        }
+    }
+    fallback_owner
 }
 
 fn render_pending_file_metadata(
@@ -1319,8 +1374,6 @@ fn append_diff_line(rendered: &mut RenderedPatch, line: &git2::DiffLine<'_>) {
         'B' => rendered
             .body
             .push_str(content.trim_end_matches(['\r', '\n'])),
-        // File headers ('F') are excluded structurally so filenames containing "@@ " never
-        // corrupt hunk text or line counts.
         _ => {}
     }
 }
@@ -1334,8 +1387,6 @@ fn render_file(
     changelist: &str,
     projection: DiffProjection,
 ) -> Result<Value, DiffError> {
-    // Worktree-form bytes are exposed in `oldContent`/`newContent` for viewers, while modified
-    // text patches are computed in canonical repository form (clean worktree vs base blob).
     let old_path = entry.old_path.as_deref().map(normalize_path);
     let new_path = entry.new_path.as_deref().map(normalize_path);
     let old_bytes = match old_path.as_deref() {
@@ -1423,32 +1474,36 @@ fn render_file_contents(
     let new_path_value = new_path.as_deref().unwrap_or("/dev/null");
     match projection {
         DiffProjection::Stat => {
-            return Ok(json!({
-                "kind": "file",
-                "path": path,
-                "action": action,
-                "oldPath": old_path_value,
-                "newPath": new_path_value,
-                "type": file_type,
-                "additions": additions,
-                "deletions": deletions,
-                "cl": changelist,
-            }));
+            return Ok(build_compact_file_record(
+                CompactFileRecord {
+                    path: path.as_str(),
+                    action,
+                    old_path: old_path_value,
+                    new_path: new_path_value,
+                    file_type,
+                    additions: Some(u64::try_from(additions).unwrap_or_default()),
+                    deletions: Some(u64::try_from(deletions).unwrap_or_default()),
+                    cl: Some(changelist),
+                },
+                projection,
+                None,
+            ));
         }
         DiffProjection::Patch => {
-            return Ok(json!({
-                "kind": "file",
-                "path": path,
-                "action": action,
-                "oldPath": old_path_value,
-                "newPath": new_path_value,
-                "type": file_type,
-                "additions": additions,
-                "deletions": deletions,
-                "cl": changelist,
-                "format": "unified",
-                "diff": patch,
-            }));
+            return Ok(build_compact_file_record(
+                CompactFileRecord {
+                    path: path.as_str(),
+                    action,
+                    old_path: old_path_value,
+                    new_path: new_path_value,
+                    file_type,
+                    additions: Some(u64::try_from(additions).unwrap_or_default()),
+                    deletions: Some(u64::try_from(deletions).unwrap_or_default()),
+                    cl: Some(changelist),
+                },
+                projection,
+                Some(("unified", patch.as_str())),
+            ));
         }
         DiffProjection::Full => {}
     }

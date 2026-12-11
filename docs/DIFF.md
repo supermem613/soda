@@ -230,7 +230,16 @@ returns). See "The bundle" below for the full stream; this section documents the
 ### Small review views
 
 Use `-v <stat|patch|full>` to choose the machine projection after narrowing the
-selection. `full` is the default and preserves the complete bundle:
+selection. `full` is the default and preserves the complete bundle. The
+supported selectors are:
+
+- worktree diffs (`sd diff`);
+- pending path diffs (`sd diff <path>`);
+- changelists or commits (`sd diff -c <cl|sha>`);
+- committed ranges (`sd diff -i <a> -t <b>`);
+- portable packs (`sd diff -p <file.dpk>`).
+
+Examples:
 
 ```bash
 sd diff -v stat                 # compact per-file counts

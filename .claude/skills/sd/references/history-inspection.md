@@ -91,7 +91,7 @@ Replaces `git blame`. Each line is a structured record carrying full `sha`,
 `author`, `email`, ISO `date`, and commit `summary`. Quote `"<path>@<rev>"` so
 the shell does not treat `@` specially.
 
-## Diffing: worktree, CL, commit, range, stream, and pack (`sd diff`)
+## Diffing: worktree, CL, commit, range, and pack (`sd diff`)
 
 ```text
 sd diff                          # pending worktree diff across opened files
@@ -101,15 +101,16 @@ sd diff -v full                  # full-content view (default)
 sd diff -- <path...>             # pending worktree diff scoped to opened paths
 sd diff -c <cl-or-sha>           # diff one pending CL or one committed change (SHA/ref)
 sd diff -i <a> -t <b> [paths...] # committed range diff (<a>..<b>); -t defaults to HEAD
-sd diff -s <stream>              # diff against another stream or sidequest stream
 sd diff -p <file.dpk>            # inspect the diff inside a .dpk pack file
 ```
 
 `-v <stat|patch|full>` selects the diff projection; omit it or use `full` for
-the complete view. `-v stat` gives compact stat-only counts. `-v patch` gives
-unified hunks without full file images. `sd diff -c <sha> -v stat` gives compact
-stat-only counts without patch or full-body bloat. `-i` (from revision) is
-read-only and cannot combine with `-c`, `-s`, or `-p`.
+the complete view. It applies to worktree diffs, pending path diffs,
+`-c <cl|sha>` diffs, `-i/-t` committed ranges, and `-p <file.dpk>` diffs.
+`-v stat` gives compact stat-only counts. `-v patch` gives unified hunks without
+full file images. `sd diff -c <sha> -v stat` gives compact stat-only counts
+without patch or full-body bloat. `-i` (from revision) is read-only and cannot
+combine with `-c`, `-s`, or `-p`.
 
 ## Interactive viewers for humans (`sd tdiff`, `sd vdiff`)
 
@@ -132,7 +133,7 @@ sd vdiff [-c <cl|sha>] [-m <sha>] [-s <stream>] [-p <file.dpk>] [-i <rev>] [-w] 
 | `git log` / `git log --oneline` | `sd history [-m <n>]` |
 | `git ls-files <pattern>` | `sd files <pattern...>` |
 | `git show <sha>` (message) | `sd describe <sha>` |
-| `git show <sha> --stat` / full patch | `sd diff -c <sha>` (per-file additions/deletions + unified diff) |
+| `git show <sha> --stat` / full patch | `sd diff -c <sha> -v stat` / `sd diff -c <sha> -v patch` (`sd diff -c <sha>` for full) |
 | `git show <sha>:<path>` | `sd print "<path>@<sha>"` |
 | `git log -- <path>` | `sd filelog "<path>" [-m <n>]` |
 | `git log -S <text> -- <path>` | `sd filelog -s "<text>" "<path>"` |

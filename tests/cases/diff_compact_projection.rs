@@ -341,6 +341,7 @@ fn diff_compact_projection_stat_across_source_modes() -> TestResult {
         "worktree\nmiddle\nworktree tail\n",
     )?;
     fs::write(fixture.root.join("binary.bin"), [b'A', 0, b'D'])?;
+    fixture.cli(&["chunk", "-c", "named", "text.txt:3-3"])?;
 
     let before = fixture.snapshot()?;
     let modes: Vec<(Vec<&str>, bool)> = vec![
@@ -609,5 +610,55 @@ fn diff_compact_projection_argument_and_literal_edge_cases() -> TestResult {
         file_rows(&literal)?.iter().any(|file| file["path"] == "-v"),
         "-- -v must select the literal filename"
     );
+    Ok(())
+}
+
+#[test]
+fn diff_pending_path_preserves_unassigned_default_chunk_ownership() -> TestResult {
+    let fixture = Fixture::new()?;
+    fs::write(
+        fixture.root.join("text.txt"),
+        "changed first\nmiddle\nchanged tail\n",
+    )?;
+    fixture.cli(&["status"])?;
+    fixture.cli(&["change", "named"])?;
+    fixture.cli(&["chunk", "-c", "named", "text.txt:3-3"])?;
+
+    for args in [
+        vec!["diff", "text.txt"],
+        vec!["diff", "-v", "full", "text.txt"],
+        vec!["diff", "-v", "stat", "text.txt"],
+    ] {
+        let output = fixture.output(&args);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            diagnostic(&output)
+        );
+        let response: Value = serde_json::from_slice(&output.stdout)?;
+        let data = response["data"].clone();
+        let chunks: Vec<_> = rows(&data)?
+            .iter()
+            .filter(|row| row["kind"] == "chunk")
+            .collect();
+        assert_eq!(
+            chunks.len(),
+            2,
+            "{args:?}: pending path diff must contain two chunk records"
+        );
+
+        let mut owners: Vec<_> = chunks
+            .iter()
+            .filter_map(|chunk| chunk["cl"].as_str())
+            .collect();
+        owners.sort_unstable();
+        assert_eq!(
+            owners,
+            vec!["default", "named"],
+            "{args:?}: unassigned default chunk must preserve cl=default"
+        );
+    }
+
     Ok(())
 }
