@@ -1043,3 +1043,40 @@ fn republishing_interlock_uses_distinct_generation_directories_without_mutating_
         slash_path(&absolute_path(&baseline_two).required("resolve baseline two"))
     );
 }
+
+#[test]
+fn install_git_interlock_preserves_leading_spaces_and_expands_tilde_prior_paths() {
+    let home_dir = crate::config::platform_home_dir().required("resolve platform home dir");
+    for (configured, expected_prior) in [
+        (" custom-hooks", None),
+        (" .sd/git-hooks", None),
+        ("~/.custom-hooks", Some(home_dir.join(".custom-hooks"))),
+    ] {
+        let repository = TestRepository::new();
+        let native = GitRepository::discover(&repository.root).required("discover repository");
+        native
+            .set_local_config_value("core.hooksPath", configured)
+            .required("set custom core.hooksPath");
+
+        let installed =
+            install_git_interlock(&repository.root).required("adopt custom core.hooksPath");
+        assert!(installed.healthy);
+        let expected_path = expected_prior.unwrap_or_else(|| repository.root.join(configured));
+        let recorded = fs::read_to_string(installed.hooks_dir.join("prior.path"))
+            .required("read recorded prior.path");
+        let recorded = recorded.strip_suffix('\n').unwrap_or(&recorded);
+        assert_eq!(
+            recorded,
+            slash_path(&normalize_path(&expected_path)),
+            "prior.path must preserve meaningful spaces and expand ~/ for {configured:?}"
+        );
+
+        uninstall_git_interlock(&repository.root).required("restore adopted core.hooksPath");
+        assert_eq!(
+            native
+                .local_config_value("core.hooksPath")
+                .required("read restored core.hooksPath"),
+            Some(configured.to_owned())
+        );
+    }
+}

@@ -204,7 +204,7 @@ pub(super) fn inspect_repository_hooks(
     let configured_hooks_path = configured_value.clone().map(PathBuf::from);
     let configured_normalized = configured_value
         .as_deref()
-        .filter(|value| !value.trim().is_empty())
+        .filter(|value| !value.is_empty())
         .map(|value| normalize_configured_path(repo_root, value));
     let is_managed = configured_normalized
         .as_deref()
@@ -267,10 +267,7 @@ pub(super) fn inspect_repository_hooks(
     };
     let status = if developer_disabled.disabled {
         GitInterlockStatus::DeveloperDisabled
-    } else if configured_value
-        .as_deref()
-        .is_none_or(|value| value.trim().is_empty())
-    {
+    } else if configured_value.as_deref().is_none_or(str::is_empty) {
         GitInterlockStatus::MissingCoreHooksPath
     } else if !is_managed && !shared_protection {
         GitInterlockStatus::UserOwnedHooksPath
@@ -455,13 +452,16 @@ pub(crate) fn resolve_prior_hooks_policy(
     configured: &str,
     verify_dispatchers: bool,
 ) -> Result<(PathBuf, bool), GitInterlockError> {
-    let mut prior = if configured.trim().is_empty() {
+    let mut prior = if configured.is_empty() {
         GitRepository::discover(repository_root)?
             .info()
             .common_git_dir
             .join("hooks")
     } else {
-        normalize_configured_path(repository_root, configured)
+        normalize_path(&super::raw_configured_path(
+            repository_root,
+            Path::new(configured),
+        )?)
     };
     let mut visited = std::collections::BTreeSet::new();
     let mut fresh_baseline = false;
@@ -493,7 +493,7 @@ pub(crate) fn resolve_prior_hooks_policy(
             let metadata = fs::symlink_metadata(&directory).map_err(|source| {
                 if source.kind() == io::ErrorKind::NotFound {
                     GitInterlockError::Invalid(format!(
-                        "missing Git interlock provenance at {}; restore the original provenance before adopting or repairing managed hooks",
+                        "missing Git interlock provenance at {}; restore the original provenance before adopting or repairing managed hooks (or run `sd doctor fix` if managed hooks are empty)",
                         metadata_path.display()
                     ))
                 } else {
@@ -510,7 +510,7 @@ pub(crate) fn resolve_prior_hooks_policy(
         let file = fs::symlink_metadata(&metadata_path).map_err(|source| {
             if source.kind() == io::ErrorKind::NotFound {
                 GitInterlockError::Invalid(format!(
-                    "missing Git interlock provenance at {}; restore the original provenance before adopting or repairing managed hooks",
+                    "missing Git interlock provenance at {}; restore the original provenance before adopting or repairing managed hooks (or run `sd doctor fix` if managed hooks are empty)",
                     metadata_path.display()
                 ))
             } else {
@@ -527,7 +527,7 @@ pub(crate) fn resolve_prior_hooks_policy(
             Ok(metadata) => metadata,
             Err(SidecarError::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
                 return Err(GitInterlockError::Invalid(format!(
-                    "missing Git interlock provenance at {}; restore the original provenance before adopting or repairing managed hooks",
+                    "missing Git interlock provenance at {}; restore the original provenance before adopting or repairing managed hooks (or run `sd doctor fix` if managed hooks are empty)",
                     metadata_path.display()
                 )))
             }
@@ -870,12 +870,7 @@ pub(super) fn provenance_prior_path_for_doctor(
 }
 
 pub(super) fn resolve_legacy_path(repo_root: &Path, configured: &str) -> PathBuf {
-    let configured = Path::new(configured);
-    normalize_path(&if configured.is_absolute() {
-        configured.to_path_buf()
-    } else {
-        repo_root.join(configured)
-    })
+    normalize_configured_path(repo_root, configured)
 }
 
 pub(super) fn valid_metadata(
@@ -1043,12 +1038,14 @@ pub(super) fn write_managed_hook(
 }
 
 pub(super) fn normalize_configured_path(repo_root: &Path, configured: &str) -> PathBuf {
-    let configured = Path::new(configured.trim());
-    let path = if configured.is_absolute() {
-        configured.to_path_buf()
-    } else {
-        repo_root.join(configured)
-    };
+    let configured_path = Path::new(configured);
+    let path = super::raw_configured_path(repo_root, configured_path).unwrap_or_else(|_| {
+        if configured_path.is_absolute() {
+            configured_path.to_path_buf()
+        } else {
+            repo_root.join(configured_path)
+        }
+    });
     normalize_path(&path)
 }
 
@@ -1132,4 +1129,644 @@ pub(super) fn restoration_token(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct EmptyManagedHooksRecovery {
+    pub workspace_present: bool,
+    pub hooks_dir: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum EmptyRecoveryOutcome {
+    Reinstalled,
+    ClearedDanglingConfig,
+}
+
+pub(crate) fn inspect_empty_managed_hooks(
+    repository_root: &Path,
+) -> Result<Option<EmptyManagedHooksRecovery>, GitInterlockError> {
+    inspect_empty_managed_hooks_with_lock_owner(repository_root, false)
+}
+
+fn inspect_empty_managed_hooks_with_lock_owner(
+    repository_root: &Path,
+    allow_lock_owner: bool,
+) -> Result<Option<EmptyManagedHooksRecovery>, GitInterlockError> {
+    let (repository, root) = open_repository(repository_root)?;
+    let workspace = WorkspacePaths::from_repo_root(&root);
+    let hooks_dir = workspace.git_interlock_hooks_dir();
+    let metadata_path = workspace.git_interlock_meta_path();
+
+    let Some(configured) = direct_local_hooks_path(&repository.info().common_git_dir)? else {
+        return Ok(None);
+    };
+    if !configured_points_to_managed_hooks_dir(&root, &configured) {
+        return Ok(None);
+    }
+
+    match fs::symlink_metadata(&metadata_path) {
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+        Ok(_) => return Ok(None),
+        Err(source) => return Err(io_error(&metadata_path, source)),
+    }
+
+    let workspace_present = match fs::symlink_metadata(workspace.root()) {
+        Ok(metadata) if !metadata.file_type().is_symlink() && metadata.file_type().is_dir() => true,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => false,
+        Ok(_) => return Ok(None),
+        Err(source) => return Err(io_error(workspace.root(), source)),
+    };
+
+    if !is_empty_or_absent_hooks_dir(&hooks_dir, allow_lock_owner)? {
+        return Ok(None);
+    }
+
+    if has_worktree_config_hooks_path(&repository.info().git_dir)?
+        || has_env_override_hooks_path()?
+        || has_global_or_system_hooks_path()?
+    {
+        return Ok(None);
+    }
+
+    // WHY: Shared core.hooksPath requires explicit -p/-o recovery in multi-worktree repos.
+    if has_registered_linked_worktrees(&repository, &root)? {
+        return Ok(None);
+    }
+
+    if !default_hooks_dir_is_safe_baseline(&repository.info().common_git_dir.join("hooks"))? {
+        return Ok(None);
+    }
+
+    Ok(Some(EmptyManagedHooksRecovery {
+        workspace_present,
+        hooks_dir,
+    }))
+}
+
+pub(crate) fn has_external_or_included_hooks_path(
+    repository_root: &Path,
+) -> Result<bool, GitInterlockError> {
+    let (repository, _) = open_repository(repository_root)?;
+    if repository.config_value("core.hooksPath")?.is_some() {
+        return Ok(true);
+    }
+    if has_worktree_config_hooks_path(&repository.info().git_dir)?
+        || has_env_override_hooks_path()?
+        || has_global_or_system_hooks_path()?
+    {
+        return Ok(true);
+    }
+    let common_config_path = repository.info().common_git_dir.join("config");
+    match fs::metadata(&common_config_path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(io_error(&common_config_path, error)),
+    }
+    let config = git2::Config::open(&common_config_path).map_err(|error| {
+        GitInterlockError::Invalid(format!(
+            "could not read Git config {}: {error}",
+            common_config_path.display()
+        ))
+    })?;
+    let mut entries = config.entries(None).map_err(|error| {
+        GitInterlockError::Invalid(format!(
+            "could not read entries from Git config {}: {error}",
+            common_config_path.display()
+        ))
+    })?;
+    let mut nested_includes = Vec::new();
+    while let Some(entry) = entries.next() {
+        let entry = entry.map_err(|error| {
+            GitInterlockError::Invalid(format!(
+                "could not read entry from Git config {}: {error}",
+                common_config_path.display()
+            ))
+        })?;
+        let name = entry.name().map_err(|error| {
+            GitInterlockError::Invalid(format!(
+                "could not read entry name from Git config {}: {error}",
+                common_config_path.display()
+            ))
+        })?;
+        let lower = name.to_ascii_lowercase();
+        if lower == "core.hookspath" && entry.include_depth() > 0 {
+            return Ok(true);
+        }
+        if lower == "include.path" || (lower.starts_with("includeif.") && lower.ends_with(".path"))
+        {
+            let value = entry.value().map_err(|error| {
+                GitInterlockError::Invalid(format!(
+                    "could not read include path value from {}: {error}",
+                    common_config_path.display()
+                ))
+            })?;
+            if let Some(target) = resolve_git_include_path(&common_config_path, value)? {
+                nested_includes.push(target);
+            }
+        }
+    }
+    let mut visited = std::collections::HashSet::new();
+    for include_path in nested_includes {
+        if config_file_declares_hooks_path(&include_path, &mut visited)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(crate) fn recover_empty_managed_hooks(
+    repository_root: &Path,
+) -> Result<EmptyRecoveryOutcome, GitInterlockError> {
+    let (_, root) = open_repository(repository_root)?;
+    let Some(plan) = inspect_empty_managed_hooks(&root)? else {
+        return Err(GitInterlockError::Invalid(
+            "repository is not eligible for empty managed-hooks recovery".to_owned(),
+        ));
+    };
+    if !plan.workspace_present {
+        // WHY: Skip hook leases here so uninitialized repos do not get .sd/ created before sd init.
+        unset_effective_hooks_path(&root)?;
+        return Ok(EmptyRecoveryOutcome::ClearedDanglingConfig);
+    }
+
+    with_hook_leases(&root, || {
+        let Some(verified) = inspect_empty_managed_hooks_with_lock_owner(&root, true)? else {
+            return Err(GitInterlockError::Invalid(
+                "repository changed before empty managed-hooks recovery could apply".to_owned(),
+            ));
+        };
+        if !verified.workspace_present {
+            unset_effective_hooks_path(&root)?;
+            return Ok(EmptyRecoveryOutcome::ClearedDanglingConfig);
+        }
+        publish_hook_generation(
+            &root,
+            GenerationPublishSpec {
+                prior_hooks_path: "",
+                resolved_prior_pointer: None,
+                scope: "doctor-fresh-baseline-recovery",
+                generation: 1,
+                captured_at: None,
+                update_config: true,
+            },
+        )?;
+        let (repository, current_root) = open_repository(&root)?;
+        let inspection = inspect_repository(&repository, &current_root)?;
+        if !inspection.healthy {
+            return Err(GitInterlockError::Invalid(format!(
+                "empty managed-hooks recovery did not reach a healthy state: {:?}",
+                inspection.status
+            )));
+        }
+        Ok(EmptyRecoveryOutcome::Reinstalled)
+    })
+}
+
+fn configured_points_to_managed_hooks_dir(root: &Path, configured: &str) -> bool {
+    if configured.is_empty() || configured != configured.trim() || configured.starts_with('~') {
+        return false;
+    }
+    let path = Path::new(configured);
+    // WHY: Reject parent traversal so symlinked aliases like alias/../.sd/git-hooks cannot collapse lexically.
+    if path
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    let base = match (
+        path.file_name().and_then(|name| name.to_str()),
+        path.parent(),
+    ) {
+        (Some(name), Some(parent)) if is_strict_soda_generation_dir_name(name) => parent,
+        _ => path,
+    };
+    let Some(hooks_name) = base.file_name() else {
+        return false;
+    };
+    let Some(sd_dir) = base.parent() else {
+        return false;
+    };
+    let Some(sd_name) = sd_dir.file_name() else {
+        return false;
+    };
+    if !component_name_matches(sd_name, ".sd") || !component_name_matches(hooks_name, "git-hooks") {
+        return false;
+    }
+    let Some(prefix) = sd_dir.parent() else {
+        return false;
+    };
+    if path.is_absolute() {
+        let prefix_is_real_dir = fs::symlink_metadata(prefix).is_ok_and(|metadata| {
+            !metadata.file_type().is_symlink() && metadata.file_type().is_dir()
+        });
+        if !prefix_is_real_dir {
+            return false;
+        }
+        let normalized_prefix = normalize_path(prefix);
+        let normalized_root = normalize_path(root);
+        let canonical_root = crate::workspace_paths::canonical_existing_path(root);
+        // WHY: Reject in-repo alias loops while allowing parent-directory junctions like ~/repos -> P:\.
+        let inside_root = normalized_prefix.ancestors().skip(1).any(|ancestor| {
+            paths_equal(ancestor, &normalized_root) || paths_equal(ancestor, &canonical_root)
+        });
+        !inside_root && same_worktree_path(prefix, root)
+    } else {
+        prefix
+            .components()
+            .all(|component| matches!(component, std::path::Component::CurDir))
+    }
+}
+
+fn component_name_matches(actual: &std::ffi::OsStr, expected: &str) -> bool {
+    actual.to_str().is_some_and(|value| {
+        if cfg!(windows) {
+            value.eq_ignore_ascii_case(expected)
+        } else {
+            value == expected
+        }
+    })
+}
+
+fn same_worktree_path(left: &Path, right: &Path) -> bool {
+    paths_equal(&normalize_path(left), &normalize_path(right))
+        || paths_equal(
+            &crate::workspace_paths::canonical_existing_path(left),
+            &crate::workspace_paths::canonical_existing_path(right),
+        )
+}
+
+fn direct_local_hooks_path(common_git_dir: &Path) -> Result<Option<String>, GitInterlockError> {
+    let common_config_path = common_git_dir.join("config");
+    match fs::metadata(&common_config_path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io_error(&common_config_path, error)),
+    }
+    let config = git2::Config::open(&common_config_path).map_err(|error| {
+        GitInterlockError::Invalid(format!(
+            "could not read Git config {}: {error}",
+            common_config_path.display()
+        ))
+    })?;
+    let mut entries = config.entries(None).map_err(|error| {
+        GitInterlockError::Invalid(format!(
+            "could not read entries from Git config {}: {error}",
+            common_config_path.display()
+        ))
+    })?;
+    let mut direct_values = Vec::new();
+    let mut nested_includes = Vec::new();
+    while let Some(entry) = entries.next() {
+        let entry = entry.map_err(|error| {
+            GitInterlockError::Invalid(format!(
+                "could not read entry from Git config {}: {error}",
+                common_config_path.display()
+            ))
+        })?;
+        let name = entry.name().map_err(|error| {
+            GitInterlockError::Invalid(format!(
+                "could not read entry name from Git config {}: {error}",
+                common_config_path.display()
+            ))
+        })?;
+        let lower = name.to_ascii_lowercase();
+        if lower == "core.hookspath" {
+            // WHY: Included core.hooksPath cannot be unset cleanly from .git/config alone.
+            if entry.include_depth() > 0 {
+                return Ok(None);
+            }
+            let value = entry.value().map_err(|error| {
+                GitInterlockError::Invalid(format!(
+                    "could not read core.hooksPath value from {}: {error}",
+                    common_config_path.display()
+                ))
+            })?;
+            direct_values.push(value.to_owned());
+        } else if lower == "include.path"
+            || (lower.starts_with("includeif.") && lower.ends_with(".path"))
+        {
+            let value = entry.value().map_err(|error| {
+                GitInterlockError::Invalid(format!(
+                    "could not read include path value from {}: {error}",
+                    common_config_path.display()
+                ))
+            })?;
+            if let Some(target) = resolve_git_include_path(&common_config_path, value)? {
+                nested_includes.push(target);
+            }
+        }
+    }
+    if direct_values.len() != 1 {
+        return Ok(None);
+    }
+    let mut visited = std::collections::HashSet::new();
+    for include_path in nested_includes {
+        if config_file_declares_hooks_path(&include_path, &mut visited)? {
+            return Ok(None);
+        }
+    }
+    Ok(direct_values
+        .into_iter()
+        .next()
+        .filter(|value| !value.is_empty()))
+}
+
+fn is_strict_soda_generation_dir_name(name: &str) -> bool {
+    let rest = if cfg!(windows) {
+        name.get(..4)
+            .filter(|prefix| prefix.eq_ignore_ascii_case("gen-"))
+            .and_then(|_| name.get(4..))
+    } else {
+        name.strip_prefix("gen-")
+    };
+    let Some((generation, nonce)) = rest.and_then(|value| value.split_once('-')) else {
+        return false;
+    };
+    !generation.is_empty()
+        && generation.bytes().all(|byte| byte.is_ascii_digit())
+        && generation
+            .parse::<u64>()
+            .ok()
+            .is_some_and(|value| value >= 1)
+        && nonce.len() == 8
+        && nonce.bytes().all(|byte| {
+            if cfg!(windows) {
+                byte.is_ascii_hexdigit()
+            } else {
+                byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+            }
+        })
+}
+
+fn has_worktree_config_hooks_path(git_dir: &Path) -> Result<bool, GitInterlockError> {
+    let worktree_config_path = git_dir.join("config.worktree");
+    let mut visited = std::collections::HashSet::new();
+    config_file_declares_hooks_path(&worktree_config_path, &mut visited)
+}
+
+fn has_env_override_hooks_path() -> Result<bool, GitInterlockError> {
+    if let Some(raw_params) = gix_path::env::var("GIT_CONFIG_PARAMETERS") {
+        let lower = raw_params.to_string_lossy().to_ascii_lowercase();
+        if lower.contains("core.hookspath")
+            || lower.contains("include.path")
+            || lower.contains("includeif.")
+        {
+            return Ok(true);
+        }
+    }
+    let Ok(env_config) = gix_config::File::from_environment_overrides() else {
+        // WHY: Malformed GIT_CONFIG_COUNT overrides fail closed instead of allowing overwrite.
+        return Ok(true);
+    };
+    let mut visited = std::collections::HashSet::new();
+    for section in env_config.sections() {
+        let name = String::from_utf8_lossy(section.header().name().as_ref());
+        if name.eq_ignore_ascii_case("core")
+            && section.header().subsection_name().is_none()
+            && !section.body().values("hooksPath").is_empty()
+        {
+            return Ok(true);
+        }
+        let is_include = (name.eq_ignore_ascii_case("include")
+            && section.header().subsection_name().is_none())
+            || name.eq_ignore_ascii_case("includeIf");
+        if is_include {
+            for include_value in section.body().values("path") {
+                let raw = String::from_utf8_lossy(include_value.as_ref());
+                if let Some(target) = resolve_git_include_path(Path::new("."), raw.as_ref())? {
+                    if config_file_declares_hooks_path_with_policy(&target, &mut visited, true)? {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn has_global_or_system_hooks_path() -> Result<bool, GitInterlockError> {
+    let mut candidates = Vec::new();
+    if let Some(path) = gix_config::Source::Git.storage_location(&mut gix_path::env::var) {
+        candidates.push(path);
+    }
+    if let Some(path) = gix_config::Source::User.storage_location(&mut gix_path::env::var) {
+        candidates.push(path);
+    }
+    let no_system = gix_path::env::var("GIT_CONFIG_NOSYSTEM")
+        .and_then(|value| gix_config::Boolean::try_from(value).ok())
+        .is_some_and(|flag| flag.0);
+    if !no_system {
+        if let Some(raw_system) = gix_path::env::var("GIT_CONFIG_SYSTEM") {
+            candidates.push(PathBuf::from(raw_system));
+        } else if let Ok(system_path) = git2::Config::find_system() {
+            candidates.push(system_path);
+        }
+        if cfg!(windows) {
+            if let Some(program_data) = gix_path::env::var("PROGRAMDATA") {
+                candidates.push(PathBuf::from(program_data).join("Git").join("config"));
+            }
+        }
+    }
+    let mut visited = std::collections::HashSet::new();
+    for candidate in candidates {
+        if config_file_declares_hooks_path_with_policy(&candidate, &mut visited, true)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn is_null_config_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    raw.is_empty() || raw == "/dev/null" || (cfg!(windows) && raw.eq_ignore_ascii_case("nul"))
+}
+
+fn config_file_declares_hooks_path(
+    config_path: &Path,
+    visited: &mut std::collections::HashSet<PathBuf>,
+) -> Result<bool, GitInterlockError> {
+    config_file_declares_hooks_path_with_policy(config_path, visited, false)
+}
+
+fn config_file_declares_hooks_path_with_policy(
+    config_path: &Path,
+    visited: &mut std::collections::HashSet<PathBuf>,
+    allow_symlink_file: bool,
+) -> Result<bool, GitInterlockError> {
+    if allow_symlink_file {
+        if is_null_config_path(config_path) {
+            return Ok(false);
+        }
+        match fs::metadata(config_path) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => return Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(io_error(config_path, error)),
+        }
+    } else {
+        match fs::symlink_metadata(config_path) {
+            Ok(metadata)
+                if !metadata.file_type().is_symlink() && metadata.file_type().is_file() => {}
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(io_error(config_path, error)),
+        }
+    }
+    let canonical = crate::workspace_paths::try_canonical_existing_path(config_path)
+        .map_err(|source| io_error(config_path, source))?;
+    if !visited.insert(canonical) {
+        return Ok(false);
+    }
+    let config = git2::Config::open(config_path).map_err(|error| {
+        GitInterlockError::Invalid(format!(
+            "could not read Git config {}: {error}",
+            config_path.display()
+        ))
+    })?;
+    let mut entries = config.entries(None).map_err(|error| {
+        GitInterlockError::Invalid(format!(
+            "could not read entries from Git config {}: {error}",
+            config_path.display()
+        ))
+    })?;
+    let mut nested_includes = Vec::new();
+    while let Some(entry) = entries.next() {
+        let entry = entry.map_err(|error| {
+            GitInterlockError::Invalid(format!(
+                "could not read entry from Git config {}: {error}",
+                config_path.display()
+            ))
+        })?;
+        let name = entry.name().map_err(|error| {
+            GitInterlockError::Invalid(format!(
+                "could not read entry name from Git config {}: {error}",
+                config_path.display()
+            ))
+        })?;
+        let lower = name.to_ascii_lowercase();
+        if lower == "core.hookspath" {
+            return Ok(true);
+        }
+        if lower == "include.path" || (lower.starts_with("includeif.") && lower.ends_with(".path"))
+        {
+            let value = entry.value().map_err(|error| {
+                GitInterlockError::Invalid(format!(
+                    "could not read include path value from {}: {error}",
+                    config_path.display()
+                ))
+            })?;
+            if let Some(target) = resolve_git_include_path(config_path, value)? {
+                nested_includes.push(target);
+            }
+        }
+    }
+    for include_path in nested_includes {
+        if config_file_declares_hooks_path_with_policy(&include_path, visited, allow_symlink_file)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn has_registered_linked_worktrees(
+    repository: &GitRepository,
+    root: &Path,
+) -> Result<bool, GitInterlockError> {
+    let info = repository.info();
+    if !same_worktree_path(&info.git_dir, &info.common_git_dir) {
+        return Ok(true);
+    }
+    let worktrees_dir = info.common_git_dir.join("worktrees");
+    match fs::symlink_metadata(&worktrees_dir) {
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.file_type().is_dir() => {
+            return Ok(true);
+        }
+        Ok(_) => {
+            if fs::read_dir(&worktrees_dir)
+                .map_err(|source| io_error(&worktrees_dir, source))?
+                .next()
+                .is_some()
+            {
+                return Ok(true);
+            }
+        }
+        Err(source) => return Err(io_error(&worktrees_dir, source)),
+    }
+    Ok(repository
+        .list_worktrees()?
+        .iter()
+        .any(|worktree| !same_worktree_path(&worktree.path, root)))
+}
+
+fn is_empty_or_absent_hooks_dir(
+    hooks_dir: &Path,
+    allow_lock_owner: bool,
+) -> Result<bool, GitInterlockError> {
+    match fs::symlink_metadata(hooks_dir) {
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.file_type().is_dir() => {
+            return Ok(false)
+        }
+        Ok(_) => {}
+        Err(source) => return Err(io_error(hooks_dir, source)),
+    }
+    for entry in fs::read_dir(hooks_dir).map_err(|source| io_error(hooks_dir, source))? {
+        let entry = entry.map_err(|source| io_error(hooks_dir, source))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|source| io_error(&entry.path(), source))?;
+        let name = entry.file_name();
+        let allowed = name == ".lock" || (allow_lock_owner && name == ".lock.owner");
+        if file_type.is_symlink() || !file_type.is_file() || !allowed {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn default_hooks_dir_is_safe_baseline(default_hooks: &Path) -> Result<bool, GitInterlockError> {
+    match fs::symlink_metadata(default_hooks) {
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.file_type().is_dir() => {
+            return Ok(false)
+        }
+        Ok(_) => {}
+        Err(source) => return Err(io_error(default_hooks, source)),
+    }
+    for entry in fs::read_dir(default_hooks).map_err(|source| io_error(default_hooks, source))? {
+        let entry = entry.map_err(|source| io_error(default_hooks, source))?;
+        let path = entry.path();
+        let file_type = entry
+            .file_type()
+            .map_err(|source| io_error(&path, source))?;
+        if file_type.is_symlink() {
+            return Ok(false);
+        }
+        let name = entry.file_name();
+        if !file_type.is_file() {
+            if REQUIRED_HOOKS
+                .iter()
+                .any(|(required_name, _, _)| component_name_matches(&name, required_name))
+            {
+                return Ok(false);
+            }
+            continue;
+        }
+        let bytes = fs::read(&path).map_err(|source| io_error(&path, source))?;
+        if let Ok(body) = std::str::from_utf8(&bytes) {
+            if REQUIRED_HOOKS
+                .iter()
+                .any(|(required_name, _, _)| is_any_managed_hook_body(required_name, body))
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
