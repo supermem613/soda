@@ -1674,3 +1674,1126 @@ fn init_rolls_back_fresh_sd_workspace_when_interlock_install_fails() -> TestResu
     );
     Ok(())
 }
+
+fn init_standalone_repo(fixture: &Fixture, name: &str) -> TestResult<PathBuf> {
+    let repo = fixture.base.join(name);
+    let mut options = RepositoryInitOptions::new();
+    options.initial_head("main");
+    let repository = Repository::init_opts(&repo, &options)?;
+    {
+        let mut config = repository.config()?;
+        config.set_str("user.name", "Soda empty hooks fixture")?;
+        config.set_str("user.email", "empty-hooks@example.invalid")?;
+        config.set_bool("core.autocrlf", false)?;
+    }
+    fs::write(repo.join("tracked.txt"), "seed\n")?;
+    let mut index = repository.index()?;
+    index.add_all(["tracked.txt"], IndexAddOption::DEFAULT, None)?;
+    index.write()?;
+    let tree = repository.find_tree(index.write_tree()?)?;
+    let signature = Signature::now("Soda empty hooks fixture", "empty-hooks@example.invalid")?;
+    repository.commit(
+        Some("HEAD"),
+        &signature,
+        &signature,
+        "Seed standalone repo",
+        &tree,
+        &[],
+    )?;
+    Ok(repo)
+}
+
+#[test]
+fn doctor_fix_empty_managed_hooks_with_sd_recovers_to_default_hooks() -> TestResult {
+    let fixture = Fixture::new()?;
+    let repo = init_standalone_repo(&fixture, "empty-hooks-with-sd")?;
+    fixture.cli(&repo, &["init"])?;
+
+    let sd_dir = repo.join(".sd");
+    let hooks_root = sd_dir.join("git-hooks");
+    let metadata_path = sd_dir.join("git-hooks-meta.json");
+    fs::remove_file(&metadata_path)?;
+    fs::remove_dir_all(&hooks_root)?;
+    fs::create_dir_all(&hooks_root)?;
+    fs::write(hooks_root.join(".lock"), b"")?;
+    {
+        let repository = Repository::open(&repo)?;
+        repository
+            .config()?
+            .set_str("core.hooksPath", &slash_path(&hooks_root))?;
+    }
+
+    let check = fixture.output(&repo, &["doctor"])?;
+    assert_eq!(
+        check.status.code(),
+        Some(1),
+        "sd doctor must flag empty managed hooks without provenance:\n{}",
+        output_text(&check)
+    );
+    assert!(
+        output_text(&check).contains("sd doctor fix"),
+        "sd doctor must guide user to run sd doctor fix:\n{}",
+        output_text(&check)
+    );
+
+    let repaired = fixture.output(&repo, &["doctor", "fix"])?;
+    assert_eq!(
+        repaired.status.code(),
+        Some(0),
+        "sd doctor fix must recover empty managed hooks directory:\n{}",
+        output_text(&repaired)
+    );
+    assert!(
+        metadata_path.is_file(),
+        "sd doctor fix must write valid git-hooks-meta.json provenance"
+    );
+    let metadata: Value = serde_json::from_slice(&fs::read(&metadata_path)?)?;
+    assert_eq!(
+        metadata["priorHooksPath"].as_str(),
+        Some(""),
+        "empty managed hooks recovery must record default .git/hooks prior path: {metadata}"
+    );
+
+    let after_doctor = fixture.output(&repo, &["doctor"])?;
+    assert_eq!(
+        after_doctor.status.code(),
+        Some(0),
+        "sd doctor must be clean after empty managed hooks recovery:\n{}",
+        output_text(&after_doctor)
+    );
+    let status = fixture.cli(&repo, &["hooks", "status"])?;
+    assert_eq!(status["protected"], true, "{status}");
+    assert_eq!(status["healthy"], true, "{status}");
+
+    let uninit = fixture.output(&repo, &["uninit"])?;
+    assert_eq!(
+        uninit.status.code(),
+        Some(0),
+        "sd uninit must succeed cleanly after recovery:\n{}",
+        output_text(&uninit)
+    );
+    assert!(!sd_dir.exists(), "sd uninit must remove .sd after recovery");
+    Ok(())
+}
+
+#[test]
+fn doctor_fix_empty_dangling_hooks_without_sd_clears_config_for_init() -> TestResult {
+    let fixture = Fixture::new()?;
+    let repo = init_standalone_repo(&fixture, "dangling-hooks-no-sd")?;
+    let sd_dir = repo.join(".sd");
+    let dangling_hooks = slash_path(&sd_dir.join("git-hooks"));
+    {
+        let repository = Repository::open(&repo)?;
+        repository
+            .config()?
+            .set_str("core.hooksPath", &dangling_hooks)?;
+    }
+
+    let failed_init = fixture.output(&repo, &["init"])?;
+    assert_eq!(
+        failed_init.status.code(),
+        Some(1),
+        "sd init must fail closed on dangling managed hooks without provenance:\n{}",
+        output_text(&failed_init)
+    );
+    assert!(
+        output_text(&failed_init).contains("missing Git interlock provenance")
+            && output_text(&failed_init).contains("sd doctor fix"),
+        "sd init must report missing provenance and mention sd doctor fix:\n{}",
+        output_text(&failed_init)
+    );
+    assert!(
+        !sd_dir.exists(),
+        "failed sd init must not leave a freshly created .sd directory behind"
+    );
+
+    let check = fixture.output(&repo, &["doctor"])?;
+    assert_eq!(
+        check.status.code(),
+        Some(1),
+        "sd doctor without .sd must report dangling managed core.hooksPath:\n{}",
+        output_text(&check)
+    );
+    assert!(
+        output_text(&check).contains("sd doctor fix"),
+        "sd doctor without .sd must guide user to run sd doctor fix:\n{}",
+        output_text(&check)
+    );
+
+    let repaired = fixture.output(&repo, &["doctor", "fix"])?;
+    assert_eq!(
+        repaired.status.code(),
+        Some(0),
+        "sd doctor fix without .sd must clear dangling managed core.hooksPath:\n{}",
+        output_text(&repaired)
+    );
+    assert!(
+        !sd_dir.exists(),
+        "sd doctor fix without .sd must not create a new .sd workspace"
+    );
+    {
+        let repository = Repository::open(&repo)?;
+        assert!(
+            repository.config()?.get_string("core.hooksPath").is_err(),
+            "sd doctor fix must unset dangling core.hooksPath"
+        );
+    }
+
+    let init_after = fixture.output(&repo, &["init"])?;
+    assert_eq!(
+        init_after.status.code(),
+        Some(0),
+        "sd init must succeed after sd doctor fix clears dangling hooksPath:\n{}",
+        output_text(&init_after)
+    );
+    let status = fixture.cli(&repo, &["hooks", "status"])?;
+    assert_eq!(status["protected"], true, "{status}");
+    assert_eq!(status["healthy"], true, "{status}");
+    Ok(())
+}
+
+#[test]
+fn doctor_fix_empty_recovery_refuses_non_empty_disabled_or_multi_worktree() -> TestResult {
+    let fixture = Fixture::new()?;
+
+    // WHY: Any non-lock file inside .sd/git-hooks keeps auto-recovery fail-closed.
+    {
+        let repo = init_standalone_repo(&fixture, "non-empty-hooks-refuse")?;
+        fixture.cli(&repo, &["init"])?;
+        let sd_dir = repo.join(".sd");
+        let hooks_root = sd_dir.join("git-hooks");
+        fs::remove_file(sd_dir.join("git-hooks-meta.json"))?;
+        fs::remove_dir_all(&hooks_root)?;
+        fs::create_dir_all(&hooks_root)?;
+        fs::write(hooks_root.join(".lock"), b"")?;
+        fs::write(hooks_root.join("custom-hook"), "#!/bin/sh\nexit 0\n")?;
+        {
+            let repository = Repository::open(&repo)?;
+            repository
+                .config()?
+                .set_str("core.hooksPath", &slash_path(&hooks_root))?;
+        }
+
+        let refused = fixture.output(&repo, &["doctor", "fix"])?;
+        assert_eq!(
+            refused.status.code(),
+            Some(1),
+            "sd doctor fix must refuse auto-recovery when .sd/git-hooks is non-empty:\n{}",
+            output_text(&refused)
+        );
+        assert!(
+            output_text(&refused).contains("missing Git interlock provenance"),
+            "expected missing provenance refusal for non-empty hooks dir:\n{}",
+            output_text(&refused)
+        );
+    }
+
+    // WHY: Preserve .developer-disabled bypass markers instead of treating the directory as empty.
+    {
+        let repo = init_standalone_repo(&fixture, "disabled-hooks-refuse")?;
+        fixture.cli(&repo, &["init"])?;
+        let sd_dir = repo.join(".sd");
+        let hooks_root = sd_dir.join("git-hooks");
+        fs::remove_file(sd_dir.join("git-hooks-meta.json"))?;
+        fs::remove_dir_all(&hooks_root)?;
+        fs::create_dir_all(&hooks_root)?;
+        let marker = hooks_root.join(".developer-disabled");
+        fs::write(&marker, b"explicit bypass")?;
+        {
+            let repository = Repository::open(&repo)?;
+            repository
+                .config()?
+                .set_str("core.hooksPath", &slash_path(&hooks_root))?;
+        }
+
+        let _ = fixture.output(&repo, &["doctor", "fix"])?;
+        assert!(
+            marker.is_file(),
+            "sd doctor fix must preserve .developer-disabled marker without rewriting hooks"
+        );
+        assert!(
+            !sd_dir.join("git-hooks-meta.json").exists(),
+            "sd doctor fix must not install fresh provenance over developer-disabled hooks"
+        );
+    }
+
+    // WHY: Multi-worktree repos share core.hooksPath and must refuse plain empty-hooks recovery.
+    {
+        let multi = Fixture::new()?;
+        let sd_dir = multi.origin.join(".sd");
+        let hooks_root = sd_dir.join("git-hooks");
+        fs::remove_dir_all(&hooks_root)?;
+        fs::create_dir_all(&hooks_root)?;
+        fs::write(hooks_root.join(".lock"), b"")?;
+        {
+            let repository = Repository::open(&multi.origin)?;
+            repository
+                .config()?
+                .set_str("core.hooksPath", &slash_path(&hooks_root))?;
+        }
+
+        let refused = multi.output(&multi.origin, &["doctor", "fix"])?;
+        assert_eq!(
+            refused.status.code(),
+            Some(1),
+            "sd doctor fix must refuse auto-recovery when another linked worktree has .sd:\n{}",
+            output_text(&refused)
+        );
+        assert!(
+            output_text(&refused).contains("missing Git interlock provenance"),
+            "expected missing provenance refusal for multi-worktree repo:\n{}",
+            output_text(&refused)
+        );
+    }
+
+    // WHY: Even an uninitialized linked worktree must block single-repo empty-hooks recovery.
+    {
+        let repo = init_standalone_repo(&fixture, "plain-linked-worktree-refuse")?;
+        fixture.cli(&repo, &["init"])?;
+        let linked = fixture.base.join("plain-linked-checkout");
+        {
+            let repository = Repository::open(&repo)?;
+            let commit = repository.head()?.peel_to_commit()?;
+            let branch = repository.branch("plain-linked-branch", &commit, true)?;
+            let reference = branch.into_reference();
+            let mut options = WorktreeAddOptions::new();
+            options.reference(Some(&reference));
+            repository.worktree("plain-linked", &linked, Some(&options))?;
+        }
+        let sd_dir = repo.join(".sd");
+        let hooks_root = sd_dir.join("git-hooks");
+        fs::remove_file(sd_dir.join("git-hooks-meta.json"))?;
+        fs::remove_dir_all(&hooks_root)?;
+        fs::create_dir_all(&hooks_root)?;
+        fs::write(hooks_root.join(".lock"), b"")?;
+        {
+            let repository = Repository::open(&repo)?;
+            repository
+                .config()?
+                .set_str("core.hooksPath", &slash_path(&hooks_root))?;
+        }
+
+        let refused = fixture.output(&repo, &["doctor", "fix"])?;
+        assert_eq!(
+            refused.status.code(),
+            Some(1),
+            "sd doctor fix must refuse auto-recovery when a linked worktree exists:\n{}",
+            output_text(&refused)
+        );
+        assert!(
+            output_text(&refused).contains("missing Git interlock provenance"),
+            "expected missing provenance refusal for repo with linked worktree:\n{}",
+            output_text(&refused)
+        );
+        assert!(
+            !linked.join(".sd").exists(),
+            "refused sd doctor fix must not create .sd in an uninitialized linked worktree"
+        );
+    }
+
+    // WHY: Empty worktree-scoped core.hooksPath entries must block auto-recovery both with and without .sd.
+    for remove_sd in [false, true] {
+        let name = if remove_sd {
+            "empty-worktree-config-no-sd"
+        } else {
+            "empty-worktree-config-with-sd"
+        };
+        let repo = init_standalone_repo(&fixture, name)?;
+        fixture.cli(&repo, &["init"])?;
+        let sd_dir = repo.join(".sd");
+        let hooks_root = sd_dir.join("git-hooks");
+        let configured_path = slash_path(&hooks_root);
+        if remove_sd {
+            fs::remove_dir_all(&sd_dir)?;
+        } else {
+            fs::remove_file(sd_dir.join("git-hooks-meta.json"))?;
+            fs::remove_dir_all(&hooks_root)?;
+            fs::create_dir_all(&hooks_root)?;
+            fs::write(hooks_root.join(".lock"), b"")?;
+        }
+        {
+            let repository = Repository::open(&repo)?;
+            let mut config = repository.config()?;
+            config.set_bool("extensions.worktreeConfig", true)?;
+            config.set_str("core.hooksPath", &configured_path)?;
+        }
+        fs::write(
+            repo.join(".git").join("config.worktree"),
+            "[core]\n\thooksPath =\n",
+        )?;
+
+        let _ = fixture.output(&repo, &["doctor", "fix"])?;
+        let local_after =
+            git2::Config::open(&repo.join(".git").join("config"))?.get_string("core.hooksPath")?;
+        assert_eq!(
+            local_after, configured_path,
+            "sd doctor fix must not alter shared core.hooksPath when config.worktree declares an empty core.hooksPath"
+        );
+        if remove_sd {
+            assert!(
+                !sd_dir.exists(),
+                "must not create .sd when worktree config blocks recovery"
+            );
+        } else {
+            assert!(
+                !sd_dir.join("git-hooks-meta.json").exists(),
+                "must not synthesize provenance when worktree config blocks recovery"
+            );
+        }
+    }
+
+    // WHY: Offline locked linked worktrees still share .git/config and must block auto-recovery.
+    {
+        let repo = init_standalone_repo(&fixture, "locked-offline-linked-worktree")?;
+        fixture.cli(&repo, &["init"])?;
+        let linked = fixture.base.join("locked-offline-checkout");
+        {
+            let repository = Repository::open(&repo)?;
+            let commit = repository.head()?.peel_to_commit()?;
+            let branch = repository.branch("locked-offline-branch", &commit, true)?;
+            let reference = branch.into_reference();
+            let mut options = WorktreeAddOptions::new();
+            options.reference(Some(&reference));
+            let wt = repository.worktree("locked-offline", &linked, Some(&options))?;
+            wt.lock(Some("offline drive"))?;
+        }
+        fs::remove_dir_all(&linked)?;
+        let sd_dir = repo.join(".sd");
+        let hooks_root = sd_dir.join("git-hooks");
+        let configured_path = slash_path(&hooks_root);
+        fs::remove_file(sd_dir.join("git-hooks-meta.json"))?;
+        fs::remove_dir_all(&hooks_root)?;
+        fs::create_dir_all(&hooks_root)?;
+        fs::write(hooks_root.join(".lock"), b"")?;
+        {
+            let repository = Repository::open(&repo)?;
+            repository
+                .config()?
+                .set_str("core.hooksPath", &configured_path)?;
+        }
+
+        let refused = fixture.output(&repo, &["doctor", "fix"])?;
+        assert_eq!(
+            refused.status.code(),
+            Some(1),
+            "sd doctor fix must refuse auto-recovery when a locked offline linked worktree exists:\n{}",
+            output_text(&refused)
+        );
+        let local_after =
+            git2::Config::open(&repo.join(".git").join("config"))?.get_string("core.hooksPath")?;
+        assert_eq!(local_after, configured_path);
+        assert!(!sd_dir.join("git-hooks-meta.json").exists());
+    }
+
+    // WHY: Unsafe .git/hooks baselines must block dangling-config recovery even when .sd is absent.
+    {
+        let repo = init_standalone_repo(&fixture, "unsafe-default-hooks-no-sd")?;
+        fixture.cli(&repo, &["init"])?;
+        let sd_dir = repo.join(".sd");
+        let hooks_root = sd_dir.join("git-hooks");
+        let configured_path = slash_path(&hooks_root);
+        let git_hooks = repo.join(".git").join("hooks");
+        if git_hooks.exists() {
+            fs::remove_dir_all(&git_hooks)?;
+        }
+        let target_dir = fixture.base.join("redirected-default-hooks");
+        fs::create_dir_all(&target_dir)?;
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &git_hooks.to_string_lossy(),
+                    &target_dir.to_string_lossy(),
+                ])
+                .status()?;
+            assert!(status.success(), "mklink /J must succeed");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&target_dir, &git_hooks)?;
+        }
+        fs::remove_dir_all(&sd_dir)?;
+        {
+            let repository = Repository::open(&repo)?;
+            repository
+                .config()?
+                .set_str("core.hooksPath", &configured_path)?;
+        }
+
+        let _ = fixture.output(&repo, &["doctor", "fix"])?;
+        let local_after =
+            git2::Config::open(&repo.join(".git").join("config"))?.get_string("core.hooksPath")?;
+        assert_eq!(
+            local_after, configured_path,
+            "sd doctor fix must refuse clearing dangling core.hooksPath when .git/hooks is redirected"
+        );
+        assert!(!sd_dir.exists());
+    }
+
+    // WHY: Git preserves leading whitespace in core.hooksPath, so " .sd/git-hooks" is custom.
+    {
+        let repo = init_standalone_repo(&fixture, "leading-space-hooks-path-no-sd")?;
+        let custom_hooks_path = " .sd/git-hooks";
+        {
+            let repository = Repository::open(&repo)?;
+            repository
+                .config()?
+                .set_str("core.hooksPath", custom_hooks_path)?;
+        }
+
+        let _ = fixture.output(&repo, &["doctor", "fix"])?;
+        let local_after =
+            git2::Config::open(&repo.join(".git").join("config"))?.get_string("core.hooksPath")?;
+        assert_eq!(
+            local_after, custom_hooks_path,
+            "sd doctor fix must not unset custom core.hooksPath with leading whitespace"
+        );
+        assert!(!repo.join(".sd").exists());
+    }
+
+    // WHY: Any Soda managed hook body inside .git/hooks (even under another filename) must block recovery.
+    for remove_sd in [false, true] {
+        let name = if remove_sd {
+            "cross-named-managed-default-hook-no-sd"
+        } else {
+            "cross-named-managed-default-hook-with-sd"
+        };
+        let repo = init_standalone_repo(&fixture, name)?;
+        fixture.cli(&repo, &["init"])?;
+        let sd_dir = repo.join(".sd");
+        let hooks_root = sd_dir.join("git-hooks");
+        let configured_path = slash_path(&hooks_root);
+        let git_hooks = repo.join(".git").join("hooks");
+        fs::create_dir_all(&git_hooks)?;
+        fs::write(
+            git_hooks.join("pre-commit"),
+            soda_rs::interlock::hook_body("push", "sd push"),
+        )?;
+        if remove_sd {
+            fs::remove_dir_all(&sd_dir)?;
+        } else {
+            fs::remove_file(sd_dir.join("git-hooks-meta.json"))?;
+            fs::remove_dir_all(&hooks_root)?;
+            fs::create_dir_all(&hooks_root)?;
+            fs::write(hooks_root.join(".lock"), b"")?;
+        }
+        {
+            let repository = Repository::open(&repo)?;
+            repository
+                .config()?
+                .set_str("core.hooksPath", &configured_path)?;
+        }
+
+        let _ = fixture.output(&repo, &["doctor", "fix"])?;
+        let local_after =
+            git2::Config::open(&repo.join(".git").join("config"))?.get_string("core.hooksPath")?;
+        assert_eq!(
+            local_after, configured_path,
+            "sd doctor fix must refuse auto-recovery when .git/hooks holds a Soda managed hook under any filename"
+        );
+        if remove_sd {
+            assert!(!sd_dir.exists());
+        } else {
+            assert!(!sd_dir.join("git-hooks-meta.json").exists());
+        }
+    }
+
+    // WHY: Parent traversal like alias/../.sd/git-hooks can escape via symlinks and must not match.
+    for remove_sd in [false, true] {
+        let name = if remove_sd {
+            "parent-traversal-hooks-path-no-sd"
+        } else {
+            "parent-traversal-hooks-path-with-sd"
+        };
+        let repo = init_standalone_repo(&fixture, name)?;
+        fixture.cli(&repo, &["init"])?;
+        let sd_dir = repo.join(".sd");
+        let hooks_root = sd_dir.join("git-hooks");
+        let traversal_path = "alias/../.sd/git-hooks";
+        if remove_sd {
+            fs::remove_dir_all(&sd_dir)?;
+        } else {
+            fs::remove_file(sd_dir.join("git-hooks-meta.json"))?;
+            fs::remove_dir_all(&hooks_root)?;
+            fs::create_dir_all(&hooks_root)?;
+            fs::write(hooks_root.join(".lock"), b"")?;
+        }
+        {
+            let repository = Repository::open(&repo)?;
+            repository
+                .config()?
+                .set_str("core.hooksPath", traversal_path)?;
+        }
+
+        let _ = fixture.output(&repo, &["doctor", "fix"])?;
+        let local_after =
+            git2::Config::open(&repo.join(".git").join("config"))?.get_string("core.hooksPath")?;
+        assert_eq!(
+            local_after, traversal_path,
+            "sd doctor fix must not alter core.hooksPath containing parent traversal"
+        );
+        if remove_sd {
+            assert!(!sd_dir.exists());
+        } else {
+            assert!(!sd_dir.join("git-hooks-meta.json").exists());
+        }
+    }
+
+    // WHY: A junction/symlink alias to .sd must never match literal .sd/git-hooks components.
+    {
+        let repo = init_standalone_repo(&fixture, "sd-alias-hooks-path")?;
+        fixture.cli(&repo, &["init"])?;
+        let sd_dir = repo.join(".sd");
+        let hooks_root = sd_dir.join("git-hooks");
+        fs::remove_file(sd_dir.join("git-hooks-meta.json"))?;
+        fs::remove_dir_all(&hooks_root)?;
+        fs::create_dir_all(&hooks_root)?;
+        fs::write(hooks_root.join(".lock"), b"")?;
+        let alias = repo.join("alias");
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &alias.to_string_lossy(),
+                    &sd_dir.to_string_lossy(),
+                ])
+                .status()?;
+            assert!(status.success(), "mklink /J must succeed");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&sd_dir, &alias)?;
+        }
+        let alias_hooks = "alias/git-hooks";
+        {
+            let repository = Repository::open(&repo)?;
+            repository
+                .config()?
+                .set_str("core.hooksPath", alias_hooks)?;
+        }
+
+        let _ = fixture.output(&repo, &["doctor", "fix"])?;
+        let local_after =
+            git2::Config::open(&repo.join(".git").join("config"))?.get_string("core.hooksPath")?;
+        assert_eq!(
+            local_after, alias_hooks,
+            "sd doctor fix must not match alias/git-hooks through a junction/symlink to .sd"
+        );
+        assert!(!sd_dir.join("git-hooks-meta.json").exists());
+    }
+
+    // WHY: Custom core.hooksPath values without provenance must never be overwritten by plain sd doctor fix.
+    for (name, custom_value) in [
+        ("custom-relative", "custom-hooks"),
+        ("custom-leading-space", " custom-hooks"),
+        ("custom-tilde", "~/.custom-hooks"),
+        ("custom-spaces-only", "   "),
+    ] {
+        let repo = init_standalone_repo(&fixture, name)?;
+        fixture.cli(&repo, &["init"])?;
+        let sd_dir = repo.join(".sd");
+        fs::remove_file(sd_dir.join("git-hooks-meta.json"))?;
+        fs::remove_dir_all(sd_dir.join("git-hooks"))?;
+        {
+            let repository = Repository::open(&repo)?;
+            repository
+                .config()?
+                .set_str("core.hooksPath", custom_value)?;
+        }
+
+        let fix_out = fixture.output(&repo, &["doctor", "fix"])?;
+        let fix_json: Value = serde_json::from_slice(&fix_out.stdout)?;
+        assert!(
+            fix_json["data"].as_array().is_some_and(|rows| rows
+                .iter()
+                .any(|row| row["name"] == "git-interlock" && row["ok"] == false)),
+            "sd doctor fix must report an issue for custom core.hooksPath {custom_value:?}: {fix_json}"
+        );
+        let local_after =
+            git2::Config::open(&repo.join(".git").join("config"))?.get_string("core.hooksPath")?;
+        assert_eq!(
+            local_after, custom_value,
+            "sd doctor fix must preserve custom core.hooksPath {custom_value:?}"
+        );
+        assert!(!sd_dir.join("git-hooks-meta.json").exists());
+        assert!(!sd_dir.join("git-hooks").exists());
+    }
+
+    // WHY: Include-only or include-shadowed core.hooksPath cannot be cleared safely from .git/config alone.
+    for (name, remove_sd, direct_managed) in [
+        ("include-only-with-sd", false, false),
+        ("include-only-without-sd", true, false),
+        ("include-shadowed-without-sd", true, true),
+    ] {
+        let repo = init_standalone_repo(&fixture, name)?;
+        fixture.cli(&repo, &["init"])?;
+        let sd_dir = repo.join(".sd");
+        let hooks_root = sd_dir.join("git-hooks");
+        fs::remove_file(sd_dir.join("git-hooks-meta.json"))?;
+        fs::remove_dir_all(&hooks_root)?;
+        if remove_sd {
+            fs::remove_dir_all(&sd_dir)?;
+        } else {
+            fs::create_dir_all(&hooks_root)?;
+            fs::write(hooks_root.join(".lock"), b"")?;
+        }
+        let include_file = repo.join(".git").join("hooks.inc");
+        let include_hooks_value = if direct_managed {
+            "custom-hooks"
+        } else {
+            ".sd/git-hooks"
+        };
+        fs::write(
+            &include_file,
+            format!("[core]\n\thooksPath = {include_hooks_value}\n"),
+        )?;
+        {
+            let config_path = repo.join(".git").join("config");
+            {
+                let mut config = git2::Config::open(&config_path)?;
+                let _ = config.remove("core.hooksPath");
+            }
+            let existing = fs::read_to_string(&config_path)?;
+            let mut updated = format!("[include]\n\tpath = hooks.inc\n{existing}");
+            if direct_managed {
+                updated.push_str("\n[core]\n\thooksPath = .sd/git-hooks\n");
+            }
+            fs::write(&config_path, updated)?;
+        }
+
+        let _ = fixture.output(&repo, &["doctor", "fix"])?;
+        let local_after = Repository::open(&repo)?
+            .config()?
+            .get_string("core.hooksPath")?;
+        let expected_after = if direct_managed {
+            ".sd/git-hooks"
+        } else {
+            include_hooks_value
+        };
+        assert_eq!(
+            local_after, expected_after,
+            "sd doctor fix must not alter include-backed core.hooksPath ({name})"
+        );
+        if remove_sd {
+            assert!(!sd_dir.exists());
+        } else {
+            assert!(!sd_dir.join("git-hooks-meta.json").exists());
+        }
+    }
+
+    // WHY: Windows filesystems resolve PRE-COMMIT identically to pre-commit inside .git/hooks.
+    if cfg!(windows) {
+        let repo = init_standalone_repo(&fixture, "upper-required-hook-dir")?;
+        fixture.cli(&repo, &["init"])?;
+        let sd_dir = repo.join(".sd");
+        let hooks_root = sd_dir.join("git-hooks");
+        fs::remove_file(sd_dir.join("git-hooks-meta.json"))?;
+        fs::remove_dir_all(&hooks_root)?;
+        fs::create_dir_all(&hooks_root)?;
+        fs::write(hooks_root.join(".lock"), b"")?;
+        fs::create_dir_all(repo.join(".git").join("hooks").join("PRE-COMMIT"))?;
+        let configured = slash_path(&hooks_root);
+        {
+            let repository = Repository::open(&repo)?;
+            repository
+                .config()?
+                .set_str("core.hooksPath", &configured)?;
+        }
+
+        let _ = fixture.output(&repo, &["doctor", "fix"])?;
+        let local_after =
+            git2::Config::open(&repo.join(".git").join("config"))?.get_string("core.hooksPath")?;
+        assert_eq!(
+            local_after, configured,
+            "sd doctor fix must refuse when .git/hooks/PRE-COMMIT directory shadows pre-commit on Windows"
+        );
+        assert!(!sd_dir.join("git-hooks-meta.json").exists());
+    }
+
+    // WHY: Conditional includeIf supplying core.hooksPath without provenance must not fall through to install.
+    {
+        let repo = init_standalone_repo(&fixture, "includeif-only-with-sd")?;
+        fixture.cli(&repo, &["init"])?;
+        let sd_dir = repo.join(".sd");
+        fs::remove_file(sd_dir.join("git-hooks-meta.json"))?;
+        fs::remove_dir_all(sd_dir.join("git-hooks"))?;
+        let include_file = repo.join(".git").join("cond-hooks.inc");
+        fs::write(&include_file, "[core]\n\thooksPath = .sd/git-hooks\n")?;
+        let config_path = repo.join(".git").join("config");
+        {
+            let mut config = git2::Config::open(&config_path)?;
+            let _ = config.remove("core.hooksPath");
+        }
+        let existing = fs::read_to_string(&config_path)?;
+        let gitdir_slash = slash_path(&repo.join(".git"));
+        let updated = format!(
+            "{existing}\n[includeIf \"gitdir/i:{gitdir_slash}/\"]\n\tpath = cond-hooks.inc\n"
+        );
+        fs::write(&config_path, updated)?;
+
+        let fix_out = fixture.output(&repo, &["doctor", "fix"])?;
+        let fix_json: Value = serde_json::from_slice(&fix_out.stdout)?;
+        assert!(
+            fix_json["data"].as_array().is_some_and(|rows| rows
+                .iter()
+                .any(|row| row["name"] == "git-interlock" && row["ok"] == false)),
+            "sd doctor fix must refuse conditional includeIf core.hooksPath without provenance: {fix_json}"
+        );
+        assert!(!sd_dir.join("git-hooks-meta.json").exists());
+        assert!(!sd_dir.join("git-hooks").exists());
+        assert!(
+            git2::Config::open(&config_path)?
+                .get_string("core.hooksPath")
+                .is_err(),
+            "sd doctor fix must not write a direct core.hooksPath when includeIf owns it"
+        );
+    }
+
+    // WHY: Pre-existing .lock.owner must block recovery and stay untouched before lease acquisition.
+    {
+        let repo = init_standalone_repo(&fixture, "preexisting-lock-owner")?;
+        fixture.cli(&repo, &["init"])?;
+        let sd_dir = repo.join(".sd");
+        let hooks_root = sd_dir.join("git-hooks");
+        fs::remove_file(sd_dir.join("git-hooks-meta.json"))?;
+        fs::remove_dir_all(&hooks_root)?;
+        fs::create_dir_all(&hooks_root)?;
+        fs::write(hooks_root.join(".lock"), b"")?;
+        let owner_path = hooks_root.join(".lock.owner");
+        fs::write(&owner_path, b"foreign-owner-record\n")?;
+        let configured = slash_path(&hooks_root);
+        {
+            let repository = Repository::open(&repo)?;
+            repository
+                .config()?
+                .set_str("core.hooksPath", &configured)?;
+        }
+
+        let _ = fixture.output(&repo, &["doctor", "fix"])?;
+        assert_eq!(
+            fs::read(&owner_path)?,
+            b"foreign-owner-record\n",
+            "sd doctor fix must not overwrite or delete pre-existing .lock.owner"
+        );
+        assert!(!sd_dir.join("git-hooks-meta.json").exists());
+    }
+
+    // WHY: config.worktree declaring core.hooksPath must block recovery even without extensions.worktreeConfig.
+    {
+        let repo = init_standalone_repo(&fixture, "worktree-config-without-extension")?;
+        fixture.cli(&repo, &["init"])?;
+        let sd_dir = repo.join(".sd");
+        let hooks_root = sd_dir.join("git-hooks");
+        fs::remove_file(sd_dir.join("git-hooks-meta.json"))?;
+        fs::remove_dir_all(&hooks_root)?;
+        fs::create_dir_all(&hooks_root)?;
+        fs::write(hooks_root.join(".lock"), b"")?;
+        fs::write(
+            repo.join(".git").join("config.worktree"),
+            "[core]\n\thooksPath =\n",
+        )?;
+        let configured = slash_path(&hooks_root);
+        {
+            let repository = Repository::open(&repo)?;
+            repository
+                .config()?
+                .set_str("core.hooksPath", &configured)?;
+        }
+
+        let _ = fixture.output(&repo, &["doctor", "fix"])?;
+        let local_after =
+            git2::Config::open(&repo.join(".git").join("config"))?.get_string("core.hooksPath")?;
+        assert_eq!(local_after, configured);
+        assert!(!sd_dir.join("git-hooks-meta.json").exists());
+    }
+
+    // WHY: An in-repo junction/symlink loop (<repo>/loop/.sd/git-hooks) must not match managed hooks without .sd/.
+    {
+        let repo = init_standalone_repo(&fixture, "in-repo-loop-alias-no-sd")?;
+        fixture.cli(&repo, &["init"])?;
+        let sd_dir = repo.join(".sd");
+        fs::remove_dir_all(&sd_dir)?;
+        let loop_alias = repo.join("loop");
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &loop_alias.to_string_lossy(),
+                    &repo.to_string_lossy(),
+                ])
+                .status()?;
+            assert!(status.success(), "mklink /J must succeed");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&repo, &loop_alias)?;
+        }
+        let loop_hooks = slash_path(&loop_alias.join(".sd").join("git-hooks"));
+        {
+            let repository = Repository::open(&repo)?;
+            repository
+                .config()?
+                .set_str("core.hooksPath", &loop_hooks)?;
+        }
+
+        let _ = fixture.output(&repo, &["doctor", "fix"])?;
+        let local_after =
+            git2::Config::open(&repo.join(".git").join("config"))?.get_string("core.hooksPath")?;
+        assert_eq!(
+            local_after, loop_hooks,
+            "sd doctor fix must not clear dangling core.hooksPath routed through an in-repo alias loop"
+        );
+        assert!(!sd_dir.exists());
+    }
+
+    // WHY: Enabled config.worktree supplying custom core.hooksPath without provenance must fail closed.
+    {
+        let repo = init_standalone_repo(&fixture, "worktree-config-custom-with-sd")?;
+        fixture.cli(&repo, &["init"])?;
+        let sd_dir = repo.join(".sd");
+        fs::remove_file(sd_dir.join("git-hooks-meta.json"))?;
+        fs::remove_dir_all(sd_dir.join("git-hooks"))?;
+        let config_path = repo.join(".git").join("config");
+        {
+            let mut config = git2::Config::open(&config_path)?;
+            let _ = config.remove("core.hooksPath");
+            config.set_bool("extensions.worktreeConfig", true)?;
+        }
+        fs::write(
+            repo.join(".git").join("config.worktree"),
+            "[core]\n\thooksPath = custom-hooks\n",
+        )?;
+
+        let fix_out = fixture.output(&repo, &["doctor", "fix"])?;
+        let fix_json: Value = serde_json::from_slice(&fix_out.stdout)?;
+        assert!(
+            fix_json["data"].as_array().is_some_and(|rows| rows
+                .iter()
+                .any(|row| row["name"] == "git-interlock" && row["ok"] == false)),
+            "sd doctor fix must refuse worktree-config custom core.hooksPath without provenance: {fix_json}"
+        );
+        assert!(!sd_dir.join("git-hooks-meta.json").exists());
+        assert!(!sd_dir.join("git-hooks").exists());
+        assert!(
+            git2::Config::open(&config_path)?
+                .get_string("core.hooksPath")
+                .is_err(),
+            "sd doctor fix must not write a local core.hooksPath when config.worktree owns it"
+        );
+    }
+
+    // WHY: Arbitrary gen-* suffixes like .sd/git-hooks/gen-custom must not be treated as Soda generations.
+    {
+        let repo = init_standalone_repo(&fixture, "non-soda-gen-custom-no-sd")?;
+        fixture.cli(&repo, &["init"])?;
+        let sd_dir = repo.join(".sd");
+        fs::remove_dir_all(&sd_dir)?;
+        let custom_gen = slash_path(&sd_dir.join("git-hooks").join("gen-custom"));
+        {
+            let repository = Repository::open(&repo)?;
+            repository
+                .config()?
+                .set_str("core.hooksPath", &custom_gen)?;
+        }
+
+        let _ = fixture.output(&repo, &["doctor", "fix"])?;
+        let local_after =
+            git2::Config::open(&repo.join(".git").join("config"))?.get_string("core.hooksPath")?;
+        assert_eq!(
+            local_after, custom_gen,
+            "sd doctor fix must not clear non-Soda gen-custom core.hooksPath without .sd/"
+        );
+        assert!(!sd_dir.exists());
+    }
+
+    // WHY: GIT_CONFIG_GLOBAL and GIT_CONFIG_COUNT supplying custom core.hooksPath without provenance must fail closed.
+    for (name, use_count_env) in [
+        ("git-config-global-custom-with-sd", false),
+        ("git-config-count-custom-with-sd", true),
+    ] {
+        let repo = init_standalone_repo(&fixture, name)?;
+        fixture.cli(&repo, &["init"])?;
+        let sd_dir = repo.join(".sd");
+        fs::remove_file(sd_dir.join("git-hooks-meta.json"))?;
+        fs::remove_dir_all(sd_dir.join("git-hooks"))?;
+        let config_path = repo.join(".git").join("config");
+        {
+            let mut config = git2::Config::open(&config_path)?;
+            let _ = config.remove("core.hooksPath");
+        }
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_sd"));
+        command
+            .current_dir(&repo)
+            .args(["doctor", "fix"])
+            .env("HOME", &fixture.home)
+            .env("USERPROFILE", &fixture.home)
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .env_remove("GIT_CONFIG_SYSTEM")
+            .env_remove("GIT_CONFIG_COUNT")
+            .env_remove("GIT_CONFIG_PARAMETERS");
+        if use_count_env {
+            command
+                .env("GIT_CONFIG_COUNT", "1")
+                .env("GIT_CONFIG_KEY_0", "core.hooksPath")
+                .env("GIT_CONFIG_VALUE_0", "custom-hooks");
+        } else {
+            let external_global = fixture.base.join(format!("{name}.gitconfig"));
+            fs::write(&external_global, "[core]\n\thooksPath = custom-hooks\n")?;
+            command.env("GIT_CONFIG_GLOBAL", &external_global);
+        }
+        let fix_out = command.output()?;
+        let fix_json: Value = serde_json::from_slice(&fix_out.stdout)?;
+        assert!(
+            fix_json["data"].as_array().is_some_and(|rows| rows
+                .iter()
+                .any(|row| row["name"] == "git-interlock" && row["ok"] == false)),
+            "sd doctor fix must refuse external env core.hooksPath without provenance ({name}): {fix_json}"
+        );
+        assert!(!sd_dir.join("git-hooks-meta.json").exists());
+        assert!(!sd_dir.join("git-hooks").exists());
+        assert!(
+            git2::Config::open(&config_path)?
+                .get_string("core.hooksPath")
+                .is_err(),
+            "sd doctor fix must not write a local core.hooksPath when {name} owns it"
+        );
+    }
+
+    // WHY: Global or system core.hooksPath must also block empty-hooks recovery when local .git/config points at .sd/git-hooks.
+    for (name, env_key, remove_sd) in [
+        (
+            "git-config-global-local-managed-with-sd",
+            "GIT_CONFIG_GLOBAL",
+            false,
+        ),
+        (
+            "git-config-global-local-managed-no-sd",
+            "GIT_CONFIG_GLOBAL",
+            true,
+        ),
+        (
+            "git-config-system-local-managed-with-sd",
+            "GIT_CONFIG_SYSTEM",
+            false,
+        ),
+        (
+            "git-config-system-local-managed-no-sd",
+            "GIT_CONFIG_SYSTEM",
+            true,
+        ),
+    ] {
+        let repo = init_standalone_repo(&fixture, name)?;
+        fixture.cli(&repo, &["init"])?;
+        let sd_dir = repo.join(".sd");
+        let hooks_root = sd_dir.join("git-hooks");
+        fs::remove_file(sd_dir.join("git-hooks-meta.json"))?;
+        fs::remove_dir_all(&hooks_root)?;
+        if remove_sd {
+            fs::remove_dir_all(&sd_dir)?;
+        } else {
+            fs::create_dir_all(&hooks_root)?;
+            fs::write(hooks_root.join(".lock"), b"")?;
+        }
+        let configured = slash_path(&hooks_root);
+        let config_path = repo.join(".git").join("config");
+        {
+            let mut config = git2::Config::open(&config_path)?;
+            config.set_str("core.hooksPath", &configured)?;
+        }
+        let external_config = fixture.base.join(format!("{name}.gitconfig"));
+        fs::write(&external_config, "[core]\n\thooksPath = custom-hooks\n")?;
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_sd"));
+        command
+            .current_dir(&repo)
+            .args(["doctor", "fix"])
+            .env("HOME", &fixture.home)
+            .env("USERPROFILE", &fixture.home)
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .env_remove("GIT_CONFIG_SYSTEM")
+            .env_remove("GIT_CONFIG_NOSYSTEM")
+            .env_remove("GIT_CONFIG_COUNT")
+            .env_remove("GIT_CONFIG_PARAMETERS")
+            .env(env_key, &external_config);
+        let fix_out = command.output()?;
+        let fix_json: Value = serde_json::from_slice(&fix_out.stdout)?;
+        let local_after = git2::Config::open(&config_path)?.get_string("core.hooksPath")?;
+        assert_eq!(
+            local_after, configured,
+            "sd doctor fix must preserve local core.hooksPath when {env_key} supplies custom-hooks ({name}): {fix_json}"
+        );
+        if remove_sd {
+            assert!(!sd_dir.exists());
+        } else {
+            assert!(!sd_dir.join("git-hooks-meta.json").exists());
+        }
+    }
+
+    // WHY: Git for Windows also reads %PROGRAMDATA%\Git\config at system scope.
+    if cfg!(windows) {
+        for (name, remove_sd) in [
+            ("programdata-local-managed-with-sd", false),
+            ("programdata-local-managed-no-sd", true),
+        ] {
+            let repo = init_standalone_repo(&fixture, name)?;
+            fixture.cli(&repo, &["init"])?;
+            let sd_dir = repo.join(".sd");
+            let hooks_root = sd_dir.join("git-hooks");
+            fs::remove_file(sd_dir.join("git-hooks-meta.json"))?;
+            fs::remove_dir_all(&hooks_root)?;
+            if remove_sd {
+                fs::remove_dir_all(&sd_dir)?;
+            } else {
+                fs::create_dir_all(&hooks_root)?;
+                fs::write(hooks_root.join(".lock"), b"")?;
+            }
+            let configured = slash_path(&hooks_root);
+            let config_path = repo.join(".git").join("config");
+            {
+                let mut config = git2::Config::open(&config_path)?;
+                config.set_str("core.hooksPath", &configured)?;
+            }
+            let program_data = fixture.base.join(format!("{name}-programdata"));
+            let program_data_git = program_data.join("Git");
+            fs::create_dir_all(&program_data_git)?;
+            fs::write(
+                program_data_git.join("config"),
+                "[core]\n\thooksPath = custom-hooks\n",
+            )?;
+            let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_sd"));
+            command
+                .current_dir(&repo)
+                .args(["doctor", "fix"])
+                .env("HOME", &fixture.home)
+                .env("USERPROFILE", &fixture.home)
+                .env("PROGRAMDATA", &program_data)
+                .env_remove("GIT_CONFIG_GLOBAL")
+                .env_remove("GIT_CONFIG_SYSTEM")
+                .env_remove("GIT_CONFIG_NOSYSTEM")
+                .env_remove("GIT_CONFIG_COUNT")
+                .env_remove("GIT_CONFIG_PARAMETERS");
+            let fix_out = command.output()?;
+            let fix_json: Value = serde_json::from_slice(&fix_out.stdout)?;
+            let local_after = git2::Config::open(&config_path)?.get_string("core.hooksPath")?;
+            assert_eq!(
+                local_after, configured,
+                "sd doctor fix must preserve local core.hooksPath when PROGRAMDATA\\Git\\config supplies custom-hooks ({name}): {fix_json}"
+            );
+            if remove_sd {
+                assert!(!sd_dir.exists());
+            } else {
+                assert!(!sd_dir.join("git-hooks-meta.json").exists());
+            }
+        }
+    }
+
+    Ok(())
+}

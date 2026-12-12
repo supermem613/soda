@@ -310,7 +310,7 @@ pub(crate) fn is_managed_hooks_path_for(candidate: &Path, managed_root: &Path) -
     })
 }
 
-fn raw_configured_path(
+pub(super) fn raw_configured_path(
     repository_root: &Path,
     configured: &Path,
 ) -> Result<PathBuf, GitInterlockError> {
@@ -1238,7 +1238,7 @@ fn install_git_interlock_unlocked_with_repository(
         if hooks_intact {
             let already_configured = configured_hooks_path
                 .as_deref()
-                .filter(|value| !value.trim().is_empty())
+                .filter(|value| !value.is_empty())
                 .is_some_and(|value| {
                     paths_equal(&normalize_configured_path(root, value), &active_dir)
                 });
@@ -1272,7 +1272,7 @@ fn install_git_interlock_unlocked_with_repository(
 
     let captured_prior = match configured_hooks_path
         .as_deref()
-        .filter(|value| !value.trim().is_empty())
+        .filter(|value| !value.is_empty())
     {
         Some(configured) => Some(resolve_adopted_prior_hooks_path(root, configured)?),
         None => None,
@@ -1969,8 +1969,9 @@ pub(crate) use crate::workspace_paths::{normalize_path, paths_equal, slash_path}
 mod inspection;
 use inspection::*;
 pub(crate) use inspection::{
-    install_fresh_baseline, provenance_prior_path, resolve_adopted_prior_hooks_path,
-    resolve_prior_hooks_policy, valid_provenance,
+    has_external_or_included_hooks_path, inspect_empty_managed_hooks, install_fresh_baseline,
+    provenance_prior_path, recover_empty_managed_hooks, resolve_adopted_prior_hooks_path,
+    resolve_prior_hooks_policy, valid_provenance, EmptyRecoveryOutcome,
 };
 
 #[cfg(test)]

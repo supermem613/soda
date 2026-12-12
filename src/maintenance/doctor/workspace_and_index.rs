@@ -1603,7 +1603,10 @@ pub(super) fn git_interlock_check(
 ) -> Check {
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
-        Ok(_) => return Check::ok("git-interlock", "not in a repo; skipped"),
+        Ok(_) => {
+            return empty_managed_hooks_check(repo_root, fix)
+                .unwrap_or_else(|| Check::ok("git-interlock", "not in a repo; skipped"));
+        }
         Err(_) => return Check::ok("git-interlock", "not in a repo; skipped"),
     };
     let legacy = match interlock::inspect_legacy_interlock_for_doctor(repo_root) {
@@ -1670,6 +1673,9 @@ pub(super) fn git_interlock_check(
                     backup,
                 );
             }
+        }
+        if let Some(check) = empty_managed_hooks_check(repo_root, fix) {
+            return check;
         }
         let mut issue_record = record(
             "issue",
@@ -1761,6 +1767,22 @@ pub(super) fn git_interlock_check(
             );
         }
     }
+    if matches!(
+        fs::symlink_metadata(context.workspace.git_interlock_meta_path()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    ) {
+        let external_or_included = match interlock::has_external_or_included_hooks_path(repo_root) {
+            Ok(found) => found,
+            Err(error) => return error_check("git-interlock", error),
+        };
+        if external_or_included
+            || inspection.status == interlock::GitInterlockStatus::UserOwnedHooksPath
+        {
+            let action = "restore the original provenance, or run `sd doctor fix -p <baseline> -o <external-backup>` to capture an explicit new baseline";
+            let detail = format!("core.hooksPath points to a custom or included hooks path without Git interlock provenance; {action}");
+            return interlock_issue_check(&detail, action, action, &inspection.hooks_dir);
+        }
+    }
     if fix && !inspection.developer_disabled {
         return match interlock::install_git_interlock(repo_root) {
             Ok(repaired) if repaired.healthy => Check {
@@ -1787,23 +1809,15 @@ pub(super) fn git_interlock_check(
             Err(error) => error_check("git-interlock", error),
         };
     }
-    Check::issue(
-        "git-interlock",
+    interlock_issue_check(
         "managed git interlock hooks are missing or stale",
         "run `sd doctor fix` to recreate the managed git interlock hooks",
-        CheckRecord::new(
-            "issue",
-            "git-interlock",
-            false,
-            Some("git-interlock"),
-            "managed git interlock hooks are missing or stale",
-            if inspection.developer_disabled {
-                "re-enable the developer-disabled hooks manually"
-            } else {
-                "run `sd doctor fix`"
-            },
-            Some(&inspection.hooks_dir),
-        ),
+        if inspection.developer_disabled {
+            "re-enable the developer-disabled hooks manually"
+        } else {
+            "run `sd doctor fix`"
+        },
+        &inspection.hooks_dir,
     )
 }
 
@@ -1850,6 +1864,81 @@ pub(super) fn recover_git_interlock_with_fresh_baseline(
         hint: None,
         records: vec![repaired],
     }
+}
+
+fn interlock_issue_check(detail: &str, hint: &str, action: &str, path: &Path) -> Check {
+    Check::issue(
+        "git-interlock",
+        detail,
+        hint,
+        CheckRecord::new(
+            "issue",
+            "git-interlock",
+            false,
+            Some("git-interlock"),
+            detail,
+            action,
+            Some(path),
+        ),
+    )
+}
+
+fn empty_managed_hooks_check(repo_root: &Path, fix: bool) -> Option<Check> {
+    let plan = match interlock::inspect_empty_managed_hooks(repo_root) {
+        Ok(Some(plan)) => plan,
+        Ok(None) => return None,
+        Err(error) => return Some(error_check("git-interlock", error)),
+    };
+    if !fix {
+        let (detail, hint, action) = if plan.workspace_present {
+            (
+                format!(
+                    "empty managed git interlock directory without provenance at {}",
+                    plan.hooks_dir.display()
+                ),
+                "run `sd doctor fix` to rebuild managed git interlock hooks using default .git/hooks",
+                "run `sd doctor fix` to rebuild managed git interlock hooks using default .git/hooks, or run `sd doctor fix -p <baseline> -o <external-backup>` to supply a custom user-hook directory",
+            )
+        } else {
+            (
+                format!(
+                    "dangling managed core.hooksPath points to missing {} without provenance",
+                    plan.hooks_dir.display()
+                ),
+                "run `sd doctor fix` to clear the dangling core.hooksPath",
+                "run `sd doctor fix` to clear the dangling core.hooksPath",
+            )
+        };
+        return Some(interlock_issue_check(
+            &detail,
+            hint,
+            action,
+            &plan.hooks_dir,
+        ));
+    }
+    let detail = match interlock::recover_empty_managed_hooks(repo_root) {
+        Ok(interlock::EmptyRecoveryOutcome::Reinstalled) => {
+            "rebuilt empty managed git interlock hooks using default .git/hooks"
+        }
+        Ok(interlock::EmptyRecoveryOutcome::ClearedDanglingConfig) => {
+            "cleared dangling managed core.hooksPath pointing to missing .sd/git-hooks"
+        }
+        Err(error) => return Some(error_check("git-interlock", error)),
+    };
+    Some(Check {
+        name: "git-interlock",
+        ok: true,
+        detail: detail.to_owned(),
+        hint: None,
+        records: vec![fixed_record(
+            "git-interlock",
+            Some("git-interlock"),
+            detail,
+            "repaired",
+            Some(&plan.hooks_dir),
+            "repaired",
+        )],
+    })
 }
 
 pub(super) fn semantic_recovery_check(repo_root: &Path, _fix: bool) -> Check {

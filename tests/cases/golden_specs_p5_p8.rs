@@ -1561,6 +1561,34 @@ mod p7 {
         assert_eq!(status_json["data"]["protected"], true, "{status_json}");
         Ok(())
     }
+
+    #[test]
+    fn p7_interlock_empty_managed_hooks_recovered_by_doctor_fix() -> TestResult {
+        let fixture = OracleFixture::new("p7-interlock-empty-hooks")?;
+        let sd_dir = fixture.root.join(".sd");
+        let hooks_dir = sd_dir.join("git-hooks");
+        fs::remove_file(sd_dir.join("git-hooks-meta.json"))?;
+        fs::remove_dir_all(&hooks_dir)?;
+        fs::create_dir_all(&hooks_dir)?;
+        fs::write(hooks_dir.join(".lock"), b"")?;
+        {
+            let repo = Repository::open(&fixture.root)?;
+            repo.config()?.set_str(
+                "core.hooksPath",
+                &hooks_dir.to_string_lossy().replace('\\', "/"),
+            )?;
+        }
+        let (fix_code, fix_out, fix_err) = fixture.raw(&["doctor", "fix"]);
+        assert_eq!(
+            fix_code, 0,
+            "doctor fix empty hooks failed\nstdout:\n{fix_out}\nstderr:\n{fix_err}"
+        );
+        let (status_code, status_out, _) = fixture.raw(&["hooks", "status"]);
+        assert_eq!(status_code, 0, "hooks status failed: {status_out}");
+        let status_json: Value = serde_json::from_str(&status_out)?;
+        assert_eq!(status_json["data"]["healthy"], true, "{status_json}");
+        Ok(())
+    }
 }
 
 mod p8 {
