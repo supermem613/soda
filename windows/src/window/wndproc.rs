@@ -219,6 +219,8 @@ pub(super) unsafe extern "system" fn procedure(
                         let text = if copy.dw_data == 1 {
                             state.visible_text()
                         } else if copy.dw_data == 2 {
+                            // WHY: Flush pending invalidation before reading VisibleSnapshot so WM_COPYDATA cannot preempt WM_PAINT; UpdateWindow is a no-op if uninvalidated.
+                            let _ = UpdateWindow(state.pane);
                             let snapshot = match state.visible.lock() {
                                 Ok(snapshot) => snapshot,
                                 Err(_) => return LRESULT(0),

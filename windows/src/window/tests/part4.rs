@@ -1344,3 +1344,73 @@ fn rebuild_file_tree_caches_change_edges_until_files_revision_changes() -> Resul
         Ok(())
     })
 }
+
+/// Guards against Windows CI run 49040456978 where
+/// `live_sta_source_notice_refresh_loading_shows_loading_notice` read stale
+/// `VisibleSnapshot` text because `WM_COPYDATA` (`dw_data == 2`) preempted
+/// low-priority `WM_PAINT` queued by `replace_presentation()`.
+#[cfg(feature = "test-probe")]
+#[test]
+fn wm_copydata_visible_probe_flushes_pending_paint_without_masking_missing_invalidation(
+) -> Result<(), String> {
+    let initial_notice = "LIVE-SOURCE-NOTICE-ORACLE-D8F3";
+    let loading_notice = "Loading — first.txt";
+    let uninvalidated_notice = "UNINVALIDATED-NOTICE-SENTINEL";
+    let notice_file = |notice: &str| TextFile {
+        path: "first.txt".into(),
+        status: None,
+        notice: Some(notice.into()),
+        old: TextSnapshot::new(String::new()),
+        new: TextSnapshot::new(String::new()),
+        rows: Vec::new(),
+    };
+    with_files_renderer(vec![notice_file(initial_notice)], None, |state| {
+        let pid = std::process::id();
+        // SAFETY: The fixture owns the pane on this STA and no Rust borrow spans paint dispatch.
+        unsafe {
+            UpdateWindow(state.pane).ok()?;
+        }
+        let initial_visible = soda_native_test_support::visible_text_for_pid(pid)?;
+        assert!(
+            initial_visible.contains(initial_notice),
+            "initial visible probe must report the painted notice, got {initial_visible:?}"
+        );
+
+        *state.files.borrow_mut() = vec![notice_file(loading_notice)];
+        state.bump_files_revision();
+        state.replace_presentation()?;
+
+        let pre_probe_snapshot = state
+            .visible
+            .lock()
+            .map_err(|error| invalid_text(error.to_string()))?
+            .text
+            .clone();
+        assert!(
+            pre_probe_snapshot.contains(initial_notice),
+            "replace_presentation must leave prior painted snapshot intact until WM_PAINT runs, got {pre_probe_snapshot:?}"
+        );
+
+        let loading_document = soda_native_test_support::document_text_for_pid(pid)?;
+        assert!(
+            loading_document.contains(loading_notice),
+            "document probe must reflect the adopted loading notice, got {loading_document:?}"
+        );
+
+        let loading_visible = soda_native_test_support::visible_text_for_pid(pid)?;
+        assert!(
+            loading_visible.contains(loading_notice),
+            "visible probe must flush pending WM_PAINT after replace_presentation, got {loading_visible:?}"
+        );
+
+        *state.files.borrow_mut() = vec![notice_file(uninvalidated_notice)];
+        state.bump_files_revision();
+        let uninvalidated_visible = soda_native_test_support::visible_text_for_pid(pid)?;
+        assert!(
+            uninvalidated_visible.contains(loading_notice)
+                && !uninvalidated_visible.contains(uninvalidated_notice),
+            "visible probe must not mask missing invalidation when no paint is queued, got {uninvalidated_visible:?}"
+        );
+        Ok(())
+    })
+}
