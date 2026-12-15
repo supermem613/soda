@@ -4,16 +4,33 @@ This document defines the Rust formatting, Clippy, semantic, and structural lint
 
 ## Toolchain and gates
 
-The authoritative workspace gate is `cargo xtask ci`, which checks formatting, Clippy, command-catalog parity, `tools/soda-lints`, and the full workspace test suite. To run the underlying lint and test commands individually:
+The authoritative workspace gate is `cargo xtask ci`, which checks formatting, Clippy, command-catalog parity, Lawgiver contract laws (`.lawgiver/laws/*.dl`), `tools/soda-lints`, and the full workspace test suite. To run the underlying lint and test commands individually:
 
 ```text
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --locked
 cargo xtask check-catalogs
-cargo run --quiet --package soda-lints -- check-tests src tests windows ui-contract xtask
-cargo run --quiet --manifest-path tools\soda-lints\Cargo.toml -- check src
+lawgiver enforce -U
+lawgiver test -U .lawgiver/laws
+cargo run --quiet --package soda-lints -- check-ci src tests windows ui-contract xtask tools
+cargo run --quiet --package soda-lints -- check-policy src tests windows ui-contract xtask tools
+cargo run --quiet --package soda-lints -- check-structure src windows/src ui-contract/src xtask/src tools/soda-lints/src
 ```
+
+## Lawgiver laws vs `soda-lints`
+
+Declarative repository contracts, single-owner write boundaries, golden-registry and CI integrity guards, and cross-file structural contracts live in `.lawgiver/laws/` and are enforced by `lawgiver enforce -U` with zero baseline entries:
+
+- `.lawgiver/laws/golden-guards.dl`: `soda/no-lint-suppression`, `soda/no-ignored-tests`, `soda/single-owner-pending-write`, `soda/single-owner-streams-schema`, `soda/single-owner-config-write`, `soda/single-owner-conflict-write`, `soda/golden-registry-valid`, `soda/no-ci-bypass`.
+- `.lawgiver/laws/contracts.dl`: `soda/no-production-output`, `soda/no-unchecked-failure`, `soda/no-unsafe-code`, `soda/no-process-spawn`, `soda/no-environment-config`, `soda/no-dynamic-boundary`, `soda/unguarded-platform-api`, `soda/single-letter-skill-switches`.
+- `.lawgiver/laws/style-and-structure.dl`: `soda/no-known-test-doubles`, `soda/no-flake-masking-attr`, `soda/no-flake-masking-nextest`, `soda/colocated-test-modules`, `soda/rust-test-file-names`, `soda/no-public-glob-reexports`, `soda/no-explicit-unit-return`, `soda/module-cycle`, `soda/wide-directory`, `soda/long-file`, `soda/no-untested-law-pack`.
+
+`tools/soda-lints` retains the remaining deep local flow, syntactic, and crate-model lints that are not pure declarative facts:
+
+- `check` / `check-ci`: `no-long-cli-flags` (with closed legacy exceptions), `no-native-tree-default-suppression`, `no-selected-tree-accent-bar`.
+- `check-tests` / `check-policy`: `no-direct-test-sleep`, `no-unowned-test-network`, `no-recorder-busy-poll`, `no-flake-masking` (`catch_unwind` assertion retry loops), `no-colliding-test-temp-dir`, `no-tight-wall-clock-test-budget`, `cross-platform-dead-code`.
+- `check-structure`: `tangle`, `field-leak`, `shallow-module`.
 
 ## Current policy
 
@@ -165,7 +182,6 @@ the selected roots. Only files named `nextest.toml` receive configuration checks
 | `no-flake-masking` | Reject known retry/timeout attributes, recognized assertion retry loops, and positive nextest retry counts. |
 | `no-colliding-test-temp-dir` | Reject `temp_dir().join(...)` test paths without a static `Atomic*` counter or `Uuid::new_v4()` / `Uuid::now_v7()`. |
 | `no-tight-wall-clock-test-budget` | Reject sub-200ms wall-clock `Instant::elapsed()` assertions in test code. Assert deterministic work bounds or completion signals instead. |
-| `no-prose-comments` | Reject ordinary comments without an explicit rationale or legal marker. Preserve Rust documentation and literal text. |
 | `colocated-test-modules` | Reject absolute or lexically escaping literal `#[path]` values on external test-only modules. Preserve inline modules and Cargo integration tests. |
 | `rust-test-file-names` | Require lowercase ASCII snake_case test-source stems. Digits are allowed after the first character. Preserve `main.rs` and `mod.rs`. |
 | `no-public-glob-reexports` | Reject unrestricted public glob reexports through public inline-module paths. Preserve private/restricted imports and block-local items. |

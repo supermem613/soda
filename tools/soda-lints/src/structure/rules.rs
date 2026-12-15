@@ -8,168 +8,15 @@ use super::model::{
     ParsedFile, Reference, ThingId, ThingKind, VisibilityScope,
 };
 
-/// Measured on soda's 117 production Rust files across 7 directories on 2026-11-24:
-/// - Directories: 6 of 7 healthy directories hold 1..=7 Rust entries; `src/` alone holds 100.
-/// - File lines: p50 = 696, p75 = 1,657, p85 = 2,023, p90 = 2,500; 99 of 117 files <= 2,000.
-/// - Cognitive span: 7 items matches a single readable working set for tangles and shallow modules.
-const MAX_DIRECTORY_MEMBERS: usize = 15;
-const MAX_FILE_LINES: usize = 2_000;
+/// Measured cognitive span: 7 items matches a single readable working set for tangles and shallow modules.
 const HELD_IN_MIND: usize = 7;
-
-pub(super) fn check_layout(files: &[ParsedFile]) -> Vec<Finding> {
-    let mut findings = Vec::new();
-
-    for file in files {
-        if file.lines > MAX_FILE_LINES {
-            findings.push(Finding {
-                path: file.normalized.clone(),
-                diagnostic: Diagnostic {
-                    rule: "long-file",
-                    message: Cow::Owned(format!(
-                        "file has {} lines, exceeding limit {MAX_FILE_LINES}",
-                        file.lines
-                    )),
-                    line: 1,
-                    column: 1,
-                },
-            });
-        }
-    }
-
-    let mut directories: BTreeMap<String, (BTreeSet<String>, String)> = BTreeMap::new();
-    for file in files {
-        let normalized = file.normalized.as_str();
-        for (directory, member) in directory_holders(normalized) {
-            let entry = directories
-                .entry(directory.to_owned())
-                .or_insert_with(|| (BTreeSet::new(), normalized.to_owned()));
-            entry.0.insert(member.to_owned());
-            if normalized < entry.1.as_str() {
-                entry.1 = normalized.to_owned();
-            }
-        }
-    }
-
-    for (directory, (members, anchor_path)) in directories {
-        if members.len() > MAX_DIRECTORY_MEMBERS {
-            let label = if directory.is_empty() {
-                ".".to_owned()
-            } else {
-                directory
-            };
-            findings.push(Finding {
-                path: anchor_path,
-                diagnostic: Diagnostic {
-                    rule: "wide-directory",
-                    message: Cow::Owned(format!(
-                        "directory `{label}` has {} Rust entries, exceeding limit {MAX_DIRECTORY_MEMBERS}",
-                        members.len()
-                    )),
-                    line: 1,
-                    column: 1,
-                },
-            });
-        }
-    }
-
-    findings
-}
 
 pub(super) fn check_crate(model: &CrateModel, files: &[ParsedFile]) -> Vec<Finding> {
     let mut findings = Vec::new();
-    findings.extend(check_module_cycles(model, files));
     let tangle_of = compute_tangle_groups(model);
     findings.extend(check_tangles(model, files, &tangle_of));
     findings.extend(check_field_leaks(model, files, &tangle_of));
     findings.extend(check_shallow_modules(model, files));
-    findings
-}
-
-fn check_module_cycles(model: &CrateModel, files: &[ParsedFile]) -> Vec<Finding> {
-    let mut edges_by_parent: BTreeMap<ModuleId, BTreeMap<usize, BTreeSet<usize>>> = BTreeMap::new();
-    let mut first_ref_by_edge: HashMap<(ModuleId, ModuleId), &Reference> = HashMap::new();
-
-    for reference in &model.references {
-        let Some((parent, from_sibling, to_sibling)) =
-            model.sibling_pair(reference.from_module, reference.target_module)
-        else {
-            continue;
-        };
-        edges_by_parent
-            .entry(parent)
-            .or_default()
-            .entry(from_sibling.0)
-            .or_default()
-            .insert(to_sibling.0);
-        first_ref_by_edge
-            .entry((from_sibling, to_sibling))
-            .and_modify(|existing| {
-                let candidate_key = (
-                    &files[reference.file_index].normalized,
-                    reference.line,
-                    reference.column,
-                );
-                let existing_key = (
-                    &files[existing.file_index].normalized,
-                    existing.line,
-                    existing.column,
-                );
-                if candidate_key < existing_key {
-                    *existing = reference;
-                }
-            })
-            .or_insert(reference);
-    }
-
-    let mut findings = Vec::new();
-    for edges in edges_by_parent.values() {
-        let sccs = tarjan_sccs(model.modules.len(), edges);
-        for scc in sccs {
-            let Some(witness) = shortest_cycle(&scc, edges) else {
-                continue;
-            };
-            let witness_names: Vec<&str> = witness
-                .iter()
-                .map(|&id| model.modules[id].full_path.as_str())
-                .collect();
-            let first_edge = (ModuleId(witness[0]), ModuleId(witness[1]));
-            let (path, line, column, symbol) = match first_ref_by_edge.get(&first_edge) {
-                Some(reference) => (
-                    files[reference.file_index].normalized.clone(),
-                    reference.line,
-                    reference.column,
-                    reference.symbol.as_str(),
-                ),
-                None => {
-                    let module = &model.modules[witness[0]];
-                    (
-                        files[module.file_index].normalized.clone(),
-                        module.decl_line,
-                        module.decl_column,
-                        "",
-                    )
-                }
-            };
-            let detail = if symbol.is_empty() {
-                format!("sibling module cycle: {}", witness_names.join(" -> "))
-            } else {
-                format!(
-                    "sibling module cycle: {} (tie via `{symbol}`)",
-                    witness_names.join(" -> ")
-                )
-            };
-            findings.push(Finding {
-                path,
-                diagnostic: Diagnostic {
-                    rule: "module-cycle",
-                    message: Cow::Owned(detail),
-                    line,
-                    column,
-                },
-            });
-        }
-    }
-
     findings
 }
 
@@ -475,18 +322,4 @@ fn is_fn_shown_outside(
         cursor = parent;
     }
     true
-}
-
-fn directory_holders(path: &str) -> Vec<(&str, &str)> {
-    let mut result = Vec::new();
-    let mut start = 0usize;
-    for (idx, _) in path.match_indices('/') {
-        let end = idx + 1;
-        let directory = if start == 0 { "" } else { &path[..start - 1] };
-        result.push((directory, &path[start..end]));
-        start = end;
-    }
-    let directory = if start == 0 { "" } else { &path[..start - 1] };
-    result.push((directory, &path[start..]));
-    result
 }

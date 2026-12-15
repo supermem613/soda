@@ -1,0 +1,194 @@
+schema_version = 1
+laws = ["contracts.dl"]
+min_precision = 1.0
+min_recall = 1.0
+
+[[case]]
+name = "flags unsafe block in src/"
+law = "soda/no-unsafe-code"
+file = "src/core/sample.rs"
+code = """
+pub fn bad() {
+    unsafe {
+        let _ = 1;
+    }
+}
+"""
+expect_lines = [2]
+
+[[case]]
+name = "allows unsafe FFI inside windows/src/"
+law = "soda/no-unsafe-code"
+file = "windows/src/ffi.rs"
+code = """
+pub fn ffi_call() {
+    unsafe {
+        let _ = 1;
+    }
+}
+"""
+expect = "pass"
+
+[[case]]
+name = "flags std::env::var outside allowlisted external keys"
+law = "soda/no-environment-config"
+file = "src/core/sample.rs"
+code = """
+pub fn bad() -> Option<String> {
+    std::env::var("MY_SECRET").ok()
+}
+"""
+expect_lines = [2]
+
+[[case]]
+name = "allows PATH and PATHEXT in src/core/owned_process.rs"
+law = "soda/no-environment-config"
+file = "src/core/owned_process.rs"
+code = """
+pub fn ok() {
+    let _ = std::env::var_os("PATH");
+    let _ = std::env::var_os("PATHEXT");
+}
+"""
+expect = "pass"
+
+[[case]]
+name = "flags println! in non-test src/ while allowing cfg(test)"
+law = "soda/no-production-output"
+file = "src/ops/sample.rs"
+code = """
+pub fn loud() {
+    println!("hi");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ok() {
+        println!("debug");
+    }
+}
+"""
+expect_lines = [2]
+
+[[case]]
+name = "flags unwrap and expect in non-test src/ while allowing cfg(test)"
+law = "soda/no-unchecked-failure"
+file = "src/ops/sample.rs"
+code = """
+pub fn bad(x: Option<i32>) -> i32 {
+    x.unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ok() {
+        let _ = Some(1).expect("test");
+    }
+}
+"""
+expect_lines = [2]
+
+[[case]]
+name = "flags std::process::Command outside approved process boundaries"
+law = "soda/no-process-spawn"
+file = "src/ops/sample.rs"
+code = """
+use std::process::Command;
+
+pub fn bad() {
+    let _ = Command::new("git");
+}
+"""
+expect_lines = [4]
+
+[[case]]
+name = "flags literal Command::new inside approved process boundary"
+law = "soda/no-process-spawn"
+file = "src/core/owned_process.rs"
+code = """
+use std::process::Command;
+
+pub fn bad() {
+    let _ = Command::new("git");
+}
+"""
+expect_lines = [4]
+
+[[case]]
+name = "allows dynamic Command::new inside approved process boundary"
+law = "soda/no-process-spawn"
+file = "src/core/owned_process.rs"
+code = """
+use std::process::Command;
+
+pub fn ok(program: &str) -> Command {
+    Command::new(program)
+}
+"""
+expect = "pass"
+
+[[case]]
+name = "flags CredentialHelper outside src/git/git_engine/remotes.rs"
+law = "soda/credential-helper-scope"
+file = "src/ops/sample.rs"
+code = """
+pub fn bad(x: crate::auth::CredentialHelper) {
+    let _ = x;
+}
+"""
+expect_lines = [1]
+
+[[case]]
+name = "allows CredentialHelper inside src/git/git_engine/remotes.rs"
+law = "soda/credential-helper-scope"
+file = "src/git/git_engine/remotes.rs"
+code = """
+pub fn ok(x: crate::auth::CredentialHelper) {
+    let _ = x;
+}
+"""
+expect = "pass"
+
+[[case]]
+name = "flags by-value serde_json::Value parameter while allowing borrowed &Value"
+law = "soda/no-unvalidated-payload"
+file = "src/core/sample.rs"
+code = """
+use serde_json::Value;
+
+pub fn bad(payload: Value) {
+    let _ = payload;
+}
+
+pub fn ok(payload: &Value) {
+    let _ = payload;
+}
+"""
+expect_lines = [3]
+
+[[case]]
+name = "flags unguarded platform APIs while allowing #[cfg(windows)] and #[cfg(unix)]"
+law = "soda/unguarded-platform-api"
+file = "src/core/sample.rs"
+code = """
+pub fn bad_win() {
+    let _ = windows_sys::Win32::Foundation::FALSE;
+}
+
+#[cfg(windows)]
+pub fn ok_win() {
+    let _ = windows_sys::Win32::Foundation::FALSE;
+}
+
+pub fn bad_unix() {
+    let _ = rustix::process::getpid();
+}
+
+#[cfg(unix)]
+pub fn ok_unix() {
+    let _ = rustix::process::getpid();
+}
+"""
+expect_lines = [2, 11]

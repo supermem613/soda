@@ -1,0 +1,135 @@
+// Rust style, structural layout, test policy, and skill switch laws for Soda.
+
+@law soda/no-public-glob-reexports
+@severity error
+@lang rust
+@message "Export symbols explicitly instead of glob re-exporting."
+violation(File, Line, Col, Path) :-
+    file(File, "rust"),
+    matches(File, "^(src|tests|windows|ui-contract|xtask|tools)/"),
+    rust_glob_export(File, Line, Col, Path).
+
+@law soda/no-explicit-unit-return
+@severity error
+@lang rust
+@message "Remove redundant explicit unit return type `-> ()`."
+violation(File, Line, Col, Name) :-
+    file(File, "rust"),
+    matches(File, "^(src|tests|windows|ui-contract|xtask|tools)/"),
+    rust_unit_return(File, Line, Col, Name).
+
+@law soda/rust-test-file-names
+@severity error
+@lang rust
+@message "Use lowercase snake_case Rust test filenames."
+violation(File, 1, 1, File) :-
+    file(File, "rust"),
+    matches(File, "^(tests|windows/tests|tools/soda-lints/tests)/"),
+    not matches(File, "/(main|mod)\\.rs$"),
+    not matches(File, "/[_a-z][_a-z0-9]*\\.rs$").
+
+@law soda/colocated-test-modules
+@severity error
+@lang rust
+@message "Keep test-only external module #[path = ...] near the subject module."
+violation(File, Line, Col, Args) :-
+    file(File, "rust"),
+    matches(File, "^(src|tests|windows|ui-contract|xtask|tools)/"),
+    rust_mod(File, ModLine, _, _, false, true),
+    attr(File, Line, Col, "path", Args),
+    ModLine <= Line,
+    matches(Args, "(^(/|\\\\|[A-Za-z]:)|(^|[/\\\\])\\.\\.([/\\\\]|$))").
+
+@law soda/long-file
+@severity error
+@lang rust
+@message "Rust file exceeds the 2,000-line structural limit."
+violation(File, 1, 1, Lines) :-
+    file(File, "rust"),
+    matches(File, "^(src|windows|ui-contract|xtask)/"),
+    line_count(File, Lines),
+    Lines > 2000.
+
+@law soda/wide-directory
+@severity error
+@message "Directory exceeds the 15-entry Rust structural limit."
+violation(Dir, 1, 1, Total) :-
+    dir_entry_count(Dir, "rust", _, _, Total),
+    matches(Dir, "^(src|windows|ui-contract|xtask)(/|$)"),
+    Total > 15.
+
+@law soda/module-cycle
+@severity error
+@lang rust
+@message "Rust module participates in a circular dependency cycle."
+violation(FileA, 1, 1, FileB) :-
+    file(FileA, "rust"),
+    matches(FileA, "^(src|windows|ui-contract|xtask)/"),
+    import_cycle(FileA, FileB),
+    FileA < FileB.
+
+@law soda/no-known-test-doubles
+@severity error
+@lang rust
+@message "Use the real implementation and an owned fixture instead of a test mock."
+in_owned_rust(File) :-
+    file(File, "rust"),
+    matches(File, "^(src|tests|windows|ui-contract|xtask|tools)/").
+violation(File, Line, Col, Path) :-
+    in_owned_rust(File),
+    rust_path_ref(File, Line, Col, Path, _, _, _),
+    matches(Path, "^(mockito::mock|mockito::Server::(new|new_async)|wiremock::Mock::given|httpmock::MockServer::(start|start_async)|mockers::Scenario::new)$").
+violation(File, Line, Col, Macro) :-
+    in_owned_rust(File),
+    rust_macro_call(File, Line, Col, Macro, true),
+    matches(Macro, "^(mockall::mock|mockers::mock)$").
+violation(File, Line, Col, Name) :-
+    in_owned_rust(File),
+    attr(File, Line, Col, Name, _),
+    matches(Name, "^(mockall::automock|mocktopus::macros::mockable)$").
+violation(File, Line, Col, Args) :-
+    in_owned_rust(File),
+    attr(File, Line, Col, "cfg_attr", Args),
+    matches(Args, "(mockall::automock|mocktopus::macros::mockable)").
+
+@law soda/no-flake-masking-attrs
+@severity error
+@lang rust
+@message "Fix the test completion contract instead of using a flake-masking attribute."
+in_owned_rust(File) :-
+    file(File, "rust"),
+    matches(File, "^(src|tests|windows|ui-contract|xtask|tools)/").
+violation(File, Line, Col, Name) :-
+    in_owned_rust(File),
+    attr(File, Line, Col, Name, _),
+    matches(Name, "^(test_retry::retry|flaky_test::flaky_test|ntest::timeout)$").
+violation(File, Line, Col, Args) :-
+    in_owned_rust(File),
+    attr(File, Line, Col, "cfg_attr", Args),
+    matches(Args, "(test_retry::retry|flaky_test::flaky_test|ntest::timeout)").
+
+@law soda/no-flake-masking-nextest
+@severity error
+@message "Disable positive nextest retry count and fix the failing completion contract."
+violation(File, Line, 1, Val) :-
+    file(File, "toml"),
+    ends_with(File, "nextest.toml"),
+    data_scalar(File, Line, NodePath, Val, "int"),
+    matches(NodePath, "^profile\\.[^.]+(\\.overrides\\[\\d+\\])?\\.retries(\\.count)?$"),
+    matches(Val, "^[1-9][0-9]*$").
+
+@law soda/skill-single-letter-switches
+@severity error
+@message "Skill documentation must only use single-letter sd switches."
+violation(File, Line, 1, Text) :-
+    file(File, "text"),
+    starts_with(File, ".claude/skills/sd/"),
+    md_code_span(File, Line, Text),
+    matches(Text, "^sd(\\.exe)?\\s+"),
+    matches(Text, "(^|\\s)(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z]{2,})(\\s|$|\\]|\\))"),
+    not matches(Text, "^sd(\\.exe)?\\s+.*--\\s+.*(--[A-Za-z]|-[A-Za-z]{2,})").
+violation(File, Line, 1, Content) :-
+    file(File, "text"),
+    starts_with(File, ".claude/skills/sd/"),
+    md_fence(File, Line, _, _, Content),
+    matches(Content, "(?m)^\\s*sd(\\.exe)?\\s+[^#;\\n]*\\s(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z]{2,})(\\s|$|\\]|\\))").

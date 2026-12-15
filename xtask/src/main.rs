@@ -341,9 +341,28 @@ fn run_soda_lints(root: &Path, target_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Measured across `src tests windows ui-contract xtask` at Slice 09: 963 existing narration
-/// comments. Keep this ratchet non-increasing while every other policy rule enforces zero findings.
-const CI_MAX_PROSE_COMMENTS: &str = "963";
+fn run_lawgiver(root: &Path) -> Result<()> {
+    let args = ["enforce", "-U"];
+    eprintln!("lawgiver {}", args.join(" "));
+    let status = Command::new("lawgiver")
+        .args(args)
+        .current_dir(root)
+        .status()
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "lawgiver executable not found on PATH; install via https://github.com/supermem613/lawgiver/releases/latest",
+                )
+            } else {
+                error
+            }
+        })?;
+    if !status.success() {
+        return Err(format!("lawgiver {} failed: {status}", args.join(" ")).into());
+    }
+    Ok(())
+}
 
 fn ci_soda_lints_commands() -> Vec<Vec<String>> {
     vec![
@@ -359,8 +378,6 @@ fn ci_soda_lints_commands() -> Vec<Vec<String>> {
         owned_args(&["check-structure", "src", "windows", "ui-contract", "xtask"]),
         owned_args(&[
             "check-policy",
-            "--max-prose-comments",
-            CI_MAX_PROSE_COMMENTS,
             "src",
             "tests",
             "windows",
@@ -818,7 +835,8 @@ struct StaticCiGates {
 fn run_static_ci_gates(root: &Path) -> Result<StaticCiGates> {
     let target_dir = check_test_targets(root)?;
     catalogs::check(root)?;
-    golden::check_static_guards(root)?;
+    golden::validate_registry(root)?;
+    run_lawgiver(root)?;
     let build_start = std::time::Instant::now();
     let lint_commands = ci_lint_commands();
     let (fmt_result, build_result) = std::thread::scope(|scope| {
@@ -1037,8 +1055,6 @@ mod tests {
                 vec!["check-structure", "src", "windows", "ui-contract", "xtask"],
                 vec![
                     "check-policy",
-                    "--max-prose-comments",
-                    super::CI_MAX_PROSE_COMMENTS,
                     "src",
                     "tests",
                     "windows",

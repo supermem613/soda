@@ -938,15 +938,6 @@ impl<'ast> Visit<'ast> for SleepVisitor<'_> {
         self.leave_loop();
     }
 
-    fn visit_attribute(&mut self, node: &'ast syn::Attribute) {
-        if self.all_rules && !self.summarizing {
-            if let Some(finding) = test_policy::attribute(node, &self.scope, self.in_test) {
-                self.diagnostics.push(finding);
-            }
-        }
-        visit::visit_attribute(self, node);
-    }
-
     fn visit_macro(&mut self, node: &'ast syn::Macro) {
         if self.all_rules && self.in_test && !self.summarizing {
             if let Some(finding) = test_policy::macro_call(node, &self.scope) {
@@ -1077,14 +1068,8 @@ pub(super) fn collect_ci_findings(paths: &[String]) -> Result<Vec<super::Finding
 struct ModuleGraphNode {
     canonical: PathBuf,
     is_test: bool,
-    own_platform: crate::platform_guard::PlatformContext,
     own_cfg: crate::platform_guard::CfgMatrix,
-    edges: Vec<(
-        PathBuf,
-        bool,
-        crate::platform_guard::PlatformContext,
-        crate::platform_guard::CfgMatrix,
-    )>,
+    edges: Vec<(PathBuf, bool, crate::platform_guard::CfgMatrix)>,
 }
 
 struct ParsedSourceFile {
@@ -1092,7 +1077,6 @@ struct ParsedSourceFile {
     path: PathBuf,
     canonical: PathBuf,
     syntax: syn::File,
-    text: String,
 }
 
 fn compute_test_files(graph: &[ModuleGraphNode]) -> HashSet<PathBuf> {
@@ -1102,7 +1086,7 @@ fn compute_test_files(graph: &[ModuleGraphNode]) -> HashSet<PathBuf> {
         .map(|node| node.canonical.clone())
         .collect();
     for node in graph {
-        for (child, unconditional_test, _, _) in &node.edges {
+        for (child, unconditional_test, _) in &node.edges {
             if *unconditional_test {
                 test_files.insert(child.clone());
             }
@@ -1112,7 +1096,7 @@ fn compute_test_files(graph: &[ModuleGraphNode]) -> HashSet<PathBuf> {
         let before = test_files.len();
         for node in graph {
             if test_files.contains(&node.canonical) {
-                for (child, _, _, _) in &node.edges {
+                for (child, _, _) in &node.edges {
                     test_files.insert(child.clone());
                 }
             }
@@ -1122,24 +1106,6 @@ fn compute_test_files(graph: &[ModuleGraphNode]) -> HashSet<PathBuf> {
         }
     }
     test_files
-}
-
-fn compute_platform_contexts(
-    graph: &[ModuleGraphNode],
-) -> HashMap<PathBuf, crate::platform_guard::PlatformContext> {
-    let nodes: Vec<crate::platform_guard::PlatformGraphNode> = graph
-        .iter()
-        .map(|node| crate::platform_guard::PlatformGraphNode {
-            canonical: node.canonical.clone(),
-            own_platform: node.own_platform,
-            edges: node
-                .edges
-                .iter()
-                .map(|(child, _, platform, _)| (child.clone(), *platform))
-                .collect(),
-        })
-        .collect();
-    crate::platform_guard::compute_inherited_platforms(&nodes)
 }
 
 fn compute_cfg_matrices(
@@ -1153,7 +1119,7 @@ fn compute_cfg_matrices(
             edges: node
                 .edges
                 .iter()
-                .map(|(child, _, _, cfg)| (child.clone(), *cfg))
+                .map(|(child, _, cfg)| (child.clone(), *cfg))
                 .collect(),
         })
         .collect();
@@ -1163,12 +1129,7 @@ fn compute_cfg_matrices(
 fn collect_external_module_edges_for_file(
     path: &Path,
     syntax: &syn::File,
-) -> Vec<(
-    PathBuf,
-    bool,
-    crate::platform_guard::PlatformContext,
-    crate::platform_guard::CfgMatrix,
-)> {
+) -> Vec<(PathBuf, bool, crate::platform_guard::CfgMatrix)> {
     let parent = path.parent().unwrap_or_else(|| Path::new(""));
     let root_file = matches!(
         path.file_name().and_then(|name| name.to_str()),
@@ -1183,7 +1144,6 @@ fn collect_external_module_edges_for_file(
     collect_external_module_edges(
         &syntax.items,
         false,
-        crate::platform_guard::PlatformContext::default(),
         crate::platform_guard::CfgMatrix::ALL,
         &directory,
         parent,
@@ -1199,7 +1159,7 @@ fn collect_findings_with_mode(
     let all_rules = mode == CollectMode::Policy;
     let mut sources = Vec::new();
     for path in paths {
-        collect_sources(Path::new(path), &mut sources, all_rules)?;
+        collect_sources(Path::new(path), &mut sources)?;
     }
     sources.sort();
     sources.dedup();
@@ -1217,8 +1177,6 @@ fn collect_findings_with_mode(
     );
     let errors = Mutex::new(Vec::<(usize, String)>::new());
     let resolved_test_files = OnceLock::<HashSet<PathBuf>>::new();
-    let resolved_platforms =
-        OnceLock::<HashMap<PathBuf, crate::platform_guard::PlatformContext>>::new();
     let resolved_cfgs = OnceLock::<HashMap<PathBuf, crate::platform_guard::CfgMatrix>>::new();
     let barrier = Barrier::new(workers);
 
@@ -1246,33 +1204,6 @@ fn collect_findings_with_mode(
                             continue;
                         }
                     };
-                    if all_rules && path.file_name().is_some_and(|name| name == "nextest.toml") {
-                        let normalized = super::normalized_path(path);
-                        match test_policy::config(&text) {
-                            Ok(diagnostics) => {
-                                if !diagnostics.is_empty() {
-                                    let file_findings = diagnostics
-                                        .into_iter()
-                                        .map(|diagnostic| super::Finding {
-                                            path: normalized.clone(),
-                                            diagnostic,
-                                        })
-                                        .collect();
-                                    per_file
-                                        .lock()
-                                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                                        .push((source_index, file_findings));
-                                }
-                            }
-                            Err(error) => {
-                                errors
-                                    .lock()
-                                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                                    .push((source_index, format!("{}: {error}", path.display())));
-                            }
-                        }
-                        continue;
-                    }
                     let syntax = match syn::parse_file(&text) {
                         Ok(syntax) => syntax,
                         Err(error) => {
@@ -1298,7 +1229,6 @@ fn collect_findings_with_mode(
                     };
                     let in_tests_dir = path.components().any(|part| part.as_os_str() == "tests");
                     let is_test = in_tests_dir || test_attributes(&syntax.attrs);
-                    let own_platform = crate::platform_guard::platform_from_attrs(&syntax.attrs);
                     let own_cfg = if in_tests_dir {
                         crate::platform_guard::CfgMatrix::TEST_ONLY
                             .and(crate::platform_guard::cfg_matrix_from_attrs(&syntax.attrs))
@@ -1312,7 +1242,6 @@ fn collect_findings_with_mode(
                         .push(ModuleGraphNode {
                             canonical: canonical.clone(),
                             is_test,
-                            own_platform,
                             own_cfg,
                             edges,
                         });
@@ -1321,7 +1250,6 @@ fn collect_findings_with_mode(
                         path: path.clone(),
                         canonical,
                         syntax,
-                        text,
                     });
                 }
 
@@ -1336,7 +1264,6 @@ fn collect_findings_with_mode(
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner());
                         let _ = resolved_test_files.set(compute_test_files(&nodes));
-                        let _ = resolved_platforms.set(compute_platform_contexts(&nodes));
                         let _ = resolved_cfgs.set(compute_cfg_matrices(&nodes));
                     }
                 }
@@ -1345,7 +1272,6 @@ fn collect_findings_with_mode(
                 let Some(test_files) = resolved_test_files.get() else {
                     return;
                 };
-                let platform_contexts = resolved_platforms.get();
                 let cfg_matrices = resolved_cfgs.get();
                 for parsed in local_parsed {
                     let normalized = super::normalized_path(&parsed.path);
@@ -1353,8 +1279,6 @@ fn collect_findings_with_mode(
                     let mut diagnostics =
                         lint_with_rules(&parsed.path, &parsed.syntax, inherited_test, all_rules);
                     if mode == CollectMode::Ci {
-                        diagnostics
-                            .extend(crate::golden_guards::lint(&parsed.path, &parsed.syntax));
                         diagnostics.extend(super::filter_ci_lint_diagnostics(
                             &normalized,
                             super::lint_syntax_at_path_with_test_context(
@@ -1364,22 +1288,6 @@ fn collect_findings_with_mode(
                             ),
                         ));
                     } else if all_rules {
-                        diagnostics
-                            .extend(crate::golden_guards::lint(&parsed.path, &parsed.syntax));
-                        diagnostics.extend(crate::rust_style::lint(
-                            &parsed.path,
-                            &parsed.text,
-                            &parsed.syntax,
-                            inherited_test,
-                        ));
-                        let inherited_platform = platform_contexts
-                            .and_then(|contexts| contexts.get(&parsed.canonical).copied())
-                            .unwrap_or_default();
-                        diagnostics.extend(crate::platform_guard::lint(
-                            &normalized,
-                            &parsed.syntax,
-                            inherited_platform,
-                        ));
                         let inherited_cfg = cfg_matrices
                             .and_then(|matrices| matrices.get(&parsed.canonical).copied())
                             .unwrap_or(crate::platform_guard::CfgMatrix::ALL);
@@ -1440,7 +1348,7 @@ fn collect_findings_with_mode(
                 edges: node
                     .edges
                     .into_iter()
-                    .map(|(child, _, _, cfg)| (child, cfg))
+                    .map(|(child, _, cfg)| (child, cfg))
                     .collect(),
             })
             .collect();
@@ -1470,15 +1378,9 @@ fn collect_findings_with_mode(
     Ok(findings)
 }
 
-fn collect_sources(
-    path: &Path,
-    sources: &mut Vec<std::path::PathBuf>,
-    configs: bool,
-) -> Result<(), String> {
+fn collect_sources(path: &Path, sources: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
     if path.is_file() {
-        if path.extension().is_some_and(|extension| extension == "rs")
-            || (configs && path.file_name().is_some_and(|name| name == "nextest.toml"))
-        {
+        if path.extension().is_some_and(|extension| extension == "rs") {
             sources.push(path.to_path_buf());
         }
         return Ok(());
@@ -1499,7 +1401,7 @@ fn collect_sources(
         {
             continue;
         }
-        collect_sources(&entry.path(), sources, configs)?;
+        collect_sources(&entry.path(), sources)?;
     }
     Ok(())
 }
@@ -1507,27 +1409,20 @@ fn collect_sources(
 fn collect_external_module_edges(
     items: &[syn::Item],
     in_test: bool,
-    platform: crate::platform_guard::PlatformContext,
     cfg: crate::platform_guard::CfgMatrix,
     directory: &Path,
     attribute_directory: &Path,
-    edges: &mut Vec<(
-        PathBuf,
-        bool,
-        crate::platform_guard::PlatformContext,
-        crate::platform_guard::CfgMatrix,
-    )>,
+    edges: &mut Vec<(PathBuf, bool, crate::platform_guard::CfgMatrix)>,
 ) {
     for item in items {
         let syn::Item::Mod(module) = item else {
             continue;
         };
         let in_test = in_test || test_attributes(&module.attrs);
-        let platform = platform.union(crate::platform_guard::platform_from_attrs(&module.attrs));
         let cfg = cfg.and(crate::platform_guard::cfg_matrix_from_attrs(&module.attrs));
         let nested = directory.join(module.ident.to_string());
         if let Some((_, items)) = &module.content {
-            collect_external_module_edges(items, in_test, platform, cfg, &nested, &nested, edges);
+            collect_external_module_edges(items, in_test, cfg, &nested, &nested, edges);
         } else {
             let override_path = module.attrs.iter().find_map(|attribute| {
                 if !attribute.path().is_ident("path") {
@@ -1560,7 +1455,7 @@ fn collect_external_module_edges(
                     }
                 }
                 if let Ok(canonical) = std::fs::canonicalize(normalized) {
-                    edges.push((canonical, in_test, platform, cfg));
+                    edges.push((canonical, in_test, cfg));
                 }
             }
         }

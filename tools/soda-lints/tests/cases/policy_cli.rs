@@ -42,26 +42,6 @@ impl Fixture {
         self.assert_command_findings("check-ci", &["src", "tests"], expected);
     }
 
-    fn assert_policy_fix(&self, rule: &str) {
-        let output = Command::new(env!("CARGO_BIN_EXE_soda-lints"))
-            .arg("check-policy")
-            .arg("src")
-            .arg("tests")
-            .current_dir(&self.0)
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(1));
-        let stdout = String::from_utf8(output.stdout).unwrap();
-        assert!(
-            stdout.contains(rule),
-            "missing rule {rule} in stdout: {stdout}"
-        );
-        assert!(
-            stdout.contains("Fix:"),
-            "missing Fix: guidance in stdout: {stdout}"
-        );
-    }
-
     fn assert_command_findings(
         &self,
         command: &str,
@@ -107,12 +87,6 @@ impl Drop for Fixture {
 }
 
 #[test]
-fn testing_known_double_attributes_require_real_implementations() {
-    Fixture::new("#[cfg(test)]\nmod checks {\n    #[mockall::automock]\n    trait Subject {}\n    struct MockNameAlone;\n}")
-        .assert_findings(&[("src/lib.rs",3,5,"no-known-test-doubles")]);
-}
-
-#[test]
 fn testing_network_requires_a_loopback_fixture_boundary() {
     Fixture::new("use std::net::TcpListener;\n#[test]\nfn binds() {\n    TcpListener::bind(\"0.0.0.0:0\");\n    TcpListener::bind((\"127.0.0.1\", 0));\n}")
         .assert_findings(&[("src/lib.rs",4,5,"no-unowned-test-network")]);
@@ -125,37 +99,9 @@ fn testing_recorder_polling_needs_a_completion_signal() {
 }
 
 #[test]
-fn testing_retry_attributes_do_not_hide_flakes() {
-    Fixture::new("#[test_retry::retry(3)]\n#[test]\nfn retries() {}").assert_findings(&[(
-        "src/lib.rs",
-        1,
-        1,
-        "no-flake-masking",
-    )]);
-}
-
-#[test]
 fn testing_assertion_bodies_are_not_retried_until_success() {
     Fixture::new("#[test]\nfn retries() {\n    for _ in attempts {\n        if std::panic::catch_unwind(|| assert!(ready())).is_ok() { return; }\n    }\n}")
         .assert_findings(&[("src/lib.rs",3,5,"no-flake-masking")]);
-}
-
-#[test]
-fn testing_nextest_integer_retries_are_linted_without_changing_budgets() {
-    let fixture = Fixture::new("fn product() {}");
-    fs::write(
-        fixture.0.join("tests").join("nextest.toml"),
-        "[profile.default]\nretries = 0\n[profile.ci]\nretries = 2\n",
-    )
-    .unwrap();
-    fixture.assert_findings(&[("tests/nextest.toml", 4, 1, "no-flake-masking")]);
-}
-
-#[test]
-fn testing_nextest_tables_and_literal_text_are_distinguished() {
-    let fixture = Fixture::new("fn product() {}");
-    fs::write(fixture.0.join("tests").join("nextest.toml"), "[profile.default]\nretries = 0\ndescription = '''\nretries = 7\n'''\n[profile.ci]\nretries = { backoff = \"fixed\", count = 2, delay = \"1s\" }\n").unwrap();
-    fixture.assert_findings(&[("tests/nextest.toml", 7, 1, "no-flake-masking")]);
 }
 
 #[test]
@@ -165,61 +111,9 @@ fn testing_network_mutation_does_not_keep_stale_local_ownership() {
 }
 
 #[test]
-fn style_comprehensive_profile_preserves_ui_source_findings() {
-    let fixture = Fixture::new("fn product() {}");
-    let root = fixture.0.join("windows").join("src");
-    fs::create_dir_all(&root).unwrap();
-    fs::write(root.join("lib.rs"), "// narration\nfn product() {}\n").unwrap();
-    fixture.assert_findings_in(
-        &["windows"],
-        &[("windows/src/lib.rs", 1, 1, "no-prose-comments")],
-    );
-}
-
-#[test]
-fn style_unit_return_locations_start_at_the_signature_qualifier() {
-    Fixture::new("pub async fn product() -> () {}").assert_findings(&[(
-        "src/lib.rs",
-        1,
-        5,
-        "no-explicit-unit-return",
-    )]);
-}
-
-#[test]
-fn style_rust_doc_delimiters_are_distinct_from_ordinary_comments() {
-    Fixture::new("/**/\n/// Documentation.\npub struct Subject;\n/*** narration */\n//// narration\nfn product() {}")
-        .assert_findings(&[("src/lib.rs",1,1,"no-prose-comments"),("src/lib.rs",4,1,"no-prose-comments"),("src/lib.rs",5,1,"no-prose-comments")]);
-}
-
-#[test]
 fn testing_shadowed_addresses_and_direct_reassignments_keep_their_own_evidence() {
     Fixture::new("use std::net::{TcpListener, TcpStream};\n#[test]\nfn connects() {\n    let listener = TcpListener::bind(\"127.0.0.1:0\").unwrap();\n    let mut address = listener.local_addr().unwrap();\n    { let mut address = remote; address.set_ip(other); }\n    TcpStream::connect(address);\n    { address = remote; }\n    TcpStream::connect(address);\n    address = listener.local_addr().unwrap();\n    TcpStream::connect(address);\n}")
         .assert_findings(&[("src/lib.rs",9,5,"no-unowned-test-network")]);
-}
-
-#[test]
-fn testing_invalid_nextest_configuration_reports_an_input_error() {
-    let fixture = Fixture::new("fn product() {}");
-    fs::write(
-        fixture.0.join("tests").join("nextest.toml"),
-        "[profile.default",
-    )
-    .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_soda-lints"))
-        .args(["check-policy", "src", "tests"])
-        .current_dir(&fixture.0)
-        .output()
-        .unwrap();
-    let error = String::from_utf8(output.stderr).unwrap().replace('\\', "/");
-    assert_eq!(
-        (
-            output.status.code(),
-            error.starts_with("tests/nextest.toml: parse error:")
-        ),
-        (Some(2), true),
-        "{error}"
-    );
 }
 
 #[test]
@@ -241,12 +135,6 @@ fn testing_while_borrows_invalidate_the_scrutinee_address() {
 }
 
 #[test]
-fn style_block_modules_inherit_test_context_and_keep_local_paths() {
-    Fixture::new("#[test]\nfn checks() {\n    #[path = \"../detached.rs\"]\n    mod detached;\n    #[path = \"tests/local.rs\"]\n    mod local;\n}\nfn product() {\n    #[cfg(test)]\n    #[path = \"../other.rs\"]\n    mod other;\n}")
-        .assert_findings(&[("src/lib.rs",3,5,"colocated-test-modules"),("src/lib.rs",10,5,"colocated-test-modules")]);
-}
-
-#[test]
 fn testing_ref_mut_patterns_invalidate_the_borrowed_address() {
     Fixture::new("use std::net::{TcpListener, TcpStream};\n#[test]\nfn connects() {\n    let listener = TcpListener::bind(\"127.0.0.1:0\").unwrap();\n    let mut address = listener.local_addr().unwrap();\n    TcpStream::connect(address);\n    {\n        let ref mut alias = address;\n        alias.set_ip(remote);\n    }\n    TcpStream::connect(address);\n}")
         .assert_findings(&[("src/lib.rs",11,5,"no-unowned-test-network")]);
@@ -265,79 +153,9 @@ fn testing_udp_connections_and_sends_check_the_destination_not_the_receiver() {
 }
 
 #[test]
-fn style_interpreter_lines_preserve_literal_masking() {
-    Fixture::new("#!/usr/bin/env -S rust-script 'mode\nfn main() { let raw = r#\"// literal text\"#; }\n// narration")
-        .assert_findings(&[("src/lib.rs",3,1,"no-prose-comments")]);
-}
-
-#[test]
-fn style_legal_headers_and_unicode_literals_keep_exact_comment_locations() {
-    Fixture::new("/* Permission is hereby granted, free of charge. */\nfn product() { let unicode = \"\u{e9}\"; let raw = r#\"// literal text\"#; }\n// narration")
-        .assert_findings(&[("src/lib.rs",3,1,"no-prose-comments")]);
-}
-
-#[test]
-fn style_block_scoped_globs_do_not_become_public_entrypoints() {
-    Fixture::new("pub use crate::internal::*;\nfn product() { pub use crate::internal::*; }")
-        .assert_findings(&[("src/lib.rs", 1, 1, "no-public-glob-reexports")]);
-}
-
-#[test]
-fn testing_aliases_cfg_attributes_and_unrelated_names_are_distinct() {
-    Fixture::new("use mockall::automock as generate;\n#[cfg_attr(test, generate)]\ntrait Subject {}\n#[cfg_attr(windows, generate)]\ntrait Product {}\nmod local { pub fn mock() {} }\n#[test]\nfn real() { local::mock(); }")
-        .assert_findings(&[("src/lib.rs",2,1,"no-known-test-doubles")]);
-}
-
-#[test]
 fn testing_channel_polling_is_distinct_from_blocking_signal_waits() {
     Fixture::new("use std::sync::mpsc::channel;\n#[test]\nfn waits() {\n    let (sender, receiver) = channel();\n    receiver.recv_timeout(budget);\n    loop {\n        if receiver.try_recv().is_ok() { break; }\n        std::thread::yield_now();\n    }\n}")
         .assert_findings(&[("src/lib.rs",6,5,"no-recorder-busy-poll")]);
-}
-
-#[test]
-fn testing_timeout_annotations_are_distinct_from_failure_recovery_cases() {
-    Fixture::new("#[ntest::timeout(5)]\n#[test]\nfn waits() {}\n#[test]\nfn recovery() { for case in cases { let result = std::panic::catch_unwind(|| operation(case)); assert!(result.is_err()); } }")
-        .assert_findings(&[("src/lib.rs",1,1,"no-flake-masking")]);
-}
-
-#[test]
-fn style_comments_keep_rationale_docs_and_literal_text() {
-    Fixture::new("fn product() { let raw = r#\"// literal text\"#; }\n// narration\n// WHY: Preserve the external contract.\n/// Public API documentation.\nfn documented() {}")
-        .assert_findings(&[("src/lib.rs",2,1,"no-prose-comments")]);
-}
-
-#[test]
-fn style_unit_test_modules_stay_near_their_subject() {
-    Fixture::new("#[cfg(test)]\n#[path = \"../detached.rs\"]\nmod checks;\n#[cfg(test)]\n#[path = \"tests/local.rs\"]\nmod local;")
-        .assert_findings(&[("src/lib.rs",2,1,"colocated-test-modules")]);
-}
-
-#[test]
-fn style_test_files_use_rust_names_instead_of_js_suffixes() {
-    let fixture = Fixture::new("fn product() {}");
-    fs::write(
-        fixture.0.join("tests").join("Widget.spec.rs"),
-        "fn helper() {}",
-    )
-    .unwrap();
-    fs::write(
-        fixture.0.join("tests").join("worker_tests.rs"),
-        "fn helper() {}",
-    )
-    .unwrap();
-    fixture.assert_findings(&[("tests/Widget.spec.rs", 1, 1, "rust-test-file-names")]);
-}
-
-#[test]
-fn style_public_exports_are_explicit_without_banning_private_globs() {
-    Fixture::new("pub use crate::internal::*;\npub(crate) use crate::internal::*;\nmod private { pub use crate::internal::*; }")
-        .assert_findings(&[("src/lib.rs",1,1,"no-public-glob-reexports")]);
-}
-
-#[test]
-fn style_implementations_omit_only_redundant_unit_return_types() {
-    Fixture::new("fn complete() -> () {}\nfn value() -> usize { 1 }\ntrait Contract { fn complete() -> (); }")
-        .assert_findings(&[("src/lib.rs",1,1,"no-explicit-unit-return")]);
 }
 
 #[test]
@@ -464,41 +282,6 @@ fn stresses_and_spins() {
 }
 
 #[test]
-fn policy_cli_enforces_max_prose_comments_ratchet() {
-    let fixture = Fixture::new("// narration one\n// narration two\nfn product() {}\n");
-    let pass = std::process::Command::new(env!("CARGO_BIN_EXE_soda-lints"))
-        .current_dir(&fixture.0)
-        .args(["check-policy", "--max-prose-comments", "2", "src"])
-        .output()
-        .unwrap();
-    assert_eq!(
-        pass.status.code(),
-        Some(0),
-        "ratchet at exact count must pass: stdout={} stderr={}",
-        String::from_utf8_lossy(&pass.stdout),
-        String::from_utf8_lossy(&pass.stderr)
-    );
-
-    let fail = std::process::Command::new(env!("CARGO_BIN_EXE_soda-lints"))
-        .current_dir(&fixture.0)
-        .args(["check-policy", "--max-prose-comments", "1", "src"])
-        .output()
-        .unwrap();
-    assert_eq!(
-        fail.status.code(),
-        Some(1),
-        "ratchet below count must fail: stdout={} stderr={}",
-        String::from_utf8_lossy(&fail.stdout),
-        String::from_utf8_lossy(&fail.stderr)
-    );
-    let stdout = String::from_utf8(fail.stdout).unwrap();
-    assert!(
-        stdout.contains("no-prose-comments"),
-        "failing ratchet must report prose findings: {stdout}"
-    );
-}
-
-#[test]
 fn testing_tight_wall_clock_elapsed_budgets_are_rejected() {
     Fixture::new(
         r#"use std::time::{Duration, Instant};
@@ -523,83 +306,6 @@ fn checks_timing() {
         ("src/lib.rs", 8, 5, "no-tight-wall-clock-test-budget"),
         ("src/lib.rs", 9, 5, "no-tight-wall-clock-test-budget"),
     ]);
-}
-
-#[test]
-fn platform_specific_crates_and_std_os_modules_require_cfg_gates() {
-    Fixture::new(
-        r#"use std::os::windows::fs::MetadataExt;
-
-fn unguarded_calls() {
-    let _ = soda_windows::cow::shared_bytes_for_file(10, 4096);
-    let _ = windows_spawn::Command::new("tool");
-    let _ = rustix::io::Errno::SRCH;
-    let _ = std::os::unix::fs::PermissionsExt::mode;
-}
-
-#[cfg(windows)]
-fn guarded_windows() {
-    use std::os::windows::fs::MetadataExt;
-    let _ = soda_windows::cow::shared_bytes_for_file(10, 4096);
-    let _ = windows_spawn::Command::new("tool");
-}
-
-#[cfg(unix)]
-fn guarded_unix() {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = rustix::io::Errno::SRCH;
-}
-
-#[cfg(all(windows, test))]
-fn guarded_windows_test() {
-    let _ = soda_native_test_support::guard();
-}
-"#,
-    )
-    .assert_findings(&[
-        ("src/lib.rs", 1, 27, "unguarded-platform-api"),
-        ("src/lib.rs", 4, 13, "unguarded-platform-api"),
-        ("src/lib.rs", 5, 13, "unguarded-platform-api"),
-        ("src/lib.rs", 6, 13, "unguarded-platform-api"),
-        ("src/lib.rs", 7, 13, "unguarded-platform-api"),
-    ]);
-}
-
-#[test]
-fn platform_cfg_propagates_across_external_modules_and_windows_crate_boundary() {
-    let fixture = Fixture::new(
-        r#"#[cfg(windows)]
-mod win_only;
-mod shared;
-"#,
-    );
-    fs::write(
-        fixture.0.join("src").join("win_only.rs"),
-        "pub fn ok() { let _ = soda_windows::cow::shared_bytes_for_file(10, 4096); }\n",
-    )
-    .unwrap();
-    fs::write(
-        fixture.0.join("src").join("shared.rs"),
-        "pub fn bad() { let _ = soda_windows::cow::shared_bytes_for_file(10, 4096); }\n",
-    )
-    .unwrap();
-    fs::create_dir_all(fixture.0.join("windows").join("src")).unwrap();
-    fs::write(
-        fixture.0.join("windows").join("src").join("lib.rs"),
-        r#"pub fn self_ref() { let _ = soda_windows::cow::shared_bytes_for_file(10, 4096); }
-pub fn bad_sys() { let _ = windows_sys::Win32::Foundation::FALSE; }
-#[cfg(windows)]
-pub fn ok_sys() { let _ = windows_sys::Win32::Foundation::FALSE; }
-"#,
-    )
-    .unwrap();
-    fixture.assert_findings_in(
-        &["src", "tests", "windows"],
-        &[
-            ("src/shared.rs", 1, 24, "unguarded-platform-api"),
-            ("windows/src/lib.rs", 2, 28, "unguarded-platform-api"),
-        ],
-    );
 }
 
 #[test]
@@ -773,38 +479,6 @@ pub fn only_win(_v: SharedType) {}
             ("src/lib.rs", 14, 45, "cross-platform-dead-code"),
         ],
     );
-}
-
-#[test]
-fn golden_policy_rejects_outer_allow_attribute() {
-    Fixture::new("#[allow(dead_code)]\nfn hidden() {}").assert_policy_fix("no-lint-suppression");
-}
-
-#[test]
-fn golden_policy_rejects_inner_allow_attribute() {
-    Fixture::new("#![allow(dead_code)]\nfn hidden() {}").assert_policy_fix("no-lint-suppression");
-}
-
-#[test]
-fn golden_policy_rejects_expect_attribute() {
-    Fixture::new("#[expect(dead_code)]\nfn hidden() {}").assert_policy_fix("no-lint-suppression");
-}
-
-#[test]
-fn golden_policy_rejects_ignored_test() {
-    Fixture::new("#[ignore]\nfn hidden() {}").assert_policy_fix("no-ignored-tests");
-}
-
-#[test]
-fn golden_policy_rejects_duplicate_streams_schema() {
-    Fixture::new("const STREAMS_SCHEMA_VERSION: u32 = 4;\nconst STREAMS_SCHEMA_VERSION: u32 = 5;")
-        .assert_policy_fix("single-owner-streams-schema");
-}
-
-#[test]
-fn golden_policy_rejects_unauthorized_pending_write() {
-    Fixture::new("fn save(value: Pending) { write_pending(value); }")
-        .assert_policy_fix("single-owner-pending-write");
 }
 
 #[test]

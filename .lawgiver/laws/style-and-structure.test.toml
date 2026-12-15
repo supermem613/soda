@@ -1,0 +1,154 @@
+schema_version = 1
+laws = ["style-and-structure.dl"]
+min_precision = 1.0
+min_recall = 1.0
+
+[[case]]
+name = "flags pub use glob re-export"
+law = "soda/no-public-glob-reexports"
+file = "src/ops/mod.rs"
+code = """
+pub use self::inner::*;
+"""
+expect_lines = [1]
+
+[[case]]
+name = "allows private glob import"
+law = "soda/no-public-glob-reexports"
+file = "src/ops/mod.rs"
+code = """
+use self::inner::*;
+"""
+expect = "pass"
+
+[[case]]
+name = "flags explicit unit return type"
+law = "soda/no-explicit-unit-return"
+file = "src/ops/sample.rs"
+code = """
+pub fn bad() -> () {}
+pub fn ok() {}
+"""
+expect_lines = [1]
+
+[[case]]
+name = "flags non-snake_case test filename"
+law = "soda/rust-test-file-names"
+file = "tests/cases/BadName.rs"
+code = """
+#[test]
+fn x() {}
+"""
+expect_lines = [1]
+
+[[case]]
+name = "allows snake_case test filename"
+law = "soda/rust-test-file-names"
+file = "tests/cases/good_name.rs"
+code = """
+#[test]
+fn x() {}
+"""
+expect = "pass"
+
+[[case]]
+name = "flags parent-traversal #[path] on test module"
+law = "soda/colocated-test-modules"
+file = "src/ops/sample.rs"
+code = """
+#[cfg(test)]
+#[path = "../other_tests.rs"]
+mod tests;
+"""
+expect_lines = [2]
+
+[[case]]
+name = "allows sibling #[path] on test module"
+law = "soda/colocated-test-modules"
+file = "src/ops/sample.rs"
+code = """
+#[cfg(test)]
+#[path = "sample_tests.rs"]
+mod tests;
+"""
+expect = "pass"
+
+[[case]]
+name = "allows Rust files within the 2000-line limit"
+law = "soda/long-file"
+file = "src/ops/small.rs"
+code = """
+pub fn ok() {}
+"""
+expect = "pass"
+
+[[case]]
+name = "flags directory exceeding 15 Rust entries"
+law = "soda/wide-directory"
+files = { "src/wide/f01.rs" = "", "src/wide/f02.rs" = "", "src/wide/f03.rs" = "", "src/wide/f04.rs" = "", "src/wide/f05.rs" = "", "src/wide/f06.rs" = "", "src/wide/f07.rs" = "", "src/wide/f08.rs" = "", "src/wide/f09.rs" = "", "src/wide/f10.rs" = "", "src/wide/f11.rs" = "", "src/wide/f12.rs" = "", "src/wide/f13.rs" = "", "src/wide/f14.rs" = "", "src/wide/f15.rs" = "", "src/wide/f16.rs" = "" }
+expect = "fail"
+
+[[case]]
+name = "flags sibling Rust module cycle while allowing parent mod.rs facade"
+law = "soda/module-cycle"
+files = { "src/ops/mod.rs" = """
+mod a;
+mod b;
+use self::a::run;
+pub struct Err;
+""", "src/ops/a.rs" = """
+use super::Err;
+use super::b::help;
+pub fn run() { let _ = help(); }
+""", "src/ops/b.rs" = """
+use super::a::run;
+pub fn help() { run(); }
+""" }
+expect = "fail"
+
+[[case]]
+name = "flags mockall and mockito test doubles"
+law = "soda/no-known-test-doubles"
+file = "tests/cases/sample.rs"
+code = """
+#[mockall::automock]
+trait Store {}
+
+fn bad() {
+    let _ = mockito::Server::new();
+}
+"""
+expect_lines = [1, 5]
+
+[[case]]
+name = "flags flake-masking test attributes"
+law = "soda/no-flake-masking-attrs"
+file = "tests/cases/sample.rs"
+code = """
+#[flaky_test::flaky_test]
+fn bad() {}
+"""
+expect_lines = [1]
+
+[[case]]
+name = "flags positive nextest retries while allowing zero"
+law = "soda/no-flake-masking-nextest"
+file = ".config/nextest.toml"
+code = """
+[profile.default]
+retries = 2
+
+[profile.ci]
+retries = 0
+"""
+expect_lines = [2]
+
+[[case]]
+name = "flags long and bundled sd switches in skill markdown while allowing single-letter switches"
+law = "soda/skill-single-letter-switches"
+file = ".claude/skills/sd/SKILL.md"
+code = """
+Run `sd status -s` or `sd history -m 5`.
+Never run `sd status --short` or `sd clean -fd`.
+"""
+expect_lines = [2]

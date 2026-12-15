@@ -28,17 +28,15 @@ pub(crate) fn collect_findings(paths: &[String]) -> Result<Vec<Finding>, String>
         let canonical = fs::canonicalize(&path)
             .map_err(|error| format!("{display}: canonicalize error: {error}"))?;
         let normalized = crate::normalized_path(&path);
-        let lines = text.lines().count();
         parsed_files.push(model::ParsedFile {
             path,
             canonical,
             normalized,
-            lines,
             syntax,
         });
     }
 
-    let mut findings = rules::check_layout(&parsed_files);
+    let mut findings = Vec::new();
 
     let mut covered_files = HashSet::new();
     let root_indices = crate_root_indices(&parsed_files);
