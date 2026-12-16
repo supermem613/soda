@@ -18,12 +18,14 @@
   ],
   "guard_paths": [
     "golden_paths.json",
+    ".lawgiver/lawgiver.toml",
+    ".lawgiver/laws/golden-guards.dl",
+    ".lawgiver/laws/contracts.dl",
+    ".lawgiver/laws/style-and-structure.dl",
     "xtask/src/main.rs",
     "xtask/src/golden.rs",
     "tools/soda-lints/src/main.rs",
-    "tools/soda-lints/src/golden_guards.rs",
     "tools/soda-lints/src/test_sleep.rs",
-    "tools/soda-lints/src/rust_style.rs",
     "tools/soda-lints/src/test_policy.rs",
     "tools/soda-lints/src/structure/rules.rs",
     ".github/workflows/ci.yml"

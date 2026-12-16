@@ -1,0 +1,235 @@
+schema_version = 1
+laws = ["golden-guards.dl"]
+min_precision = 1.0
+min_recall = 1.0
+
+[[case]]
+name = "flags #[allow] and #[expect] lint suppressions"
+law = "soda/no-lint-suppression"
+file = "src/sample.rs"
+code = """
+#[allow(dead_code)]
+fn hidden() {}
+
+#[expect(clippy::too_many_arguments)]
+fn loud() {}
+"""
+expect_lines = [1, 4]
+
+[[case]]
+name = "allows normal Rust attributes without lint suppression"
+law = "soda/no-lint-suppression"
+file = "src/sample.rs"
+code = """
+#[derive(Debug)]
+struct Clean;
+"""
+expect = "pass"
+
+[[case]]
+name = "flags #[ignore] tests"
+law = "soda/no-ignored-tests"
+file = "tests/cases/sample.rs"
+code = """
+#[test]
+#[ignore = "slow"]
+fn skipped_case() {}
+"""
+expect_lines = [2]
+
+[[case]]
+name = "allows enabled tests"
+law = "soda/no-ignored-tests"
+file = "tests/cases/sample.rs"
+code = """
+#[test]
+fn enabled_case() {}
+"""
+expect = "pass"
+
+[[case]]
+name = "flags write_pending outside canonical pending owners while allowing cfg(test)"
+law = "soda/single-owner-pending-write"
+file = "src/ops/other.rs"
+code = """
+pub fn bad() {
+    crate::sidecar::write_pending();
+}
+
+#[cfg(test)]
+mod tests {
+    fn helper() {
+        crate::sidecar::write_pending();
+    }
+}
+"""
+expect_lines = [2]
+
+[[case]]
+name = "allows write_pending inside src/core/sidecar.rs"
+law = "soda/single-owner-pending-write"
+file = "src/core/sidecar.rs"
+code = """
+pub fn write_pending() {}
+"""
+expect = "pass"
+
+[[case]]
+name = "flags STREAMS_SCHEMA_VERSION outside src/ops/stream.rs"
+law = "soda/single-owner-streams-schema"
+file = "src/ops/other.rs"
+code = """
+const STREAMS_SCHEMA_VERSION: u32 = 2;
+"""
+expect_lines = [1]
+
+[[case]]
+name = "allows STREAMS_SCHEMA_VERSION inside src/ops/stream.rs"
+law = "soda/single-owner-streams-schema"
+file = "src/ops/stream.rs"
+code = """
+const STREAMS_SCHEMA_VERSION: u32 = 2;
+"""
+expect = "pass"
+
+[[case]]
+name = "flags direct config write outside src/core/config/"
+law = "soda/single-owner-config-write"
+file = "src/ops/other.rs"
+code = """
+pub fn bad(config_path: &str) {
+    let _ = std::fs::write(config_path, "{}");
+}
+"""
+expect_lines = [2]
+
+[[case]]
+name = "allows config write inside src/core/config/mod.rs"
+law = "soda/single-owner-config-write"
+file = "src/core/config/mod.rs"
+code = """
+pub fn write_config_file(config_path: &str) {
+    let _ = std::fs::write(config_path, "{}");
+}
+"""
+expect = "pass"
+
+[[case]]
+name = "flags write_conflict outside canonical conflict owners"
+law = "soda/single-owner-conflict-write"
+file = "src/ops/other.rs"
+code = """
+pub fn bad() {
+    write_conflict();
+}
+"""
+expect_lines = [2]
+
+[[case]]
+name = "allows write_conflict_store inside src/state/conflicts.rs"
+law = "soda/single-owner-conflict-write"
+file = "src/state/conflicts.rs"
+code = """
+pub fn write_conflict_store() {}
+"""
+expect = "pass"
+
+[[case]]
+name = "allows valid golden_paths.json with all guards and P1-P8"
+law = "soda/golden-registry-valid"
+files = { "golden_paths.json" = """
+{
+  "version": 1,
+  "core_paths": ["Cargo.toml"],
+  "guard_paths": [
+    ".github/workflows/ci.yml",
+    "golden_paths.json",
+    ".lawgiver/lawgiver.toml",
+    ".lawgiver/laws/golden-guards.dl",
+    ".lawgiver/laws/contracts.dl",
+    ".lawgiver/laws/style-and-structure.dl",
+    "xtask/src/golden.rs",
+    "xtask/src/main.rs",
+    "tools/soda-lints/src/main.rs",
+    "tools/soda-lints/src/test_sleep.rs"
+  ],
+  "paths": [
+    { "id": "P1", "commands": ["status"], "owner_files": ["src/lib.rs"], "drift_watch_files": ["src/lib.rs"], "entry_points": ["src/lib.rs"], "spec_module": "src/lib.rs" },
+    { "id": "P2", "commands": ["diff"], "owner_files": ["src/lib.rs"], "drift_watch_files": ["src/lib.rs"], "entry_points": ["src/lib.rs"], "spec_module": "src/lib.rs" },
+    { "id": "P3", "commands": ["submit"], "owner_files": ["src/lib.rs"], "drift_watch_files": ["src/lib.rs"], "entry_points": ["src/lib.rs"], "spec_module": "src/lib.rs" },
+    { "id": "P4", "commands": ["merge"], "owner_files": ["src/lib.rs"], "drift_watch_files": ["src/lib.rs"], "entry_points": ["src/lib.rs"], "spec_module": "src/lib.rs" },
+    { "id": "P5", "commands": ["resolve"], "owner_files": ["src/lib.rs"], "drift_watch_files": ["src/lib.rs"], "entry_points": ["src/lib.rs"], "spec_module": "src/lib.rs" },
+    { "id": "P6", "commands": ["pack"], "owner_files": ["src/lib.rs"], "drift_watch_files": ["src/lib.rs"], "entry_points": ["src/lib.rs"], "spec_module": "src/lib.rs" },
+    { "id": "P7", "commands": ["undo"], "owner_files": ["src/lib.rs"], "drift_watch_files": ["src/lib.rs"], "entry_points": ["src/lib.rs"], "spec_module": "src/lib.rs" },
+    { "id": "P8", "commands": ["doctor"], "owner_files": ["src/lib.rs"], "drift_watch_files": ["src/lib.rs"], "entry_points": ["src/lib.rs"], "spec_module": "src/lib.rs" }
+  ]
+}
+""", "Cargo.toml" = "[package]\nname = \"soda\"\n", "src/lib.rs" = "", ".github/workflows/ci.yml" = "", "xtask/src/golden.rs" = "", "xtask/src/main.rs" = "", "tools/soda-lints/src/main.rs" = "", "tools/soda-lints/src/test_sleep.rs" = "" }
+expect = "pass"
+
+[[case]]
+name = "flags missing guard_paths and missing P8 in golden_paths.json"
+law = "soda/golden-registry-valid"
+files = { "golden_paths.json" = """
+{
+  "version": 1,
+  "core_paths": ["Cargo.toml"],
+  "guard_paths": [".github/workflows/ci.yml"],
+  "paths": [
+    {
+      "id": "P1",
+      "commands": ["status"],
+      "owner_files": ["src/lib.rs"],
+      "drift_watch_files": ["src/lib.rs"],
+      "entry_points": ["src/lib.rs"],
+      "spec_module": "src/lib.rs"
+    }
+  ]
+}
+""", "Cargo.toml" = "[package]\nname = \"soda\"\n", "src/lib.rs" = "", ".github/workflows/ci.yml" = "" }
+expect = "fail"
+
+[[case]]
+name = "flags continue-on-error bypass in CI workflow"
+law = "soda/no-ci-bypass"
+files = { ".github/workflows/ci.yml" = """
+jobs:
+  windows:
+    steps:
+      - run: cargo xtask ci
+        continue-on-error: true
+      - run: cargo xtask check-golden-paths --protect-guards
+  linux:
+    steps:
+      - run: cargo xtask ci
+      - run: cargo xtask check-golden-paths --protect-guards
+""", "xtask/src/main.rs" = """
+fn run_gates() {
+    run_soda_lints();
+    run_lawgiver();
+    let _ = "-Dwarnings";
+}
+""" }
+expect = "fail"
+
+[[case]]
+name = "allows clean CI workflow and xtask gate wiring"
+law = "soda/no-ci-bypass"
+files = { ".github/workflows/ci.yml" = """
+jobs:
+  windows:
+    steps:
+      - run: cargo xtask ci
+      - run: cargo xtask check-golden-paths --protect-guards
+  linux:
+    steps:
+      - run: cargo xtask ci
+      - run: cargo xtask check-golden-paths --protect-guards
+""", "xtask/src/main.rs" = """
+fn run_gates() {
+    run_soda_lints();
+    run_lawgiver();
+    let _ = "-Dwarnings";
+}
+""" }
+expect = "pass"

@@ -9,7 +9,6 @@ pub(super) struct ParsedFile {
     pub(super) path: PathBuf,
     pub(super) canonical: PathBuf,
     pub(super) normalized: String,
-    pub(super) lines: usize,
     pub(super) syntax: syn::File,
 }
 
@@ -91,9 +90,7 @@ pub(super) struct WorkingFn {
 pub(super) struct Reference {
     pub(super) from_module: ModuleId,
     pub(super) from_thing: Option<ThingId>,
-    pub(super) target_module: ModuleId,
     pub(super) target_thing: Option<ThingId>,
-    pub(super) symbol: String,
     pub(super) file_index: usize,
     pub(super) line: usize,
     pub(super) column: usize,
@@ -591,16 +588,13 @@ impl CrateModel {
             .map(|(alias, target)| (alias.clone(), target.clone()))
             .collect();
         for (_alias, target) in imports {
-            if let Some((target_module, target_thing)) =
+            if let Some((_target_module, target_thing)) =
                 self.resolve_segments(module_id, &target.segments, 0)
             {
-                let symbol = target.segments.join("::");
                 self.references.push(Reference {
                     from_module: module_id,
                     from_thing: None,
-                    target_module,
                     target_thing,
-                    symbol,
                     file_index: target.file_index,
                     line: target.line,
                     column: target.column,
@@ -610,16 +604,13 @@ impl CrateModel {
 
         let globs = self.modules[module_id.0].glob_targets.clone();
         for glob in globs {
-            if let Some((target_module, target_thing)) =
+            if let Some((_target_module, target_thing)) =
                 self.resolve_segments(module_id, &glob.segments, 0)
             {
-                let symbol = format!("{}::*", glob.segments.join("::"));
                 self.references.push(Reference {
                     from_module: module_id,
                     from_thing: None,
-                    target_module,
                     target_thing,
-                    symbol,
                     file_index: glob.file_index,
                     line: glob.line,
                     column: glob.column,
@@ -739,43 +730,6 @@ impl CrateModel {
             descendant = parent;
         }
         false
-    }
-
-    pub(super) fn sibling_pair(
-        &self,
-        from: ModuleId,
-        to: ModuleId,
-    ) -> Option<(ModuleId, ModuleId, ModuleId)> {
-        if from == to || self.is_ancestor(from, to) || self.is_ancestor(to, from) {
-            return None;
-        }
-        let from_chain = self.ancestor_chain(from);
-        let to_chain = self.ancestor_chain(to);
-        let mut common_depth = 0;
-        while common_depth < from_chain.len()
-            && common_depth < to_chain.len()
-            && from_chain[common_depth] == to_chain[common_depth]
-        {
-            common_depth += 1;
-        }
-        if common_depth == 0 || common_depth >= from_chain.len() || common_depth >= to_chain.len() {
-            return None;
-        }
-        Some((
-            from_chain[common_depth - 1],
-            from_chain[common_depth],
-            to_chain[common_depth],
-        ))
-    }
-
-    fn ancestor_chain(&self, mut module: ModuleId) -> Vec<ModuleId> {
-        let mut chain = vec![module];
-        while let Some(parent) = self.modules[module.0].parent {
-            chain.push(parent);
-            module = parent;
-        }
-        chain.reverse();
-        chain
     }
 
     pub(super) fn thing_display(&self, thing_id: ThingId) -> String {
@@ -1072,7 +1026,7 @@ impl<'a> ReferenceCollector<'a> {
         if check_local_shadow && segments.len() == 1 && self.is_local_shadowed(&segments[0]) {
             return;
         }
-        let Some((target_module, target_thing)) =
+        let Some((_target_module, target_thing)) =
             self.model.resolve_segments(self.module_id, &segments, 0)
         else {
             return;
@@ -1081,9 +1035,7 @@ impl<'a> ReferenceCollector<'a> {
         self.model.references.push(Reference {
             from_module: self.module_id,
             from_thing: self.current_thing,
-            target_module,
             target_thing,
-            symbol: segments.join("::"),
             file_index: self.file_index,
             line: start.line,
             column: start.column + 1,

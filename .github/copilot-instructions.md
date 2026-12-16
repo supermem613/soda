@@ -18,7 +18,6 @@ Targeted `cargo test --lib <filter>` does not run `rustfmt`, Clippy `-D warnings
 
 ## Repo lint & cross-platform rules
 
-- **Comments (`no-prose-comments`):** Do not add plain `//` narration comments. Use `///` doc comments on items or `// WHY:` / `// INVARIANT:` / `// SAFETY:` / `// WARNING:` for non-obvious rationale.
 - **File length (`long-file`):** Keep files in `src/`, `windows/`, `ui-contract/`, and `xtask/` at or below 2000 lines; extract large test suites into sibling `*_tests.rs` modules.
 - **Unchecked failure (`no-unchecked-failure`):** Do not use `.unwrap()` or `.expect()` in `src/` (including tests). Use `.required(...)` / `.required_err(...)` in `src/` tests.
 - **Environment variables (`no-environment-config`):** Do not read process env vars in `src/` outside explicitly allowlisted OS boundaries in `tools/soda-lints/src/main.rs`.

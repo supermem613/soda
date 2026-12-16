@@ -1,0 +1,291 @@
+// Golden path, single-owner, and CI guard integrity laws for Soda.
+
+@law soda/no-lint-suppression
+@severity error
+@lang rust
+@locked true
+@message "Remove the lint suppression and fix the underlying lint instead of using #[allow] or #[expect]."
+in_owned_rust(File) :-
+    file(File, "rust"),
+    matches(File, "^(src|tests|windows|ui-contract|xtask|tools)/").
+violation(File, Line, Col, Text) :-
+    in_owned_rust(File),
+    suppression(File, Line, Col, Text).
+
+@law soda/no-ignored-tests
+@severity error
+@lang rust
+@locked true
+@message "Ignored test hides failures from normal CI. Fix: remove #[ignore] and keep the test enabled."
+in_owned_rust(File) :-
+    file(File, "rust"),
+    matches(File, "^(src|tests|windows|ui-contract|xtask|tools)/").
+violation(File, Line, Col, Name) :-
+    in_owned_rust(File),
+    ignored_test(File, Line, Col, Name).
+
+@law soda/single-owner-pending-write
+@severity error
+@lang rust
+@locked true
+@message "Pending-state writes must stay behind the canonical persistence owner. Fix: route pending persistence through src/core/sidecar.rs or src/state/workspace_store/."
+non_test_src(File) :-
+    file(File, "rust"),
+    starts_with(File, "src/"),
+    not contains(File, "/tests/"),
+    not ends_with(File, "/tests.rs"),
+    not ends_with(File, "_tests.rs").
+pending_owner(File) :-
+    file(File, "rust"),
+    matches(File, "^src/(core/sidecar|state/sidecar/|state/workspace_store/|state/workspace_repair\\.rs$|inspect/diff\\.rs$|inspect/status\\.rs$|ops/recovery\\.rs$|ops/stream\\.rs$)").
+violation(File, Line, Col, "def write_pending") :-
+    non_test_src(File),
+    not pending_owner(File),
+    rust_def(File, Line, Col, "write_pending", Kind, _, false),
+    matches(Kind, "^(fn|method)$").
+violation(File, Line, Col, Callee) :-
+    non_test_src(File),
+    not pending_owner(File),
+    call(File, Line, Col, Callee, false),
+    matches(Callee, "(^|::)write_pending$").
+violation(File, Line, Col, "write_pending") :-
+    non_test_src(File),
+    not pending_owner(File),
+    method_call(File, Line, Col, "write_pending", _, false).
+
+@law soda/single-owner-streams-schema
+@severity error
+@lang rust
+@locked true
+@message "Multiple stream schema owners make upgrades ambiguous. Fix: define STREAMS_SCHEMA_VERSION only in src/ops/stream.rs."
+non_test_src(File) :-
+    file(File, "rust"),
+    starts_with(File, "src/"),
+    not contains(File, "/tests/"),
+    not ends_with(File, "/tests.rs"),
+    not ends_with(File, "_tests.rs").
+violation(File, Line, Col, "STREAMS_SCHEMA_VERSION") :-
+    non_test_src(File),
+    File != "src/ops/stream.rs",
+    rust_const(File, Line, Col, "STREAMS_SCHEMA_VERSION", _, false).
+
+@law soda/single-owner-config-write
+@severity error
+@lang rust
+@locked true
+@message "Config-file writes must stay behind the canonical config owner. Fix: move config persistence to src/core/config/ and use write_config_file."
+non_test_src(File) :-
+    file(File, "rust"),
+    starts_with(File, "src/"),
+    not contains(File, "/tests/"),
+    not ends_with(File, "/tests.rs"),
+    not ends_with(File, "_tests.rs").
+config_owner(File) :-
+    file(File, "rust"),
+    starts_with(File, "src/core/config/").
+violation(File, Line, Col, Name) :-
+    non_test_src(File),
+    not config_owner(File),
+    rust_def(File, Line, Col, Name, Kind, _, false),
+    matches(Kind, "^(fn|method)$"),
+    matches(Name, "^(write_config|save_repo_config|write_config_file)$").
+violation(File, Line, Col, Callee) :-
+    non_test_src(File),
+    not config_owner(File),
+    call(File, Line, Col, Callee, false),
+    matches(Callee, "(^|::)(write_config|save_repo_config|write_config_file)$").
+violation(File, Line, Col, Method) :-
+    non_test_src(File),
+    not config_owner(File),
+    method_call(File, Line, Col, Method, _, false),
+    matches(Method, "^(write_config|save_repo_config|write_config_file)$").
+violation(File, Line, Col, Callee) :-
+    non_test_src(File),
+    not config_owner(File),
+    rust_call_arg(File, Line, Col, Callee, 0, _, ArgText, false),
+    matches(Callee, "(^|::)(write|write_json_atomic|write_text_atomic|write_bytes_atomic|write_atomic|create)$"),
+    matches(ArgText, "(^|[^A-Za-z0-9_])(config_path|profile_config_path|workspace_config_path)([^A-Za-z0-9_]|$)|(^|[/\\\\])config\\.json$").
+violation(File, Line, Col, Chain) :-
+    non_test_src(File),
+    not config_owner(File),
+    rust_method_chain(File, Line, Col, _, "open", Chain, false),
+    matches(Chain, "\\.(write|create|create_new|append|truncate)\\("),
+    rust_call_arg(File, Line, Col, _, 0, _, ArgText, false),
+    matches(ArgText, "(^|[^A-Za-z0-9_])(config_path|profile_config_path|workspace_config_path)([^A-Za-z0-9_]|$)|(^|[/\\\\])config\\.json$").
+
+@law soda/single-owner-conflict-write
+@severity error
+@lang rust
+@locked true
+@message "Conflict-file writes must stay behind the canonical conflict-store owner. Fix: persist conflicts through src/state/conflicts.rs::write_conflict_store."
+non_test_src(File) :-
+    file(File, "rust"),
+    starts_with(File, "src/"),
+    not contains(File, "/tests/"),
+    not ends_with(File, "/tests.rs"),
+    not ends_with(File, "_tests.rs").
+conflict_owner(File) :-
+    file(File, "rust"),
+    matches(File, "^src/(state/conflicts\\.rs$|core/sidecar)").
+violation(File, Line, Col, Name) :-
+    non_test_src(File),
+    not conflict_owner(File),
+    rust_def(File, Line, Col, Name, Kind, _, false),
+    matches(Kind, "^(fn|method)$"),
+    matches(Name, "^(write_conflict|write_conflicts|write_conflict_store)$").
+violation(File, Line, Col, Callee) :-
+    non_test_src(File),
+    not conflict_owner(File),
+    call(File, Line, Col, Callee, false),
+    matches(Callee, "(^|::)(write_conflict|write_conflicts)$").
+violation(File, Line, Col, Method) :-
+    non_test_src(File),
+    not conflict_owner(File),
+    method_call(File, Line, Col, Method, _, false),
+    matches(Method, "^(write_conflict|write_conflicts|write_conflict_store)$").
+
+@law soda/golden-registry-valid
+@severity error
+@locked true
+@message "golden_paths.json contract violation. Fix: repair golden_paths.json so all P1-P8 entries, guard_paths, commands, and file paths stay valid."
+has_valid_version() :-
+    json_value("golden_paths.json", "version", "1").
+violation("golden_paths.json", 1, 1, "version must be 1") :-
+    file("golden_paths.json", "json"),
+    not has_valid_version().
+required_guard(".github/workflows/ci.yml").
+required_guard("golden_paths.json").
+required_guard(".lawgiver/lawgiver.toml").
+required_guard("xtask/src/golden.rs").
+required_guard("xtask/src/main.rs").
+required_guard(".lawgiver/laws/golden-guards.dl").
+required_guard(".lawgiver/laws/contracts.dl").
+required_guard(".lawgiver/laws/style-and-structure.dl").
+required_guard("tools/soda-lints/src/main.rs").
+required_guard("tools/soda-lints/src/test_sleep.rs").
+guard_listed(G) :-
+    json_value("golden_paths.json", "guard_paths[]", G).
+violation("golden_paths.json", 1, 1, G) :-
+    file("golden_paths.json", "json"),
+    required_guard(G),
+    not guard_listed(G).
+required_path_id("P1").
+required_path_id("P2").
+required_path_id("P3").
+required_path_id("P4").
+required_path_id("P5").
+required_path_id("P6").
+required_path_id("P7").
+required_path_id("P8").
+path_id_present(Id) :-
+    json_value("golden_paths.json", "paths[].id", Id).
+violation("golden_paths.json", 1, 1, Id) :-
+    file("golden_paths.json", "json"),
+    required_path_id(Id),
+    not path_id_present(Id).
+path_file_exists(P) :-
+    repo_file(P).
+path_file_exists(P) :-
+    repo_file(F),
+    ends_with(P, "/"),
+    starts_with(F, P).
+registry_path(Line, P) :-
+    data_scalar("golden_paths.json", Line, NodePath, P, "string"),
+    matches(NodePath, "^(core_paths|guard_paths)\\[\\d+\\]$|^paths\\[\\d+\\]\\.(owner_files|drift_watch_files|entry_points)\\[\\d+\\]$|^paths\\[\\d+\\]\\.spec_module$").
+// Lawgiver skips .lawgiver/ during repo scans so laws do not lint themselves;
+// xtask::golden::validate_registry verifies .lawgiver/* disk existence.
+violation("golden_paths.json", Line, 1, P) :-
+    registry_path(Line, P),
+    not starts_with(P, ".lawgiver/"),
+    not path_file_exists(P).
+path_command(Idx, Line, Cmd) :-
+    data_array_item("golden_paths.json", _, "paths", Idx, PathObj, "object"),
+    data_field("golden_paths.json", _, PathObj, "commands", CmdArr, "array"),
+    data_array_item("golden_paths.json", _, CmdArr, _, CmdNode, "string"),
+    data_scalar("golden_paths.json", Line, CmdNode, Cmd, "string").
+violation("golden_paths.json", Line, 1, Cmd) :-
+    path_command(Idx1, Line, Cmd),
+    path_command(Idx2, _, Cmd),
+    Idx1 != Idx2.
+path_owner_file(Idx, P) :-
+    data_array_item("golden_paths.json", _, "paths", Idx, PathObj, "object"),
+    data_field("golden_paths.json", _, PathObj, "owner_files", Arr, "array"),
+    data_array_item("golden_paths.json", _, Arr, _, Node, "string"),
+    data_scalar("golden_paths.json", _, Node, P, "string").
+path_drift_file(Idx, Line, P) :-
+    data_array_item("golden_paths.json", _, "paths", Idx, PathObj, "object"),
+    data_field("golden_paths.json", _, PathObj, "drift_watch_files", Arr, "array"),
+    data_array_item("golden_paths.json", _, Arr, _, Node, "string"),
+    data_scalar("golden_paths.json", Line, Node, P, "string").
+violation("golden_paths.json", Line, 1, P) :-
+    path_drift_file(Idx, Line, P),
+    not path_owner_file(Idx, P).
+
+@law soda/no-ci-bypass
+@severity error
+@locked true
+@message "CI or guard integrity violation. Fix: remove bypass tokens and keep CI, xtask, Clippy -Dwarnings, Lawgiver, and soda-lints gates authoritative."
+// 1. Disallow bypass tokens in CI workflow and guard Rust sources.
+violation(".github/workflows/ci.yml", Line, 1, Val) :-
+    data_scalar(".github/workflows/ci.yml", Line, _, Val, _),
+    matches(Val, "continue-on-error:\\s*true|--no-verify|\\|\\|\\s*true|;\\s*true|--\\s+--skip|SKIP_GOLDEN|BYPASS_GOLDEN|SODA_SKIP_LINTS|SKIP_LAWGIVER").
+violation(".github/workflows/ci.yml", Line, 1, "continue-on-error: true") :-
+    data_field(".github/workflows/ci.yml", Line, _, "continue-on-error", ChildPath, _),
+    data_scalar(".github/workflows/ci.yml", _, ChildPath, "true", _).
+guard_rust_file("xtask/src/main.rs").
+guard_rust_file("tools/soda-lints/src/main.rs").
+guard_rust_file("tools/soda-lints/src/test_sleep.rs").
+violation(File, Line, Col, Val) :-
+    guard_rust_file(File),
+    string_lit(File, Line, Col, Val),
+    matches(Val, "continue-on-error:\\s*true|--no-verify|\\|\\|\\s*true|;\\s*true|--\\s+--skip|SKIP_GOLDEN|BYPASS_GOLDEN|SODA_SKIP_LINTS|SKIP_LAWGIVER").
+// 2. Both windows and linux CI jobs must invoke xtask CI and protected check-golden-paths.
+win_runs_xtask_ci() :-
+    yaml_value(".github/workflows/ci.yml", Key, Val),
+    starts_with(Key, "jobs.windows.steps[].run"),
+    matches(Val, "(cargo xtask ci|xtask\\.exe ci)").
+violation(".github/workflows/ci.yml", 1, 1, "jobs.windows must run xtask ci") :-
+    file(".github/workflows/ci.yml", "yaml"),
+    not win_runs_xtask_ci().
+win_checks_golden() :-
+    yaml_value(".github/workflows/ci.yml", Key, Val),
+    starts_with(Key, "jobs.windows.steps[].run"),
+    contains(Val, "check-golden-paths"),
+    contains(Val, "--protect-guards").
+violation(".github/workflows/ci.yml", 1, 1, "jobs.windows must run check-golden-paths --protect-guards") :-
+    file(".github/workflows/ci.yml", "yaml"),
+    not win_checks_golden().
+linux_runs_xtask_ci() :-
+    yaml_value(".github/workflows/ci.yml", Key, Val),
+    starts_with(Key, "jobs.linux.steps[].run"),
+    matches(Val, "(cargo xtask ci|xtask\\.exe ci)").
+violation(".github/workflows/ci.yml", 1, 1, "jobs.linux must run xtask ci") :-
+    file(".github/workflows/ci.yml", "yaml"),
+    not linux_runs_xtask_ci().
+linux_checks_golden() :-
+    yaml_value(".github/workflows/ci.yml", Key, Val),
+    starts_with(Key, "jobs.linux.steps[].run"),
+    contains(Val, "check-golden-paths"),
+    contains(Val, "--protect-guards").
+violation(".github/workflows/ci.yml", 1, 1, "jobs.linux must run check-golden-paths --protect-guards") :-
+    file(".github/workflows/ci.yml", "yaml"),
+    not linux_checks_golden().
+// 3. xtask/src/main.rs must enforce Lawgiver, soda-lints, and Clippy -Dwarnings in non-test code.
+xtask_calls_soda_lints() :-
+    call("xtask/src/main.rs", _, _, Callee, false),
+    matches(Callee, "(^|::)(run_soda_lints|ci_soda_lints_invocations)$").
+violation("xtask/src/main.rs", 1, 1, "xtask/src/main.rs must invoke run_soda_lints") :-
+    file("xtask/src/main.rs", "rust"),
+    not xtask_calls_soda_lints().
+xtask_calls_lawgiver() :-
+    call("xtask/src/main.rs", _, _, Callee, false),
+    matches(Callee, "(^|::)run_lawgiver$").
+violation("xtask/src/main.rs", 1, 1, "xtask/src/main.rs must invoke run_lawgiver") :-
+    file("xtask/src/main.rs", "rust"),
+    not xtask_calls_lawgiver().
+xtask_has_clippy_deny() :-
+    string_lit("xtask/src/main.rs", _, _, Val),
+    matches(Val, "^-D\\s*warnings$").
+violation("xtask/src/main.rs", 1, 1, "xtask/src/main.rs must pass -Dwarnings to Clippy") :-
+    file("xtask/src/main.rs", "rust"),
+    not xtask_has_clippy_deny().

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Follow this path for every change in Soda. Machine-enforced rules live in code (`tools/soda-lints/`, `xtask/`, `tests/`), not prose.
+Follow this path for every change in Soda. Machine-enforced rules live in code (`.lawgiver/laws/`, `tools/soda-lints/`, `xtask/`, `tests/`), not prose.
 
 ## What Done Looks Like
 
@@ -28,7 +28,7 @@ cargo test --test integration golden_
 cargo test --test integration golden_specs_p1_p4::p1_
 cargo test --test integration golden_e2e_and_fuzz::p1_
 
-# 5. Static gate (fmt, Clippy -Dwarnings, catalogs, test targets, static guards, soda-lints)
+# 5. Static gate (fmt, Clippy -Dwarnings, catalogs, test targets, Lawgiver laws, soda-lints)
 cargo fmt --all
 cargo xtask lint
 
@@ -57,7 +57,7 @@ Canonical machine-readable registry: `golden_paths.json` (`core_paths`, `guard_p
 
 There are no separate ADR prose files. Every architectural law is executable and self-documenting in code:
 
-- **Single owners & unskippable AST/CI guards**: `tools/soda-lints/src/golden_guards.rs` (`no-lint-suppression`, `no-ignored-tests`, `single-owner-pending-write`, `single-owner-streams-schema`, `single-owner-config-write`, `single-owner-conflict-write`, `guard-integrity`), `tools/soda-lints/src/main.rs`, `tools/soda-lints/src/test_sleep.rs`, `xtask/src/golden.rs`, `xtask/src/main.rs`, `.github/workflows/ci.yml`.
+- **Single owners & unskippable contract/AST/CI guards**: `.lawgiver/laws/golden-guards.dl` (`soda/no-lint-suppression`, `soda/no-ignored-tests`, `soda/single-owner-pending-write`, `soda/single-owner-streams-schema`, `soda/single-owner-config-write`, `soda/single-owner-conflict-write`, `soda/golden-registry-valid`, `soda/no-ci-bypass`), `.lawgiver/laws/contracts.dl`, `.lawgiver/laws/style-and-structure.dl`, `tools/soda-lints/src/main.rs`, `tools/soda-lints/src/test_sleep.rs`, `xtask/src/golden.rs`, `xtask/src/main.rs`, `.github/workflows/ci.yml`.
 - **Formal state-machine specs & calibration proofs**:
   - Zero-dependency oracle harness (bounded BFS, deterministic shrinker, calibration runner): `tests/support/oracle.rs`, `tests/cases/golden_oracle_harness.rs`.
   - Path laws, independent reference models, must-fail broken configs, and real `sd` write-trace checks: `tests/cases/golden_specs_p1_p4.rs`, `tests/cases/golden_specs_p5_p8.rs`.

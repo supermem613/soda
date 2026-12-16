@@ -249,16 +249,7 @@ pub(super) fn call(call: &syn::ExprCall, scope: &Scope) -> Option<Diagnostic> {
         ["std" | "tokio", "net", "UdpSocket", "send_to"] => 2,
         _ => 0,
     };
-    if matches!(
-        parts(&path).as_slice(),
-        ["mockito", "mock"]
-            | ["mockito", "Server", "new" | "new_async"]
-            | ["wiremock", "Mock", "given"]
-            | ["httpmock", "MockServer", "start" | "start_async"]
-            | ["mockers", "Scenario", "new"]
-    ) {
-        Some(diagnostic("no-known-test-doubles", "use the real implementation and an owned fixture instead of a known behavior-replacing mock", call.span()))
-    } else if network(&path)
+    if network(&path)
         && !call
             .args
             .iter()
@@ -285,50 +276,6 @@ pub(super) fn method_call(call: &syn::ExprMethodCall, scope: &Scope) -> Option<D
         _ => return None,
     };
     (!destination.is_some_and(|argument| loopback(argument,scope))).then(|| diagnostic("no-unowned-test-network", "use a literal loopback destination or an address derived from an owned loopback fixture",call.span()))
-}
-
-fn attribute_path(path: &syn::Path, scope: &Scope) -> Option<(&'static str, &'static str)> {
-    let path = scope.resolve(path)?;
-    match parts(&path).as_slice() {
-        ["mockall", "automock"] | ["mocktopus", "macros", "mockable"] => Some((
-            "no-known-test-doubles",
-            "use the real implementation instead of generating behavior-replacing test mocks",
-        )),
-        ["test_retry", "retry"] | ["flaky_test", "flaky_test"] | ["ntest", "timeout"] => Some((
-            "no-flake-masking",
-            "fix the test completion contract instead of retrying a test or overriding its timeout",
-        )),
-        _ => None,
-    }
-}
-
-pub(super) fn attribute(
-    attribute: &syn::Attribute,
-    scope: &Scope,
-    in_test: bool,
-) -> Option<Diagnostic> {
-    let matched = if attribute.path().is_ident("cfg_attr") {
-        let arguments = attribute
-            .parse_args_with(
-                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
-            )
-            .ok()?;
-        if !arguments
-            .first()
-            .is_some_and(crate::test_sleep::test_only_cfg)
-        {
-            return None;
-        }
-        arguments
-            .iter()
-            .skip(1)
-            .find_map(|meta| attribute_path(meta.path(), scope))
-    } else if in_test {
-        attribute_path(attribute.path(), scope)
-    } else {
-        None
-    };
-    matched.map(|(rule, message)| diagnostic(rule, message, attribute.span()))
 }
 
 struct AssertCondition(syn::Expr);
@@ -477,21 +424,7 @@ fn tight_wall_clock_assert(node: &syn::Macro, scope: &Scope) -> Option<Diagnosti
 }
 
 pub(super) fn macro_call(node: &syn::Macro, scope: &Scope) -> Option<Diagnostic> {
-    if let Some(finding) = tight_wall_clock_assert(node, scope) {
-        return Some(finding);
-    }
-    let path = scope.resolve(&node.path)?;
-    matches!(
-        parts(&path).as_slice(),
-        ["mockall", "mock"] | ["mockers", "mock"]
-    )
-    .then(|| {
-        diagnostic(
-            "no-known-test-doubles",
-            "use the real implementation instead of a behavior-replacing mock macro",
-            node.span(),
-        )
-    })
+    tight_wall_clock_assert(node, scope)
 }
 
 pub(super) fn assertion_retry(node: &syn::ExprIf, scope: &Scope) -> bool {
@@ -539,62 +472,6 @@ pub(super) fn assertion_retry(node: &syn::ExprIf, scope: &Scope) -> bool {
     let mut exits = Exits(false);
     exits.visit_block(&node.then_branch);
     assertions.0 && exits.0
-}
-
-pub(super) fn config(source: &str) -> Result<Vec<Diagnostic>, String> {
-    #[derive(serde::Deserialize)]
-    struct Config {
-        #[serde(default)]
-        profile: std::collections::BTreeMap<String, Profile>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Profile {
-        retries: Option<toml::Spanned<toml::Value>>,
-        #[serde(default)]
-        overrides: Vec<Profile>,
-    }
-    fn inspect(
-        profile: &Profile,
-        source: &str,
-        findings: &mut Vec<Diagnostic>,
-    ) -> Result<(), String> {
-        if let Some(retries) = &profile.retries {
-            let count = retries.get_ref().as_integer().or_else(|| {
-                retries
-                    .get_ref()
-                    .get("count")
-                    .and_then(toml::Value::as_integer)
-            });
-            if count.is_some_and(|count| count > 0) {
-                let before = source
-                    .get(..retries.span().start)
-                    .ok_or("invalid source span for test retry configuration")?;
-                let line = before.bytes().filter(|byte| *byte == b'\n').count() + 1;
-                let text = source
-                    .lines()
-                    .nth(line - 1)
-                    .ok_or("invalid source line for test retry configuration")?;
-                findings.push(Diagnostic {
-                    rule: "no-flake-masking",
-                    message: std::borrow::Cow::Borrowed(
-                        "disable test retries and fix the failing completion contract",
-                    ),
-                    line,
-                    column: text.len() - text.trim_start().len() + 1,
-                });
-            }
-        }
-        for item in &profile.overrides {
-            inspect(item, source, findings)?;
-        }
-        Ok(())
-    }
-    let config: Config = toml::from_str(source).map_err(|error| format!("parse error: {error}"))?;
-    let mut findings = Vec::new();
-    for profile in config.profile.values() {
-        inspect(profile, source, &mut findings)?;
-    }
-    Ok(findings)
 }
 
 fn is_temp_dir_call(expr: &syn::Expr, scope: &Scope) -> bool {

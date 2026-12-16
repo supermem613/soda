@@ -85,90 +85,6 @@ impl Drop for StructureFixture {
 }
 
 #[test]
-fn module_cycle_detects_direct_sibling_cycle_with_witness() {
-    let fixture = StructureFixture::new();
-    fixture
-        .write("src/lib.rs", "mod alpha;\nmod beta;\n")
-        .write(
-            "src/alpha.rs",
-            "use crate::beta::Beta;\npub struct Alpha { pub b: Option<Box<Beta>> }\n",
-        )
-        .write(
-            "src/beta.rs",
-            "use crate::alpha::Alpha;\npub struct Beta { pub a: Option<Box<Alpha>> }\n",
-        );
-
-    let (code, findings, stderr) = fixture.run(&["src"]);
-    assert_eq!(code, Some(1), "stderr: {stderr}");
-    let cycle = findings
-        .iter()
-        .find(|f| f.3 == "module-cycle")
-        .expect("expected module-cycle finding");
-    assert!(
-        cycle.4.contains("alpha -> beta -> alpha"),
-        "expected shortest cycle witness in message, got: {}",
-        cycle.4
-    );
-}
-
-#[test]
-fn module_cycle_detects_three_module_cycle() {
-    let fixture = StructureFixture::new();
-    fixture
-        .write("src/lib.rs", "mod a;\nmod b;\nmod c;\n")
-        .write("src/a.rs", "pub fn go() { crate::b::go(); }\n")
-        .write("src/b.rs", "pub fn go() { crate::c::go(); }\n")
-        .write("src/c.rs", "pub fn go() { crate::a::go(); }\n");
-
-    let (code, findings, stderr) = fixture.run(&["src"]);
-    assert_eq!(code, Some(1), "stderr: {stderr}");
-    let cycle = findings
-        .iter()
-        .find(|f| f.3 == "module-cycle")
-        .expect("expected module-cycle finding");
-    assert!(
-        cycle.4.contains("a -> b -> c -> a"),
-        "expected 3-module cycle witness, got: {}",
-        cycle.4
-    );
-}
-
-#[test]
-fn module_cycle_accepts_acyclic_dag_and_ignores_test_back_edges() {
-    let fixture = StructureFixture::new();
-    fixture
-        .write("src/lib.rs", "mod a;\nmod b;\nmod c;\n")
-        .write(
-            "src/a.rs",
-            "pub fn entry() { crate::b::work(); crate::c::finish(); }\n",
-        )
-        .write(
-            "src/b.rs",
-            "pub fn work() { crate::c::finish(); }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks() { crate::a::entry(); }\n}\n",
-        )
-        .write("src/c.rs", "pub fn finish() {}\n");
-
-    fixture.assert_rules(&[]);
-}
-
-#[test]
-fn module_cycle_ignores_parent_child_references() {
-    let fixture = StructureFixture::new();
-    fixture
-        .write("src/lib.rs", "mod parent;\n")
-        .write(
-            "src/parent.rs",
-            "mod child;\npub fn top() { child::leaf(); }\npub fn helper() {}\n",
-        )
-        .write(
-            "src/parent/child.rs",
-            "pub fn leaf() { super::helper(); }\n",
-        );
-
-    fixture.assert_rules(&[]);
-}
-
-#[test]
 fn tangle_detects_cross_module_item_cycle_and_survives_impl_move() {
     let baseline = StructureFixture::new();
     baseline
@@ -332,36 +248,6 @@ fn shallow_module_flags_wide_exposed_parent_module_and_accepts_deep_one() {
             "pub(super) fn step_one() { a(); b(); c(); }\nfn a() { let _ = 1; }\nfn b() { let _ = 2; }\nfn c() { let _ = 3; }\n",
         );
     deep.assert_rules(&[]);
-}
-
-#[test]
-fn wide_directory_flags_above_limit_and_accepts_at_limit() {
-    let at_limit = StructureFixture::new();
-    let mut lib = String::new();
-    for i in 1..=14 {
-        lib.push_str(&format!("mod m{i};\n"));
-        at_limit.write(&format!("src/m{i}.rs"), "pub fn f() {}\n");
-    }
-    at_limit.write("src/lib.rs", &lib);
-    at_limit.assert_rules(&[]);
-
-    lib.push_str("mod m15;\n");
-    at_limit
-        .write("src/m15.rs", "pub fn f() {}\n")
-        .write("src/lib.rs", &lib);
-    at_limit.assert_rules(&["wide-directory"]);
-}
-
-#[test]
-fn long_file_flags_above_limit_and_accepts_at_limit() {
-    let fixture = StructureFixture::new();
-    let at_limit = "fn ok() {}\n".to_owned() + &"\n".repeat(1999);
-    fixture.write("src/lib.rs", &at_limit);
-    fixture.assert_rules(&[]);
-
-    let over_limit = "fn ok() {}\n".to_owned() + &"\n".repeat(2000);
-    fixture.write("src/lib.rs", &over_limit);
-    fixture.assert_rules(&["long-file"]);
 }
 
 #[test]

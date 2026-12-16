@@ -1,0 +1,12 @@
+schema_version = 1
+
+exclude = [
+    ".sd/**",
+    "target/**",
+    "vendor/**",
+    "fixtures/**",
+    "bench/**",
+    "extensions/**/node_modules/**",
+    "extensions/**/dist/**",
+    "extensions/**/out/**",
+]
