@@ -1,5 +1,13 @@
 use super::*;
+use crate::config::ConfigSource;
 use crate::locks::reference_lock_anchor;
+
+// Git reference locks are held for milliseconds during ref-update commits, unlike
+// index.lock which can stay open across large index writes. When
+// doctor.indexLockStaleHours is unconfigured (ConfigSource::Default), treat empty
+// unowned reference locks older than 5 minutes as stale so sd doctor fix can
+// reclaim pre-1.17.6 or orphaned locks on Windows after exclusive-handle checks.
+const DEFAULT_UNOWNED_REFERENCE_LOCK_STALE_AGE: Duration = Duration::from_secs(5 * 60);
 
 pub(super) fn git_reference_locks_check(repo_root: &Path, fix: bool) -> Vec<Check> {
     let context = match repo_context(repo_root) {
@@ -169,12 +177,15 @@ fn git_reference_lock_check(
         }
         crate::locks::GitLockOwnership::Foreign => {}
     }
-    let stale_after =
+    let (stale_after, using_default_window) =
         match ConfigResolver::from_platform(Some(repo_root.to_path_buf()), BTreeMap::new())
             .and_then(|resolver| resolver.resolve(ConfigKey::DoctorIndexLockStaleHours))
         {
+            Ok(Some(resolved)) if resolved.source == ConfigSource::Default => {
+                (DEFAULT_UNOWNED_REFERENCE_LOCK_STALE_AGE, true)
+            }
             Ok(Some(resolved)) => match parse_index_lock_stale_age(&resolved.value) {
-                Ok(age) => age,
+                Ok(age) => (age, false),
                 Err(error) => return Some(error_check("git-reference-lock", error)),
             },
             Ok(None) => {
@@ -205,8 +216,13 @@ fn git_reference_lock_check(
         );
     }
     if !fix {
+        let detail = if using_default_window {
+            "reference lock exceeds the default 5-minute stale window; owner verification is required before recovery"
+        } else {
+            "reference lock exceeds doctor.indexLockStaleHours; owner verification is required before recovery"
+        };
         return issue(
-            "reference lock exceeds doctor.indexLockStaleHours; owner verification is required before recovery",
+            detail,
             "run `sd doctor fix` to verify that no live owner holds this stale reference lock and recover it safely",
         );
     }
