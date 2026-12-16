@@ -51,6 +51,7 @@ pub(crate) fn reference_lock_anchor<'a>(
 }
 
 /// Snapshot of a reference lock captured under one pinned handle.
+#[derive(Debug)]
 pub struct ReferenceLockSnapshot {
     pub metadata: fs::Metadata,
     pub file_id: LockFileIdentity,
@@ -764,6 +765,25 @@ mod tests {
             !linked_worktree_git.join("soda-ref-reclaim").exists(),
             "linked worktree HEAD must serialize on common_git_dir/soda-ref-reclaim, not worktree git_dir"
         );
+
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    // Guards against the Linux-only CI compilation failure where a #[cfg(unix)] test
+    // called `.required_err(...)` on `Result<ReferenceLockSnapshot, io::Error>` while
+    // `ReferenceLockSnapshot` lacked `#[derive(Debug)]`.
+    #[test]
+    fn reference_lock_snapshot_implements_debug_and_errors_for_missing_lock() {
+        let root = test_root("ref-snapshot-debug");
+        let missing_err = reference_lock_snapshot(&root, Path::new("missing.lock"))
+            .required_err("missing reference lock must return an error");
+        assert_eq!(missing_err.kind(), io::ErrorKind::NotFound);
+
+        let lock_path = root.join("main.lock");
+        fs::write(&lock_path, []).required("seed empty reference lock");
+        let snapshot = reference_lock_snapshot(&root, Path::new("main.lock"))
+            .required("snapshot existing reference lock");
+        assert!(format!("{snapshot:?}").contains("ReferenceLockSnapshot"));
 
         fs::remove_dir_all(root).required("cleanup");
     }
