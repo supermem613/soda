@@ -1861,3 +1861,106 @@ fn diff_commit_to_worktree_filters_stale_index_phantom_dirty_and_keeps_real_edit
         "autocrlf byte-equal-after-clean path must also be filtered"
     );
 }
+
+#[test]
+fn checkout_reference_cas_records_and_cleans_soda_owner_sidecars_for_locked_refs() {
+    let fixture = TestRepository::new("checkout-cas-ref-owner-sidecars");
+    let repo = Repository::init(fixture.path()).required("init owner-sidecar repo");
+    let sig =
+        Signature::now("Marcus Markiewicz", "marcusm@example.invalid").required("create signature");
+    fs::write(fixture.path().join("tracked.txt"), b"v1\n").required("write v1");
+    let mut idx = repo.index().required("open index");
+    idx.add_path(Path::new("tracked.txt")).required("stage v1");
+    idx.write().required("write index");
+    let t1 = repo
+        .find_tree(idx.write_tree().required("write tree 1"))
+        .required("find tree 1");
+    let c1 = repo
+        .commit(Some("refs/heads/main"), &sig, &sig, "c1", &t1, &[])
+        .required("commit c1");
+    repo.set_head("refs/heads/main").required("set head main");
+
+    let b2 = repo.blob(b"v2\n").required("blob v2");
+    let mut tb = repo.treebuilder(Some(&t1)).required("treebuilder");
+    tb.insert("tracked.txt", b2, 0o100644).required("insert v2");
+    let t2 = repo
+        .find_tree(tb.write().required("write tree 2"))
+        .required("find tree 2");
+    let parent = repo.find_commit(c1).required("find c1");
+    let c2 = repo
+        .commit(None, &sig, &sig, "c2", &t2, &[&parent])
+        .required("commit c2");
+    drop(parent);
+    drop(t2);
+    drop(tb);
+    drop(t1);
+    drop(idx);
+    let git_dir = repo.path().to_path_buf();
+    drop(repo);
+
+    let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+    let observed_hook = std::sync::Arc::clone(&observed);
+    let hook_git_dir = git_dir.clone();
+    let _hook = TestBeforeIndexLockHookGuard::new(move || {
+        let mut guard = observed_hook
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for rel in ["HEAD.lock", "refs/heads/main.lock"] {
+            let state = match crate::locks::reference_lock_snapshot(&hook_git_dir, Path::new(rel)) {
+                Ok(snapshot) => match snapshot.ownership {
+                    crate::locks::GitLockOwnership::SodaLive(owner) => {
+                        format!("SodaLive(pid={})", owner.pid)
+                    }
+                    crate::locks::GitLockOwnership::SodaDead(owner) => {
+                        format!("SodaDead(pid={})", owner.pid)
+                    }
+                    crate::locks::GitLockOwnership::HostMismatch(_) => "HostMismatch".to_owned(),
+                    crate::locks::GitLockOwnership::Foreign => "Foreign".to_owned(),
+                },
+                Err(error) => format!("Err({error})"),
+            };
+            guard.push((rel.to_owned(), state));
+        }
+    });
+
+    let sdk = GitRepository::discover(fixture.path()).required("discover sdk");
+    sdk.checkout_reference_cas("refs/heads/main", c1, c2, true)
+        .required("checkout_reference_cas must succeed");
+
+    let expected_live = format!("SodaLive(pid={})", std::process::id());
+    let states = observed
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    assert_eq!(
+        states,
+        vec![
+            ("HEAD.lock".to_owned(), expected_live.clone()),
+            ("refs/heads/main.lock".to_owned(), expected_live),
+        ],
+        "checkout_reference_cas must record live .soda-owner sidecars while holding HEAD.lock and refs/heads/main.lock"
+    );
+    assert_eq!(sdk.head_commit().required("read head"), c2);
+    assert!(
+        !crate::locks::git_lock_owner_path(&git_dir.join("HEAD.lock")).exists(),
+        "HEAD.lock.soda-owner must be removed after checkout completes"
+    );
+    assert!(
+        !crate::locks::git_lock_owner_path(&git_dir.join("refs/heads/main.lock")).exists(),
+        "refs/heads/main.lock.soda-owner must be removed after checkout completes"
+    );
+
+    let mismatch = sdk.checkout_reference_cas("refs/heads/main", c1, c1, true);
+    assert!(
+        mismatch.is_err(),
+        "stale expected OID must fail checkout_reference_cas"
+    );
+    assert!(
+        !crate::locks::git_lock_owner_path(&git_dir.join("HEAD.lock")).exists(),
+        "HEAD.lock.soda-owner must be removed when transaction drops on error"
+    );
+    assert!(
+        !crate::locks::git_lock_owner_path(&git_dir.join("refs/heads/main.lock")).exists(),
+        "refs/heads/main.lock.soda-owner must be removed when transaction drops on error"
+    );
+}
