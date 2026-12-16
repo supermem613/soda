@@ -268,6 +268,39 @@ impl<'a> WorktreeCleanSession<'a> {
         }
     }
 
+    pub(crate) fn path_is_identity_clean(
+        &mut self,
+        path: &Path,
+    ) -> Result<bool, GitRepositoryError> {
+        validate_checkout_form_path(path)?;
+        let attr_cache = self
+            .attr_cache
+            .get_or_insert_with(|| CheckoutAttrCache::new(self.repo, AttrCheckFlags::default()));
+        let attrs = attr_cache.resolve(&self.repo._repository, path)?;
+        if attrs.filter_name.is_some() || attrs.ident {
+            return Ok(false);
+        }
+        let (autocrlf, core_eol) = self.cached_local_eol_config()?;
+        let policy = CheckoutEolInputs {
+            text: attrs.text,
+            eol: attrs.eol,
+            autocrlf,
+            core_eol,
+        }
+        .resolve_checkout_form_policy(attrs.encoding);
+        if policy.has_encoding() {
+            return Ok(false);
+        }
+        if attrs.text == CheckoutTextAttr::Unset {
+            return Ok(true);
+        }
+        let (effective_autocrlf, safecrlf_fatal) = self.cached_effective_clean_config()?;
+        Ok(!safecrlf_fatal
+            && effective_autocrlf == AutoCrlfPolicy::Disabled
+            && attrs.text == CheckoutTextAttr::Unspecified
+            && attrs.eol == CheckoutEolAttr::Unspecified)
+    }
+
     pub(crate) fn finish(self) -> Result<(), GitRepositoryError> {
         self.filter_pool
             .finish()
@@ -1087,33 +1120,31 @@ impl GitRepository {
             ._repository
             .diff_tree_to_workdir_with_index(Some(&tree), Some(&mut options))
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let odb = self
+            ._repository
+            .odb()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
         let mut entries = Vec::new();
         let mut clean_session = WorktreeCleanSession::new_read_only(self);
         for delta in diff.deltas() {
             let old_path = diff_path(delta.old_file().path())?;
             let new_path = diff_path(delta.new_file().path())?;
             if delta.status() == git2::Delta::Modified
+                && delta.old_file().mode() == delta.new_file().mode()
                 && matches!(
                     delta.new_file().mode(),
                     git2::FileMode::Blob | git2::FileMode::BlobExecutable
                 )
             {
                 if let Some(path) = new_path.as_deref() {
-                    if self.needs_checkout_form_normalization(Path::new(path))? {
-                        let bytes = self.read_worktree_bytes(path)?.ok_or_else(|| {
-                            GitRepositoryError::Reference(GitErrorDetails {
-                                code: "NotFound".to_owned(),
-                                message: format!("worktree diff path disappeared: {path}"),
-                            })
-                        })?;
-                        let clean = clean_session.clean_worktree_form(Path::new(path), &bytes)?;
-                        let oid = Oid::hash_object(git2::ObjectType::Blob, &clean)
-                            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-                        if oid == delta.old_file().id()
-                            && delta.old_file().mode() == delta.new_file().mode()
-                        {
-                            continue;
-                        }
+                    if self.is_phantom_unchanged_modified_delta(
+                        &odb,
+                        &mut clean_session,
+                        Path::new(path),
+                        delta.old_file().id(),
+                        delta.new_file().size(),
+                    )? {
+                        continue;
                     }
                 }
             }
@@ -1140,6 +1171,57 @@ impl GitRepository {
                 .then_with(|| left.new_path.cmp(&right.new_path))
         });
         Ok(entries)
+    }
+
+    /// Returns true when a `Delta::Modified` worktree blob is byte-identical to `old_oid`
+    /// after applying checkout/clean filters, allowing phantom-dirty index entries to be dropped.
+    fn is_phantom_unchanged_modified_delta(
+        &self,
+        odb: &git2::Odb<'_>,
+        clean_session: &mut WorktreeCleanSession<'_>,
+        path: &Path,
+        old_oid: Oid,
+        delta_new_size: u64,
+    ) -> Result<bool, GitRepositoryError> {
+        if old_oid.is_zero() {
+            return Ok(false);
+        }
+        if clean_session.path_is_identity_clean(path)? {
+            // WHY: Skip reading and hashing truly modified files whose disk length already differs
+            // from the base blob header when no filter or EOL conversion can alter byte length.
+            let worktree_len = if delta_new_size > 0 {
+                Some(delta_new_size)
+            } else {
+                self.info
+                    .worktree
+                    .as_deref()
+                    .and_then(|root| std::fs::symlink_metadata(root.join(path)).ok())
+                    .map(|metadata| metadata.len())
+            };
+            if let (Some(disk_len), Ok((blob_len, git2::ObjectType::Blob))) =
+                (worktree_len, odb.read_header(old_oid))
+            {
+                if disk_len != blob_len as u64 {
+                    return Ok(false);
+                }
+            }
+            let Ok(Some(bytes)) = self.read_worktree_bytes(path) else {
+                return Ok(false);
+            };
+            let oid = Oid::hash_object(git2::ObjectType::Blob, &bytes)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            return Ok(oid == old_oid);
+        }
+
+        let Ok(Some(bytes)) = self.read_worktree_bytes(path) else {
+            return Ok(false);
+        };
+        let Ok(clean) = clean_session.clean_worktree_form(path, &bytes) else {
+            return Ok(false);
+        };
+        let oid = Oid::hash_object(git2::ObjectType::Blob, &clean)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        Ok(oid == old_oid)
     }
 
     pub fn object_kind(&self, oid: Oid) -> Result<git2::ObjectType, GitRepositoryError> {

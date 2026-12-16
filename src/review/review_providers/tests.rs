@@ -791,3 +791,75 @@ fn stream_overlay_edited_file_absent_from_base_projects_as_added() -> TestResult
     assert_eq!(view.new.text(), "v2\n");
     Ok(())
 }
+
+#[test]
+fn review_providers_exclude_phantom_dirty_files_in_worktree_and_default_changelist() -> TestResult {
+    let fixture = Fixture::new("review-phantom-dirty")?;
+    let repository = Repository::open(&fixture.root)?;
+    repository.config()?.set_bool("core.autocrlf", false)?;
+    fs::write(fixture.root.join("phantom.txt"), "unchanged\n")?;
+    fs::write(fixture.root.join("real.txt"), "before\n")?;
+    let head = repository.head()?.peel_to_commit()?;
+    let mut index = repository.index()?;
+    index.add_path(Path::new("phantom.txt"))?;
+    index.add_path(Path::new("real.txt"))?;
+    index.write()?;
+    let tree = repository.find_tree(index.write_tree()?)?;
+    let signature = Signature::now("Review Test", "review@example.invalid")?;
+    repository.commit(
+        Some("HEAD"),
+        &signature,
+        &signature,
+        "add phantom and real files",
+        &tree,
+        &[&head],
+    )?;
+    drop(tree);
+    drop(head);
+
+    let mut stale = index
+        .get_path(Path::new("phantom.txt"), 0)
+        .ok_or_else(|| std::io::Error::other("phantom.txt missing from index"))?;
+    stale.mtime = git2::IndexTime::new(1, 0);
+    stale.file_size = 999;
+    index.add(&stale)?;
+    index.write()?;
+    drop(index);
+    drop(repository);
+
+    fs::write(fixture.root.join("real.txt"), "after\n")?;
+
+    let worktree_manifest = create_review_providers(fixture.options()).get_manifest()?;
+    let worktree_paths: Vec<&str> = worktree_manifest
+        .iter()
+        .filter(|record| record.get("kind") == Some(&json!("file")))
+        .filter_map(|record| record.get("path").and_then(Value::as_str))
+        .collect();
+    assert_eq!(
+        worktree_paths,
+        vec!["real.txt"],
+        "worktree vdiff/tdiff manifest must exclude phantom-dirty path"
+    );
+
+    let mut default_cl_options = fixture.options();
+    default_cl_options.active_diff_options.c = Some(DEFAULT_CHANGELIST.to_owned());
+    default_cl_options.resolved_source = Some(ResolvedReviewSource {
+        kind: ReviewSourceKind::Changelist,
+        id: DEFAULT_CHANGELIST.to_owned(),
+        stream: None,
+        c: Some(DEFAULT_CHANGELIST.to_owned()),
+        dpk_path: None,
+    });
+    let cl_manifest = create_review_providers(default_cl_options).get_manifest()?;
+    let cl_paths: Vec<&str> = cl_manifest
+        .iter()
+        .filter(|record| record.get("kind") == Some(&json!("file")))
+        .filter_map(|record| record.get("path").and_then(Value::as_str))
+        .collect();
+    assert_eq!(
+        cl_paths,
+        vec!["real.txt"],
+        "default-changelist vdiff/tdiff manifest must exclude phantom-dirty path"
+    );
+    Ok(())
+}

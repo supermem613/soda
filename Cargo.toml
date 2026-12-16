@@ -1,6 +1,6 @@
 [package]
 name = "soda-rs"
-version = "1.17.3"
+version = "1.17.4"
 edition = "2021"
 license = "MIT"
 autotests = false

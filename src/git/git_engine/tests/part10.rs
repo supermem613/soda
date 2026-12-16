@@ -1760,3 +1760,104 @@ fn select_default_clone_refspec_avoids_head_dwim_collisions() {
         DefaultCloneFetchPlan::DetachedHeadAnonymous
     );
 }
+
+#[test]
+fn diff_commit_to_worktree_filters_stale_index_phantom_dirty_and_keeps_real_edits() {
+    let fixture = TestRepository::new("diff-phantom-dirty-filter");
+    let setup = git2::Repository::init(fixture.path()).required("init phantom diff fixture");
+    setup
+        .config()
+        .required("open fixture config")
+        .set_bool("core.autocrlf", false)
+        .required("disable autocrlf");
+    fs::write(fixture.path().join("phantom.txt"), b"head-a\n").required("write phantom");
+    fs::write(fixture.path().join("same-size.txt"), b"head-b\n").required("write same-size");
+    fs::write(fixture.path().join("diff-size.txt"), b"head-c\n").required("write diff-size");
+    fs::write(fixture.path().join("crlf.txt"), b"line1\nline2\n").required("write crlf");
+    let mut index = setup.index().required("open index");
+    for name in ["phantom.txt", "same-size.txt", "diff-size.txt", "crlf.txt"] {
+        index
+            .add_path(Path::new(name))
+            .required("stage fixture file");
+    }
+    index.write().required("write index");
+    let tree_id = index.write_tree().required("write tree");
+    let tree = setup.find_tree(tree_id).required("find tree");
+    let sig = git2::Signature::now("Test", "test@example.com").required("create sig");
+    let head = setup
+        .commit(Some("HEAD"), &sig, &sig, "initial", &tree, &[])
+        .required("commit initial");
+    drop(tree);
+
+    let mut stale = index
+        .get_path(Path::new("phantom.txt"), 0)
+        .required("get phantom index entry");
+    stale.mtime = git2::IndexTime::new(1, 0);
+    stale.file_size = 999;
+    index.add(&stale).required("write stale phantom entry");
+    index.write().required("persist stale index");
+    drop(index);
+
+    fs::write(fixture.path().join("same-size.txt"), b"HEAD-b\n").required("edit same-size");
+    fs::write(fixture.path().join("diff-size.txt"), b"head-c changed\n").required("edit diff-size");
+
+    let discovered = GitRepository::discover(fixture.path()).required("discover fixture");
+    let entries = discovered
+        .diff_commit_to_worktree(head)
+        .required("diff commit to worktree");
+    let paths: Vec<&str> = entries
+        .iter()
+        .filter_map(|entry| entry.new_path.as_deref().or(entry.old_path.as_deref()))
+        .collect();
+    assert_eq!(
+        paths,
+        vec!["diff-size.txt", "same-size.txt"],
+        "stale-index byte-equal path must be filtered while real edits remain"
+    );
+
+    let diff_payload = crate::diff::run(&[], fixture.path()).required("run sd diff");
+    let diff_paths: Vec<&str> = diff_payload
+        .as_array()
+        .required("diff array")
+        .iter()
+        .filter(|record| record["kind"] == "file")
+        .filter_map(|record| record["path"].as_str())
+        .collect();
+    assert_eq!(
+        diff_paths,
+        vec!["diff-size.txt", "same-size.txt"],
+        "sd diff must exclude phantom-dirty path"
+    );
+
+    setup
+        .config()
+        .required("open fixture config for autocrlf")
+        .set_bool("core.autocrlf", true)
+        .required("enable autocrlf");
+    fs::write(fixture.path().join("crlf.txt"), b"line1\r\nline2\r\n")
+        .required("write crlf bytes matching HEAD after autocrlf clean");
+    let mut index = setup.index().required("reopen index for crlf stale stat");
+    let mut crlf_entry = index
+        .get_path(Path::new("crlf.txt"), 0)
+        .required("get crlf index entry");
+    crlf_entry.mtime = git2::IndexTime::new(1, 0);
+    crlf_entry.file_size = 1;
+    index.add(&crlf_entry).required("write stale crlf entry");
+    index.write().required("persist crlf stale index");
+    drop(index);
+    drop(setup);
+
+    let discovered = GitRepository::discover(fixture.path()).required("rediscover fixture");
+    let entries_with_crlf = discovered
+        .diff_commit_to_worktree(head)
+        .required("diff commit to worktree with autocrlf");
+    let paths_with_crlf: Vec<&str> = entries_with_crlf
+        .iter()
+        .filter_map(|entry| entry.new_path.as_deref().or(entry.old_path.as_deref()))
+        .collect();
+    assert_eq!(
+        paths_with_crlf,
+        vec!["diff-size.txt", "same-size.txt"],
+        "autocrlf byte-equal-after-clean path must also be filtered"
+    );
+}

@@ -1016,6 +1016,26 @@ impl ReviewProviders {
         let entries = repository
             .worktree_status()
             .map_err(|error| ReviewProviderError::Failed(error.to_string()))?;
+        let phantom_candidates: Vec<&str> = entries
+            .iter()
+            .filter(|entry| {
+                entry.staged.is_empty()
+                    && entry.worktree.len() == 1
+                    && entry.worktree[0] == ChangeKind::Modified
+            })
+            .map(|entry| entry.path.as_str())
+            .collect();
+        let phantom_paths: HashSet<String> = if phantom_candidates.is_empty() {
+            HashSet::new()
+        } else {
+            // WHY: Keep candidate entries visible if a locked or unreadable worktree file prevents
+            // proving byte-equality so manifest listing succeeds and body reads report the real I/O error.
+            crate::reconcile::phantom_dirty_paths_for_candidates(repository, &phantom_candidates)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|path| normalize_workspace_path(&path))
+                .collect()
+        };
         let mut default_paths = pending
             .changelists
             .get(DEFAULT_CHANGELIST)
@@ -1051,7 +1071,10 @@ impl ReviewProviders {
         for entry in entries {
             let path = entry.path.replace('\\', "/");
             let normalized_path = normalize_workspace_path(&path);
-            if is_workspace_path(&path) || default_paths.contains(&normalized_path) {
+            if is_workspace_path(&path)
+                || default_paths.contains(&normalized_path)
+                || phantom_paths.contains(&normalized_path)
+            {
                 continue;
             }
             let named_files = named_by_path.get(&normalized_path);
