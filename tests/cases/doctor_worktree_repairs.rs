@@ -432,6 +432,112 @@ fn doctor_fix_recovers_stale_reference_locks_without_live_handles() {
 }
 
 #[test]
+fn doctor_fix_reclaims_unowned_reference_locks_past_default_five_minute_window() {
+    let fixture = DoctorRepo::new();
+    let locks = [
+        fixture.main.join(".git").join("HEAD.lock"),
+        fixture.main.join(".git").join("refs/heads/main.lock"),
+    ];
+    for path in &locks {
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .expect("seed pre-1.17.6 empty unowned reference lock");
+        file.set_times(
+            FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(10 * 60)),
+        )
+        .expect("age unowned reference lock past the 5-minute default window");
+    }
+
+    let check = envelope(&fixture.run_sd(&fixture.main, &["doctor"]));
+    let check_records = check["data"].as_array().expect("doctor check records");
+    assert!(
+        locks.iter().all(|path| check_records.iter().any(|record| {
+            record["recordType"] == "issue"
+                && record["ok"] == false
+                && record["path"]
+                    .as_str()
+                    .is_some_and(|value| Path::new(value) == path)
+                && if cfg!(windows) {
+                    record["action"]
+                        .as_str()
+                        .is_some_and(|action| action.contains("sd doctor fix"))
+                } else {
+                    record["action"]
+                        .as_str()
+                        .is_some_and(|action| action.contains("cannot verify"))
+                }
+        })),
+        "doctor must classify 10-minute-old unowned reference locks as past the default stale window: {check}"
+    );
+
+    let output = fixture.run_sd(&fixture.main, &["doctor", "fix"]);
+    let result = envelope(&output);
+    let records = result["data"].as_array().expect("doctor repair records");
+    let expected_type = if cfg!(windows) { "fix" } else { "issue" };
+    assert!(
+        locks.iter().all(|path| records.iter().any(|record| {
+            record["recordType"] == expected_type
+                && record["path"]
+                    .as_str()
+                    .is_some_and(|value| Path::new(value) == path)
+                && if cfg!(windows) {
+                    record["ok"] == true && record["fixStatus"] == "removed"
+                } else {
+                    record["action"]
+                        .as_str()
+                        .is_some_and(|action| action.contains("cannot verify"))
+                }
+        })),
+        "doctor fix must reclaim 10-minute-old unowned reference locks on Windows or report platform limitation on Unix: {result}"
+    );
+    if cfg!(windows) {
+        require_ok(output);
+        assert!(locks.iter().all(|path| !path.exists()));
+        let healthy = require_ok(fixture.run_sd(&fixture.main, &["doctor"]));
+        assert_eq!(healthy["data"], json!([]));
+        fs::write(fixture.main.join(TRACKED), b"{\"setting\": false}\n")
+            .expect("write content after unowned lock recovery");
+        require_ok(fixture.run_sd(
+            &fixture.main,
+            &["submit", "-d", "Submit after default-window lock recovery"],
+        ));
+
+        let recent_lock = fixture.main.join(".git").join("refs/heads/main.lock");
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&recent_lock)
+            .expect("seed 4-minute-old unowned reference lock");
+        file.set_times(
+            FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(4 * 60)),
+        )
+        .expect("age unowned reference lock just below the 5-minute default window");
+        drop(file);
+        let preserved = envelope(&fixture.run_sd(&fixture.main, &["doctor", "fix"]));
+        assert!(
+            preserved["data"]
+                .as_array()
+                .expect("doctor records")
+                .iter()
+                .any(|record| {
+                    record["recordType"] == "issue"
+                        && record["ok"] == false
+                        && record["path"]
+                            .as_str()
+                            .is_some_and(|value| Path::new(value) == recent_lock)
+                        && record["detail"]
+                            .as_str()
+                            .is_some_and(|detail| detail.contains("blocked by a recent lock"))
+                }),
+            "doctor fix must preserve unowned reference locks younger than 5 minutes: {preserved}"
+        );
+        assert!(recent_lock.exists());
+    }
+}
+
+#[test]
 fn doctor_fix_reclaims_recent_dead_soda_reference_locks() {
     let fixture = DoctorRepo::new();
     let git_dir = fixture.main.join(".git");
