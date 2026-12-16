@@ -494,3 +494,76 @@ fn prng_and_law_types_are_available_to_oracle_users() {
     };
     assert_eq!(law.path_id, "P8");
 }
+
+fn parse_lawgiver_semver(raw: &str) -> Result<(u64, u64, u64), String> {
+    let token = raw
+        .split_whitespace()
+        .find_map(|part| {
+            part.strip_prefix('v')
+                .or(Some(part))
+                .filter(|s| s.contains('.'))
+        })
+        .ok_or_else(|| format!("could not parse lawgiver version from `{}`", raw.trim()))?;
+    let core = token.split(['-', '+']).next().unwrap_or(token);
+    let mut parts = core.split('.');
+    let major = parts
+        .next()
+        .and_then(|v| v.parse::<u64>().ok())
+        .ok_or_else(|| format!("invalid major version in `{}`", raw.trim()))?;
+    let minor = parts
+        .next()
+        .and_then(|v| v.parse::<u64>().ok())
+        .ok_or_else(|| format!("invalid minor version in `{}`", raw.trim()))?;
+    let patch = parts
+        .next()
+        .and_then(|v| v.parse::<u64>().ok())
+        .ok_or_else(|| format!("invalid patch version in `{}`", raw.trim()))?;
+    if parts.next().is_some() {
+        return Err(format!(
+            "unexpected extra version parts in `{}`",
+            raw.trim()
+        ));
+    }
+    Ok((major, minor, patch))
+}
+
+// Guards against local/CI Lawgiver skew: local v0.2.1 silently passed
+// soda/wide-directory and soda/module-cycle while Linux CI running v0.4.0 failed.
+#[test]
+fn lawgiver_installed_version_matches_ci_minimum_floor() {
+    const MIN_LAWGIVER_VERSION: (u64, u64, u64) = (0, 4, 0);
+
+    assert_eq!(parse_lawgiver_semver("lawgiver v0.2.1\n"), Ok((0, 2, 1)));
+    assert!(
+        parse_lawgiver_semver("lawgiver v0.2.1\n").expect("parse stale") < MIN_LAWGIVER_VERSION
+    );
+    assert_eq!(
+        parse_lawgiver_semver("lawgiver v0.4.1-rc.1\n"),
+        Ok((0, 4, 1))
+    );
+    assert!(parse_lawgiver_semver("lawgiver unknown\n").is_err());
+
+    let output = std::process::Command::new("lawgiver")
+        .arg("-V")
+        .output()
+        .expect("lawgiver must be installed on PATH; upgrade via https://github.com/supermem613/lawgiver/releases/latest");
+    assert!(
+        output.status.success(),
+        "lawgiver -V failed ({}): {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let installed = parse_lawgiver_semver(&stdout)
+        .unwrap_or_else(|err| panic!("failed to parse installed lawgiver version: {err}"));
+    assert!(
+        installed >= MIN_LAWGIVER_VERSION,
+        "installed lawgiver v{}.{}.{} is below CI minimum v{}.{}.{}; upgrade via https://github.com/supermem613/lawgiver/releases/latest",
+        installed.0,
+        installed.1,
+        installed.2,
+        MIN_LAWGIVER_VERSION.0,
+        MIN_LAWGIVER_VERSION.1,
+        MIN_LAWGIVER_VERSION.2
+    );
+}

@@ -559,7 +559,7 @@ fn doctor_fix_reclaims_recent_dead_soda_reference_locks() {
             serde_json::to_vec(&owner).expect("serialize dead Soda owner"),
         )
         .expect("persist dead Soda owner sidecar");
-        let snapshot = soda_rs::locks::reference_lock_snapshot(&git_dir, Path::new(relative))
+        let snapshot = soda_rs::doctor::reference_lock_snapshot(&git_dir, Path::new(relative))
             .expect("snapshot dead Soda reference lock");
         assert!(
             matches!(

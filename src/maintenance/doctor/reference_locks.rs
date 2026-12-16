@@ -1,6 +1,6 @@
 use super::*;
 use crate::config::ConfigSource;
-use crate::locks::reference_lock_anchor;
+use crate::git::reference_locks::reference_lock_anchor;
 
 // Git reference locks are held for milliseconds during ref-update commits, unlike
 // index.lock which can stay open across large index writes. When
@@ -95,16 +95,17 @@ fn git_reference_lock_check(
             ),
         ))
     };
-    let snapshot = match crate::locks::reference_lock_snapshot(anchor_dir, &relative_lock) {
-        Ok(snapshot) => snapshot,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(error) => {
-            return issue(
-                &format!("could not safely inspect reference lock: {error}"),
-                "inspect `sd journal -t error`; leave the unverified reference lock intact",
-            )
-        }
-    };
+    let snapshot =
+        match crate::git::reference_locks::reference_lock_snapshot(anchor_dir, &relative_lock) {
+            Ok(snapshot) => snapshot,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => {
+                return issue(
+                    &format!("could not safely inspect reference lock: {error}"),
+                    "inspect `sd journal -t error`; leave the unverified reference lock intact",
+                )
+            }
+        };
     let metadata = snapshot.metadata;
     let file_id = snapshot.file_id;
     if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() != 0 {
@@ -142,7 +143,7 @@ fn git_reference_lock_check(
                     "run `sd doctor fix` to reclaim the dead Soda reference lock",
                 );
             }
-            return match crate::locks::reclaim_dead_soda_reference_lock(
+            return match crate::git::reference_locks::reclaim_dead_soda_reference_lock(
                 anchor_dir,
                 &relative_lock,
                 &file_id,
@@ -226,7 +227,7 @@ fn git_reference_lock_check(
             "run `sd doctor fix` to verify that no live owner holds this stale reference lock and recover it safely",
         );
     }
-    match crate::locks::reclaim_stale_reference_lock(
+    match crate::git::reference_locks::reclaim_stale_reference_lock(
         anchor_dir,
         &relative_lock,
         &file_id,

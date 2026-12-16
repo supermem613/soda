@@ -1493,17 +1493,20 @@ impl<'repo> OwnedReferenceTransaction<'repo> {
             .map_err(|error| map_err(error_details(error)))?;
         let (anchor_dir, lock_path) =
             reference_lock_location(&self.git_dir, &self.common_git_dir, reference_name);
-        let owner =
-            crate::locks::write_git_reference_lock_owner(&anchor_dir, &lock_path, reference_name)
-                .map_err(|error| {
-                map_err(GitErrorDetails {
-                    code: format!("Io({:?})", error.kind()),
-                    message: format!(
-                        "could not record reference lock owner {}: {error}",
-                        lock_path.display()
-                    ),
-                })
-            })?;
+        let owner = crate::git::reference_locks::write_git_reference_lock_owner(
+            &anchor_dir,
+            &lock_path,
+            reference_name,
+        )
+        .map_err(|error| {
+            map_err(GitErrorDetails {
+                code: format!("Io({:?})", error.kind()),
+                message: format!(
+                    "could not record reference lock owner {}: {error}",
+                    lock_path.display()
+                ),
+            })
+        })?;
         self.owners.push((anchor_dir, lock_path, owner.token));
         Ok(())
     }
@@ -1575,7 +1578,11 @@ impl<'repo> OwnedReferenceTransaction<'repo> {
 
     fn release_owners(&mut self) {
         for (anchor_dir, lock_path, token) in self.owners.drain(..).rev() {
-            crate::locks::release_git_reference_lock_owner(&anchor_dir, &lock_path, &token);
+            crate::git::reference_locks::release_git_reference_lock_owner(
+                &anchor_dir,
+                &lock_path,
+                &token,
+            );
         }
     }
 }
@@ -1595,6 +1602,6 @@ fn reference_lock_location(
     reference_name: &str,
 ) -> (PathBuf, PathBuf) {
     let (anchor_dir, relative_lock) =
-        crate::locks::reference_lock_anchor(git_dir, common_git_dir, reference_name);
+        crate::git::reference_locks::reference_lock_anchor(git_dir, common_git_dir, reference_name);
     (anchor_dir.to_path_buf(), anchor_dir.join(relative_lock))
 }

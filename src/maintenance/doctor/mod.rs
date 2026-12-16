@@ -9,6 +9,7 @@ use git2::Oid;
 use serde_json::{Map, Value};
 
 use crate::config::{parse_index_lock_stale_age, ConfigKey, ConfigResolver};
+pub use crate::git::reference_locks::reference_lock_snapshot;
 use crate::git_engine::{GitRepository, GitRepositoryError};
 use crate::interlock;
 use crate::reconcile;

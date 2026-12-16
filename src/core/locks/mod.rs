@@ -526,7 +526,7 @@ fn git_lock_reclaim_path(lock_path: &Path) -> PathBuf {
 // Serializes Soda index.lock acquisition, dead-owner reclamation, and token-checked
 // sidecar writes/cleanup across threads and OS processes so concurrent transactions or
 // reclaimers can never delete a newly acquired live lock or owner record.
-pub(in crate::core) struct GitReclaimGuard {
+pub(crate) struct GitReclaimGuard {
     lock_key: String,
     file: Option<File>,
 }
@@ -544,7 +544,7 @@ impl GitReclaimGuard {
         })
     }
 
-    pub(in crate::core) fn try_acquire_with_file(
+    pub(crate) fn try_acquire_with_file(
         reclaim_path: &Path,
         open_file: impl FnOnce() -> io::Result<File>,
     ) -> Result<Option<Self>, io::Error> {
@@ -577,7 +577,7 @@ impl GitReclaimGuard {
         }
     }
 
-    pub(in crate::core) fn acquire_at(reclaim_path: PathBuf) -> Result<Self, io::Error> {
+    pub(crate) fn acquire_at(reclaim_path: PathBuf) -> Result<Self, io::Error> {
         let lock_key = canonical_key_text(&reclaim_path);
         // Sidecar writes and token-checked unlinks hold this guard for microseconds.
         // 5 seconds is well past observed contention while still bounding a stuck thread.
@@ -646,7 +646,7 @@ pub enum GitIndexAcquireError {
 }
 
 #[cfg(windows)]
-pub(in crate::core) fn lock_file_identity_from_file(file: &File) -> io::Result<LockFileIdentity> {
+pub(crate) fn lock_file_identity_from_file(file: &File) -> io::Result<LockFileIdentity> {
     let identity = soda_windows::file_id::file_identity_from_file(file)?;
     Ok(LockFileIdentity {
         device_id: identity.volume_serial,
@@ -691,7 +691,7 @@ fn unix_identity_from_metadata(metadata: &fs::Metadata) -> LockFileIdentity {
 }
 
 #[cfg(unix)]
-pub(in crate::core) fn lock_file_identity_from_file(file: &File) -> io::Result<LockFileIdentity> {
+pub(crate) fn lock_file_identity_from_file(file: &File) -> io::Result<LockFileIdentity> {
     Ok(unix_identity_from_metadata(&file.metadata()?))
 }
 
@@ -727,14 +727,6 @@ fn delete_git_lock_if_identity_matches(
     }
 }
 
-pub(crate) use crate::core::reference_locks::{
-    reclaim_dead_soda_reference_lock, reference_lock_anchor, release_git_reference_lock_owner,
-    write_git_reference_lock_owner,
-};
-pub use crate::core::reference_locks::{
-    reclaim_stale_reference_lock, reference_lock_snapshot, ReferenceLockSnapshot,
-};
-
 pub fn classify_git_lock_owner(lock_path: &Path) -> GitLockOwnership {
     let owner_path = git_lock_owner_path(lock_path);
     let Some(owner) = read_owner_record(&owner_path) else {
@@ -755,7 +747,7 @@ pub fn classify_git_lock_owner(lock_path: &Path) -> GitLockOwnership {
     classify_git_lock_owner_record(owner, &actual_file_id)
 }
 
-pub(in crate::core) fn classify_git_lock_owner_record(
+pub(crate) fn classify_git_lock_owner_record(
     owner: LockOwnerRecord,
     actual_file_id: &LockFileIdentity,
 ) -> GitLockOwnership {
@@ -785,7 +777,7 @@ pub(in crate::core) fn classify_git_lock_owner_record(
     }
 }
 
-pub(in crate::core) fn remove_matching_owner_sidecar(
+pub(crate) fn remove_matching_owner_sidecar(
     owner_path: &Path,
     expected_token: &str,
 ) -> io::Result<()> {
@@ -798,7 +790,7 @@ pub(in crate::core) fn remove_matching_owner_sidecar(
     Ok(())
 }
 
-pub(in crate::core) fn write_git_lock_owner_for_resource(
+pub(crate) fn write_git_lock_owner_for_resource(
     lock_path: &Path,
     resource: &LockResource,
     file_identity: LockFileIdentity,

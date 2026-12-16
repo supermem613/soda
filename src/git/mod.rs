@@ -4,5 +4,6 @@ pub mod git_compatibility;
 pub mod git_engine;
 pub(crate) mod pack_indexer;
 pub(crate) mod parallel_checkout;
+pub(crate) mod reference_locks;
 pub mod transport_trace;
 pub mod worktree_cow;

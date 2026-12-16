@@ -1906,7 +1906,10 @@ fn checkout_reference_cas_records_and_cleans_soda_owner_sidecars_for_locked_refs
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         for rel in ["HEAD.lock", "refs/heads/main.lock"] {
-            let state = match crate::locks::reference_lock_snapshot(&hook_git_dir, Path::new(rel)) {
+            let state = match crate::git::reference_locks::reference_lock_snapshot(
+                &hook_git_dir,
+                Path::new(rel),
+            ) {
                 Ok(snapshot) => match snapshot.ownership {
                     crate::locks::GitLockOwnership::SodaLive(owner) => {
                         format!("SodaLive(pid={})", owner.pid)
