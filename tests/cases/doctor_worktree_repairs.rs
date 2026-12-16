@@ -432,6 +432,110 @@ fn doctor_fix_recovers_stale_reference_locks_without_live_handles() {
 }
 
 #[test]
+fn doctor_fix_reclaims_recent_dead_soda_reference_locks() {
+    let fixture = DoctorRepo::new();
+    let git_dir = fixture.main.join(".git");
+    let locks = [
+        ("HEAD.lock", git_dir.join("HEAD.lock")),
+        ("refs/heads/main.lock", git_dir.join("refs/heads/main.lock")),
+    ];
+    for (relative, path) in &locks {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .expect("seed recent empty reference lock");
+        let mut owner =
+            soda_rs::locks::write_git_lock_owner(path).expect("write reference lock owner sidecar");
+        owner.pid = 0;
+        fs::write(
+            soda_rs::locks::git_lock_owner_path(path),
+            serde_json::to_vec(&owner).expect("serialize dead Soda owner"),
+        )
+        .expect("persist dead Soda owner sidecar");
+        let snapshot = soda_rs::locks::reference_lock_snapshot(&git_dir, Path::new(relative))
+            .expect("snapshot dead Soda reference lock");
+        assert!(
+            matches!(
+                snapshot.ownership,
+                soda_rs::locks::GitLockOwnership::SodaDead(_)
+            ),
+            "precondition: fixture lock {relative} must classify as SodaDead"
+        );
+    }
+
+    let diagnosis_output = fixture.run_sd(&fixture.main, &["doctor"]);
+    assert_eq!(diagnosis_output.status.code(), Some(1));
+    let diagnosis = envelope(&diagnosis_output);
+    let diagnosis_records = diagnosis["data"]
+        .as_array()
+        .expect("doctor diagnosis records");
+    for (_, path) in &locks {
+        assert!(
+            diagnosis_records.iter().any(|record| {
+                record["recordType"] == "issue"
+                    && record["name"] == "git-reference-lock"
+                    && record["ok"] == false
+                    && record["path"]
+                        .as_str()
+                        .is_some_and(|value| Path::new(value) == path)
+                    && record["detail"]
+                        .as_str()
+                        .is_some_and(|detail| detail.contains("dead Soda"))
+                    && record["action"]
+                        .as_str()
+                        .is_some_and(|action| action.contains("sd doctor fix"))
+            }),
+            "doctor must identify dead Soda reference lock {} and direct to sd doctor fix: {diagnosis}",
+            path.display()
+        );
+    }
+
+    let repair_output = fixture.run_sd(&fixture.main, &["doctor", "fix"]);
+    let repaired = envelope(&repair_output);
+    let repair_records = repaired["data"].as_array().expect("doctor fix records");
+    for (_, path) in &locks {
+        assert!(
+            repair_records.iter().any(|record| {
+                record["recordType"] == "fix"
+                    && record["name"] == "git-reference-lock"
+                    && record["ok"] == true
+                    && record["fixStatus"] == "removed"
+                    && record["path"]
+                        .as_str()
+                        .is_some_and(|value| Path::new(value) == path)
+            }),
+            "doctor fix must reclaim recent dead Soda reference lock {}: {repaired}",
+            path.display()
+        );
+        assert!(
+            !path.exists(),
+            "dead Soda reference lock must be removed: {}",
+            path.display()
+        );
+        assert!(
+            !soda_rs::locks::git_lock_owner_path(path).exists(),
+            "dead Soda reference lock owner sidecar must be removed: {}",
+            path.display()
+        );
+    }
+    require_ok(repair_output);
+
+    let healthy = require_ok(fixture.run_sd(&fixture.main, &["doctor"]));
+    assert_eq!(healthy["data"], json!([]));
+    fs::write(fixture.main.join(TRACKED), b"{\"setting\": false}\n")
+        .expect("write content after dead Soda reference lock recovery");
+    require_ok(fixture.run_sd(
+        &fixture.main,
+        &[
+            "submit",
+            "-d",
+            "Submit after dead Soda reference lock recovery",
+        ],
+    ));
+}
+
+#[test]
 fn doctor_fix_preserves_reference_locks_without_safe_recovery_proof() {
     for case in ["recent", "nonempty", "directory", "held", "configured"] {
         let fixture = DoctorRepo::new();

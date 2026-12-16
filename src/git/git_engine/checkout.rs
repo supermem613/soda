@@ -1,3 +1,4 @@
+use super::index_and_commit::OwnedReferenceTransaction;
 use super::*;
 use std::collections::{HashMap, HashSet};
 
@@ -738,16 +739,9 @@ impl GitRepository {
 
     pub fn attach_branch(&self, name: &str, expected: Oid) -> Result<(), GitRepositoryError> {
         let reference_name = local_branch_reference_name(name)?;
-        let mut transaction = self
-            ._repository
-            .transaction()
-            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        transaction
-            .lock_ref("HEAD")
-            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
-        transaction
-            .lock_ref(&reference_name)
-            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut transaction = OwnedReferenceTransaction::new(self)?;
+        transaction.lock_ref("HEAD", GitRepositoryError::Head)?;
+        transaction.lock_ref(&reference_name, GitRepositoryError::Reference)?;
         let reference = self
             ._repository
             .find_reference(&reference_name)
@@ -764,12 +758,14 @@ impl GitRepository {
                 message: format!("HEAD no longer points to {expected}"),
             }));
         }
-        transaction
-            .set_symbolic_target("HEAD", &reference_name, None, "reattach local branch")
-            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
-        transaction
-            .commit()
-            .map_err(|error| GitRepositoryError::Head(error_details(error)))
+        transaction.set_symbolic_target(
+            "HEAD",
+            &reference_name,
+            None,
+            "reattach local branch",
+            GitRepositoryError::Head,
+        )?;
+        transaction.commit(GitRepositoryError::Head)
     }
 
     pub fn checkout_path<P: AsRef<Path>>(
@@ -1515,16 +1511,9 @@ impl GitRepository {
     ) -> Result<(), GitRepositoryError> {
         // Lock references before index.lock (RepoRef < GitIndex) so refs never
         // advance before index publication succeeds.
-        let mut transaction = self
-            ._repository
-            .transaction()
-            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        transaction
-            .lock_ref("HEAD")
-            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
-        transaction
-            .lock_ref(reference_name)
-            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut transaction = OwnedReferenceTransaction::new(self)?;
+        transaction.lock_ref("HEAD", GitRepositoryError::Head)?;
+        transaction.lock_ref(reference_name, GitRepositoryError::Reference)?;
         let actual = match self._repository.find_reference(reference_name) {
             Ok(reference) => Some(reference.target().ok_or_else(|| {
                 GitRepositoryError::Reference(GitErrorDetails {
@@ -1570,15 +1559,24 @@ impl GitRepository {
             return Err(error);
         }
 
-        transaction
-            .set_target(reference_name, target, None, "checkout")
-            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        transaction.set_target(
+            reference_name,
+            target,
+            None,
+            "checkout",
+            GitRepositoryError::Reference,
+        )?;
         if attached {
-            transaction.set_symbolic_target("HEAD", reference_name, None, "checkout")
+            transaction.set_symbolic_target(
+                "HEAD",
+                reference_name,
+                None,
+                "checkout",
+                GitRepositoryError::Head,
+            )
         } else {
-            transaction.set_target("HEAD", target, None, "checkout")
-        }
-        .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+            transaction.set_target("HEAD", target, None, "checkout", GitRepositoryError::Head)
+        }?;
 
         #[cfg(test)]
         let ref_commit = if take_test_fail_ref_commit() {
@@ -1588,14 +1586,10 @@ impl GitRepository {
                 message: "injected ref commit failure".to_owned(),
             }))
         } else {
-            transaction
-                .commit()
-                .map_err(|error| GitRepositoryError::Reference(error_details(error)))
+            transaction.commit(GitRepositoryError::Reference)
         };
         #[cfg(not(test))]
-        let ref_commit = transaction
-            .commit()
-            .map_err(|error| GitRepositoryError::Reference(error_details(error)));
+        let ref_commit = transaction.commit(GitRepositoryError::Reference);
 
         if let Err(error) = ref_commit {
             if let Err(rollback) =

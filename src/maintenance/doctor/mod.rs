@@ -1436,8 +1436,10 @@ fn undo_hygiene_check(repo_root: &Path, fix: bool) -> Check {
     }
 }
 
+mod reference_locks;
 mod schema_and_sidequests;
 mod workspace_and_index;
+use reference_locks::git_reference_locks_check;
 use schema_and_sidequests::*;
 use workspace_and_index::*;
 

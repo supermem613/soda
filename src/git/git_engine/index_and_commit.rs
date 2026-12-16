@@ -698,13 +698,9 @@ impl GitRepository {
                 "recovery stash does not belong to the current HEAD",
             ));
         }
-        let mut transaction = self
-            ._repository
-            .transaction()
-            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        transaction
-            .lock_ref("refs/stash")
-            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut transaction = OwnedReferenceTransaction::new(self)?;
+        transaction.lock_ref("refs/stash", GitRepositoryError::Reference)?;
+        let _transaction = transaction;
         let mut repository = open_native_repository(self._repository.path())
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         let mut selected = None;
@@ -1449,4 +1445,156 @@ pub(super) fn populate_index_entry_stat(entry: &mut git2::IndexEntry, meta: &std
         entry.gid = 0;
         entry.file_size = file_size;
     }
+}
+
+/// Wraps a libgit2 reference transaction so every locked reference records a
+/// `.soda-owner` sidecar while held and releases its sidecar only after the
+/// underlying libgit2 transaction commits or drops.
+pub(super) struct OwnedReferenceTransaction<'repo> {
+    git_dir: PathBuf,
+    common_git_dir: PathBuf,
+    transaction: Option<git2::Transaction<'repo>>,
+    owners: Vec<(PathBuf, PathBuf, String)>,
+}
+
+impl<'repo> OwnedReferenceTransaction<'repo> {
+    pub(super) fn new(repo: &'repo GitRepository) -> Result<Self, GitRepositoryError> {
+        let transaction = repo
+            ._repository
+            .transaction()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let info = repo.info();
+        Ok(Self {
+            git_dir: info.git_dir.clone(),
+            common_git_dir: info.common_git_dir.clone(),
+            transaction: Some(transaction),
+            owners: Vec::new(),
+        })
+    }
+
+    pub(super) fn lock_ref<F>(
+        &mut self,
+        reference_name: &str,
+        map_err: F,
+    ) -> Result<(), GitRepositoryError>
+    where
+        F: Fn(GitErrorDetails) -> GitRepositoryError,
+    {
+        let Some(transaction) = self.transaction.as_mut() else {
+            return Err(map_err(GitErrorDetails {
+                code: "TransactionClosed".to_owned(),
+                message: format!(
+                    "reference transaction already closed before locking {reference_name}"
+                ),
+            }));
+        };
+        transaction
+            .lock_ref(reference_name)
+            .map_err(|error| map_err(error_details(error)))?;
+        let (anchor_dir, lock_path) =
+            reference_lock_location(&self.git_dir, &self.common_git_dir, reference_name);
+        let owner =
+            crate::locks::write_git_reference_lock_owner(&anchor_dir, &lock_path, reference_name)
+                .map_err(|error| {
+                map_err(GitErrorDetails {
+                    code: format!("Io({:?})", error.kind()),
+                    message: format!(
+                        "could not record reference lock owner {}: {error}",
+                        lock_path.display()
+                    ),
+                })
+            })?;
+        self.owners.push((anchor_dir, lock_path, owner.token));
+        Ok(())
+    }
+
+    pub(super) fn set_target<F>(
+        &mut self,
+        reference_name: &str,
+        target: Oid,
+        sig: Option<&Signature<'_>>,
+        msg: &str,
+        map_err: F,
+    ) -> Result<(), GitRepositoryError>
+    where
+        F: Fn(GitErrorDetails) -> GitRepositoryError,
+    {
+        let Some(transaction) = self.transaction.as_mut() else {
+            return Err(map_err(GitErrorDetails {
+                code: "TransactionClosed".to_owned(),
+                message: format!(
+                    "reference transaction already closed before updating {reference_name}"
+                ),
+            }));
+        };
+        transaction
+            .set_target(reference_name, target, sig, msg)
+            .map_err(|error| map_err(error_details(error)))
+    }
+
+    pub(super) fn set_symbolic_target<F>(
+        &mut self,
+        reference_name: &str,
+        target: &str,
+        sig: Option<&Signature<'_>>,
+        msg: &str,
+        map_err: F,
+    ) -> Result<(), GitRepositoryError>
+    where
+        F: Fn(GitErrorDetails) -> GitRepositoryError,
+    {
+        let Some(transaction) = self.transaction.as_mut() else {
+            return Err(map_err(GitErrorDetails {
+                code: "TransactionClosed".to_owned(),
+                message: format!(
+                    "reference transaction already closed before updating {reference_name}"
+                ),
+            }));
+        };
+        transaction
+            .set_symbolic_target(reference_name, target, sig, msg)
+            .map_err(|error| map_err(error_details(error)))
+    }
+
+    pub(super) fn commit<F>(mut self, map_err: F) -> Result<(), GitRepositoryError>
+    where
+        F: Fn(GitErrorDetails) -> GitRepositoryError,
+    {
+        let Some(transaction) = self.transaction.take() else {
+            return Err(map_err(GitErrorDetails {
+                code: "TransactionClosed".to_owned(),
+                message: "reference transaction already closed before commit".to_owned(),
+            }));
+        };
+        let result = transaction
+            .commit()
+            .map_err(|error| map_err(error_details(error)));
+        self.release_owners();
+        result
+    }
+
+    fn release_owners(&mut self) {
+        for (anchor_dir, lock_path, token) in self.owners.drain(..).rev() {
+            crate::locks::release_git_reference_lock_owner(&anchor_dir, &lock_path, &token);
+        }
+    }
+}
+
+impl Drop for OwnedReferenceTransaction<'_> {
+    fn drop(&mut self) {
+        // INVARIANT: Drop the libgit2 transaction first so `.lock` files are
+        // removed before releasing their `.soda-owner` sidecars.
+        self.transaction.take();
+        self.release_owners();
+    }
+}
+
+fn reference_lock_location(
+    git_dir: &Path,
+    common_git_dir: &Path,
+    reference_name: &str,
+) -> (PathBuf, PathBuf) {
+    let (anchor_dir, relative_lock) =
+        crate::locks::reference_lock_anchor(git_dir, common_git_dir, reference_name);
+    (anchor_dir.to_path_buf(), anchor_dir.join(relative_lock))
 }

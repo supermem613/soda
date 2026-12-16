@@ -6,6 +6,7 @@ pub mod locks;
 pub mod owned_process;
 pub mod path_policy;
 pub mod progress;
+pub(crate) mod reference_locks;
 pub mod review_export;
 pub mod review_file_navigation;
 pub mod schema;

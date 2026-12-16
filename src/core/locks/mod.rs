@@ -305,6 +305,14 @@ impl LockResource {
         }
     }
 
+    pub fn git_reference(lock_path: impl AsRef<Path>, reference_name: &str) -> Self {
+        Self {
+            scope: LockScopeKind::RepoRef,
+            label: format!("git-ref:{}", reference_name.trim()),
+            lock_file: normalize_lock_root(lock_path.as_ref()),
+        }
+    }
+
     pub fn directory(lock_dir: impl AsRef<Path>) -> Self {
         let dir = normalize_lock_root(lock_dir.as_ref());
         Self {
@@ -516,9 +524,9 @@ fn git_lock_reclaim_path(lock_path: &Path) -> PathBuf {
 }
 
 // Serializes Soda index.lock acquisition, dead-owner reclamation, and token-checked
-// sidecar cleanup across threads and OS processes so two reclaimers can never race
-// and delete a newly acquired live index.lock.
-struct GitReclaimGuard {
+// sidecar writes/cleanup across threads and OS processes so concurrent transactions or
+// reclaimers can never delete a newly acquired live lock or owner record.
+pub(in crate::core) struct GitReclaimGuard {
     lock_key: String,
     file: Option<File>,
 }
@@ -526,17 +534,25 @@ struct GitReclaimGuard {
 impl GitReclaimGuard {
     fn try_acquire(lock_path: &Path) -> Result<Option<Self>, io::Error> {
         let reclaim_path = git_lock_reclaim_path(lock_path);
-        let lock_key = canonical_key_text(&reclaim_path);
+        Self::try_acquire_with_file(&reclaim_path, || {
+            OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&reclaim_path)
+        })
+    }
+
+    pub(in crate::core) fn try_acquire_with_file(
+        reclaim_path: &Path,
+        open_file: impl FnOnce() -> io::Result<File>,
+    ) -> Result<Option<Self>, io::Error> {
+        let lock_key = canonical_key_text(reclaim_path);
         if !try_claim_in_process_lock(&lock_key) {
             return Ok(None);
         }
-        let file = match OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&reclaim_path)
-        {
+        let file = match open_file() {
             Ok(file) => file,
             Err(error) => {
                 release_in_process_lock(&lock_key);
@@ -559,6 +575,44 @@ impl GitReclaimGuard {
                 Err(error)
             }
         }
+    }
+
+    pub(in crate::core) fn acquire_at(reclaim_path: PathBuf) -> Result<Self, io::Error> {
+        let lock_key = canonical_key_text(&reclaim_path);
+        // Sidecar writes and token-checked unlinks hold this guard for microseconds.
+        // 5 seconds is well past observed contention while still bounding a stuck thread.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !try_claim_in_process_lock(&lock_key) {
+            if std::time::Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "timed out waiting for in-process git lock reclaim guard",
+                ));
+            }
+            std::thread::yield_now();
+        }
+        let file = match OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&reclaim_path)
+        {
+            Ok(file) => file,
+            Err(error) => {
+                release_in_process_lock(&lock_key);
+                return Err(error);
+            }
+        };
+        if let Err(error) = file.lock() {
+            drop(file);
+            release_in_process_lock(&lock_key);
+            return Err(error);
+        }
+        Ok(Self {
+            lock_key,
+            file: Some(file),
+        })
     }
 }
 
@@ -592,7 +646,7 @@ pub enum GitIndexAcquireError {
 }
 
 #[cfg(windows)]
-fn lock_file_identity_from_file(file: &File) -> io::Result<LockFileIdentity> {
+pub(in crate::core) fn lock_file_identity_from_file(file: &File) -> io::Result<LockFileIdentity> {
     let identity = soda_windows::file_id::file_identity_from_file(file)?;
     Ok(LockFileIdentity {
         device_id: identity.volume_serial,
@@ -637,7 +691,7 @@ fn unix_identity_from_metadata(metadata: &fs::Metadata) -> LockFileIdentity {
 }
 
 #[cfg(unix)]
-fn lock_file_identity_from_file(file: &File) -> io::Result<LockFileIdentity> {
+pub(in crate::core) fn lock_file_identity_from_file(file: &File) -> io::Result<LockFileIdentity> {
     Ok(unix_identity_from_metadata(&file.metadata()?))
 }
 
@@ -673,68 +727,13 @@ fn delete_git_lock_if_identity_matches(
     }
 }
 
-/// Snapshot of a reference lock captured under one pinned handle.
-pub struct ReferenceLockSnapshot {
-    pub metadata: fs::Metadata,
-    pub file_id: LockFileIdentity,
-    pub ownership: GitLockOwnership,
-}
-
-fn classify_pinned_git_lock_owner(
-    pinned_lock_path: &Path,
-    metadata: &fs::Metadata,
-    file_id: &LockFileIdentity,
-) -> GitLockOwnership {
-    if !metadata.is_file() || metadata.file_type().is_symlink() {
-        return GitLockOwnership::Foreign;
-    }
-    let owner_path = git_lock_owner_path(pinned_lock_path);
-    let Some(owner) = read_owner_record(&owner_path) else {
-        return GitLockOwnership::Foreign;
-    };
-    classify_git_lock_owner_record(owner, file_id)
-}
-
-/// Captures reference-lock metadata, identity, and owner classification from the same pinned handle.
-pub fn reference_lock_snapshot(
-    anchor_dir: &Path,
-    relative_lock: &Path,
-) -> io::Result<ReferenceLockSnapshot> {
-    #[cfg(windows)]
-    {
-        let handle =
-            soda_windows::file_id::open_reference_lock_no_follow(anchor_dir, relative_lock)?;
-        let leaf_name = relative_lock.file_name().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "reference lock relative path has no file name",
-            )
-        })?;
-        let file = handle.file();
-        let metadata = file.metadata()?;
-        let file_id = lock_file_identity_from_file(file)?;
-        // INVARIANT: Classify the sidecar through the resolved physical parent while ancestors stay pinned.
-        let pinned_lock_path = handle.parent_final_path().join(leaf_name);
-        let ownership = classify_pinned_git_lock_owner(&pinned_lock_path, &metadata, &file_id);
-        Ok(ReferenceLockSnapshot {
-            metadata,
-            file_id,
-            ownership,
-        })
-    }
-    #[cfg(not(windows))]
-    {
-        let lock_path = anchor_dir.join(relative_lock);
-        let metadata = fs::symlink_metadata(&lock_path)?;
-        let file_id = lock_file_identity(&lock_path)?;
-        let ownership = classify_pinned_git_lock_owner(&lock_path, &metadata, &file_id);
-        Ok(ReferenceLockSnapshot {
-            metadata,
-            file_id,
-            ownership,
-        })
-    }
-}
+pub(crate) use crate::core::reference_locks::{
+    reclaim_dead_soda_reference_lock, reference_lock_anchor, release_git_reference_lock_owner,
+    write_git_reference_lock_owner,
+};
+pub use crate::core::reference_locks::{
+    reclaim_stale_reference_lock, reference_lock_snapshot, ReferenceLockSnapshot,
+};
 
 pub fn classify_git_lock_owner(lock_path: &Path) -> GitLockOwnership {
     let owner_path = git_lock_owner_path(lock_path);
@@ -756,7 +755,7 @@ pub fn classify_git_lock_owner(lock_path: &Path) -> GitLockOwnership {
     classify_git_lock_owner_record(owner, &actual_file_id)
 }
 
-fn classify_git_lock_owner_record(
+pub(in crate::core) fn classify_git_lock_owner_record(
     owner: LockOwnerRecord,
     actual_file_id: &LockFileIdentity,
 ) -> GitLockOwnership {
@@ -786,81 +785,30 @@ fn classify_git_lock_owner_record(
     }
 }
 
-/// Reclaims only an expired empty reference lock pinned without an open owner.
-#[cfg(windows)]
-pub fn reclaim_stale_reference_lock(
-    anchor_dir: &Path,
-    relative_lock: &Path,
-    expected: &LockFileIdentity,
-    expected_modified: SystemTime,
-    stale_after: Duration,
-) -> io::Result<bool> {
-    let expected = soda_windows::file_id::WindowsFileIdentity {
-        volume_serial: expected.device_id,
-        file_id: expected.file_id.clone(),
-    };
-    let Some(handle) = soda_windows::file_id::open_exclusive_if_identity_matches(
-        anchor_dir,
-        relative_lock,
-        &expected,
-    )?
-    else {
-        return Ok(false);
-    };
-    let leaf_name = relative_lock.file_name().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "reference lock relative path has no file name",
-        )
-    })?;
-    let pinned_lock_path = handle.parent_final_path().join(leaf_name);
-    let file = handle.file();
-    let metadata = file.metadata()?;
-    let modified = metadata.modified()?;
-    if !metadata.is_file()
-        || metadata.file_type().is_symlink()
-        || metadata.len() != 0
-        || modified != expected_modified
-        || !SystemTime::now()
-            .duration_since(modified)
-            .is_ok_and(|age| age >= stale_after)
-    {
-        return Ok(false);
-    }
-    let file_id = lock_file_identity_from_file(file)?;
-    let owner_path = git_lock_owner_path(&pinned_lock_path);
-    let owner = read_owner_record(&owner_path);
-    let dead_owner = match owner.map(|owner| classify_git_lock_owner_record(owner, &file_id)) {
-        Some(GitLockOwnership::SodaLive(_) | GitLockOwnership::HostMismatch(_)) => {
-            return Ok(false)
-        }
-        Some(GitLockOwnership::SodaDead(owner)) => Some(owner),
-        Some(GitLockOwnership::Foreign) | None => None,
-    };
-    if !soda_windows::file_id::delete_open_file(file)? {
-        return Ok(false);
-    }
-    // INVARIANT: Keep the exclusive reference handle until its old owner metadata is removed.
-    if let Some(owner) = dead_owner {
-        if read_owner_record(&owner_path).is_some_and(|current| current.token == owner.token) {
-            fs::remove_file(&owner_path)?;
+pub(in crate::core) fn remove_matching_owner_sidecar(
+    owner_path: &Path,
+    expected_token: &str,
+) -> io::Result<()> {
+    if read_owner_record(owner_path).is_some_and(|current| current.token == expected_token) {
+        match fs::remove_file(owner_path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
         }
     }
-    Ok(true)
+    Ok(())
 }
 
-#[cfg(not(windows))]
-pub fn reclaim_stale_reference_lock(
-    _anchor_dir: &Path,
-    _relative_lock: &Path,
-    _expected: &LockFileIdentity,
-    _expected_modified: SystemTime,
-    _stale_after: Duration,
-) -> io::Result<bool> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "cannot verify that an anonymous reference lock has no open owner on this platform",
-    ))
+pub(in crate::core) fn write_git_lock_owner_for_resource(
+    lock_path: &Path,
+    resource: &LockResource,
+    file_identity: LockFileIdentity,
+) -> Result<LockOwnerRecord, io::Error> {
+    let mut owner = LockOwnerRecord::current(resource, new_owner_token());
+    owner.lock_file_id = Some(file_identity);
+    let payload = serde_json::to_vec_pretty(&owner)
+        .map_err(|source| io::Error::new(io::ErrorKind::InvalidData, source))?;
+    fs::write(git_lock_owner_path(lock_path), payload)?;
+    Ok(owner)
 }
 
 fn write_git_lock_owner_with_identity(
@@ -872,12 +820,7 @@ fn write_git_lock_owner_with_identity(
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let resource = LockResource::git_index(git_dir);
-    let mut owner = LockOwnerRecord::current(&resource, new_owner_token());
-    owner.lock_file_id = Some(file_identity);
-    let payload = serde_json::to_vec_pretty(&owner)
-        .map_err(|source| io::Error::new(io::ErrorKind::InvalidData, source))?;
-    fs::write(git_lock_owner_path(lock_path), payload)?;
-    Ok(owner)
+    write_git_lock_owner_for_resource(lock_path, &resource, file_identity)
 }
 
 pub fn write_git_lock_owner(lock_path: &Path) -> Result<LockOwnerRecord, io::Error> {
@@ -901,10 +844,7 @@ pub fn release_git_lock_owner(lock_path: &Path, expected_token: &str) {
     let Ok(Some(_guard)) = GitReclaimGuard::try_acquire(lock_path) else {
         return;
     };
-    let owner_path = git_lock_owner_path(lock_path);
-    if read_owner_record(&owner_path).is_some_and(|current| current.token == expected_token) {
-        let _ = fs::remove_file(owner_path);
-    }
+    let _ = remove_matching_owner_sidecar(&git_lock_owner_path(lock_path), expected_token);
 }
 
 fn reclaim_dead_soda_git_lock_locked(
@@ -930,10 +870,7 @@ fn reclaim_dead_soda_git_lock_locked(
     if !delete_git_lock_if_identity_matches(lock_path, expected_file_id)? {
         return Ok(None);
     }
-    let owner_path = git_lock_owner_path(lock_path);
-    if read_owner_record(&owner_path).is_some_and(|current| current.token == owner.token) {
-        let _ = fs::remove_file(owner_path);
-    }
+    let _ = remove_matching_owner_sidecar(&git_lock_owner_path(lock_path), &owner.token);
     Ok(Some(owner))
 }
 
