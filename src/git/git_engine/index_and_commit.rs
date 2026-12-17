@@ -100,6 +100,12 @@ impl GitRepository {
                     continue;
                 }
             }
+            if clean_session
+                .has_custom_filter_or_encoding(path_ref)
+                .unwrap_or(true)
+            {
+                continue;
+            }
             let Ok(cleaned) = clean_session.clean_worktree_form(path_ref, &bytes) else {
                 continue;
             };

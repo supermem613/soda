@@ -177,6 +177,18 @@ impl<'a> WorktreeCleanSession<'a> {
         Ok(driver)
     }
 
+    pub(crate) fn has_custom_filter_or_encoding(
+        &mut self,
+        path: &Path,
+    ) -> Result<bool, GitRepositoryError> {
+        validate_checkout_form_path(path)?;
+        let attr_cache = self
+            .attr_cache
+            .get_or_insert_with(|| CheckoutAttrCache::new(self.repo, AttrCheckFlags::default()));
+        let attrs = attr_cache.resolve(&self.repo._repository, path)?;
+        Ok(attrs.filter_name.is_some() || attrs.encoding.is_some())
+    }
+
     pub(crate) fn clean_worktree_form(
         &mut self,
         path: &Path,
