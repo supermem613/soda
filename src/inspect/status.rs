@@ -140,6 +140,7 @@ pub(crate) fn run_with_repository(
     run_internal(args, requested_root, true, discovered)
 }
 
+#[cfg(test)]
 pub(crate) fn run_for_opened(args: &[String], requested_root: &Path) -> Result<Value, StatusError> {
     run_internal(args, requested_root, false, None).map(|output| output.value)
 }

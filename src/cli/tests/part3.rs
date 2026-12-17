@@ -302,7 +302,7 @@ fn assign_bulk_failure_does_not_partially_write_pending() {
 }
 
 #[test]
-fn assign_bulk_runs_single_status_scan_and_single_pending_write() {
+fn assign_bulk_modified_and_already_opened_skip_full_status_scan() {
     let repository = TestRepository::new();
     let root = repository.path.as_path();
     let paths = [
@@ -342,8 +342,11 @@ fn assign_bulk_runs_single_status_scan_and_single_pending_write() {
     let mut args = vec!["assign", "-c", "bulk"];
     args.extend(paths);
     assert_success(&render_at(root, args), "assign");
+    assert_eq!(
+        crate::cli::journal_and_chunks::test_assign_full_status_scan_count(),
+        0
+    );
     assert_eq!(crate::workspace_store::test_pending_write_count(), 1);
-    assert!(crate::cli::journal_and_chunks::test_assign_full_status_scan_count() <= 1);
     let state = crate::workspace_init::cli_workspace(root, "verify")
         .required("open single-scan workspace")
         .store
@@ -357,6 +360,54 @@ fn assign_bulk_runs_single_status_scan_and_single_pending_write() {
             normalize_workspace_path(&file.workspace_path) == normalize_workspace_path(path)
         }));
     }
+
+    crate::workspace_store::reset_test_pending_write_count();
+    crate::cli::journal_and_chunks::reset_test_assign_full_status_scan_count();
+    let mut args = vec!["assign", "-c", "bulk2"];
+    args.extend(paths);
+    assert_success(&render_at(root, args), "assign");
+    assert_eq!(
+        crate::cli::journal_and_chunks::test_assign_full_status_scan_count(),
+        0
+    );
+    assert_eq!(crate::workspace_store::test_pending_write_count(), 1);
+
+    commit_bulk_fixture_files(
+        root,
+        &["src/old_lazy.txt"],
+        "lazy native move source fixture",
+    );
+    fs::remove_file(root.join("src/old_lazy.txt")).required("remove lazy native move source");
+    fs::write(
+        root.join("src/new_lazy.txt"),
+        b"tracked fixture 0\nsecond line 0\nthird line 0\n",
+    )
+    .required("write lazy native move destination");
+
+    crate::workspace_store::reset_test_pending_write_count();
+    crate::cli::journal_and_chunks::reset_test_assign_full_status_scan_count();
+    assert_success(
+        &render_at(root, ["assign", "-c", "bulk_move", "src/new_lazy.txt"]),
+        "assign",
+    );
+    assert_eq!(
+        crate::cli::journal_and_chunks::test_assign_full_status_scan_count(),
+        1
+    );
+    assert_eq!(crate::workspace_store::test_pending_write_count(), 1);
+
+    let state = crate::workspace_init::cli_workspace(root, "verify")
+        .required("open lazy native move workspace")
+        .store
+        .read("verify")
+        .required("read lazy native move pending");
+    let assigned = &state.changelists["bulk_move"];
+    assert_eq!(assigned.files.len(), 1);
+    assert!(assigned.files.iter().any(|file| {
+        file.workspace_path == "src/new_lazy.txt"
+            && file.action == "move"
+            && file.moved_from.as_deref() == Some("src/old_lazy.txt")
+    }));
 }
 
 #[test]

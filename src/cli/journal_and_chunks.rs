@@ -118,6 +118,36 @@ impl AssignStatusSnapshot {
     }
 }
 
+fn opened_file_may_be_native_move(
+    state: &PendingState,
+    repo_root: &Path,
+    requested_path: &str,
+) -> bool {
+    let requested_normalized = normalize_workspace_path(requested_path);
+    state.changelists.values().any(|change| {
+        change.files.iter().any(|file| {
+            file.action == "add"
+                && normalize_workspace_path(&state_relative_path(repo_root, &file.workspace_path))
+                    == requested_normalized
+        })
+    })
+}
+
+fn ensure_assign_status_snapshot<'a>(
+    snapshot: &'a mut Option<AssignStatusSnapshot>,
+    context: &WorkspaceContext,
+) -> Result<&'a AssignStatusSnapshot, CliCommandError> {
+    if snapshot.is_none() {
+        *snapshot = Some(AssignStatusSnapshot::capture(context)?);
+    }
+    match snapshot.as_ref() {
+        Some(snapshot) => Ok(snapshot),
+        None => Err(CliCommandError::Failed(
+            "could not capture assign status snapshot".to_owned(),
+        )),
+    }
+}
+
 #[derive(Default)]
 struct AssignHeadCache {
     head_commit: Option<git2::Oid>,
@@ -670,7 +700,6 @@ pub(super) fn journal_status_name(status: &JournalStatus) -> &'static str {
 }
 
 pub(super) fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
-    let _ = crate::status::run_for_opened;
     let usage = || {
         CliCommandError::Invalid(
             "usage: assign -c <changelist> [-d <description>] <files...>".to_owned(),
@@ -707,7 +736,7 @@ pub(super) fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, Cli
         .store
         .read(timestamp_now()?)
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    let snapshot = AssignStatusSnapshot::capture(&context)?;
+    let mut snapshot: Option<AssignStatusSnapshot> = None;
     let mut head_cache = AssignHeadCache::default();
     let batch_timestamp = timestamp_now()?;
     let mut stored_paths = Vec::new();
@@ -716,15 +745,23 @@ pub(super) fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, Cli
     for argument in file_arguments {
         let canonical_path = repo_relative_argument_preserving_case(repo_root, argument)?;
         let requested_path = normalize_workspace_path(&canonical_path);
-        let native_move = snapshot.native_moves.get(&requested_path).cloned();
-        if opened_entry(&state, repo_root, &requested_path).is_none() {
-            if let Some(opened) = prepare_auto_open_for_assign(
+        let opened = opened_entry(&state, repo_root, &requested_path);
+        let native_move = if opened.is_some() {
+            if opened_file_may_be_native_move(&state, repo_root, &requested_path) {
+                let snap = ensure_assign_status_snapshot(&mut snapshot, &context)?;
+                snap.native_moves.get(&requested_path).cloned()
+            } else {
+                None
+            }
+        } else {
+            let (opened, native_move) = prepare_auto_open_for_assign(
                 &context,
-                &snapshot,
+                &mut snapshot,
                 &mut head_cache,
                 &canonical_path,
                 &batch_timestamp,
-            )? {
+            )?;
+            if let Some(opened) = opened {
                 crate::workspace_ops::open_file(
                     &mut state,
                     DEFAULT_CHANGELIST,
@@ -734,7 +771,8 @@ pub(super) fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, Cli
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
                 files_to_open.push(opened);
             }
-        }
+            native_move
+        };
         let Some((mut source, stored_path, _depot_path)) =
             opened_entry(&state, repo_root, &requested_path)
         else {
@@ -775,13 +813,14 @@ pub(super) fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, Cli
                         })
                     });
                     if !source_opened {
-                        if let Some(opened) = prepare_auto_open_for_assign(
+                        let (opened, _) = prepare_auto_open_for_assign(
                             &context,
-                            &snapshot,
+                            &mut snapshot,
                             &mut head_cache,
                             &old_path,
                             &batch_timestamp,
-                        )? {
+                        )?;
+                        if let Some(opened) = opened {
                             crate::workspace_ops::open_file(
                                 &mut state,
                                 DEFAULT_CHANGELIST,
@@ -862,16 +901,17 @@ pub(super) fn auto_open_for_assign(
     context: &WorkspaceContext,
     requested_path: &str,
 ) -> Result<(), CliCommandError> {
-    let snapshot = AssignStatusSnapshot::capture(context)?;
+    let mut snapshot: Option<AssignStatusSnapshot> = None;
     let mut head_cache = AssignHeadCache::default();
     let timestamp = timestamp_now()?;
-    if let Some(opened) = prepare_auto_open_for_assign(
+    let (opened, _) = prepare_auto_open_for_assign(
         context,
-        &snapshot,
+        &mut snapshot,
         &mut head_cache,
         requested_path,
         &timestamp,
-    )? {
+    )?;
+    if let Some(opened) = opened {
         context
             .store
             .open_file(DEFAULT_CHANGELIST, opened, &timestamp)
@@ -882,18 +922,21 @@ pub(super) fn auto_open_for_assign(
 
 fn prepare_auto_open_for_assign(
     context: &WorkspaceContext,
-    snapshot: &AssignStatusSnapshot,
+    snapshot: &mut Option<AssignStatusSnapshot>,
     head_cache: &mut AssignHeadCache,
     requested_path: &str,
     timestamp: &str,
-) -> Result<Option<OpenedFile>, CliCommandError> {
+) -> Result<(Option<OpenedFile>, Option<String>), CliCommandError> {
     let requested_normalized = normalize_workspace_path(requested_path);
-    let (status, canonical_requested, moved_from) =
-        if let Some(entry) = snapshot.entries.get(&requested_normalized) {
+    let (status, canonical_requested, moved_from, native_move) = if let Some(snap) =
+        snapshot.as_ref()
+    {
+        if let Some(entry) = snap.entries.get(&requested_normalized) {
             (
                 entry.status,
                 entry.canonical_path.clone(),
                 entry.moved_from.clone(),
+                snap.native_moves.get(&requested_normalized).cloned(),
             )
         } else {
             let status_file_status = context
@@ -904,14 +947,71 @@ fn prepare_auto_open_for_assign(
                     CliCommandError::Failed(format!("could not inspect {requested_path}: {error}"))
                 })?;
             if status_file_status.is_empty() {
-                return Ok(None);
+                return Ok((None, None));
             }
+            if status_file_status.intersects(Status::WT_NEW | Status::INDEX_NEW) {
+                let snap = ensure_assign_status_snapshot(snapshot, context)?;
+                if let Some(entry) = snap.entries.get(&requested_normalized) {
+                    (
+                        entry.status,
+                        entry.canonical_path.clone(),
+                        entry.moved_from.clone(),
+                        snap.native_moves.get(&requested_normalized).cloned(),
+                    )
+                } else {
+                    (
+                        status_file_status,
+                        normalize_workspace_path_preserving_case(requested_path),
+                        None,
+                        snap.native_moves.get(&requested_normalized).cloned(),
+                    )
+                }
+            } else {
+                (
+                    status_file_status,
+                    normalize_workspace_path_preserving_case(requested_path),
+                    None,
+                    snap.native_moves.get(&requested_normalized).cloned(),
+                )
+            }
+        }
+    } else {
+        let status_file_status = context
+            .repository
+            .native_repository()
+            .status_file(Path::new(requested_path))
+            .map_err(|error| {
+                CliCommandError::Failed(format!("could not inspect {requested_path}: {error}"))
+            })?;
+        if status_file_status.is_empty() {
+            return Ok((None, None));
+        }
+        if status_file_status.intersects(Status::WT_NEW | Status::INDEX_NEW) {
+            let snap = ensure_assign_status_snapshot(snapshot, context)?;
+            if let Some(entry) = snap.entries.get(&requested_normalized) {
+                (
+                    entry.status,
+                    entry.canonical_path.clone(),
+                    entry.moved_from.clone(),
+                    snap.native_moves.get(&requested_normalized).cloned(),
+                )
+            } else {
+                (
+                    status_file_status,
+                    normalize_workspace_path_preserving_case(requested_path),
+                    None,
+                    snap.native_moves.get(&requested_normalized).cloned(),
+                )
+            }
+        } else {
             (
                 status_file_status,
                 normalize_workspace_path_preserving_case(requested_path),
                 None,
+                None,
             )
-        };
+        }
+    };
     let action = if status.intersects(Status::INDEX_RENAMED | Status::WT_RENAMED) {
         "move"
     } else if status.intersects(Status::INDEX_NEW | Status::WT_NEW) {
@@ -964,19 +1064,21 @@ fn prepare_auto_open_for_assign(
             }
         }
     };
-    Ok(Some(OpenedFile {
+    let depot_path = format!(
+        "//depot/{}",
+        normalize_workspace_path_preserving_case(&workspace_path)
+    );
+    let opened = OpenedFile {
         workspace_path,
-        depot_path: format!(
-            "//depot/{}",
-            normalize_workspace_path_preserving_case(&canonical_requested)
-        ),
+        depot_path,
         action: action.to_owned(),
         file_type,
         have_rev,
         opened_at: timestamp.to_owned(),
         auto: Some(true),
         moved_from,
-    }))
+    };
+    Ok((Some(opened), native_move))
 }
 
 pub(super) fn parse_chunk_spec(
