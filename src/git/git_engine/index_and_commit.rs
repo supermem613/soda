@@ -1,6 +1,130 @@
 use super::*;
 
 impl GitRepository {
+    /// Probes regular tracked worktree files against `commit` and the index without running
+    /// full `libgit2` status. For each path that can be decided directly, `on_result` receives:
+    /// - `None` when the file is cleanly unmodified,
+    /// - `Some((head_blob_oid, Some(file_type)))` when modified in the worktree, or
+    /// - `Some((head_blob_oid, None))` when deleted in the worktree.
+    ///
+    /// Paths requiring full status inspection (untracked, staged, conflicted, non-regular, or
+    /// filter errors) are skipped so the caller falls back to `status_file`.
+    pub(crate) fn probe_tracked_regular_worktree_statuses(
+        &self,
+        commit: Oid,
+        paths: &[&str],
+        mut on_result: impl FnMut(usize, Option<(Oid, Option<crate::workspace::WorkspaceFileType>)>),
+    ) -> Result<(), GitRepositoryError> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let worktree = self.info.worktree.as_deref().ok_or_else(|| {
+            GitRepositoryError::Status(GitErrorDetails {
+                code: "MissingWorktree".to_owned(),
+                message: "repository has no configured worktree".to_owned(),
+            })
+        })?;
+        let commit = self
+            ._repository
+            .find_commit(commit)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let tree = commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        if index.has_conflicts() {
+            return Ok(());
+        }
+        let filemode_enabled = self.core_filemode_enabled()?;
+        let mut clean_session = trees_and_blobs::WorktreeCleanSession::new_read_only(self);
+
+        for (position, &path) in paths.iter().enumerate() {
+            let path_ref = Path::new(path);
+            let Ok(entry) = tree.get_path(path_ref) else {
+                continue;
+            };
+            if entry.kind() != Some(git2::ObjectType::Blob)
+                || !matches!(entry.filemode(), 0o100644 | 0o100755)
+            {
+                continue;
+            }
+            let Some(index_entry) = index.get_path(path_ref, 0) else {
+                continue;
+            };
+            if index_entry.id != entry.id() || (index_entry.mode as i32) != entry.filemode() {
+                continue;
+            }
+
+            let worktree_path = worktree.join(path_ref);
+            let metadata = match std::fs::symlink_metadata(&worktree_path) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    on_result(position, Some((entry.id(), None)));
+                    continue;
+                }
+                Err(_) => continue,
+            };
+            if !metadata.file_type().is_file() {
+                continue;
+            }
+            let bytes = match std::fs::read(&worktree_path) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    on_result(position, Some((entry.id(), None)));
+                    continue;
+                }
+                Err(_) => continue,
+            };
+            if filemode_enabled {
+                #[cfg(unix)]
+                let worktree_executable = {
+                    use std::os::unix::fs::PermissionsExt;
+                    metadata.permissions().mode() & 0o111 != 0
+                };
+                #[cfg(not(unix))]
+                let worktree_executable = false;
+                if worktree_executable != (entry.filemode() == 0o100755) {
+                    on_result(
+                        position,
+                        Some((
+                            entry.id(),
+                            Some(crate::workspace::classify_workspace_bytes(
+                                &worktree_path,
+                                &bytes,
+                            )),
+                        )),
+                    );
+                    continue;
+                }
+            }
+            let Ok(cleaned) = clean_session.clean_worktree_form(path_ref, &bytes) else {
+                continue;
+            };
+            let Ok(blob_oid) = git2::Oid::hash_object(git2::ObjectType::Blob, &cleaned) else {
+                continue;
+            };
+            if blob_oid != entry.id() {
+                on_result(
+                    position,
+                    Some((
+                        entry.id(),
+                        Some(crate::workspace::classify_workspace_bytes(
+                            &worktree_path,
+                            &bytes,
+                        )),
+                    )),
+                );
+            } else {
+                on_result(position, None);
+            }
+        }
+        clean_session.finish()?;
+        Ok(())
+    }
+
     pub fn list_index_entries(&self) -> Result<Vec<GitIndexEntry>, GitRepositoryError> {
         let index = self
             ._repository

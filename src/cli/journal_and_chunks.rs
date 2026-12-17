@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
 use std::cell::Cell;
@@ -10,8 +10,18 @@ thread_local! {
 }
 
 #[cfg(test)]
+thread_local! {
+    static ASSIGN_STATUS_FILE_COUNT: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
 pub(crate) fn reset_test_assign_full_status_scan_count() {
     TEST_ASSIGN_FULL_STATUS_SCAN_COUNT.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn reset_test_assign_status_file_count() {
+    ASSIGN_STATUS_FILE_COUNT.with(|count| count.set(0));
 }
 
 #[cfg(test)]
@@ -20,8 +30,18 @@ pub(crate) fn test_assign_full_status_scan_count() -> usize {
 }
 
 #[cfg(test)]
+pub(crate) fn test_assign_status_file_count() -> usize {
+    ASSIGN_STATUS_FILE_COUNT.with(Cell::get)
+}
+
+#[cfg(test)]
 fn record_test_assign_full_status_scan() {
     TEST_ASSIGN_FULL_STATUS_SCAN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+fn record_test_assign_status_file() {
+    ASSIGN_STATUS_FILE_COUNT.with(|count| count.set(count.get().saturating_add(1)));
 }
 
 struct AssignStatusEntry {
@@ -764,11 +784,68 @@ pub(super) fn run_assign_with_repository(
     let mut snapshot: Option<AssignStatusSnapshot> = None;
     let mut head_cache = AssignHeadCache::default();
     let batch_timestamp = timestamp_now()?;
+    let mut canonical_paths = Vec::with_capacity(file_arguments.len());
+    for argument in file_arguments {
+        canonical_paths.push(repo_relative_argument_preserving_case(repo_root, argument)?);
+    }
+
+    let mut candidate_paths = Vec::new();
+    let mut seen_candidates = HashSet::new();
+    for canonical_path in &canonical_paths {
+        let requested_path = normalize_workspace_path(canonical_path);
+        if seen_candidates.insert(requested_path.clone())
+            && opened_entry(&state, repo_root, &requested_path).is_none()
+        {
+            candidate_paths.push(canonical_path.clone());
+        }
+    }
+    enum AssignTrackedProbe {
+        Unmodified,
+        Modified {
+            blob_oid: git2::Oid,
+            file_type: crate::workspace::WorkspaceFileType,
+        },
+        Deleted {
+            blob_oid: git2::Oid,
+        },
+    }
+
+    let mut tracked_probes = HashMap::<String, AssignTrackedProbe>::new();
+    if !candidate_paths.is_empty() {
+        if let Some(head) = context.repository.info().head.as_deref() {
+            let head = git2::Oid::from_str(head).map_err(|error| {
+                CliCommandError::Failed(format!("could not parse HEAD: {error}"))
+            })?;
+            let candidate_refs = candidate_paths
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            context
+                .repository
+                .probe_tracked_regular_worktree_statuses(
+                    head,
+                    &candidate_refs,
+                    |position, outcome| {
+                        let probe = match outcome {
+                            Some((blob_oid, Some(file_type))) => AssignTrackedProbe::Modified {
+                                blob_oid,
+                                file_type,
+                            },
+                            Some((blob_oid, None)) => AssignTrackedProbe::Deleted { blob_oid },
+                            None => AssignTrackedProbe::Unmodified,
+                        };
+                        tracked_probes
+                            .insert(normalize_workspace_path(&candidate_paths[position]), probe);
+                    },
+                )
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        }
+    }
+
     let mut stored_paths = Vec::new();
     let mut files_to_open = Vec::new();
     let mut records = Vec::new();
-    for argument in file_arguments {
-        let canonical_path = repo_relative_argument_preserving_case(repo_root, argument)?;
+    for canonical_path in canonical_paths {
         let requested_path = normalize_workspace_path(&canonical_path);
         let opened = opened_entry(&state, repo_root, &requested_path);
         let native_move = if opened.is_some() {
@@ -777,6 +854,81 @@ pub(super) fn run_assign_with_repository(
                 snap.native_moves.get(&requested_path).cloned()
             } else {
                 None
+            }
+        } else if snapshot.is_none() {
+            match tracked_probes.get(&requested_path) {
+                Some(AssignTrackedProbe::Modified {
+                    blob_oid,
+                    file_type,
+                }) => {
+                    let opened = OpenedFile {
+                        workspace_path: canonical_path.clone(),
+                        depot_path: format!(
+                            "//depot/{}",
+                            normalize_workspace_path_preserving_case(&canonical_path)
+                        ),
+                        action: "edit".to_owned(),
+                        file_type: file_type.as_str().to_owned(),
+                        have_rev: blob_oid.to_string(),
+                        opened_at: batch_timestamp.clone(),
+                        auto: Some(true),
+                        moved_from: None,
+                    };
+                    crate::workspace_ops::open_file(
+                        &mut state,
+                        DEFAULT_CHANGELIST,
+                        opened.clone(),
+                        &batch_timestamp,
+                    )
+                    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                    files_to_open.push(opened);
+                    None
+                }
+                Some(AssignTrackedProbe::Deleted { blob_oid }) => {
+                    let opened = OpenedFile {
+                        workspace_path: canonical_path.clone(),
+                        depot_path: format!(
+                            "//depot/{}",
+                            normalize_workspace_path_preserving_case(&canonical_path)
+                        ),
+                        action: "delete".to_owned(),
+                        file_type: "text".to_owned(),
+                        have_rev: blob_oid.to_string(),
+                        opened_at: batch_timestamp.clone(),
+                        auto: Some(true),
+                        moved_from: None,
+                    };
+                    crate::workspace_ops::open_file(
+                        &mut state,
+                        DEFAULT_CHANGELIST,
+                        opened.clone(),
+                        &batch_timestamp,
+                    )
+                    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                    files_to_open.push(opened);
+                    None
+                }
+                Some(AssignTrackedProbe::Unmodified) => None,
+                None => {
+                    let (opened, native_move) = prepare_auto_open_for_assign(
+                        &context,
+                        &mut snapshot,
+                        &mut head_cache,
+                        &canonical_path,
+                        &batch_timestamp,
+                    )?;
+                    if let Some(opened) = opened {
+                        crate::workspace_ops::open_file(
+                            &mut state,
+                            DEFAULT_CHANGELIST,
+                            opened.clone(),
+                            &batch_timestamp,
+                        )
+                        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                        files_to_open.push(opened);
+                    }
+                    native_move
+                }
             }
         } else {
             let (opened, native_move) = prepare_auto_open_for_assign(
@@ -965,6 +1117,8 @@ fn prepare_auto_open_for_assign<'repo>(
                 snap.native_moves.get(&requested_normalized).cloned(),
             )
         } else {
+            #[cfg(test)]
+            record_test_assign_status_file();
             let status_file_status = context
                 .repository
                 .native_repository()
@@ -1002,6 +1156,8 @@ fn prepare_auto_open_for_assign<'repo>(
             }
         }
     } else {
+        #[cfg(test)]
+        record_test_assign_status_file();
         let status_file_status = context
             .repository
             .native_repository()

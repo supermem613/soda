@@ -411,6 +411,164 @@ fn assign_bulk_modified_and_already_opened_skip_full_status_scan() {
 }
 
 #[test]
+fn assign_bulk_tracked_edits_and_deletes_avoid_status_file_while_fallback_handles_moves_and_casing()
+{
+    let repository = TestRepository::new();
+    let root = repository.path.as_path();
+    let edited = [
+        "src/probe_edit_00.txt",
+        "src/probe_edit_01.txt",
+        "src/probe_edit_02.txt",
+        "src/probe_edit_03.txt",
+        "src/probe_edit_04.txt",
+        "src/probe_edit_05.txt",
+        "src/probe_edit_06.txt",
+        "src/probe_edit_07.txt",
+        "src/probe_edit_08.txt",
+        "src/probe_edit_09.txt",
+        "src/probe_edit_10.txt",
+        "src/probe_edit_11.txt",
+        "src/probe_edit_12.txt",
+        "src/probe_edit_13.txt",
+        "src/probe_edit_14.txt",
+        "src/probe_edit_15.txt",
+        "src/probe_edit_16.txt",
+        "src/probe_edit_17.txt",
+        "src/probe_edit_18.txt",
+        "src/probe_edit_19.txt",
+    ];
+    let deleted = ["src/probe_delete_00.txt", "src/probe_delete_01.txt"];
+    let clean = "src/probe_clean.txt";
+    let mut tracked = Vec::new();
+    tracked.extend_from_slice(&edited);
+    tracked.extend_from_slice(&deleted);
+    tracked.push(clean);
+    commit_bulk_fixture_files(root, &tracked, "tracked probe assign fixture");
+
+    for (number, path) in edited.iter().enumerate() {
+        fs::write(
+            root.join(path),
+            format!("modified tracked probe fixture {number}\n").as_bytes(),
+        )
+        .required("modify tracked probe file");
+    }
+    for path in deleted {
+        fs::remove_file(root.join(path)).required("delete tracked probe file");
+    }
+
+    crate::workspace_store::reset_test_pending_write_count();
+    crate::cli::journal_and_chunks::reset_test_assign_full_status_scan_count();
+    crate::cli::journal_and_chunks::reset_test_assign_status_file_count();
+    let mut args = vec!["assign", "-c", "probe_bulk"];
+    args.extend(edited);
+    args.extend(deleted);
+    assert_success(&render_at(root, args), "assign");
+    assert_eq!(
+        crate::cli::journal_and_chunks::test_assign_full_status_scan_count(),
+        0
+    );
+    assert_eq!(
+        crate::cli::journal_and_chunks::test_assign_status_file_count(),
+        0
+    );
+    assert_eq!(crate::workspace_store::test_pending_write_count(), 1);
+
+    let native = Repository::open(root).required("open tracked probe repository");
+    let head = native
+        .head()
+        .required("read tracked probe HEAD")
+        .peel_to_commit()
+        .required("read tracked probe HEAD commit");
+    let tree = head.tree().required("read tracked probe head tree");
+    let state = crate::workspace_init::cli_workspace(root, "verify")
+        .required("open tracked probe workspace")
+        .store
+        .read("verify")
+        .required("read tracked probe pending");
+    let assigned = &state.changelists["probe_bulk"];
+    assert_eq!(assigned.files.len(), 22);
+    for path in edited {
+        let blob_oid = tree
+            .get_path(Path::new(path))
+            .required("find tracked probe edit blob")
+            .id();
+        let file = assigned
+            .files
+            .iter()
+            .find(|file| file.workspace_path == *path)
+            .required("find tracked probe edit pending file");
+        assert_eq!(file.action, "edit");
+        assert_eq!(file.have_rev, blob_oid.to_string());
+        assert_eq!(file.file_type, "text");
+    }
+    for path in deleted {
+        let blob_oid = tree
+            .get_path(Path::new(path))
+            .required("find tracked probe delete blob")
+            .id();
+        let file = assigned
+            .files
+            .iter()
+            .find(|file| file.workspace_path == *path)
+            .required("find tracked probe delete pending file");
+        assert_eq!(file.action, "delete");
+        assert_eq!(file.have_rev, blob_oid.to_string());
+        assert_eq!(file.file_type, "text");
+    }
+
+    crate::workspace_store::reset_test_pending_write_count();
+    crate::cli::journal_and_chunks::reset_test_assign_full_status_scan_count();
+    crate::cli::journal_and_chunks::reset_test_assign_status_file_count();
+    let clean_error = assert_failed(
+        &render_at(root, ["assign", "-c", "probe_clean", clean]),
+        "assign",
+    );
+    assert!(clean_error["error"]
+        .as_str()
+        .required("clean tracked probe error")
+        .contains("file is not opened"));
+    assert_eq!(
+        crate::cli::journal_and_chunks::test_assign_status_file_count(),
+        0
+    );
+
+    commit_bulk_fixture_files(
+        root,
+        &["src/probe_old_move.txt"],
+        "native move probe source fixture",
+    );
+    fs::remove_file(root.join("src/probe_old_move.txt"))
+        .required("remove native move probe source");
+    fs::write(
+        root.join("src/probe_new_move.txt"),
+        b"tracked fixture 0\nsecond line 0\nthird line 0\n",
+    )
+    .required("write native move probe destination");
+
+    crate::workspace_store::reset_test_pending_write_count();
+    crate::cli::journal_and_chunks::reset_test_assign_full_status_scan_count();
+    crate::cli::journal_and_chunks::reset_test_assign_status_file_count();
+    assert_success(
+        &render_at(
+            root,
+            ["assign", "-c", "probe_move", "src/probe_new_move.txt"],
+        ),
+        "assign",
+    );
+    assert!(crate::cli::journal_and_chunks::test_assign_status_file_count() > 0);
+    let state = crate::workspace_init::cli_workspace(root, "verify")
+        .required("open native move probe workspace")
+        .store
+        .read("verify")
+        .required("read native move probe pending");
+    assert!(state.changelists["probe_move"].files.iter().any(|file| {
+        file.workspace_path == "src/probe_new_move.txt"
+            && file.action == "move"
+            && file.moved_from.as_deref() == Some("src/probe_old_move.txt")
+    }));
+}
+
+#[test]
 fn assign_bulk_batches_modified_added_move_and_duplicates() {
     let repository = TestRepository::new();
     let root = repository.path.as_path();
