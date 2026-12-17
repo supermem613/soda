@@ -226,6 +226,232 @@ fn assign_keeps_description_when_files_already_targeted() {
     assert_eq!(state.changelists["feature"].description, "Keep this");
 }
 
+fn commit_bulk_fixture_files(root: &Path, paths: &[&str], message: &str) {
+    let repository = Repository::open(root).required("open bulk fixture repository");
+    let mut index = repository.index().required("open bulk fixture index");
+    for (number, path) in paths.iter().enumerate() {
+        let contents =
+            format!("tracked fixture {number}\nsecond line {number}\nthird line {number}\n");
+        fs::write(root.join(path), contents.as_bytes()).required("write bulk fixture file");
+        index
+            .add_path(Path::new(path))
+            .required("stage bulk fixture file");
+    }
+    let tree_id = index.write_tree().required("write bulk fixture tree");
+    index.write().required("persist bulk fixture index");
+    let tree = repository
+        .find_tree(tree_id)
+        .required("find bulk fixture tree");
+    let parent_id = repository
+        .head()
+        .required("read bulk fixture HEAD")
+        .target()
+        .required("read bulk fixture HEAD target");
+    let parent = repository
+        .find_commit(parent_id)
+        .required("find bulk fixture parent");
+    let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+        .required("create bulk fixture signature");
+    repository
+        .commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            message,
+            &tree,
+            &[&parent],
+        )
+        .required("create bulk fixture commit");
+}
+
+#[test]
+fn assign_bulk_failure_does_not_partially_write_pending() {
+    let repository = TestRepository::new();
+    let root = repository.path.as_path();
+    let paths = [
+        "src/bulk_00.txt",
+        "src/bulk_01.txt",
+        "src/bulk_02.txt",
+        "src/bulk_03.txt",
+        "src/bulk_04.txt",
+        "src/bulk_05.txt",
+        "src/bulk_06.txt",
+        "src/bulk_07.txt",
+        "src/bulk_08.txt",
+        "src/bulk_09.txt",
+    ];
+    commit_bulk_fixture_files(root, &paths, "bulk assign failure fixture");
+    for (number, path) in paths.iter().enumerate() {
+        let contents = format!("modified bulk fixture {number}\n");
+        fs::write(root.join(path), contents.as_bytes()).required("modify bulk fixture file");
+    }
+    let mut args = vec!["assign", "-c", "bulk"];
+    args.extend(paths);
+    args.push("src/does_not_exist.txt");
+    let output = render_at(root, args);
+    let envelope: Value =
+        serde_json::from_str(&output.stdout).required("parse failed bulk assign envelope");
+    assert_eq!(envelope["ok"], false);
+    let state = crate::workspace_init::cli_workspace(root, "verify")
+        .required("open workspace")
+        .store
+        .read("verify")
+        .required("read pending");
+    assert!(state.changelists["default"].files.is_empty());
+    assert!(!state.changelists.contains_key("bulk"));
+}
+
+#[test]
+fn assign_bulk_runs_single_status_scan_and_single_pending_write() {
+    let repository = TestRepository::new();
+    let root = repository.path.as_path();
+    let paths = [
+        "src/bulk_00.txt",
+        "src/bulk_01.txt",
+        "src/bulk_02.txt",
+        "src/bulk_03.txt",
+        "src/bulk_04.txt",
+        "src/bulk_05.txt",
+        "src/bulk_06.txt",
+        "src/bulk_07.txt",
+        "src/bulk_08.txt",
+        "src/bulk_09.txt",
+        "src/bulk_10.txt",
+        "src/bulk_11.txt",
+        "src/bulk_12.txt",
+        "src/bulk_13.txt",
+        "src/bulk_14.txt",
+        "src/bulk_15.txt",
+        "src/bulk_16.txt",
+        "src/bulk_17.txt",
+        "src/bulk_18.txt",
+        "src/bulk_19.txt",
+        "src/bulk_20.txt",
+        "src/bulk_21.txt",
+        "src/bulk_22.txt",
+        "src/bulk_23.txt",
+        "src/bulk_24.txt",
+    ];
+    commit_bulk_fixture_files(root, &paths, "bulk assign scan fixture");
+    for (number, path) in paths.iter().enumerate() {
+        let contents = format!("modified single-scan fixture {number}\n");
+        fs::write(root.join(path), contents.as_bytes()).required("modify single-scan fixture file");
+    }
+    crate::workspace_store::reset_test_pending_write_count();
+    crate::cli::journal_and_chunks::reset_test_assign_full_status_scan_count();
+    let mut args = vec!["assign", "-c", "bulk"];
+    args.extend(paths);
+    assert_success(&render_at(root, args), "assign");
+    assert_eq!(crate::workspace_store::test_pending_write_count(), 1);
+    assert!(crate::cli::journal_and_chunks::test_assign_full_status_scan_count() <= 1);
+    let state = crate::workspace_init::cli_workspace(root, "verify")
+        .required("open single-scan workspace")
+        .store
+        .read("verify")
+        .required("read single-scan pending");
+    let assigned = &state.changelists["bulk"];
+    assert_eq!(assigned.files.len(), 25);
+    assert!(assigned.files.iter().all(|file| file.auto == Some(false)));
+    for path in paths {
+        assert!(assigned.files.iter().any(|file| {
+            normalize_workspace_path(&file.workspace_path) == normalize_workspace_path(path)
+        }));
+    }
+}
+
+#[test]
+fn assign_bulk_batches_modified_added_move_and_duplicates() {
+    let repository = TestRepository::new();
+    let root = repository.path.as_path();
+    let modified = [
+        "src/item_00.txt",
+        "src/item_01.txt",
+        "src/item_02.txt",
+        "src/item_03.txt",
+        "src/item_04.txt",
+        "src/item_05.txt",
+        "src/item_06.txt",
+        "src/item_07.txt",
+        "src/item_08.txt",
+        "src/item_09.txt",
+    ];
+    let mut tracked = Vec::from(modified);
+    tracked.push("src/old_move.txt");
+    commit_bulk_fixture_files(root, &tracked, "bulk assign batch fixture");
+    for (number, path) in modified.iter().enumerate() {
+        let contents = format!("modified item fixture {number}\n");
+        fs::write(root.join(path), contents.as_bytes()).required("modify bulk item file");
+    }
+    fs::write(root.join("src/added_0.txt"), b"added fixture 0\n").required("create added file 0");
+    fs::write(root.join("src/added_1.txt"), b"added fixture 1\n").required("create added file 1");
+    fs::remove_file(root.join("src/old_move.txt")).required("remove old move file");
+    fs::write(
+        root.join("src/new_move.txt"),
+        b"tracked fixture 10\nsecond line 10\nthird line 10\n",
+    )
+    .required("write native move file");
+    let move_repository = Repository::open(root).required("open native move repository");
+    let mut move_index = move_repository.index().required("open native move index");
+    move_index
+        .remove_path(Path::new("src/old_move.txt"))
+        .required("remove old move from index");
+    move_index
+        .add_path(Path::new("src/new_move.txt"))
+        .required("stage new move in index");
+    move_index.write().required("write native move index");
+
+    let mut args = vec!["assign", "-c", "bulk", "-d", "Batch desc"];
+    args.extend(modified);
+    args.push("src/added_0.txt");
+    args.push("src/added_1.txt");
+    args.push("src/new_move.txt");
+    args.push("src/item_00.txt");
+    let output = assert_success(&render_at(root, args), "assign");
+    assert_eq!(
+        output["data"]
+            .as_array()
+            .required("bulk assignment records")
+            .len(),
+        13
+    );
+    let state = crate::workspace_init::cli_workspace(root, "verify")
+        .required("open bulk workspace")
+        .store
+        .read("verify")
+        .required("read bulk pending");
+    let assigned = &state.changelists["bulk"];
+    assert_eq!(assigned.description, "Batch desc");
+    let paths = assigned
+        .files
+        .iter()
+        .map(|file| file.workspace_path.as_str())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(assigned.files.len(), 13);
+    assert_eq!(
+        paths,
+        BTreeSet::from([
+            "src/item_00.txt",
+            "src/item_01.txt",
+            "src/item_02.txt",
+            "src/item_03.txt",
+            "src/item_04.txt",
+            "src/item_05.txt",
+            "src/item_06.txt",
+            "src/item_07.txt",
+            "src/item_08.txt",
+            "src/item_09.txt",
+            "src/added_0.txt",
+            "src/added_1.txt",
+            "src/new_move.txt",
+        ])
+    );
+    assert!(assigned.files.iter().any(|file| {
+        file.workspace_path == "src/new_move.txt"
+            && file.moved_from.as_deref() == Some("src/old_move.txt")
+    }));
+    assert!(assigned.files.iter().all(|file| file.auto == Some(false)));
+}
+
 #[test]
 fn workspace_command_persists_and_reads_native_sidecar_state() {
     let repository = TestRepository::new();

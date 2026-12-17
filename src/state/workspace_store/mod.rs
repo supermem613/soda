@@ -378,6 +378,9 @@ mod pending_ops;
 mod revert_ops;
 mod submitted_revert;
 
+#[cfg(test)]
+pub(crate) use pending_ops::{reset_test_pending_write_count, test_pending_write_count};
+
 fn move_revert_destination_is_distinct(destination: &str, source: &str, ignore_case: bool) -> bool {
     !crate::workspace::same_workspace_path_for_case_mode(destination, source, ignore_case)
 }

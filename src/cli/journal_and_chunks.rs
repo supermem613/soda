@@ -1,4 +1,165 @@
 use super::*;
+use std::collections::HashMap;
+
+#[cfg(test)]
+use std::cell::Cell;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_ASSIGN_FULL_STATUS_SCAN_COUNT: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_test_assign_full_status_scan_count() {
+    TEST_ASSIGN_FULL_STATUS_SCAN_COUNT.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn test_assign_full_status_scan_count() -> usize {
+    TEST_ASSIGN_FULL_STATUS_SCAN_COUNT.with(Cell::get)
+}
+
+#[cfg(test)]
+fn record_test_assign_full_status_scan() {
+    TEST_ASSIGN_FULL_STATUS_SCAN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+struct AssignStatusEntry {
+    status: Status,
+    canonical_path: String,
+    moved_from: Option<String>,
+}
+
+struct AssignStatusSnapshot {
+    entries: HashMap<String, AssignStatusEntry>,
+    native_moves: HashMap<String, String>,
+}
+
+impl AssignStatusSnapshot {
+    fn capture(context: &WorkspaceContext) -> Result<Self, CliCommandError> {
+        let mut options = StatusOptions::new();
+        options
+            .include_untracked(true)
+            .recurse_untracked_dirs(true)
+            .renames_head_to_index(true)
+            .renames_index_to_workdir(true);
+        let fast_repo = context
+            .repository
+            .open_fast_clean_status_repository()
+            .map_err(|error| {
+                CliCommandError::Failed(format!("could not read worktree status: {error}"))
+            })?;
+        if fast_repo.is_some() {
+            options.no_refresh(true);
+        }
+        let status_repository = match fast_repo.as_ref() {
+            Some(repository) => repository,
+            None => context.repository.native_repository(),
+        };
+        #[cfg(test)]
+        record_test_assign_full_status_scan();
+        let statuses = status_repository
+            .statuses(Some(&mut options))
+            .map_err(|error| {
+                CliCommandError::Failed(format!("could not read worktree status: {error}"))
+            })?;
+        let mut entries = HashMap::new();
+        let mut native_moves = HashMap::new();
+        for entry in statuses.iter() {
+            let raw_status = entry.status();
+            let rename_delta = if raw_status.contains(Status::WT_RENAMED) {
+                entry.index_to_workdir()
+            } else if raw_status.contains(Status::INDEX_RENAMED) {
+                entry.head_to_index()
+            } else {
+                None
+            };
+            let canonical_path = if let Some(delta) = rename_delta.as_ref() {
+                let path = delta.new_file().path().and_then(|path| path.to_str());
+                match path {
+                    Some(path) => normalize_workspace_path_preserving_case(path),
+                    None => {
+                        return Err(CliCommandError::Failed(
+                            "Git rename destination is missing or is not UTF-8".to_owned(),
+                        ));
+                    }
+                }
+            } else {
+                match entry.path() {
+                    Ok(path) => normalize_workspace_path_preserving_case(path),
+                    Err(error) => {
+                        return Err(CliCommandError::Failed(format!(
+                            "could not read Git worktree path: {error}"
+                        )));
+                    }
+                }
+            };
+            let moved_from = rename_delta
+                .as_ref()
+                .and_then(|delta| delta.old_file().path())
+                .and_then(|path| path.to_str())
+                .map(normalize_workspace_path_preserving_case);
+            let normalized = normalize_workspace_path(&canonical_path);
+            entries
+                .entry(normalized.clone())
+                .or_insert(AssignStatusEntry {
+                    status: raw_status,
+                    canonical_path,
+                    moved_from: moved_from.clone(),
+                });
+            if let Some(old_path) = moved_from {
+                native_moves.entry(normalized).or_insert(old_path);
+            }
+        }
+        Ok(Self {
+            entries,
+            native_moves,
+        })
+    }
+}
+
+#[derive(Default)]
+struct AssignHeadCache {
+    head_commit: Option<git2::Oid>,
+    head_tree_entries: Option<Vec<crate::git_engine::GitTreeEntry>>,
+}
+
+impl AssignHeadCache {
+    fn head_commit(
+        &mut self,
+        context: &WorkspaceContext,
+        requested_path: &str,
+    ) -> Result<git2::Oid, CliCommandError> {
+        if let Some(head) = self.head_commit {
+            return Ok(head);
+        }
+        let head = context.repository.head_commit().map_err(|error| {
+            CliCommandError::Failed(format!("could not read HEAD for {requested_path}: {error}"))
+        })?;
+        self.head_commit = Some(head);
+        Ok(head)
+    }
+
+    fn head_tree_entries(
+        &mut self,
+        context: &WorkspaceContext,
+        requested_path: &str,
+        head: git2::Oid,
+    ) -> Result<&[crate::git_engine::GitTreeEntry], CliCommandError> {
+        if self.head_tree_entries.is_none() {
+            let entries = context.repository.list_tree(head).map_err(|error| {
+                CliCommandError::Failed(format!("could not resolve {requested_path}: {error}"))
+            })?;
+            self.head_tree_entries = Some(entries);
+        }
+        match self.head_tree_entries.as_deref() {
+            Some(entries) => Ok(entries),
+            None => Err(CliCommandError::Failed(format!(
+                "could not resolve {requested_path}"
+            ))),
+        }
+    }
+}
 
 pub(super) const DEFAULT_JOURNAL_LIMIT: usize = 50;
 
@@ -509,6 +670,7 @@ pub(super) fn journal_status_name(status: &JournalStatus) -> &'static str {
 }
 
 pub(super) fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let _ = crate::status::run_for_opened;
     let usage = || {
         CliCommandError::Invalid(
             "usage: assign -c <changelist> [-d <description>] <files...>".to_owned(),
@@ -545,33 +707,33 @@ pub(super) fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, Cli
         .store
         .read(timestamp_now()?)
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let snapshot = AssignStatusSnapshot::capture(&context)?;
+    let mut head_cache = AssignHeadCache::default();
+    let batch_timestamp = timestamp_now()?;
     let mut stored_paths = Vec::new();
+    let mut files_to_open = Vec::new();
     let mut records = Vec::new();
     for argument in file_arguments {
         let canonical_path = repo_relative_argument_preserving_case(repo_root, argument)?;
         let requested_path = normalize_workspace_path(&canonical_path);
-        let status = crate::status::run_for_opened(&[], repo_root).ok();
-        let native_move = status
-            .as_ref()
-            .and_then(|status| status["files"].as_array())
-            .and_then(|files| {
-                files.iter().find(|file| {
-                    file["action"].as_str() == Some("move")
-                        && file["path"]
-                            .as_str()
-                            .is_some_and(|path| normalize_workspace_path(path) == requested_path)
-                })
-            })
-            .and_then(|file| {
-                let old_path = file["oldPath"].as_str()?.to_owned();
-                Some((old_path, file.clone()))
-            });
+        let native_move = snapshot.native_moves.get(&requested_path).cloned();
         if opened_entry(&state, repo_root, &requested_path).is_none() {
-            auto_open_for_assign(&context, &canonical_path)?;
-            state = context
-                .store
-                .read(timestamp_now()?)
+            if let Some(opened) = prepare_auto_open_for_assign(
+                &context,
+                &snapshot,
+                &mut head_cache,
+                &canonical_path,
+                &batch_timestamp,
+            )? {
+                crate::workspace_ops::open_file(
+                    &mut state,
+                    DEFAULT_CHANGELIST,
+                    opened.clone(),
+                    &batch_timestamp,
+                )
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                files_to_open.push(opened);
+            }
         }
         let Some((mut source, stored_path, _depot_path)) =
             opened_entry(&state, repo_root, &requested_path)
@@ -581,7 +743,7 @@ pub(super) fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, Cli
             )));
         };
 
-        if let Some((old_path, _native_move)) = native_move {
+        if let Some(old_path) = native_move {
             let old_normalized = normalize_workspace_path(&old_path);
             let explicit_move = state.changelists.values().any(|change| {
                 change.files.iter().any(|file| {
@@ -613,11 +775,22 @@ pub(super) fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, Cli
                         })
                     });
                     if !source_opened {
-                        auto_open_for_assign(&context, &old_path)?;
-                        state = context
-                            .store
-                            .read(timestamp_now()?)
+                        if let Some(opened) = prepare_auto_open_for_assign(
+                            &context,
+                            &snapshot,
+                            &mut head_cache,
+                            &old_path,
+                            &batch_timestamp,
+                        )? {
+                            crate::workspace_ops::open_file(
+                                &mut state,
+                                DEFAULT_CHANGELIST,
+                                opened.clone(),
+                                &batch_timestamp,
+                            )
                             .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                            files_to_open.push(opened);
+                        }
                     }
                     if let Some((_source, source_stored_path, _depot_path)) =
                         opened_entry(&state, repo_root, &old_normalized)
@@ -674,7 +847,13 @@ pub(super) fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, Cli
     }
     context
         .store
-        .assign_files_with_description(&stored_paths, target, description, &timestamp_now()?)
+        .open_and_assign_files_with_description(
+            &files_to_open,
+            &stored_paths,
+            target,
+            description,
+            &timestamp_now()?,
+        )
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     Ok(Value::Array(records))
 }
@@ -683,66 +862,56 @@ pub(super) fn auto_open_for_assign(
     context: &WorkspaceContext,
     requested_path: &str,
 ) -> Result<(), CliCommandError> {
-    let repository = context.repository.native_repository();
-    let status_file_status =
-        repository
-            .status_file(Path::new(requested_path))
-            .map_err(|error| {
-                CliCommandError::Failed(format!("could not inspect {requested_path}: {error}"))
-            })?;
-    if status_file_status.is_empty() {
-        return Ok(());
+    let snapshot = AssignStatusSnapshot::capture(context)?;
+    let mut head_cache = AssignHeadCache::default();
+    let timestamp = timestamp_now()?;
+    if let Some(opened) = prepare_auto_open_for_assign(
+        context,
+        &snapshot,
+        &mut head_cache,
+        requested_path,
+        &timestamp,
+    )? {
+        context
+            .store
+            .open_file(DEFAULT_CHANGELIST, opened, &timestamp)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     }
-    let mut options = StatusOptions::new();
-    options
-        .include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .renames_head_to_index(true)
-        .renames_index_to_workdir(true);
-    let statuses = repository
-        .statuses(Some(&mut options))
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    Ok(())
+}
+
+fn prepare_auto_open_for_assign(
+    context: &WorkspaceContext,
+    snapshot: &AssignStatusSnapshot,
+    head_cache: &mut AssignHeadCache,
+    requested_path: &str,
+    timestamp: &str,
+) -> Result<Option<OpenedFile>, CliCommandError> {
     let requested_normalized = normalize_workspace_path(requested_path);
-    let mut status = status_file_status;
-    let mut canonical_requested = normalize_workspace_path_preserving_case(requested_path);
-    let mut moved_from = None;
-    for entry in statuses.iter() {
-        let raw_status = entry.status();
-        let entry_status_matches = entry
-            .path()
-            .is_ok_and(|path| normalize_workspace_path(path) == requested_normalized);
-        let rename_delta = if raw_status.contains(Status::WT_RENAMED) {
-            entry.index_to_workdir()
-        } else if raw_status.contains(Status::INDEX_RENAMED) {
-            entry.head_to_index()
+    let (status, canonical_requested, moved_from) =
+        if let Some(entry) = snapshot.entries.get(&requested_normalized) {
+            (
+                entry.status,
+                entry.canonical_path.clone(),
+                entry.moved_from.clone(),
+            )
         } else {
-            None
-        };
-        let rename_matches = rename_delta.as_ref().is_some_and(|delta| {
-            delta.new_file().path().is_some_and(|path| {
-                normalize_workspace_path(&path.to_string_lossy()) == requested_normalized
-            })
-        });
-        if entry_status_matches || rename_matches {
-            status = raw_status;
-            if let Some(delta) = rename_delta {
-                canonical_requested = delta
-                    .new_file()
-                    .path()
-                    .and_then(|path| path.to_str())
-                    .map(normalize_workspace_path_preserving_case)
-                    .unwrap_or(canonical_requested);
-                moved_from = delta
-                    .old_file()
-                    .path()
-                    .and_then(|path| path.to_str())
-                    .map(normalize_workspace_path_preserving_case);
-            } else if let Ok(path) = entry.path() {
-                canonical_requested = normalize_workspace_path_preserving_case(path);
+            let status_file_status = context
+                .repository
+                .native_repository()
+                .status_file(Path::new(requested_path))
+                .map_err(|error| {
+                    CliCommandError::Failed(format!("could not inspect {requested_path}: {error}"))
+                })?;
+            if status_file_status.is_empty() {
+                return Ok(None);
             }
-            break;
-        }
-    }
+            (
+                status_file_status,
+                normalize_workspace_path_preserving_case(requested_path),
+                None,
+            )
+        };
     let action = if status.intersects(Status::INDEX_RENAMED | Status::WT_RENAMED) {
         "move"
     } else if status.intersects(Status::INDEX_NEW | Status::WT_NEW) {
@@ -763,9 +932,7 @@ pub(super) fn auto_open_for_assign(
     let (workspace_path, have_rev) = if action == "move" || action == "add" {
         (canonical_requested.clone(), "0".to_owned())
     } else {
-        let head = context.repository.head_commit().map_err(|error| {
-            CliCommandError::Failed(format!("could not read HEAD for {requested_path}: {error}"))
-        })?;
+        let head = head_cache.head_commit(context, requested_path)?;
         match context
             .repository
             .lookup_blob_at(head, &canonical_requested)
@@ -776,10 +943,8 @@ pub(super) fn auto_open_for_assign(
             })? {
             Some(oid) => (canonical_requested.clone(), oid.to_string()),
             None => {
-                let entries = context.repository.list_tree(head).map_err(|error| {
-                    CliCommandError::Failed(format!("could not resolve {requested_path}: {error}"))
-                })?;
-                let mut matches = entries.into_iter().filter(|entry| {
+                let entries = head_cache.head_tree_entries(context, requested_path, head)?;
+                let mut matches = entries.iter().filter(|entry| {
                     entry.kind == Some(git2::ObjectType::Blob)
                         && normalize_workspace_path(&entry.path)
                             == normalize_workspace_path(&canonical_requested)
@@ -799,27 +964,19 @@ pub(super) fn auto_open_for_assign(
             }
         }
     };
-    let timestamp = timestamp_now()?;
-    context
-        .store
-        .open_file(
-            DEFAULT_CHANGELIST,
-            OpenedFile {
-                workspace_path,
-                depot_path: format!(
-                    "//depot/{}",
-                    normalize_workspace_path_preserving_case(&canonical_requested)
-                ),
-                action: action.to_owned(),
-                file_type,
-                have_rev,
-                opened_at: timestamp.clone(),
-                auto: Some(true),
-                moved_from,
-            },
-            &timestamp,
-        )
-        .map_err(|error| CliCommandError::Failed(error.to_string()))
+    Ok(Some(OpenedFile {
+        workspace_path,
+        depot_path: format!(
+            "//depot/{}",
+            normalize_workspace_path_preserving_case(&canonical_requested)
+        ),
+        action: action.to_owned(),
+        file_type,
+        have_rev,
+        opened_at: timestamp.to_owned(),
+        auto: Some(true),
+        moved_from,
+    }))
 }
 
 pub(super) fn parse_chunk_spec(

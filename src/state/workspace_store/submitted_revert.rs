@@ -1,5 +1,7 @@
 use super::*;
 
+use std::collections::{BTreeSet, HashMap, HashSet};
+
 impl WorkspaceStore {
     pub fn revert_submitted_change(
         &self,
@@ -515,7 +517,7 @@ impl WorkspaceStore {
         source: Option<&str>,
         timestamp: &str,
     ) -> Result<(), WorkspaceStoreError> {
-        self.assign_files_with_options(workspace_paths, destination, source, None, timestamp)
+        self.assign_files_with_options(&[], workspace_paths, destination, source, None, timestamp)
     }
 
     pub fn assign_files_with_description(
@@ -525,11 +527,37 @@ impl WorkspaceStore {
         description: Option<&str>,
         timestamp: &str,
     ) -> Result<(), WorkspaceStoreError> {
-        self.assign_files_with_options(workspace_paths, destination, None, description, timestamp)
+        self.assign_files_with_options(
+            &[],
+            workspace_paths,
+            destination,
+            None,
+            description,
+            timestamp,
+        )
+    }
+
+    pub fn open_and_assign_files_with_description(
+        &self,
+        files_to_open: &[OpenedFile],
+        workspace_paths: &[String],
+        destination: &str,
+        description: Option<&str>,
+        timestamp: &str,
+    ) -> Result<(), WorkspaceStoreError> {
+        self.assign_files_with_options(
+            files_to_open,
+            workspace_paths,
+            destination,
+            None,
+            description,
+            timestamp,
+        )
     }
 
     fn assign_files_with_options(
         &self,
+        files_to_open: &[OpenedFile],
         workspace_paths: &[String],
         destination: &str,
         source: Option<&str>,
@@ -546,6 +574,9 @@ impl WorkspaceStore {
         self.mutate(timestamp, |state| {
             if state.ownership.is_some() || state.transition.is_some() {
                 return Err(WorkspaceOpError::TypeScriptOwnershipUnsupported);
+            }
+            for file in files_to_open {
+                workspace_ops::open_file(state, DEFAULT_CHANGELIST, file.clone(), timestamp)?;
             }
             if let Some(source) = source {
                 let selected = state
@@ -611,23 +642,56 @@ impl WorkspaceStore {
             .into_iter()
             .map(|entry| entry.path)
             .collect::<Vec<_>>();
-        for path in paths {
-            let relative = if Path::new(path).is_absolute() {
-                rel_repo_path(Path::new(path), root)
-            } else {
-                path.replace('\\', "/")
-            };
-            let folded = normalize_workspace_path(&relative);
-            for candidates in [&head_paths, &index_paths] {
-                let matching = candidates
-                    .iter()
-                    .filter(|candidate| normalize_workspace_path(candidate) == folded)
-                    .collect::<std::collections::BTreeSet<_>>();
-                if matching.len() > 1 {
-                    return Err(WorkspaceStoreError::Git(format!(
-                        "multiple Git paths match '{path}'"
-                    )));
-                }
+
+        let requested = paths
+            .iter()
+            .map(|path| {
+                let relative = if Path::new(path).is_absolute() {
+                    rel_repo_path(Path::new(path), root)
+                } else {
+                    path.replace('\\', "/")
+                };
+                (path.as_str(), normalize_workspace_path(&relative))
+            })
+            .collect::<Vec<_>>();
+        let requested_set = requested
+            .iter()
+            .map(|(_, folded)| folded.as_str())
+            .collect::<HashSet<_>>();
+
+        let mut head_matches: HashMap<String, BTreeSet<String>> = HashMap::new();
+        for candidate in &head_paths {
+            let folded = normalize_workspace_path(candidate);
+            if requested_set.contains(folded.as_str()) {
+                head_matches
+                    .entry(folded)
+                    .or_default()
+                    .insert(candidate.clone());
+            }
+        }
+
+        let mut index_matches: HashMap<String, BTreeSet<String>> = HashMap::new();
+        for candidate in &index_paths {
+            let folded = normalize_workspace_path(candidate);
+            if requested_set.contains(folded.as_str()) {
+                index_matches
+                    .entry(folded)
+                    .or_default()
+                    .insert(candidate.clone());
+            }
+        }
+
+        for (path, folded) in &requested {
+            let head_conflict = head_matches
+                .get(folded)
+                .is_some_and(|matches| matches.len() > 1);
+            let index_conflict = index_matches
+                .get(folded)
+                .is_some_and(|matches| matches.len() > 1);
+            if head_conflict || index_conflict {
+                return Err(WorkspaceStoreError::Git(format!(
+                    "multiple Git paths match '{path}'"
+                )));
             }
         }
         Ok(())

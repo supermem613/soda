@@ -1,5 +1,28 @@
 use super::*;
 
+#[cfg(test)]
+use std::cell::Cell;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_PENDING_WRITE_COUNT: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_test_pending_write_count() {
+    TEST_PENDING_WRITE_COUNT.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn test_pending_write_count() -> usize {
+    TEST_PENDING_WRITE_COUNT.with(Cell::get)
+}
+
+#[cfg(test)]
+fn record_test_pending_write() {
+    TEST_PENDING_WRITE_COUNT.with(|count| count.set(count.get().saturating_add(1)));
+}
+
 struct ReconcileInputs<FP, FS> {
     pending_fallback: PendingState,
     state_fallback: WorkspaceState,
@@ -10,7 +33,10 @@ struct ReconcileInputs<FP, FS> {
 
 impl WorkspaceStore {
     pub fn write_pending_to_path(path: &Path, state: &PendingState) -> Result<(), SidecarError> {
-        sidecar::write_pending(path, state)
+        let result = sidecar::write_pending(path, state);
+        #[cfg(test)]
+        record_test_pending_write();
+        result
     }
 
     pub fn write_pending_state(&self, state: &PendingState) -> Result<(), SidecarError> {
@@ -73,7 +99,10 @@ impl WorkspaceStore {
                 let (mut state, _) = sidecar::read_pending(&pending_path, fallback)
                     .map_err(MutationError::Sidecar)?;
                 let result = operation(&mut state).map_err(map_workspace_operation_error)?;
-                sidecar::write_pending(&pending_path, &state).map_err(MutationError::Sidecar)?;
+                let write_result = sidecar::write_pending(&pending_path, &state);
+                #[cfg(test)]
+                record_test_pending_write();
+                write_result.map_err(MutationError::Sidecar)?;
                 Ok(result)
             },
         ))
@@ -97,7 +126,10 @@ impl WorkspaceStore {
                 let (mut state, _) = sidecar::read_pending(&pending_path, fallback)
                     .map_err(MutationError::Sidecar)?;
                 let result = operation(&mut state).map_err(MutationError::Workspace)?;
-                sidecar::write_pending(&pending_path, &state).map_err(MutationError::Sidecar)?;
+                let write_result = sidecar::write_pending(&pending_path, &state);
+                #[cfg(test)]
+                record_test_pending_write();
+                write_result.map_err(MutationError::Sidecar)?;
                 Ok(result)
             },
         ))
@@ -123,8 +155,10 @@ impl WorkspaceStore {
                 let (result, changed) =
                     operation(&mut state).map_err(MutationError::WorkspaceRepair)?;
                 if changed {
-                    sidecar::write_pending(&pending_path, &state)
-                        .map_err(MutationError::Sidecar)?;
+                    let write_result = sidecar::write_pending(&pending_path, &state);
+                    #[cfg(test)]
+                    record_test_pending_write();
+                    write_result.map_err(MutationError::Sidecar)?;
                 }
                 Ok(result)
             },
@@ -265,5 +299,14 @@ impl WorkspaceStore {
                 Ok(report)
             },
         ))
+    }
+}
+
+#[cfg(test)]
+mod pending_write_count_tests {
+    #[test]
+    fn pending_write_count_helpers_are_callable() {
+        super::super::reset_test_pending_write_count();
+        assert_eq!(super::super::test_pending_write_count(), 0);
     }
 }
