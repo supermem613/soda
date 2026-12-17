@@ -505,6 +505,7 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
                 | "continue"
                 | "abort"
                 | "shelf"
+                | "assign"
         )
     );
     let known_git_dir = discovered_repository
@@ -693,6 +694,12 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
                             Err(error)
                         }
                     }
+                } else if command == "assign" {
+                    run_assign_with_repository(
+                        dispatch_args,
+                        repo_root.as_ref(),
+                        command_repository.take(),
+                    )
                 } else {
                     run_workspace_command(
                         command,

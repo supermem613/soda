@@ -2,6 +2,91 @@ use super::*;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+struct AssignFilesRequest<'a> {
+    files_to_open: &'a [OpenedFile],
+    workspace_paths: &'a [String],
+    destination: &'a str,
+    source: Option<&'a str>,
+    repository: Option<&'a GitRepository>,
+    description: Option<&'a str>,
+    timestamp: &'a str,
+}
+
+#[derive(Default)]
+struct AssignPathTrieNode {
+    children: HashMap<String, AssignPathTrieNode>,
+    terminal_folded: Option<String>,
+}
+
+impl AssignPathTrieNode {
+    fn insert(&mut self, folded_path: &str) {
+        let mut node = self;
+        for segment in folded_path.split('/').filter(|segment| !segment.is_empty()) {
+            node = node.children.entry(segment.to_owned()).or_default();
+        }
+        node.terminal_folded = Some(folded_path.to_owned());
+    }
+}
+
+fn collect_targeted_head_matches(
+    native: &git2::Repository,
+    tree: &git2::Tree<'_>,
+    prefix: &str,
+    trie: &AssignPathTrieNode,
+    requested_set: &HashSet<&str>,
+    head_matches: &mut HashMap<String, BTreeSet<String>>,
+) -> Result<(), WorkspaceStoreError> {
+    for entry in tree.iter() {
+        let name = std::str::from_utf8(entry.name_bytes()).map_err(|_| {
+            WorkspaceStoreError::Git(crate::GitRepositoryError::NonUtf8Path.to_string())
+        })?;
+        if name.contains('\\') {
+            let full_path = if prefix.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let folded_full = normalize_workspace_path(&full_path);
+            if requested_set.contains(folded_full.as_str()) {
+                head_matches
+                    .entry(folded_full)
+                    .or_default()
+                    .insert(full_path);
+            }
+            continue;
+        }
+        let folded_name = normalize_workspace_path(name);
+        let Some(child) = trie.children.get(&folded_name) else {
+            continue;
+        };
+        let full_path = if prefix.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if let Some(terminal) = child.terminal_folded.as_deref() {
+            head_matches
+                .entry(terminal.to_owned())
+                .or_default()
+                .insert(full_path.clone());
+        }
+        if !child.children.is_empty() && entry.kind() == Some(git2::ObjectType::Tree) {
+            let nested = native
+                .find_tree(entry.id())
+                .map_err(|error| WorkspaceStoreError::Git(error.to_string()))?;
+            collect_targeted_head_matches(
+                native,
+                &nested,
+                &full_path,
+                child,
+                requested_set,
+                head_matches,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 impl WorkspaceStore {
     pub fn revert_submitted_change(
         &self,
@@ -517,7 +602,15 @@ impl WorkspaceStore {
         source: Option<&str>,
         timestamp: &str,
     ) -> Result<(), WorkspaceStoreError> {
-        self.assign_files_with_options(&[], workspace_paths, destination, source, None, timestamp)
+        self.assign_files_with_options(AssignFilesRequest {
+            files_to_open: &[],
+            workspace_paths,
+            destination,
+            source,
+            repository: None,
+            description: None,
+            timestamp,
+        })
     }
 
     pub fn assign_files_with_description(
@@ -527,14 +620,15 @@ impl WorkspaceStore {
         description: Option<&str>,
         timestamp: &str,
     ) -> Result<(), WorkspaceStoreError> {
-        self.assign_files_with_options(
-            &[],
+        self.assign_files_with_options(AssignFilesRequest {
+            files_to_open: &[],
             workspace_paths,
             destination,
-            None,
+            source: None,
+            repository: None,
             description,
             timestamp,
-        )
+        })
     }
 
     pub fn open_and_assign_files_with_description(
@@ -545,32 +639,57 @@ impl WorkspaceStore {
         description: Option<&str>,
         timestamp: &str,
     ) -> Result<(), WorkspaceStoreError> {
-        self.assign_files_with_options(
+        self.assign_files_with_options(AssignFilesRequest {
             files_to_open,
             workspace_paths,
             destination,
-            None,
+            source: None,
+            repository: None,
             description,
             timestamp,
-        )
+        })
+    }
+
+    pub fn open_and_assign_files_with_description_with_repository(
+        &self,
+        repository: &GitRepository,
+        files_to_open: &[OpenedFile],
+        workspace_paths: &[String],
+        destination: &str,
+        description: Option<&str>,
+        timestamp: &str,
+    ) -> Result<(), WorkspaceStoreError> {
+        self.assign_files_with_options(AssignFilesRequest {
+            files_to_open,
+            workspace_paths,
+            destination,
+            source: None,
+            repository: Some(repository),
+            description,
+            timestamp,
+        })
     }
 
     fn assign_files_with_options(
         &self,
-        files_to_open: &[OpenedFile],
-        workspace_paths: &[String],
-        destination: &str,
-        source: Option<&str>,
-        description: Option<&str>,
-        timestamp: &str,
+        request: AssignFilesRequest<'_>,
     ) -> Result<(), WorkspaceStoreError> {
+        let AssignFilesRequest {
+            files_to_open,
+            workspace_paths,
+            destination,
+            source,
+            repository,
+            description,
+            timestamp,
+        } = request;
         if workspace_paths.is_empty() {
             return Err(WorkspaceStoreError::Workspace(
                 WorkspaceOpError::AssignRequiresFiles,
             ));
         }
 
-        self.validate_assign_git_paths(workspace_paths)?;
+        self.validate_assign_git_paths(workspace_paths, repository)?;
         self.mutate(timestamp, |state| {
             if state.ownership.is_some() || state.transition.is_some() {
                 return Err(WorkspaceOpError::TypeScriptOwnershipUnsupported);
@@ -616,32 +735,22 @@ impl WorkspaceStore {
         })
     }
 
-    fn validate_assign_git_paths(&self, paths: &[String]) -> Result<(), WorkspaceStoreError> {
+    fn validate_assign_git_paths(
+        &self,
+        paths: &[String],
+        provided_repository: Option<&GitRepository>,
+    ) -> Result<(), WorkspaceStoreError> {
         let Some(root) = &self.repository_root else {
             return Ok(());
         };
-        let repository = GitRepository::discover(root)
-            .map_err(|error| WorkspaceStoreError::Git(error.to_string()))?;
-        let head_paths = if repository.info().head.is_some() {
+        let discovered;
+        let repository = if let Some(repository) = provided_repository {
             repository
-                .list_tree(
-                    repository
-                        .head_commit()
-                        .map_err(|error| WorkspaceStoreError::Git(error.to_string()))?,
-                )
-                .map_err(|error| WorkspaceStoreError::Git(error.to_string()))?
-                .into_iter()
-                .map(|entry| entry.path)
-                .collect::<Vec<_>>()
         } else {
-            Vec::new()
+            discovered = GitRepository::discover(root)
+                .map_err(|error| WorkspaceStoreError::Git(error.to_string()))?;
+            &discovered
         };
-        let index_paths = repository
-            .list_index_entries()
-            .map_err(|error| WorkspaceStoreError::Git(error.to_string()))?
-            .into_iter()
-            .map(|entry| entry.path)
-            .collect::<Vec<_>>();
 
         let requested = paths
             .iter()
@@ -660,24 +769,90 @@ impl WorkspaceStore {
             .collect::<HashSet<_>>();
 
         let mut head_matches: HashMap<String, BTreeSet<String>> = HashMap::new();
-        for candidate in &head_paths {
-            let folded = normalize_workspace_path(candidate);
-            if requested_set.contains(folded.as_str()) {
-                head_matches
-                    .entry(folded)
-                    .or_default()
-                    .insert(candidate.clone());
+        if repository.info().head.is_some() {
+            let head = repository
+                .head_commit()
+                .map_err(|error| WorkspaceStoreError::Git(error.to_string()))?;
+            let native = repository.native_repository();
+            let commit = native
+                .find_commit(head)
+                .map_err(|error| WorkspaceStoreError::Git(error.to_string()))?;
+            let root_tree = commit
+                .tree()
+                .map_err(|error| WorkspaceStoreError::Git(error.to_string()))?;
+            let mut requested_trie = AssignPathTrieNode::default();
+            for &folded in &requested_set {
+                requested_trie.insert(folded);
             }
+            collect_targeted_head_matches(
+                native,
+                &root_tree,
+                "",
+                &requested_trie,
+                &requested_set,
+                &mut head_matches,
+            )?;
         }
 
         let mut index_matches: HashMap<String, BTreeSet<String>> = HashMap::new();
-        for candidate in &index_paths {
-            let folded = normalize_workspace_path(candidate);
-            if requested_set.contains(folded.as_str()) {
-                index_matches
-                    .entry(folded)
-                    .or_default()
-                    .insert(candidate.clone());
+        let index = repository
+            .native_repository()
+            .index()
+            .map_err(|error| WorkspaceStoreError::Git(error.to_string()))?;
+        let all_requested_ascii = requested_set.iter().all(|folded| folded.is_ascii());
+        let requested_ascii_lengths = if all_requested_ascii {
+            requested_set
+                .iter()
+                .map(|folded| folded.len())
+                .collect::<HashSet<_>>()
+        } else {
+            HashSet::new()
+        };
+        let mut buffer = [0_u8; 512];
+        for entry in index.iter() {
+            let bytes = entry.path.as_slice();
+            let len = bytes.len();
+            if all_requested_ascii
+                && len <= buffer.len()
+                && bytes.is_ascii()
+                && !bytes.starts_with(b"/")
+                && !bytes.starts_with(b"./")
+                && !bytes.ends_with(b"/")
+            {
+                if !requested_ascii_lengths.contains(&len) {
+                    continue;
+                }
+                buffer[..len].copy_from_slice(bytes);
+                for byte in &mut buffer[..len] {
+                    if *byte == b'\\' {
+                        *byte = b'/';
+                    } else if cfg!(windows) && byte.is_ascii_uppercase() {
+                        *byte = byte.to_ascii_lowercase();
+                    }
+                }
+                let Ok(folded) = std::str::from_utf8(&buffer[..len]) else {
+                    continue;
+                };
+                if requested_set.contains(folded) {
+                    if let Ok(candidate) = std::str::from_utf8(bytes) {
+                        index_matches
+                            .entry(folded.to_owned())
+                            .or_default()
+                            .insert(candidate.to_owned());
+                    }
+                }
+            } else if let Ok(candidate) = std::str::from_utf8(bytes) {
+                let folded = normalize_workspace_path(candidate);
+                if requested_set.contains(folded.as_str()) {
+                    index_matches
+                        .entry(folded)
+                        .or_default()
+                        .insert(candidate.to_owned());
+                }
+            } else {
+                return Err(WorkspaceStoreError::Git(
+                    crate::GitRepositoryError::NonUtf8Path.to_string(),
+                ));
             }
         }
 

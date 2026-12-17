@@ -149,43 +149,60 @@ fn ensure_assign_status_snapshot<'a>(
 }
 
 #[derive(Default)]
-struct AssignHeadCache {
+struct AssignHeadCache<'repo> {
     head_commit: Option<git2::Oid>,
-    head_tree_entries: Option<Vec<crate::git_engine::GitTreeEntry>>,
+    head_tree: Option<git2::Tree<'repo>>,
 }
 
-impl AssignHeadCache {
-    fn head_commit(
+impl<'repo> AssignHeadCache<'repo> {
+    fn lookup_blob(
         &mut self,
-        context: &WorkspaceContext,
+        context: &'repo WorkspaceContext,
         requested_path: &str,
-    ) -> Result<git2::Oid, CliCommandError> {
-        if let Some(head) = self.head_commit {
-            return Ok(head);
+        canonical_requested: &str,
+    ) -> Result<Option<git2::Oid>, CliCommandError> {
+        if self.head_commit.is_none() {
+            let head = context.repository.head_commit().map_err(|error| {
+                CliCommandError::Failed(format!(
+                    "could not read HEAD for {requested_path}: {error}"
+                ))
+            })?;
+            self.head_commit = Some(head);
         }
-        let head = context.repository.head_commit().map_err(|error| {
-            CliCommandError::Failed(format!("could not read HEAD for {requested_path}: {error}"))
-        })?;
-        self.head_commit = Some(head);
-        Ok(head)
-    }
-
-    fn head_tree_entries(
-        &mut self,
-        context: &WorkspaceContext,
-        requested_path: &str,
-        head: git2::Oid,
-    ) -> Result<&[crate::git_engine::GitTreeEntry], CliCommandError> {
-        if self.head_tree_entries.is_none() {
-            let entries = context.repository.list_tree(head).map_err(|error| {
+        if self.head_tree.is_none() {
+            let native = context.repository.native_repository();
+            let head = match self.head_commit {
+                Some(head) => head,
+                None => {
+                    return Err(CliCommandError::Failed(format!(
+                        "could not read HEAD for {requested_path}"
+                    )));
+                }
+            };
+            let commit = native.find_commit(head).map_err(|error| {
+                CliCommandError::Failed(format!(
+                    "could not read HEAD for {requested_path}: {error}"
+                ))
+            })?;
+            let tree = commit.tree().map_err(|error| {
                 CliCommandError::Failed(format!("could not resolve {requested_path}: {error}"))
             })?;
-            self.head_tree_entries = Some(entries);
+            self.head_tree = Some(tree);
         }
-        match self.head_tree_entries.as_deref() {
-            Some(entries) => Ok(entries),
-            None => Err(CliCommandError::Failed(format!(
-                "could not resolve {requested_path}"
+        let tree = match self.head_tree.as_ref() {
+            Some(tree) => tree,
+            None => {
+                return Err(CliCommandError::Failed(format!(
+                    "could not resolve {requested_path}"
+                )));
+            }
+        };
+        match tree.get_path(Path::new(canonical_requested)) {
+            Ok(entry) if entry.kind() == Some(git2::ObjectType::Blob) => Ok(Some(entry.id())),
+            Ok(_) => Ok(None),
+            Err(error) if error.code() == git2::ErrorCode::NotFound => Ok(None),
+            Err(error) => Err(CliCommandError::Failed(format!(
+                "could not resolve {requested_path}: {error}"
             ))),
         }
     }
@@ -700,6 +717,15 @@ pub(super) fn journal_status_name(status: &JournalStatus) -> &'static str {
 }
 
 pub(super) fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    run_assign_with_repository(args, repo_root, None)
+}
+
+pub(super) fn run_assign_with_repository(
+    args: &[String],
+    repo_root: &Path,
+    discovered_repository: Option<GitRepository>,
+) -> Result<Value, CliCommandError> {
+    let context = workspace_context_with_repository_and_barrier(repo_root, discovered_repository)?;
     let usage = || {
         CliCommandError::Invalid(
             "usage: assign -c <changelist> [-d <description>] <files...>".to_owned(),
@@ -731,7 +757,6 @@ pub(super) fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, Cli
         &repo_root.join(".sd").join("config.json"),
     );
 
-    let context = workspace_context(repo_root)?;
     let mut state = context
         .store
         .read(timestamp_now()?)
@@ -886,7 +911,8 @@ pub(super) fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, Cli
     }
     context
         .store
-        .open_and_assign_files_with_description(
+        .open_and_assign_files_with_description_with_repository(
+            &context.repository,
             &files_to_open,
             &stored_paths,
             target,
@@ -897,12 +923,12 @@ pub(super) fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, Cli
     Ok(Value::Array(records))
 }
 
-pub(super) fn auto_open_for_assign(
-    context: &WorkspaceContext,
+pub(super) fn auto_open_for_assign<'repo>(
+    context: &'repo WorkspaceContext,
     requested_path: &str,
 ) -> Result<(), CliCommandError> {
     let mut snapshot: Option<AssignStatusSnapshot> = None;
-    let mut head_cache = AssignHeadCache::default();
+    let mut head_cache = AssignHeadCache::<'repo>::default();
     let timestamp = timestamp_now()?;
     let (opened, _) = prepare_auto_open_for_assign(
         context,
@@ -920,10 +946,10 @@ pub(super) fn auto_open_for_assign(
     Ok(())
 }
 
-fn prepare_auto_open_for_assign(
-    context: &WorkspaceContext,
+fn prepare_auto_open_for_assign<'repo>(
+    context: &'repo WorkspaceContext,
     snapshot: &mut Option<AssignStatusSnapshot>,
-    head_cache: &mut AssignHeadCache,
+    head_cache: &mut AssignHeadCache<'repo>,
     requested_path: &str,
     timestamp: &str,
 ) -> Result<(Option<OpenedFile>, Option<String>), CliCommandError> {
@@ -1032,35 +1058,12 @@ fn prepare_auto_open_for_assign(
     let (workspace_path, have_rev) = if action == "move" || action == "add" {
         (canonical_requested.clone(), "0".to_owned())
     } else {
-        let head = head_cache.head_commit(context, requested_path)?;
-        match context
-            .repository
-            .lookup_blob_at(head, &canonical_requested)
-            .map_err(|error| {
-                CliCommandError::Failed(format!(
-                    "could not read {requested_path} revision: {error}"
-                ))
-            })? {
+        match head_cache.lookup_blob(context, requested_path, &canonical_requested)? {
             Some(oid) => (canonical_requested.clone(), oid.to_string()),
             None => {
-                let entries = head_cache.head_tree_entries(context, requested_path, head)?;
-                let mut matches = entries.iter().filter(|entry| {
-                    entry.kind == Some(git2::ObjectType::Blob)
-                        && normalize_workspace_path(&entry.path)
-                            == normalize_workspace_path(&canonical_requested)
-                });
-                let entry = matches.next().ok_or_else(|| {
-                    CliCommandError::Failed(format!("HEAD has no file matching '{requested_path}'"))
-                })?;
-                if matches.next().is_some() {
-                    return Err(CliCommandError::Failed(format!(
-                        "multiple HEAD paths match '{requested_path}'"
-                    )));
-                }
-                (
-                    normalize_workspace_path_preserving_case(&entry.path),
-                    entry.oid.to_string(),
-                )
+                return Err(CliCommandError::Failed(format!(
+                    "HEAD has no file matching '{requested_path}'"
+                )));
             }
         }
     };

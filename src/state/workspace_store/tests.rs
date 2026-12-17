@@ -746,6 +746,151 @@ fn assign_git_identity_accepts_unborn_repository() {
     assert_eq!(observed, Some(false));
 }
 
+#[cfg(windows)]
+#[test]
+fn assign_nested_git_case_collision_rejected_by_repository_method() {
+    let (store, root) = test_store("assign-nested-git-collision");
+    let git_root = root.join("repo");
+    let repository = Repository::init(&git_root).required("initialize nested Git fixture");
+    let blob = repository.blob(b"nested\n").required("write nested blob");
+
+    let mut src_builder = repository.treebuilder(None).required("create Src tree");
+    src_builder
+        .insert("Item.txt", blob, 0o100644)
+        .required("insert Src/Item.txt");
+    let src_id = src_builder.write().required("write Src tree");
+    let src_tree = repository.find_tree(src_id).required("read Src tree");
+
+    let mut lower_builder = repository.treebuilder(None).required("create src tree");
+    lower_builder
+        .insert("item.txt", blob, 0o100644)
+        .required("insert src/item.txt");
+    let lower_id = lower_builder.write().required("write src tree");
+    let lower_tree = repository.find_tree(lower_id).required("read src tree");
+
+    let mut root_builder = repository.treebuilder(None).required("create root tree");
+    root_builder
+        .insert("Src", src_id, git2::FileMode::Tree.into())
+        .required("insert Src directory");
+    root_builder
+        .insert("src", lower_id, git2::FileMode::Tree.into())
+        .required("insert src directory");
+    let root_tree_id = root_builder.write().required("write root tree");
+    let root_tree = repository
+        .find_tree(root_tree_id)
+        .required("read root tree");
+    let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+        .required("create nested fixture signature");
+    repository
+        .commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "nested case collision",
+            &root_tree,
+            &[],
+        )
+        .required("commit nested fixture");
+
+    let git_repository =
+        crate::GitRepository::discover(&git_root).required("discover nested Git fixture");
+    let store = store.with_repository(&git_root);
+    let mut file = opened_file();
+    file.workspace_path = "Src/Item.txt".to_owned();
+    file.depot_path = "//depot/Src/Item.txt".to_owned();
+    let result = store
+        .open_and_assign_files_with_description_with_repository(
+            &git_repository,
+            &[file],
+            &["Src/Item.txt".to_owned()],
+            "target",
+            Some("nested collision"),
+            "2026-09-11T17:00:00.000Z",
+        )
+        .map_err(|error| error.to_string());
+
+    drop(lower_tree);
+    drop(src_tree);
+    drop(root_tree);
+    drop(root_builder);
+    drop(lower_builder);
+    drop(src_builder);
+    drop(repository);
+    remove_test_workspace(root);
+    assert_eq!(
+        result,
+        Err("multiple Git paths match 'Src/Item.txt'".to_owned())
+    );
+}
+
+#[test]
+fn assign_nested_git_exact_paths_accepted_by_repository_method() {
+    let (store, root) = test_store("assign-nested-git-exact");
+    let git_root = root.join("repo");
+    let repository = Repository::init(&git_root).required("initialize exact nested Git fixture");
+    let item_blob = repository.blob(b"item\n").required("write exact Item blob");
+    let other_blob = repository
+        .blob(b"other\n")
+        .required("write exact Other blob");
+    let mut src_builder = repository
+        .treebuilder(None)
+        .required("create exact src tree");
+    src_builder
+        .insert("Item.txt", item_blob, 0o100644)
+        .required("insert exact src/Item.txt");
+    src_builder
+        .insert("Other.txt", other_blob, 0o100644)
+        .required("insert exact src/Other.txt");
+    let src_id = src_builder.write().required("write exact src tree");
+    let src_tree = repository.find_tree(src_id).required("read exact src tree");
+    let mut root_builder = repository
+        .treebuilder(None)
+        .required("create exact root tree");
+    root_builder
+        .insert("src", src_id, git2::FileMode::Tree.into())
+        .required("insert exact src directory");
+    let root_tree_id = root_builder.write().required("write exact root tree");
+    let root_tree = repository
+        .find_tree(root_tree_id)
+        .required("read exact root tree");
+    let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+        .required("create exact fixture signature");
+    repository
+        .commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "exact nested paths",
+            &root_tree,
+            &[],
+        )
+        .required("commit exact nested fixture");
+
+    let git_repository =
+        crate::GitRepository::discover(&git_root).required("discover exact nested Git fixture");
+    let store = store.with_repository(&git_root);
+    let mut file = opened_file();
+    file.workspace_path = "src/Item.txt".to_owned();
+    file.depot_path = "//depot/src/Item.txt".to_owned();
+    store
+        .open_and_assign_files_with_description_with_repository(
+            &git_repository,
+            &[file],
+            &["src/Item.txt".to_owned()],
+            "target",
+            Some("exact nested path"),
+            "2026-09-11T17:00:00.000Z",
+        )
+        .required("assign exact nested path");
+
+    drop(src_tree);
+    drop(root_tree);
+    drop(root_builder);
+    drop(src_builder);
+    drop(repository);
+    remove_test_workspace(root);
+}
+
 #[test]
 fn assign_files_rejects_empty_list_without_mutating_pending_state() {
     let (store, root) = test_store("assign-files-empty");
