@@ -351,8 +351,9 @@ That overload is gone. Each verb now means exactly one thing:
   It takes no path or revision arguments; passing one errors and points at the
   verb below.
 - **`sd rewind <pathspec>[@<rev>]`** — restore one or more paths to the current
-  worktree from HEAD or an earlier revision. Pathspecs may be files, `./...`,
-  directories, or globs; `@<rev>` defaults to `HEAD`.
+  worktree from HEAD or an earlier revision. Pathspecs may be literal files,
+  `./...` / `dir/...` (recursive), `dir/*` (direct children only), directories,
+  or globs (`*`, `?`); `@<rev>` defaults to `HEAD`.
 
 `sd rewind` accepts any git rev (sha, short sha, branch, tag, `HEAD~N`) and the
 `YYYY/MM/DD` date form, and supports `-n` (preview) and `-f` (act with opened

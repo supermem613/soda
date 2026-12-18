@@ -774,7 +774,7 @@ pub(super) fn run_assign_with_repository(
     crate::workspace::validate_changelist_name(target)
         .map_err(|error| CliCommandError::Invalid(error.to_string()))?;
     let _ = crate::config::migrate_legacy_workspace_routing_config_for_doctor(
-        &repo_root.join(".sd").join("config.json"),
+        &context.repo_root.join(".sd").join("config.json"),
     );
 
     let mut state = context
@@ -784,9 +784,80 @@ pub(super) fn run_assign_with_repository(
     let mut snapshot: Option<AssignStatusSnapshot> = None;
     let mut head_cache = AssignHeadCache::default();
     let batch_timestamp = timestamp_now()?;
-    let mut canonical_paths = Vec::with_capacity(file_arguments.len());
-    for argument in file_arguments {
-        canonical_paths.push(repo_relative_argument_preserving_case(repo_root, argument)?);
+    let opened_dir_exists = |relative_dir: &str| {
+        let prefix = format!("{}/", normalize_workspace_path(relative_dir));
+        state.changelists.values().any(|change| {
+            change.files.iter().any(|file| {
+                state_relative_path(&context.repo_root, &file.workspace_path).starts_with(&prefix)
+            })
+        })
+    };
+    let mut resolved_selectors = Vec::with_capacity(file_arguments.len());
+    let mut has_selector_pattern = false;
+    for argument in &file_arguments {
+        let selector = crate::path_policy::resolve_opened_selector(
+            argument,
+            &context.repo_root,
+            repo_root,
+            opened_dir_exists,
+        )
+        .map_err(|error| match error {
+            crate::path_policy::RepoRelativeLiteralError::Invalid(message) => {
+                CliCommandError::Invalid(message)
+            }
+            crate::path_policy::RepoRelativeLiteralError::Failed(message) => {
+                CliCommandError::Failed(message)
+            }
+        })?;
+        has_selector_pattern |= selector.is_pattern();
+        resolved_selectors.push((argument.as_str(), selector));
+    }
+
+    let mut canonical_paths = Vec::with_capacity(resolved_selectors.len());
+    if has_selector_pattern {
+        let snap = ensure_assign_status_snapshot(&mut snapshot, &context)?;
+        let mut all_candidates = BTreeMap::<String, String>::new();
+        for change in state.changelists.values() {
+            for file in &change.files {
+                let path =
+                    state_relative_path_preserving_case(&context.repo_root, &file.workspace_path);
+                let normalized = normalize_workspace_path(&path);
+                all_candidates.entry(normalized).or_insert(path);
+            }
+        }
+        for (normalized, entry) in &snap.entries {
+            if normalized == ".sd" || normalized.starts_with(".sd/") {
+                continue;
+            }
+            all_candidates
+                .entry(normalized.clone())
+                .or_insert_with(|| entry.canonical_path.clone());
+        }
+        for (raw_argument, selector) in resolved_selectors {
+            match selector {
+                crate::path_policy::OpenedSelector::Literal(path) => canonical_paths.push(path),
+                pattern @ crate::path_policy::OpenedSelector::Pattern(_) => {
+                    let mut matched = false;
+                    for candidate in all_candidates.values() {
+                        if pattern.matches(candidate) {
+                            canonical_paths.push(candidate.clone());
+                            matched = true;
+                        }
+                    }
+                    if !matched {
+                        return Err(CliCommandError::Invalid(format!(
+                            "no opened files match {raw_argument}"
+                        )));
+                    }
+                }
+            }
+        }
+    } else {
+        for (_, selector) in resolved_selectors {
+            if let crate::path_policy::OpenedSelector::Literal(path) = selector {
+                canonical_paths.push(path);
+            }
+        }
     }
 
     let mut candidate_paths = Vec::new();
@@ -794,7 +865,7 @@ pub(super) fn run_assign_with_repository(
     for canonical_path in &canonical_paths {
         let requested_path = normalize_workspace_path(canonical_path);
         if seen_candidates.insert(requested_path.clone())
-            && opened_entry(&state, repo_root, &requested_path).is_none()
+            && opened_entry(&state, &context.repo_root, &requested_path).is_none()
         {
             candidate_paths.push(canonical_path.clone());
         }
@@ -811,7 +882,7 @@ pub(super) fn run_assign_with_repository(
     }
 
     let mut tracked_probes = HashMap::<String, AssignTrackedProbe>::new();
-    if !candidate_paths.is_empty() {
+    if !candidate_paths.is_empty() && snapshot.is_none() {
         if let Some(head) = context.repository.info().head.as_deref() {
             let head = git2::Oid::from_str(head).map_err(|error| {
                 CliCommandError::Failed(format!("could not parse HEAD: {error}"))
@@ -847,9 +918,9 @@ pub(super) fn run_assign_with_repository(
     let mut records = Vec::new();
     for canonical_path in canonical_paths {
         let requested_path = normalize_workspace_path(&canonical_path);
-        let opened = opened_entry(&state, repo_root, &requested_path);
+        let opened = opened_entry(&state, &context.repo_root, &requested_path);
         let native_move = if opened.is_some() {
-            if opened_file_may_be_native_move(&state, repo_root, &requested_path) {
+            if opened_file_may_be_native_move(&state, &context.repo_root, &requested_path) {
                 let snap = ensure_assign_status_snapshot(&mut snapshot, &context)?;
                 snap.native_moves.get(&requested_path).cloned()
             } else {
@@ -951,7 +1022,7 @@ pub(super) fn run_assign_with_repository(
             native_move
         };
         let Some((mut source, stored_path, _depot_path)) =
-            opened_entry(&state, repo_root, &requested_path)
+            opened_entry(&state, &context.repo_root, &requested_path)
         else {
             return Err(CliCommandError::Invalid(format!(
                 "file is not opened: {requested_path}"
@@ -1009,7 +1080,7 @@ pub(super) fn run_assign_with_repository(
                         }
                     }
                     if let Some((_source, source_stored_path, _depot_path)) =
-                        opened_entry(&state, repo_root, &old_normalized)
+                        opened_entry(&state, &context.repo_root, &old_normalized)
                     {
                         if !stored_paths.contains(&source_stored_path) {
                             stored_paths.push(source_stored_path);
@@ -1026,7 +1097,8 @@ pub(super) fn run_assign_with_repository(
             if let Some((name, _)) = state.changelists.iter().find(|(name, change)| {
                 *name != target
                     && change.files.iter().any(|file| {
-                        state_relative_path(repo_root, &file.workspace_path) == requested_path
+                        state_relative_path(&context.repo_root, &file.workspace_path)
+                            == requested_path
                             && !crate::workspace_ops::has_explicit_chunk_owner(
                                 &state,
                                 &file.depot_path,
@@ -1042,7 +1114,7 @@ pub(super) fn run_assign_with_repository(
                 .files
                 .iter()
                 .filter(|file| {
-                    state_relative_path(repo_root, &file.workspace_path) == requested_path
+                    state_relative_path(&context.repo_root, &file.workspace_path) == requested_path
                 })
                 .count()
         });
@@ -1051,7 +1123,7 @@ pub(super) fn run_assign_with_repository(
         } else {
             "assigned"
         };
-        let returned_path = state_relative_path_preserving_case(repo_root, &stored_path);
+        let returned_path = state_relative_path_preserving_case(&context.repo_root, &stored_path);
         let mut record = serde_json::Map::new();
         record.insert("path".to_owned(), json!(returned_path));
         record.insert("action".to_owned(), json!(action));
@@ -1469,15 +1541,20 @@ pub(super) fn run_chunk_with_source(
 }
 
 pub(super) fn run_chunks(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
-    let filter = match args {
-        [] => None,
-        [argument] => Some(repo_relative_argument_preserving_case(repo_root, argument)?),
-        _ => {
+    let mut raw_filters = Vec::new();
+    let mut after_double_dash = false;
+    for argument in args {
+        if !after_double_dash && argument == "--" {
+            after_double_dash = true;
+            continue;
+        }
+        if !after_double_dash && argument.starts_with('-') {
             return Err(CliCommandError::Invalid(
-                "usage: chunks [<path>]".to_owned(),
+                "usage: chunks [<path>...]".to_owned(),
             ));
         }
-    };
+        raw_filters.push(argument.as_str());
+    }
     let context = workspace_context(repo_root)?;
     let timestamp = timestamp_now()?;
     let mut state = context
@@ -1489,7 +1566,8 @@ pub(super) fn run_chunks(args: &[String], repo_root: &Path) -> Result<Value, Cli
     for changelist in state.changelists.values() {
         for file in &changelist.files {
             if matches!(file.action.as_str(), "edit" | "move") && file.file_type == "text" {
-                let path = state_relative_path_preserving_case(repo_root, &file.workspace_path);
+                let path =
+                    state_relative_path_preserving_case(&context.repo_root, &file.workspace_path);
                 let normalized = normalize_workspace_path(&path);
                 let depot_path = state
                     .changelists
@@ -1504,24 +1582,45 @@ pub(super) fn run_chunks(args: &[String], repo_root: &Path) -> Result<Value, Cli
             }
         }
     }
-    if let Some(filter) = &filter {
-        if !files.contains_key(&normalize_workspace_path(filter)) {
+    let opened_dir_exists = |relative_dir: &str| {
+        let prefix = format!("{}/", normalize_workspace_path(relative_dir));
+        state.changelists.values().any(|change| {
+            change.files.iter().any(|file| {
+                state_relative_path(&context.repo_root, &file.workspace_path).starts_with(&prefix)
+            })
+        })
+    };
+    let mut filters = Vec::with_capacity(raw_filters.len());
+    for raw_filter in &raw_filters {
+        let selector = crate::path_policy::resolve_opened_selector(
+            raw_filter,
+            &context.repo_root,
+            repo_root,
+            opened_dir_exists,
+        )
+        .map_err(|error| match error {
+            crate::path_policy::RepoRelativeLiteralError::Invalid(message) => {
+                CliCommandError::Invalid(message)
+            }
+            crate::path_policy::RepoRelativeLiteralError::Failed(message) => {
+                CliCommandError::Failed(message)
+            }
+        })?;
+        if !files.values().any(|(path, _, _)| selector.matches(path)) {
             return Err(CliCommandError::Invalid(format!(
-                "no opened files match {filter}"
+                "no opened files match {raw_filter}"
             )));
         }
+        filters.push(selector);
     }
 
     let mut records = Vec::new();
-    for (normalized, (path, depot_path, file)) in files {
-        if filter
-            .as_ref()
-            .is_some_and(|value| normalize_workspace_path(value) != normalized)
-        {
+    for (_normalized, (path, depot_path, file)) in files {
+        if !filters.is_empty() && !filters.iter().any(|selector| selector.matches(&path)) {
             continue;
         }
         let mut head_path =
-            state_relative_path_preserving_case(repo_root, file.head_workspace_path());
+            state_relative_path_preserving_case(&context.repo_root, file.head_workspace_path());
         let mut head = context
             .repository
             .read_head_worktree_form(Path::new(&head_path))
@@ -1614,18 +1713,44 @@ pub(super) fn run_opened_with_repository(
     repo_root: &Path,
     discovered_repository: Option<GitRepository>,
 ) -> Result<OpenedRunOutput, CliCommandError> {
-    let changelist = match args {
-        [] => None,
-        [all] if all == "-a" => None,
-        [flag, name] if flag == "-c" => Some(name.as_str()),
-        [all, flag, name] if all == "-a" && flag == "-c" => Some(name.as_str()),
-        [flag, name, all] if flag == "-c" && all == "-a" => Some(name.as_str()),
-        _ => {
-            return Err(CliCommandError::Invalid(
-                "usage: opened [-c <changelist>] [-a]".to_owned(),
-            ));
+    let usage =
+        || CliCommandError::Invalid("usage: opened [-c <changelist>] [-a] [path]".to_owned());
+    let mut changelist = None;
+    let mut raw_filter = None;
+    let mut index = 0;
+    let mut after_double_dash = false;
+    while index < args.len() {
+        let argument = args[index].as_str();
+        if !after_double_dash {
+            match argument {
+                "-a" => {
+                    index += 1;
+                    continue;
+                }
+                "-c" => {
+                    index += 1;
+                    let Some(name) = args.get(index) else {
+                        return Err(usage());
+                    };
+                    changelist = Some(name.as_str());
+                    index += 1;
+                    continue;
+                }
+                "--" => {
+                    after_double_dash = true;
+                    index += 1;
+                    continue;
+                }
+                flag if flag.starts_with('-') => return Err(usage()),
+                _ => {}
+            }
         }
-    };
+        if raw_filter.is_some() {
+            return Err(usage());
+        }
+        raw_filter = Some(argument);
+        index += 1;
+    }
     let context = workspace_context_with_repository_and_barrier(repo_root, discovered_repository)?;
     let state = context
         .store
@@ -1650,6 +1775,40 @@ pub(super) fn run_opened_with_repository(
         crate::status::StatusError::Invalid(message) => CliCommandError::Invalid(message),
         crate::status::StatusError::Failed(message) => CliCommandError::Failed(message),
     })?;
+    let path_filter = match raw_filter {
+        Some(raw) => {
+            let opened_dir_exists = |relative_dir: &str| {
+                let prefix = format!("{}/", normalize_workspace_path(relative_dir));
+                state.changelists.values().any(|change| {
+                    change.files.iter().any(|file| {
+                        state_relative_path(&context.repo_root, &file.workspace_path)
+                            .starts_with(&prefix)
+                    })
+                }) || opened_status.files.iter().any(|file| {
+                    file["path"]
+                        .as_str()
+                        .is_some_and(|path| normalize_workspace_path(path).starts_with(&prefix))
+                })
+            };
+            Some(
+                crate::path_policy::resolve_opened_filter_selector(
+                    raw,
+                    &context.repo_root,
+                    repo_root,
+                    opened_dir_exists,
+                )
+                .map_err(|error| match error {
+                    crate::path_policy::RepoRelativeLiteralError::Invalid(message) => {
+                        CliCommandError::Invalid(message)
+                    }
+                    crate::path_policy::RepoRelativeLiteralError::Failed(message) => {
+                        CliCommandError::Failed(message)
+                    }
+                })?,
+            )
+        }
+        None => None,
+    };
     let mut status_index_by_normalized =
         std::collections::HashMap::with_capacity(opened_status.files.len());
     for (index, status_file) in opened_status.files.iter().enumerate() {
@@ -1665,8 +1824,8 @@ pub(super) fn run_opened_with_repository(
         for file in &value.files {
             let is_untrack = file.action == crate::remove_ops::UNTRACK_ACTION;
             let canonical_path =
-                state_relative_path_preserving_case(repo_root, &file.workspace_path);
-            let normalized_path = state_relative_path(repo_root, &file.workspace_path);
+                state_relative_path_preserving_case(&context.repo_root, &file.workspace_path);
+            let normalized_path = state_relative_path(&context.repo_root, &file.workspace_path);
             pending_paths.insert(normalized_path.clone());
             let status_match = status_index_by_normalized
                 .get(&normalized_path)
@@ -1674,6 +1833,20 @@ pub(super) fn run_opened_with_repository(
             let path = status_match
                 .and_then(|status_file| status_file["path"].as_str())
                 .unwrap_or(&canonical_path);
+            let moved_from_path = file.moved_from.as_deref().map(|moved_from| {
+                normalize_workspace_path_preserving_case(&git_relative_path(
+                    &context.repo_root,
+                    moved_from,
+                ))
+            });
+            if path_filter.as_ref().is_some_and(|selector| {
+                !selector.matches(path)
+                    && !moved_from_path
+                        .as_deref()
+                        .is_some_and(|old_path| selector.matches(old_path))
+            }) {
+                continue;
+            }
             if changelist.is_some_and(|requested| requested != name)
                 || !crate::workspace_ops::file_visible_for_changelist_from_repository(
                     &state,
@@ -1692,16 +1865,12 @@ pub(super) fn run_opened_with_repository(
                     .and_then(|file| file["action"].as_str())
                     .unwrap_or(&file.action)
             };
-            let file_type = opened_workspace_type(repo_root, action, path, &file.file_type)?;
+            let file_type =
+                opened_workspace_type(&context.repo_root, action, path, &file.file_type)?;
             let mut record = serde_json::Map::new();
             record.insert("path".to_owned(), json!(path));
-            if let Some(moved_from) = file.moved_from.as_deref() {
-                record.insert(
-                    "oldPath".to_owned(),
-                    json!(normalize_workspace_path_preserving_case(
-                        &git_relative_path(repo_root, moved_from)
-                    )),
-                );
+            if let Some(old_path) = moved_from_path {
+                record.insert("oldPath".to_owned(), json!(old_path));
             }
             record.insert("cl".to_owned(), json!(name));
             record.insert(
@@ -1732,8 +1901,16 @@ pub(super) fn run_opened_with_repository(
         }
         let action = file["action"].as_str().unwrap_or_default();
         let path = file["path"].as_str().unwrap_or("");
+        if path_filter.as_ref().is_some_and(|selector| {
+            !selector.matches(path)
+                && !file["oldPath"]
+                    .as_str()
+                    .is_some_and(|old_path| selector.matches(old_path))
+        }) {
+            continue;
+        }
         let file_type = opened_workspace_type(
-            repo_root,
+            &context.repo_root,
             action,
             path,
             if action == "delete" && !path.is_empty() {

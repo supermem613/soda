@@ -81,12 +81,17 @@ pub fn select_revert_targets(
     } else {
         for path in paths {
             let normalized = normalize_workspace_path(path);
-            let recursive_prefix = if normalized == "." || normalized == "..." {
-                Some("")
-            } else {
-                normalized.strip_suffix("/...")
-            };
-            if let Some(prefix) = recursive_prefix {
+            let is_selector = normalized == "."
+                || normalized == "..."
+                || normalized.contains('*')
+                || normalized.contains('?')
+                || normalized.contains("...");
+            if is_selector {
+                let pattern = if normalized == "." {
+                    "..."
+                } else {
+                    normalized.as_str()
+                };
                 for (name, value) in &state.changelists {
                     if changelist.is_some_and(|requested| requested != name) {
                         continue;
@@ -95,12 +100,8 @@ pub fn select_revert_targets(
                         let file_path = normalize_workspace_path(&file.workspace_path);
                         let moved_from_path =
                             file.moved_from.as_deref().map(normalize_workspace_path);
-                        let matches_path = |candidate: &str| {
-                            prefix.is_empty()
-                                || candidate
-                                    .strip_prefix(prefix)
-                                    .is_some_and(|suffix| suffix.starts_with('/'))
-                        };
+                        let matches_path =
+                            |candidate: &str| crate::path_policy::glob_match(pattern, candidate);
                         let matches = matches_path(&file_path)
                             || moved_from_path.as_deref().is_some_and(matches_path);
                         if matches && seen.insert((name.clone(), file_path)) {

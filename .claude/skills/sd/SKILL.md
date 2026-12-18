@@ -27,6 +27,12 @@ or multi-step workflows.
   `sd connect`, or `sd doctor fix`. Other commands fail loudly with
   `run \`sd init\`` until adopted (`sd status` returns a read-only Git snapshot
   with `"initialized": false`). `sd uninit` cleanly returns to plain Git.
+- **Path selectors (`dir/...` vs `dir/*`)**: multi-file commands resolve selectors relative to `cwd`:
+  - `dir/...` (or `./dir/...`): **recursive** — matches everything under `dir/` including subdirectories.
+  - `dir/*` (or `./dir/*`): **single directory** — matches direct children of `dir/` only (never crosses `/`).
+  - `.` or `...`: recursive under `cwd`; `*` matches one segment; `?` matches one character.
+  - **Opened-file commands** (`assign`, `diff`, `chunks`, `revert`) reject bare directories (`src` / `src/`); pass `src/...` or `src/*` explicitly. `sd opened [path]` and **tracked-file commands** (`files`, `print`, `filelog`, `remove`, `rewind`) accept both bare directories and all selectors.
+  - **Single-file commands** (`chunk`, `resolve`, `materialize`, `annotate`) require one literal file path.
 - **No staging step; assign work out of `default`**: edits, additions, and
   deletions auto-track into `default` at chunk granularity. Move each task,
   turn, or unrelated fix into its own named CL as you work (`sd assign -c <cl>

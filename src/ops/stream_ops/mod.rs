@@ -683,19 +683,22 @@ fn make_repo_relative_spec(spec: &str, prefix: &str) -> Result<String, StreamOps
             "rewind paths must be inside the repository worktree".to_owned(),
         ));
     }
-    let spec = spec.replace('\\', "/");
-    let spec = spec.trim_start_matches("./");
-    if spec == "." || spec.is_empty() {
+    let normalized = spec.replace('\\', "/");
+    let mut cleaned = normalized.as_str();
+    while let Some(rest) = cleaned.strip_prefix("./") {
+        cleaned = rest;
+    }
+    if cleaned == "." || cleaned == "..." || cleaned.is_empty() {
         return Ok(if prefix.is_empty() {
-            ".".to_owned()
+            "...".to_owned()
         } else {
-            format!("{prefix}/.")
+            format!("{prefix}/...")
         });
     }
     if prefix.is_empty() {
-        Ok(spec.to_owned())
+        Ok(cleaned.to_owned())
     } else {
-        Ok(format!("{prefix}/{spec}"))
+        Ok(format!("{prefix}/{cleaned}"))
     }
 }
 
@@ -704,13 +707,15 @@ fn expand_rewind_spec(spec: &str, paths: &[String]) -> Vec<String> {
         .iter()
         .filter(|path| {
             let path = path.as_str();
-            if spec == "." || spec.ends_with("/.") {
-                let prefix = spec.trim_end_matches("/.");
+            if spec == "." || spec == "..." {
+                return true;
+            }
+            if let Some(prefix) = spec.strip_suffix("/.") {
                 return prefix.is_empty() || path.starts_with(&format!("{prefix}/"));
             }
             let normalized = spec.trim_end_matches('/');
-            if normalized.contains('*') || normalized.contains('?') {
-                return glob_match(normalized, path);
+            if normalized.contains('*') || normalized.contains('?') || normalized.contains("...") {
+                return crate::path_policy::glob_match(normalized, path);
             }
             path == normalized || path.starts_with(&format!("{normalized}/"))
         })
@@ -719,28 +724,6 @@ fn expand_rewind_spec(spec: &str, paths: &[String]) -> Vec<String> {
     result.sort();
     result.dedup();
     result
-}
-
-fn glob_match(pattern: &str, value: &str) -> bool {
-    let pattern = pattern.as_bytes();
-    let value = value.as_bytes();
-    let mut table = vec![vec![false; value.len() + 1]; pattern.len() + 1];
-    table[0][0] = true;
-    for index in 1..=pattern.len() {
-        if pattern[index - 1] == b'*' {
-            table[index][0] = table[index - 1][0];
-        }
-    }
-    for row in 1..=pattern.len() {
-        for column in 1..=value.len() {
-            table[row][column] = match pattern[row - 1] {
-                b'*' => table[row - 1][column] || table[row][column - 1],
-                b'?' => table[row - 1][column - 1],
-                character => table[row - 1][column - 1] && character == value[column - 1],
-            };
-        }
-    }
-    table[pattern.len()][value.len()]
 }
 
 fn path_to_git(path: &Path) -> String {

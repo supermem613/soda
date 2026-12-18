@@ -117,32 +117,27 @@ fn tracked_path_patterns(
     repository: &GitRepository,
     tracked_paths: &[String],
 ) -> Result<Vec<String>, FilesError> {
-    let normalized = raw_path.replace('\\', "/");
-    let cleaned = normalized.strip_prefix("//depot/").unwrap_or(&normalized);
-    let cleaned = cleaned.strip_prefix("./").unwrap_or(cleaned);
-    if matches!(cleaned, "" | "." | "...") {
-        let prefix = repo_relative_literal(".", repository, requested_root)?;
-        return Ok(vec![if prefix.is_empty() {
-            "...".to_owned()
-        } else {
-            format!("{prefix}/...")
-        }]);
-    }
-    if cleaned.contains('*') || cleaned.contains('?') || cleaned.contains("...") {
-        return Ok(vec![cleaned.to_owned()]);
-    }
-    let relative = repo_relative_literal(cleaned, repository, requested_root)?;
-    if relative.is_empty() {
-        return Ok(vec!["...".to_owned()]);
-    }
-    let prefix = format!("{relative}/");
-    let is_directory =
-        cleaned.ends_with('/') || tracked_paths.iter().any(|path| path.starts_with(&prefix));
-    let mut patterns = vec![relative];
-    if is_directory {
-        patterns.push(format!("{prefix}..."));
-    }
-    Ok(patterns)
+    let repo_root =
+        repository.info().worktree.as_ref().ok_or_else(|| {
+            FilesError::Failed("the current repository has no worktree".to_owned())
+        })?;
+    crate::path_policy::resolve_tracked_selector_patterns(
+        raw_path,
+        repo_root,
+        requested_root,
+        |relative| {
+            let prefix = format!("{relative}/");
+            tracked_paths.iter().any(|path| path.starts_with(&prefix))
+        },
+    )
+    .map_err(|error| match error {
+        crate::path_policy::RepoRelativeLiteralError::Invalid(message) => {
+            FilesError::Invalid(message)
+        }
+        crate::path_policy::RepoRelativeLiteralError::Failed(message) => {
+            FilesError::Failed(message)
+        }
+    })
 }
 
 pub(crate) fn repo_relative_literal(
@@ -166,64 +161,7 @@ pub(crate) fn repo_relative_literal(
     )
 }
 
-enum GlobToken {
-    Recursive,
-    Star,
-    One,
-    Literal(u16),
-}
-
-pub(crate) fn glob_match(pattern: &str, value: &str) -> bool {
-    let mut tokens = Vec::new();
-    let mut remaining = pattern;
-    while !remaining.is_empty() {
-        if let Some(rest) = remaining.strip_prefix("...") {
-            tokens.push(GlobToken::Recursive);
-            remaining = rest;
-        } else if let Some(character) = remaining.chars().next() {
-            match character {
-                '*' => tokens.push(GlobToken::Star),
-                '?' => tokens.push(GlobToken::One),
-                _ => tokens.extend(
-                    remaining[..character.len_utf8()]
-                        .encode_utf16()
-                        .map(GlobToken::Literal),
-                ),
-            }
-            remaining = &remaining[character.len_utf8()..];
-        }
-    }
-    let pattern = tokens;
-    // Preserve the source JavaScript regex contract: UTF-16 widths and
-    // non-dotall `.` for `?`/`...`, but `[^/]*` for `*`.
-    let value: Vec<_> = value.encode_utf16().collect();
-    let mut table = vec![vec![false; value.len() + 1]; pattern.len() + 1];
-    table[0][0] = true;
-    for index in 1..=pattern.len() {
-        if matches!(pattern[index - 1], GlobToken::Star | GlobToken::Recursive) {
-            table[index][0] = table[index - 1][0];
-        }
-    }
-    for row in 1..=pattern.len() {
-        for column in 1..=value.len() {
-            let dot_matches = !matches!(value[column - 1], 0x000a | 0x000d | 0x2028 | 0x2029);
-            table[row][column] = match pattern[row - 1] {
-                GlobToken::Recursive => {
-                    table[row - 1][column] || (dot_matches && table[row][column - 1])
-                }
-                GlobToken::Star => {
-                    table[row - 1][column]
-                        || (value[column - 1] != u16::from(b'/') && table[row][column - 1])
-                }
-                GlobToken::One => dot_matches && table[row - 1][column - 1],
-                GlobToken::Literal(character) => {
-                    table[row - 1][column - 1] && character == value[column - 1]
-                }
-            };
-        }
-    }
-    table[pattern.len()][value.len()]
-}
+pub(crate) use crate::path_policy::glob_match;
 
 #[cfg(test)]
 mod tests {

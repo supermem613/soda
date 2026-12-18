@@ -6,10 +6,20 @@
 
 ## Path-selector families
 
-Path arguments follow three command-specific families:
+All multi-file path selectors resolve relative to the current working directory (`cwd`) and follow one shared syntax:
 
-- **Opened-file selectors** (`sd assign`, `sd diff`, `sd chunks`, `sd revert`): resolve `.`, `...`, globs, and `dir/...` against opened files under the invocation directory.
-- **Tracked-file selectors** (`sd files`, `sd print`, `sd filelog`, `sd remove`, `sd rewind`): resolve the same selectors against tracked files in Git.
+| Selector | Meaning | Example |
+| --- | --- | --- |
+| `dir/...` or `./dir/...` | Recursive: all matching files under `dir/` including subdirectories | `sd assign -c feat ./src/...` |
+| `dir/*` or `./dir/*` | Single directory: direct children of `dir/` only (does not descend into subdirectories) | `sd assign -c feat ./src/*` |
+| `.` or `...` | Recursive under the current working directory (`cwd`) | `sd diff .` |
+| `*.ext`, `?`, `dir/.../*.rs` | `*` matches within one path segment (`[^/]*`); `?` matches one character; `.../` matches zero or more directories | `sd revert ./src/*.ts` |
+| `dir` or `dir/` (bare directory) | Rejected by opened-file commands (use `dir/...` or `dir/*`); accepted recursively by `sd opened` and tracked-file commands | `sd opened src/` |
+
+Path arguments belong to three command-specific families:
+
+- **Opened-file selectors** (`sd assign`, `sd diff`, `sd chunks`, `sd revert`): resolve `.`, `...`, `dir/...`, `dir/*`, `*`, and `?` against opened files under `cwd`. Bare directories are rejected with a `dir/...` hint so recursive mutations are always explicit. `sd opened [path]` accepts the same selectors plus bare directories (`sd opened src/`, `sd opened ./src/*`, `sd opened ./src/...`).
+- **Tracked-file selectors** (`sd files`, `sd print`, `sd filelog`, `sd remove`, `sd rewind`): resolve the same selectors (plus bare directories) against tracked files in Git.
 - **Single-file paths** (`sd chunk`, `sd resolve`, `sd materialize`, `sd annotate`): require one concrete repository file and reject multi-file selectors with guidance.
 
 ## Setup and adoption
@@ -30,7 +40,7 @@ Read-only commands never mutate workspace state.
 | Command | Summary |
 | --- | --- |
 | `sd status` | Fast local snapshot of the current stream, branch, remote bind, changelists, opened counts, conflicts, shelves, and divergence. |
-| `sd opened` | List opened files grouped by pending changelist. |
+| `sd opened [path]` | List opened files grouped by pending changelist; optionally filter by directory or selector (`src/`, `src/...`, `src/*`, `.`). |
 | `sd chunks [paths...]` | List per-chunk ownership for opened text files. |
 | `sd diff [paths...]` | Emit a structured, lossless change bundle for opened files, revision ranges (`-i` / `-t`), or a stream (`-s <name>`). |
 | `sd tdiff` | Review a diff synchronously in the terminal. |

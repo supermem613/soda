@@ -334,11 +334,13 @@ agent should be able to drop one at a time), give each step its own numbered
 changelist and pack that:
 
 ```bash
-sd assign -c <cl> <files...>   # move this step's files into their own CL
+sd assign -c <cl> <files...>     # move concrete files or selectors into their own CL
+sd assign -c <cl> ./src/...      # recursive: all opened files under src/ (including subdirs)
+sd assign -c <cl> ./src/*        # single directory: direct opened children of src/ only
 sd pack <cl> -o "$STEPS/NN-slug.dpk"
 ```
 
-A bare directory argument is rejected with a hint pointing at `dir/...`; `dir/...` selects the opened files under it.
+A bare directory argument is rejected with a hint pointing at `dir/...`; use `dir/...` for recursive selection (including subdirectories) or `dir/*` for direct children only. Selector assignment computes repository status once and writes `pending.json` once in a single batch.
 
 Whole-file assignment moves compatible legacy aliases together into one owner.
 Other explicit chunk owners remain separate. Conflicting alias metadata or

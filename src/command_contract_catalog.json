@@ -51,7 +51,7 @@
       "path": [
         "opened"
       ],
-      "help": "Usage: sd opened [options] [path]\n\nList opened files grouped by pending changelist; pass a path to scope to one\nsubtree\n\nOptions:\n  -c <cl>  filter by changelist\n  -a       list all changelists\n  -h       display help for command\n",
+      "help": "Usage: sd opened [options] [path]\n\nList opened files grouped by pending changelist; pass a directory or selector\n(src/, src/... recursive, src/* direct children, ., *, ?) to scope output\n\nOptions:\n  -c <cl>  filter by changelist\n  -a       list all changelists\n  -h       display help for command\n",
       "arguments": [
         {
           "name": "path",
@@ -88,7 +88,7 @@
       "path": [
         "remove"
       ],
-      "help": "Usage: sd remove [-k] [-n] [-c <cl>] <path...>\n\nRemove tracked files or recursively select tracked descendants for removal\n\nScratchpad/... or dir/... selects all tracked descendants with -k or plain\nmode. Plain mode refuses changed or shared work, has no forced deletion, no\nrecursive deletion of untracked bytes, and no immediate commit. -k preserves\nbytes, requires an ignore rule, and stages no Git change.\n\nOptions:\n  -k       preserve bytes, require an ignore rule, and stage no Git change\n  -n       dry run; print planned removals without modifying disk or pending state\n  -c <cl>  assign removals to target changelist\n  -h       display help for command\n\nExamples:\n  sd remove file.txt\n  sd remove Scratchpad/\n  sd remove -k dir/\n",
+      "help": "Usage: sd remove [-k] [-n] [-c <cl>] <path...>\n\nRemove tracked files or select tracked paths for removal\n\nSelectors: dir/ or dir/... selects all tracked descendants recursively; dir/*\nselects direct children only; *, ? match within a segment. Plain mode refuses\nchanged or shared work, has no forced deletion, no recursive deletion of\nuntracked bytes, and no immediate commit. -k preserves bytes, requires an\nignore rule, and stages no Git change.\n\nOptions:\n  -k       preserve bytes, require an ignore rule, and stage no Git change\n  -n       dry run; print planned removals without modifying disk or pending state\n  -c <cl>  assign removals to target changelist\n  -h       display help for command\n\nExamples:\n  sd remove file.txt\n  sd remove Scratchpad/...\n  sd remove src/*\n  sd remove -k dir/\n",
       "arguments": [
         {
           "name": "path",
@@ -104,7 +104,7 @@
       "path": [
         "revert"
       ],
-      "help": "Usage: sd revert [options] [files...]\n\nDiscard pending changes for file(s)\n\nOptions:\n  -c <cl>  filter by changelist\n  -a       revert all opened files (use with -c to limit to one CL)\n  -f       force-resolve a case collision by rewriting HEAD to drop the\n           colliding index entry\n  -h       display help for command\n",
+      "help": "Usage: sd revert [options] [files...]\n\nDiscard pending changes for file(s) or revert a submitted change\n\nSelectors: dir/... (recursive, includes subdirs), dir/* (direct children only),\n. (recursive under cwd), *, ?. Bare directories are rejected; use dir/... or dir/*.\n\nOptions:\n  -c <cl>  filter by changelist\n  -a       revert all opened files (use with -c to limit to one CL)\n  -f       force-resolve a case collision by rewriting HEAD to drop the\n           colliding index entry\n  -h       display help for command\n",
       "arguments": [
         {
           "name": "files",
@@ -120,7 +120,7 @@
       "path": [
         "assign"
       ],
-      "help": "Usage: sd assign [options] <files...>\n\nMove opened files between pending changelists\n\nOptions:\n  -c <cl>           target changelist\n  -d <description>  set/update the target changelist description when files are\n                    assigned\n  -h                display help for command\n",
+      "help": "Usage: sd assign [options] <files...>\n\nMove opened files between pending changelists\n\nSelectors: dir/... (recursive, includes subdirs), dir/* (direct children only),\n. (recursive under cwd), *, ?. Bare directories are rejected; use dir/... or dir/*.\n\nOptions:\n  -c <cl>           target changelist\n  -d <description>  set/update the target changelist description when files are\n                    assigned\n  -h                display help for command\n\nExamples:\n  sd assign -c feat src/main.ts\n  sd assign -c feat ./src/...\n  sd assign -c feat ./src/*\n",
       "arguments": [
         {
           "name": "files",
@@ -153,7 +153,7 @@
       "path": [
         "chunks"
       ],
-      "help": "Usage: sd chunks [options] [file]\n\nList the per-chunk ownership of opened text files\n\nOptions:\n  -h  display help for command\n",
+      "help": "Usage: sd chunks [options] [file]\n\nList the per-chunk ownership of opened text files\n\nSelectors: dir/... (recursive, includes subdirs), dir/* (direct children only),\n. (recursive under cwd), *, ?. Bare directories are rejected; use dir/... or dir/*.\n\nOptions:\n  -h  display help for command\n",
       "arguments": [
         {
           "name": "file",
@@ -347,7 +347,7 @@
       "path": [
         "diff"
       ],
-      "help": "Usage: sd diff [options] [files...]\n\nDiff opened files against have-revision\n\nOptions:\n  -c <cl>    filter by pending changelist or committed change\n  -s <name>  show the aggregate stream base-to-tip bundle as a read-only preview\n             (. = current stream)\n  -i <rev>   diff the committed range from this revision (read-only)\n  -t <rev>   end revision for -i range diff (default: HEAD)\n  -p <file>  diff the contents of a DPK pack (read-only)\n  -v <view>  output projection: stat, patch, or full (default: full)\n  -h         display help for command\n",
+      "help": "Usage: sd diff [options] [files...]\n\nDiff opened files against have-revision\n\nSelectors: dir/... (recursive, includes subdirs), dir/* (direct children only),\n. (recursive under cwd), *, ?. Bare directories are rejected; use dir/... or dir/*.\n\nOptions:\n  -c <cl>    filter by pending changelist or committed change\n  -s <name>  show the aggregate stream base-to-tip bundle as a read-only preview\n             (. = current stream)\n  -i <rev>   diff the committed range from this revision (read-only)\n  -t <rev>   end revision for -i range diff (default: HEAD)\n  -p <file>  diff the contents of a DPK pack (read-only)\n  -v <view>  output projection: stat, patch, or full (default: full)\n  -h         display help for command\n",
       "arguments": [
         {
           "name": "files",
@@ -627,7 +627,7 @@
       "path": [
         "rewind"
       ],
-      "help": "Usage: sd rewind [options] <path@rev>\n\nRewind a single file to a past revision (HEAD unmoved)\n\nOptions:\n  -n  preview without rewinding\n  -f  rewind even when the file is opened\n  -h  display help for command\n",
+      "help": "Usage: sd rewind [options] <path@rev>\n\nRewind tracked file(s) or selector to a past revision (HEAD unmoved)\n\nSelectors: dir/...@rev (recursive, includes subdirs), dir/*@rev (direct\nchildren only), .@rev (under cwd), *, ?.\n\nOptions:\n  -n  preview without rewinding\n  -f  rewind even when the file is opened\n  -h  display help for command\n",
       "arguments": [
         {
           "name": "path@rev",
@@ -674,7 +674,7 @@
       "path": [
         "files"
       ],
-      "help": "Usage: sd files [options] <pattern...>\n\nList files in the depot matching pattern(s)\n\nOptions:\n  -h  display help for command\n",
+      "help": "Usage: sd files [options] <pattern...>\n\nList files in the depot matching pattern(s)\n\nSelectors: dir/... (recursive, includes subdirs), dir/* (direct children only),\n. (under cwd), dir/, *, ?.\n\nOptions:\n  -h  display help for command\n",
       "arguments": [
         {
           "name": "pattern",
@@ -688,7 +688,7 @@
       "path": [
         "print"
       ],
-      "help": "Usage: sd print [options] <files...>\n\nPrint contents of file(s) at a given revision (#have by default)\n\nOptions:\n  -q  quiet header\n  -h  display help for command\n",
+      "help": "Usage: sd print [options] <files...>\n\nPrint contents of file(s) at a given revision (#have by default)\n\nSelectors: dir/... (recursive, includes subdirs), dir/* (direct children only),\n. (under cwd), *, ?. Append @rev to print a specific revision.\n\nOptions:\n  -q  quiet header\n  -h  display help for command\n",
       "arguments": [
         {
           "name": "files",
@@ -757,7 +757,7 @@
       "path": [
         "filelog"
       ],
-      "help": "Usage: sd filelog [options] <files...>\n\nShow revision history for file(s)\n\nOptions:\n  -m <count>      max revisions per file\n  -s <text>       show revisions where the literal text occurrence count changes\n  -l <start,end>  trace an evolving one-based inclusive line range\n  -h              display help for command\n",
+      "help": "Usage: sd filelog [options] <files...>\n\nShow revision history for file(s)\n\nSelectors: dir/... (recursive, includes subdirs), dir/* (direct children only),\n. (under cwd), *, ?. -l requires one literal tracked file.\n\nOptions:\n  -m <count>      max revisions per file\n  -s <text>       show revisions where the literal text occurrence count changes\n  -l <start,end>  trace an evolving one-based inclusive line range\n  -h              display help for command\n",
       "arguments": [
         {
           "name": "files",

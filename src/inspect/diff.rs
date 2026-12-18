@@ -136,8 +136,8 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, DiffError> {
             project_dpk_records(&value, projection)
         });
     }
-    if let Some((changelist, path)) = parse_changelist_selector(args)? {
-        return render_worktree_diff(requested_root, Some(changelist), path, projection);
+    if let Some((changelist, paths)) = parse_changelist_selector(args)? {
+        return render_worktree_diff(requested_root, Some(changelist), &paths, projection);
     }
     let (arguments, terminated_paths) = args
         .iter()
@@ -145,19 +145,20 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, DiffError> {
         .map_or((args, None), |index| {
             (&args[..index], Some(&args[index + 1..]))
         });
-    let path = match (arguments, terminated_paths) {
-        ([], Some([])) | ([], None) => None,
-        ([path], None) if !path.starts_with('-') => Some(path),
-        ([], Some([path])) => Some(path),
-        ([path], Some([])) if !path.starts_with('-') => Some(path),
-        _ => {
-            return Err(DiffError::Invalid("usage: diff [<path>]".to_owned()));
+    let mut paths = Vec::new();
+    for argument in arguments {
+        if argument.starts_with('-') {
+            return Err(DiffError::Invalid("usage: diff [<path>...]".to_owned()));
         }
-    };
-    if let Some(path) = path {
-        return render_pending_path_diff(path, requested_root, projection);
+        paths.push(argument.as_str());
     }
-    render_worktree_diff(requested_root, None, None, projection)
+    if let Some(terminated) = terminated_paths {
+        paths.extend(terminated.iter().map(String::as_str));
+    }
+    if paths.len() == 1 && crate::path_policy::classify_selector(paths[0]).is_none() {
+        return render_pending_path_diff(paths[0], requested_root, projection);
+    }
+    render_worktree_diff(requested_root, None, &paths, projection)
 }
 
 fn project_dpk_records(value: &Value, projection: DiffProjection) -> Value {
@@ -301,7 +302,7 @@ fn parse_revision_range(args: &[String]) -> Result<Option<RevisionRange>, DiffEr
 fn render_worktree_diff(
     requested_root: &Path,
     selected_cl: Option<&str>,
-    selected_path: Option<&str>,
+    selected_paths: &[&str],
     projection: DiffProjection,
 ) -> Result<Value, DiffError> {
     let discovered = GitRepository::discover(requested_root)
@@ -318,17 +319,31 @@ fn render_worktree_diff(
     let head = Oid::from_str(head)
         .map_err(|error| DiffError::Failed(format!("could not read HEAD commit: {error}")))?;
     let pending = read_pending_state(&discovered)?;
-    let path_filter = selected_path
-        .map(|path| selected_path_filter(&repo_root, path))
-        .transpose()?
-        .flatten();
+    let opened_dir_exists = |relative_dir: &str| {
+        let prefix = format!("{}/", normalize_workspace_path(relative_dir));
+        pending.changelists.values().any(|change| {
+            change.files.iter().any(|file| {
+                workspace_relative_path(&repo_root, &file.workspace_path)
+                    .is_some_and(|path| path.starts_with(&prefix))
+            })
+        })
+    };
+    let mut path_filters = Vec::with_capacity(selected_paths.len());
+    for path in selected_paths {
+        path_filters.push(selected_path_filter(
+            &repo_root,
+            requested_root,
+            path,
+            opened_dir_exists,
+        )?);
+    }
     if let Some(changelist) = selected_cl.filter(|cl| !pending.changelists.contains_key(*cl)) {
         let commit = discovered.resolve_commitish(changelist).map_err(|error| {
             DiffError::Invalid(format!(
                 "unknown changelist or revision {changelist}: {error}"
             ))
         })?;
-        return render_committed_diff(&discovered, commit, path_filter.as_ref(), projection);
+        return render_committed_diff(&discovered, commit, &path_filters, projection);
     }
     let mut suppressed_native_exact = HashSet::new();
     let mut suppressed_native_folded = HashSet::new();
@@ -373,8 +388,18 @@ fn render_worktree_diff(
         }
     }
 
-    let scoped_pathspecs: Option<Vec<String>> = if let Some((prefix, _)) = path_filter.as_ref() {
-        Some(vec![prefix.clone()])
+    let scoped_pathspecs: Option<Vec<String>> = if !path_filters.is_empty()
+        && path_filters.iter().all(|selector| !selector.is_pattern())
+    {
+        Some(
+            path_filters
+                .iter()
+                .filter_map(|selector| match selector {
+                    crate::path_policy::OpenedSelector::Literal(path) => Some(path.clone()),
+                    crate::path_policy::OpenedSelector::Pattern(_) => None,
+                })
+                .collect(),
+        )
     } else if let Some(cl) = selected_cl.filter(|cl| *cl != DEFAULT_CHANGELIST) {
         let mut paths = BTreeSet::new();
         if let Some(changelist) = pending.changelists.get(cl) {
@@ -421,7 +446,7 @@ fn render_worktree_diff(
             .find_commit(head)
             .and_then(|commit| commit.tree())
             .map_err(|error| DiffError::Failed(format!("could not read HEAD tree: {error}")))?;
-        let patch_pathspecs: Option<Vec<&str>> = path_filter.as_ref().map(|_| {
+        let patch_pathspecs: Option<Vec<&str>> = (!path_filters.is_empty()).then(|| {
             entries
                 .iter()
                 .filter(|entry| !is_workspace_path(entry))
@@ -429,7 +454,7 @@ fn render_worktree_diff(
                     let path = entry_key(entry);
                     if suppressed_native_exact.contains(&path)
                         || suppressed_native_folded.contains(&path.to_lowercase())
-                        || !path_matches_filter(&path, path_filter.as_ref())
+                        || !path_matches_filter(&path, &path_filters)
                     {
                         None
                     } else {
@@ -454,8 +479,8 @@ fn render_worktree_diff(
 
     let mut next_record_index = 0usize;
     for (new_path, (owner, old_path)) in &pending_moves {
-        let matches_filter = path_matches_filter(new_path, path_filter.as_ref())
-            || path_matches_filter(old_path, path_filter.as_ref());
+        let matches_filter = path_matches_filter(new_path, &path_filters)
+            || path_matches_filter(old_path, &path_filters);
         if !matches_filter {
             continue;
         }
@@ -516,7 +541,7 @@ fn render_worktree_diff(
         {
             continue;
         }
-        if !path_matches_filter(&path, path_filter.as_ref()) {
+        if !path_matches_filter(&path, &path_filters) {
             continue;
         }
         let pending_match = pending_by_path
@@ -559,7 +584,7 @@ fn render_worktree_diff(
 fn render_committed_diff(
     repository: &GitRepository,
     commit: Oid,
-    path_filter: Option<&(String, bool)>,
+    path_filters: &[crate::path_policy::OpenedSelector],
     projection: DiffProjection,
 ) -> Result<Value, DiffError> {
     let entries = repository
@@ -570,14 +595,14 @@ fn render_committed_diff(
         repository,
         entries,
         &changelist,
-        CommittedDiffMode::Commit { path_filter },
+        CommittedDiffMode::Commit { path_filters },
         projection,
     )
 }
 
 enum CommittedDiffMode<'a> {
     Commit {
-        path_filter: Option<&'a (String, bool)>,
+        path_filters: &'a [crate::path_policy::OpenedSelector],
     },
     Range {
         base: &'a str,
@@ -739,7 +764,7 @@ fn render_committed_entries(
     for (record_index, entry) in entries.iter().enumerate() {
         let path = entry_key(entry);
         let selected = match &mode {
-            CommittedDiffMode::Commit { path_filter } => path_matches_filter(&path, *path_filter),
+            CommittedDiffMode::Commit { path_filters } => path_matches_filter(&path, path_filters),
             CommittedDiffMode::Range { selectors, .. } => {
                 selectors.is_empty()
                     || selectors
@@ -796,11 +821,8 @@ fn render_committed_entries(
     Ok(Value::Array(records))
 }
 
-fn path_matches_filter(path: &str, filter: Option<&(String, bool)>) -> bool {
-    filter.is_none_or(|(selected, recursive)| {
-        let normalized = normalize_workspace_path(path);
-        normalized == *selected || (*recursive && normalized.starts_with(&format!("{selected}/")))
-    })
+fn path_matches_filter(path: &str, filters: &[crate::path_policy::OpenedSelector]) -> bool {
+    filters.is_empty() || filters.iter().any(|selector| selector.matches(path))
 }
 
 fn render_selected_pending_file(
@@ -912,67 +934,70 @@ fn buffer_patch(
     Ok(rendered)
 }
 
-fn parse_changelist_selector(args: &[String]) -> Result<Option<(&str, Option<&str>)>, DiffError> {
+fn parse_changelist_selector(args: &[String]) -> Result<Option<(&str, Vec<&str>)>, DiffError> {
     let (arguments, terminated_paths) = args
         .iter()
         .position(|argument| argument == "--")
         .map_or((args, None), |index| {
             (&args[..index], Some(&args[index + 1..]))
         });
-    let selected = match arguments {
-        [flag, cl] if flag == "-c" => Some((cl.as_str(), None)),
-        [flag, cl, path] if flag == "-c" => Some((cl.as_str(), Some(path.as_str()))),
-        [path, flag, cl] if flag == "-c" => Some((cl.as_str(), Some(path.as_str()))),
-        _ if arguments.iter().any(|arg| arg == "-c") => {
-            return Err(DiffError::Invalid(
-                "usage: diff [<path>] -c <cl>".to_owned(),
-            ));
-        }
-        _ => None,
-    };
-    if let Some((cl, path)) = selected {
-        let (path, path_terminated) = match (path, terminated_paths) {
-            (None, Some([])) | (None, None) => (None, false),
-            (None, Some([path])) => (Some(path.as_str()), true),
-            (Some(path), None) | (Some(path), Some([])) => (Some(path), false),
-            _ => {
+    if !arguments.iter().any(|arg| arg == "-c") {
+        return Ok(None);
+    }
+    let mut cl = None;
+    let mut paths = Vec::new();
+    let mut index = 0;
+    while index < arguments.len() {
+        let argument = arguments[index].as_str();
+        if argument == "-c" {
+            if cl.is_some() {
                 return Err(DiffError::Invalid(
-                    "usage: diff [<path>] -c <cl>".to_owned(),
+                    "usage: diff [<path>...] -c <cl>".to_owned(),
                 ));
             }
-        };
-        if cl.trim().is_empty() || cl.starts_with('-') {
+            index += 1;
+            let Some(value) = arguments.get(index) else {
+                return Err(DiffError::Invalid(
+                    "usage: diff [<path>...] -c <cl>".to_owned(),
+                ));
+            };
+            cl = Some(value.as_str());
+        } else if argument.starts_with('-') {
             return Err(DiffError::Invalid(
-                "-c requires a changelist or revision".to_owned(),
+                "usage: diff [<path>...] -c <cl>".to_owned(),
             ));
+        } else {
+            paths.push(argument);
         }
-        if !path_terminated && path.is_some_and(|value| value.starts_with('-')) {
-            return Err(DiffError::Invalid(
-                "usage: diff [<path>] -c <cl>".to_owned(),
-            ));
-        }
-        return Ok(Some((cl, path)));
+        index += 1;
     }
-    Ok(None)
+    let cl = cl.ok_or_else(|| DiffError::Invalid("usage: diff [<path>...] -c <cl>".to_owned()))?;
+    if cl.trim().is_empty() || cl.starts_with('-') {
+        return Err(DiffError::Invalid(
+            "-c requires a changelist or revision".to_owned(),
+        ));
+    }
+    if let Some(terminated) = terminated_paths {
+        paths.extend(terminated.iter().map(String::as_str));
+    }
+    Ok(Some((cl, paths)))
 }
 
 fn selected_path_filter(
     repo_root: &Path,
+    requested_root: &Path,
     argument: &str,
-) -> Result<Option<(String, bool)>, DiffError> {
-    if argument == "..." || Path::new(argument) == Path::new(".") {
-        return Ok(None);
-    }
-    let prefix = argument
-        .strip_suffix("/...")
-        .or_else(|| argument.strip_suffix("\\..."));
-    let path = repository_relative_path(repo_root, prefix.unwrap_or(argument))?;
-    if prefix.is_none() && repo_root.join(&path).is_dir() {
-        return Err(DiffError::Invalid(format!(
-            "a bare directory is not a selector; use {argument}/..."
-        )));
-    }
-    Ok(Some((path, prefix.is_some())))
+    is_known_dir: impl Fn(&str) -> bool,
+) -> Result<crate::path_policy::OpenedSelector, DiffError> {
+    crate::path_policy::resolve_opened_selector(argument, repo_root, requested_root, is_known_dir)
+        .map_err(|error| match error {
+            crate::path_policy::RepoRelativeLiteralError::Invalid(message) => {
+                DiffError::Invalid(message)
+            }
+            crate::path_policy::RepoRelativeLiteralError::Failed(message) => {
+                DiffError::Failed(message)
+            }
+        })
 }
 
 fn render_pending_path_diff(
@@ -986,8 +1011,23 @@ fn render_pending_path_diff(
         discovered.info().worktree.as_ref().ok_or_else(|| {
             DiffError::Failed("the current repository has no worktree".to_owned())
         })?;
-    let path = repository_relative_path(repo_root, argument)?;
     let state = read_pending_state(&discovered)?;
+    let opened_dir_exists = |relative_dir: &str| {
+        let prefix = format!("{}/", normalize_workspace_path(relative_dir));
+        state.changelists.values().any(|change| {
+            change.files.iter().any(|file| {
+                workspace_relative_path(repo_root, &file.workspace_path)
+                    .is_some_and(|path| path.starts_with(&prefix))
+            })
+        })
+    };
+    let selector = selected_path_filter(repo_root, requested_root, argument, opened_dir_exists)?;
+    let path = match selector {
+        crate::path_policy::OpenedSelector::Literal(path) => normalize_workspace_path(&path),
+        crate::path_policy::OpenedSelector::Pattern(_) => {
+            return render_worktree_diff(requested_root, None, &[argument], projection);
+        }
+    };
     let opened = pending_file(&state, repo_root, &path);
 
     let head = discovered
@@ -1210,21 +1250,6 @@ pub(crate) fn chunk_record(path: &str, view: &ChunkView) -> Value {
         "headStart": view.head_start,
         "headLines": view.head_lines,
         "cl": view.cl,
-    })
-}
-
-fn repository_relative_path(repo_root: &Path, argument: &str) -> Result<String, DiffError> {
-    if argument.trim().is_empty() {
-        return Err(DiffError::Invalid("file path must not be empty".to_owned()));
-    }
-    let supplied = Path::new(argument);
-    let relative = if supplied.is_absolute() {
-        PathBuf::from(rel_repo_path(supplied, repo_root))
-    } else {
-        supplied.to_path_buf()
-    };
-    normalized_relative_path(&relative).ok_or_else(|| {
-        DiffError::Invalid(format!("path '{argument}' must stay inside the repository"))
     })
 }
 

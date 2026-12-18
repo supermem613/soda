@@ -664,6 +664,10 @@ mod p5 {
             "P5-pull",
         ])?;
         assert_eq!(fs::read(fixture.root.join("tracked.txt"))?, b"base\n");
+        let (rewind_code, rewind_out, rewind_err) = fixture.raw(&["rewind", "-n", "./*@HEAD"]);
+        assert_eq!(rewind_code, 0, "sd rewind -n ./*@HEAD failed: {rewind_err}");
+        let rewind_json: Value = serde_json::from_str(&rewind_out)?;
+        assert_eq!(rewind_json["ok"], true);
         Ok(())
     }
 }
@@ -1923,6 +1927,10 @@ mod p8 {
             "P8-help-text",
             "P8-config-set",
         ])?;
+        let (help_code, help_out, help_err) = fixture.raw(&["help"]);
+        assert_eq!(help_code, 0, "sd help failed: {help_err}");
+        let help_text = format!("{help_out}{help_err}");
+        assert!(help_text.contains("dir/...") && help_text.contains("dir/*"));
         Ok(())
     }
 

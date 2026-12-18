@@ -359,12 +359,14 @@
       "examples": [
         "opened",
         "opened -c fix-auth",
-        "opened src/"
+        "opened src/",
+        "opened src/...",
+        "opened src/*"
       ],
       "arguments": [
         {
           "name": "path",
-          "summary": "Optional subtree to scope to. Only opened files under this path are listed, and only that subtree is walked. Directories with more than 1024 opened files collapse to a single { dir, count } summary; drill in with `sd opened <dir>`."
+          "summary": "Optional path or selector to scope to: a directory (src/), literal file, dir/... (recursive, includes subdirectories), dir/* (direct children only, single directory), . (recursive under cwd), *, or ?. Directories with more than 1024 opened files collapse to a single { dir, count } summary; drill in with `sd opened <dir>`."
         }
       ],
       "aliases": [],
@@ -565,6 +567,8 @@
       "examples": [
         "remove file.txt",
         "remove Scratchpad/",
+        "remove Scratchpad/...",
+        "remove src/*",
         "remove -k generated.log",
         "remove -k dir/",
         "remove -n -k build/output.bin",
@@ -573,7 +577,7 @@
       "arguments": [
         {
           "name": "path",
-          "summary": "One or more tracked file or directory selectors."
+          "summary": "One or more tracked file paths, directories (dir/), recursive selectors (dir/..., includes subdirectories), or single-directory globs (dir/*, *, ?)."
         }
       ],
       "aliases": [],
@@ -694,6 +698,8 @@
       },
       "examples": [
         "revert src/main.ts",
+        "revert src/...",
+        "revert src/*",
         "revert *.ts",
         "revert -a",
         "revert 1234.5"
@@ -701,7 +707,7 @@
       "arguments": [
         {
           "name": "change|file",
-          "summary": "Submitted change, opened file path, or opened-file selector (., dir/..., *, ?). A bare directory is rejected; use dir/... to select the opened files under it."
+          "summary": "Submitted change, opened file path, or opened-file selector: dir/... (recursive, includes subdirectories), dir/* (direct children only, single directory), . (recursive under cwd), *, ?. A bare directory is rejected; use dir/... for recursive or dir/* for direct children."
         }
       ],
       "aliases": [],
@@ -786,12 +792,13 @@
       "examples": [
         "assign -c 1234.5 src/main.ts",
         "assign -c 1234.5 .",
-        "assign -c 1234.5 src/..."
+        "assign -c 1234.5 src/...",
+        "assign -c 1234.5 src/*"
       ],
       "arguments": [
         {
           "name": "files",
-          "summary": "Opened file paths or selectors (., dir/..., *, ?). A bare directory is rejected; use dir/... to select the opened files under it."
+          "summary": "Opened file paths or selectors: dir/... (recursive, includes subdirectories), dir/* (direct children only, single directory), . (recursive under cwd), *, ?. A bare directory is rejected; use dir/... for recursive or dir/* for direct children."
         }
       ],
       "aliases": [],
@@ -937,12 +944,13 @@
         "chunks",
         "chunks .",
         "chunks src/...",
+        "chunks src/*",
         "chunks src/main.ts"
       ],
       "arguments": [
         {
           "name": "file",
-          "summary": "Opened file path or selector (., dir/..., *, ?). A bare directory is rejected; use dir/... to select the opened files under it."
+          "summary": "Opened file paths or selectors: dir/... (recursive, includes subdirectories), dir/* (direct children only, single directory), . (recursive under cwd), *, ?. A bare directory is rejected; use dir/... for recursive or dir/* for direct children."
         }
       ],
       "aliases": [],
@@ -2090,6 +2098,7 @@
         "diff",
         "diff .",
         "diff src/...",
+        "diff src/*",
         "diff -s feature-x",
         "diff -s .",
         "diff -i HEAD~3 -t HEAD",
@@ -2101,7 +2110,7 @@
       "arguments": [
         {
           "name": "files",
-          "summary": "Opened file paths or selectors (., dir/..., *, ?). A bare directory is rejected; use dir/... to select the opened files under it."
+          "summary": "Opened file paths or selectors: dir/... (recursive, includes subdirectories), dir/* (direct children only, single directory), . (recursive under cwd), *, ?. A bare directory is rejected; use dir/... for recursive or dir/* for direct children."
         }
       ],
       "aliases": [],
@@ -3833,12 +3842,13 @@
       "examples": [
         "rewind src/main.ts@1a2b3c4",
         "rewind README.md@2025/01/01",
-        "rewind -n src/...@HEAD"
+        "rewind -n src/...@HEAD",
+        "rewind -n src/*@HEAD"
       ],
       "arguments": [
         {
           "name": "path@rev",
-          "summary": "Tracked file selector plus revision, as path@rev. HEAD stays unmoved."
+          "summary": "Tracked file path or selector plus revision, as path@rev: dir/...@rev (recursive, includes subdirectories), dir/*@rev (direct children only), .@rev (under cwd), *, ?. HEAD stays unmoved."
         }
       ],
       "aliases": [],
@@ -4063,13 +4073,14 @@
       "examples": [
         "files .",
         "files src/...",
+        "files src/*",
         "files README.md",
         "files ...@HEAD~1"
       ],
       "arguments": [
         {
           "name": "patterns",
-          "summary": "One or more depot path patterns to list."
+          "summary": "One or more tracked file paths or selectors: dir/... (recursive, includes subdirectories), dir/* (direct children only, single directory), . (under cwd), dir/, *, ?."
         }
       ],
       "aliases": [],
@@ -4147,12 +4158,13 @@
       "examples": [
         "print src/main.ts",
         "print -q src/...",
+        "print -q src/*",
         "print src/main.ts@HEAD~1"
       ],
       "arguments": [
         {
           "name": "files",
-          "summary": "File paths to print. Append @rev to print a specific revision."
+          "summary": "Tracked file paths or selectors (dir/... recursive, dir/* direct children, ., *, ?). Append @rev to print a specific revision."
         }
       ],
       "aliases": [],
@@ -4541,12 +4553,13 @@
         "filelog src/main.ts",
         "filelog -s needle src/main.ts",
         "filelog -l 10,20 src/main.ts",
-        "filelog src/..."
+        "filelog src/...",
+        "filelog src/*"
       ],
       "arguments": [
         {
           "name": "files",
-          "summary": "File paths whose revision history to show; -l requires exactly one literal tracked file."
+          "summary": "Tracked file paths or selectors (dir/... recursive, dir/* direct children, ., *, ?); -l requires exactly one literal tracked file."
         }
       ],
       "aliases": [],

@@ -87,6 +87,8 @@ mod native_staging_policy;
 mod opened_reconciliation;
 #[path = "cases/ownership_superset_spike.rs"]
 mod ownership_superset_spike;
+#[path = "cases/path_selectors.rs"]
+mod path_selectors;
 #[path = "cases/phase22_fuzz_replay.rs"]
 mod phase22_fuzz_replay;
 #[path = "cases/relay_auto_diff.rs"]

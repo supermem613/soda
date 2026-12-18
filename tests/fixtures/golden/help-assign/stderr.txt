@@ -5,7 +5,7 @@ Description
 Move opened files between pending changelists.
 
 Arguments
-- files: Opened file paths or selectors (., dir/..., *, ?). A bare directory is rejected; use dir/... to select the opened files under it.
+- files: Opened file paths or selectors: dir/... (recursive, includes subdirectories), dir/* (direct children only, single directory), . (recursive under cwd), *, ?. A bare directory is rejected; use dir/... for recursive or dir/* for direct children.
 
 Flags
 - -c <cl>: Target changelist.
@@ -15,6 +15,7 @@ Examples
 - Run: sd assign -c 1234.5 src/main.ts
 - Example 2: sd assign -c 1234.5 .
 - Example 3: sd assign -c 1234.5 src/...
+- sd assign -c 1234.5 src/*
 
 Critical cases
 - Move opened files between pending changelists.

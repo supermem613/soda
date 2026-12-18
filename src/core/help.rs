@@ -59,6 +59,17 @@ pub fn render_top_level() -> Result<String, String> {
     }
 
     lines.push(String::new());
+    lines.push("Path selectors (for multi-file commands, resolved relative to cwd):".to_owned());
+    lines.push(
+        "  dir/...   recursive (matches all files under dir/ including subdirectories)".to_owned(),
+    );
+    lines.push("  dir/*     single directory (matches direct children of dir/ only)".to_owned());
+    lines.push(
+        "  . / ...   recursive under cwd; * matches one segment; ? matches one character"
+            .to_owned(),
+    );
+    lines.push("  dir/      rejected by assign/diff/chunks/revert (use dir/... or dir/*); recursive in opened/files/print/filelog/remove/rewind".to_owned());
+    lines.push(String::new());
     lines.push("Run 'sd help <command>' for details on a command.".to_owned());
     Ok(format!("{}\n", lines.join("\n")))
 }

@@ -1678,3 +1678,60 @@ fn lifecycle_hook_failure_is_journaled_and_next_invocation_recovers() {
         Some("failed")
     );
 }
+
+#[test]
+fn assign_selector_uses_one_full_status_scan_zero_status_file_calls_and_one_pending_write() {
+    let repository = TestRepository::new();
+    let root = repository.path.as_path();
+    fs::create_dir_all(root.join("src/batch/sub")).required("create selector batch dirs");
+    let mut paths = Vec::new();
+    for i in 0..10 {
+        paths.push(format!("src/batch/direct_{i}.txt"));
+        paths.push(format!("src/batch/sub/nested_{i}.txt"));
+    }
+    let path_refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+    commit_bulk_fixture_files(root, &path_refs, "selector batch fixture");
+    for (i, path) in paths.iter().enumerate() {
+        fs::write(
+            root.join(path),
+            format!("selector batch modified {i}\n").as_bytes(),
+        )
+        .required("modify selector batch file");
+    }
+
+    crate::workspace_store::reset_test_pending_write_count();
+    crate::cli::journal_and_chunks::reset_test_assign_full_status_scan_count();
+    crate::cli::journal_and_chunks::reset_test_assign_status_file_count();
+    let star = assert_success(
+        &render_at(root, ["assign", "-c", "batch_star", "./src/batch/*"]),
+        "assign",
+    );
+    assert_eq!(star["data"].as_array().required("star array").len(), 10);
+    assert_eq!(
+        crate::cli::journal_and_chunks::test_assign_full_status_scan_count(),
+        1
+    );
+    assert_eq!(
+        crate::cli::journal_and_chunks::test_assign_status_file_count(),
+        0
+    );
+    assert_eq!(crate::workspace_store::test_pending_write_count(), 1);
+
+    crate::workspace_store::reset_test_pending_write_count();
+    crate::cli::journal_and_chunks::reset_test_assign_full_status_scan_count();
+    crate::cli::journal_and_chunks::reset_test_assign_status_file_count();
+    let tree = assert_success(
+        &render_at(root, ["assign", "-c", "batch_tree", "./src/batch/..."]),
+        "assign",
+    );
+    assert_eq!(tree["data"].as_array().required("tree array").len(), 20);
+    assert_eq!(
+        crate::cli::journal_and_chunks::test_assign_full_status_scan_count(),
+        1
+    );
+    assert_eq!(
+        crate::cli::journal_and_chunks::test_assign_status_file_count(),
+        0
+    );
+    assert_eq!(crate::workspace_store::test_pending_write_count(), 1);
+}

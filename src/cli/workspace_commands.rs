@@ -378,7 +378,7 @@ pub(super) fn run_revert(
     let mut all = false;
     let mut force = false;
     let mut changelist = None;
-    let mut paths = Vec::new();
+    let mut raw_paths = Vec::new();
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -393,28 +393,30 @@ pub(super) fn run_revert(
                 changelist = Some(name.as_str());
             }
             "-f" => force = true,
-
+            "--" => {
+                raw_paths.extend(args[index + 1..].iter().map(String::as_str));
+                break;
+            }
             argument if argument.starts_with('-') => {
                 return Err(CliCommandError::Invalid(
                     "usage: revert [-f] [-a] [-c <changelist>] <path-or-change>...".to_owned(),
                 ));
             }
-            "." => all = true,
-            path => paths.push(repo_relative_argument(repo_root, path)?),
+            path => raw_paths.push(path),
         }
         index += 1;
     }
-    if all && !paths.is_empty() {
+    if all && !raw_paths.is_empty() {
         return Err(CliCommandError::Invalid(
             "-a and file arguments are mutually exclusive".to_owned(),
         ));
     }
-    if !all && paths.is_empty() {
+    if !all && raw_paths.is_empty() {
         return Err(CliCommandError::Invalid(
             "revert requires -a or at least one file path".to_owned(),
         ));
     }
-    if force && (all || changelist.is_some() || paths.len() != 1) {
+    if force && (all || changelist.is_some() || raw_paths.len() != 1) {
         return Err(CliCommandError::Invalid(
             "-f is only valid when reverting one submitted change".to_owned(),
         ));
@@ -427,29 +429,48 @@ pub(super) fn run_revert(
         .read(timestamp.clone())
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     reject_native_typed_ownership(&guard_state, true)?;
-    if !all && changelist.is_none() && paths.len() == 1 {
-        let candidate = &paths[0];
+    if !all
+        && changelist.is_none()
+        && raw_paths.len() == 1
+        && crate::path_policy::classify_selector(raw_paths[0]).is_none()
+    {
+        let raw_candidate = raw_paths[0];
         let mut state = context
             .store
             .read(timestamp.clone())
             .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-        let mut opened = find_opened_file(&state, candidate).is_some();
-        if state.changelists.contains_key(candidate) {
+        let candidate_path = crate::path_policy::repo_relative_literal_for_root(
+            raw_candidate,
+            &context.repo_root,
+            repo_root,
+        )
+        .ok()
+        .filter(|path| !path.is_empty());
+        let mut opened = candidate_path
+            .as_deref()
+            .is_some_and(|path| find_opened_file(&state, path).is_some());
+        if state.changelists.contains_key(raw_candidate) {
             return Err(CliCommandError::Failed(format!(
-                "cannot revert pending changelist '{candidate}' as a submitted change"
+                "cannot revert pending changelist '{raw_candidate}' as a submitted change"
             )));
         }
-        if !opened && fs::metadata(repo_root.join(candidate)).is_ok() {
+        if !opened
+            && candidate_path
+                .as_deref()
+                .is_some_and(|path| fs::metadata(context.repo_root.join(path)).is_ok())
+        {
             reconcile_auto_discovered_files_with_lock(&context, &timestamp)
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
             state = context
                 .store
                 .read(timestamp.clone())
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-            opened = find_opened_file(&state, candidate).is_some();
+            opened = candidate_path
+                .as_deref()
+                .is_some_and(|path| find_opened_file(&state, path).is_some());
         }
         if !opened {
-            match context.repository.resolve_commitish(candidate) {
+            match context.repository.resolve_commitish(raw_candidate) {
                 Ok(commit) => {
                     let metadata = read_repo_meta(&context.repo_root)
                         .map_err(|error| CliCommandError::Failed(error.to_string()))?
@@ -476,7 +497,7 @@ pub(super) fn run_revert(
                         "paths": result.paths,
                     }]));
                 }
-                Err(error) if looks_like_revision(candidate) => {
+                Err(error) if looks_like_revision(raw_candidate) => {
                     return Err(CliCommandError::Failed(error.to_string()));
                 }
                 Err(_) if force => {
@@ -498,6 +519,37 @@ pub(super) fn run_revert(
         .read(timestamp.clone())
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     reject_native_typed_ownership(&before_state, true)?;
+    let opened_dir_exists = |relative_dir: &str| {
+        let prefix = format!("{}/", normalize_workspace_path(relative_dir));
+        before_state.changelists.values().any(|change| {
+            change.files.iter().any(|file| {
+                state_relative_path(&context.repo_root, &file.workspace_path).starts_with(&prefix)
+            })
+        })
+    };
+    let mut paths = Vec::with_capacity(raw_paths.len());
+    for raw_path in raw_paths {
+        let selector = crate::path_policy::resolve_opened_selector(
+            raw_path,
+            &context.repo_root,
+            repo_root,
+            opened_dir_exists,
+        )
+        .map_err(|error| match error {
+            crate::path_policy::RepoRelativeLiteralError::Invalid(message) => {
+                CliCommandError::Invalid(message)
+            }
+            crate::path_policy::RepoRelativeLiteralError::Failed(message) => {
+                CliCommandError::Failed(message)
+            }
+        })?;
+        match selector {
+            crate::path_policy::OpenedSelector::Literal(path)
+            | crate::path_policy::OpenedSelector::Pattern(path) => {
+                paths.push(normalize_workspace_path(&path));
+            }
+        }
+    }
     let planned_targets =
         crate::workspace_ops::select_revert_targets(&before_state, &paths, changelist, all)
             .map_err(|error| CliCommandError::Failed(error.to_string()))?;
@@ -506,9 +558,12 @@ pub(super) fn run_revert(
         if target.file.action == crate::remove_ops::UNTRACK_ACTION {
             continue;
         }
-        target_paths.push(git_relative_path(repo_root, &target.file.workspace_path));
+        target_paths.push(git_relative_path(
+            &context.repo_root,
+            &target.file.workspace_path,
+        ));
         if let Some(moved_from) = target.file.moved_from.as_deref() {
-            target_paths.push(git_relative_path(repo_root, moved_from));
+            target_paths.push(git_relative_path(&context.repo_root, moved_from));
         }
     }
     target_paths.sort();

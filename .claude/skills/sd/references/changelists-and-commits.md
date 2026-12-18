@@ -9,12 +9,22 @@ is no staging step.
 
 ## Path-selector families
 
-Path arguments follow three command-specific families:
+Multi-file selectors resolve relative to `cwd` and use one consistent syntax across all file-set commands:
+
+| Selector | Scope | Example |
+| --- | --- | --- |
+| `dir/...` or `./dir/...` | **Recursive** — all matching files under `dir/` including subdirectories | `sd assign -c feat ./src/...` |
+| `dir/*` or `./dir/*` | **Single directory** — direct children of `dir/` only (does not descend into subdirs) | `sd assign -c feat ./src/*` |
+| `.` or `...` | Recursive under `cwd` | `sd revert .` |
+| `*.ext`, `?`, `dir/.../*.rs` | `*` stays inside one directory segment; `?` matches one character; `.../` matches 0+ dirs | `sd diff ./src/*.rs` |
+| `dir` or `dir/` (bare dir) | Rejected by `assign`/`diff`/`chunks`/`revert` (use `dir/...` or `dir/*`); recursive in `opened` and tracked commands | `sd opened src/` |
+
+Path arguments belong to three command-specific families:
 
 - **Opened-file selectors** (`sd assign`, `sd diff`, `sd chunks`, `sd revert`):
-  resolve `.`, `...`, globs, and `dir/...` against opened files under cwd.
+  resolve `.`, `...`, `dir/...`, `dir/*`, `*`, and `?` against opened files under `cwd`; reject bare directories. `sd opened [path]` accepts both selectors and bare directories (`src/`, `src/...`, `src/*`).
 - **Tracked-file selectors** (`sd files`, `sd print`, `sd filelog`, `sd remove`, `sd rewind`):
-  resolve the same selectors against tracked Git files.
+  resolve the same selectors (plus bare directories) against tracked Git files.
 - **Single-file paths** (`sd chunk`, `sd resolve`, `sd materialize`, `sd annotate`):
   require one concrete repository file and reject multi-file selectors.
 
@@ -26,8 +36,8 @@ sd status -s           # fast summary only (skips per-file arrays and sidequest 
 sd opened              # opened files grouped by pending CL
 sd opened -c <cl>      # filter to one CL
 sd opened -a           # list all CLs (including empty ones)
-sd opened <path>       # scope to one subtree
-sd chunks [file]       # per-chunk CL ownership mapped onto worktree line numbers
+sd opened <path>       # scope to a directory (src/), literal file, or selector (src/..., src/*, .)
+sd chunks [file]       # per-chunk CL ownership (file or selector: ., src/..., src/*)
 ```
 
 Read-only inspection commands never mutate workspace state. `sd status` and
@@ -79,12 +89,16 @@ sd remove -k -c untrack Scratchpad/...   # assign keep-local deletes to a named 
 
 ## Assigning files and chunks (`sd assign`, `sd chunk`)
 
-Move whole opened files into a named CL:
+Move whole opened files into a named CL (concrete paths or selectors; batched in one scan and one `pending.json` write):
 
 ```text
 sd assign -c <cl> [-d "<description>"] <files...>
+sd assign -c <cl> ./src/...                 # recursive: all opened files under src/ (including subdirs)
+sd assign -c <cl> ./src/*                   # single directory: direct opened children of src/ only
+sd assign -c <cl> .                         # recursive under cwd
 ```
 
+Bare directories (`sd assign -c <cl> src`) are rejected with a `src/...` hint.
 `sd assign` preserves original path casing on Windows. When assigning the
 destination of an auto-detected move, it also co-assigns the paired source
 deletion if that source is still unowned (`default`), without stealing a source
@@ -179,7 +193,7 @@ sd unsubmit -a       # reopen aggregate base-to-tip delta into one pending CL
 ### Discard pending edits (`sd revert`)
 
 ```text
-sd revert <files...>          # restore opened files to have-revision
+sd revert <files...>          # restore opened files or selectors (./src/... recursive, ./src/* direct children, .)
 sd revert -c <cl> <files...>  # scope revert to one CL
 sd revert -a                  # revert all opened files across CLs
 sd revert -c <cl> -a          # revert all opened files in one CL
@@ -199,12 +213,14 @@ sd revert -f <sha>     # force-resolve a case collision or forced single-commit 
 `-f` applies only when reverting a single submitted change (or resolving a case
 collision by rewriting `HEAD` to drop the colliding index entry).
 
-### Rewind a single file without moving HEAD (`sd rewind`)
+### Rewind tracked files or selectors without moving HEAD (`sd rewind`)
 
 ```text
-sd rewind <path>@<rev>       # restore tracked file bytes from <rev>; HEAD stays put
-sd rewind -n <path>@<rev>    # preview without changing the file
-sd rewind -f <path>@<rev>    # rewind even when the file is already opened
+sd rewind <path>@<rev>         # restore tracked file(s) from <rev>; HEAD stays put
+sd rewind "./src/...@HEAD~1"   # recursive: all tracked files under src/ (including subdirs)
+sd rewind "./src/*@HEAD~1"     # single directory: direct tracked children of src/ only
+sd rewind -n <path>@<rev>      # preview without changing any files
+sd rewind -f <path>@<rev>      # rewind even when matching files are already opened
 ```
 
 Quote `"<path>@<rev>"` if the shell treats `@` specially.

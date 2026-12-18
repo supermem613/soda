@@ -34,16 +34,17 @@ sha, read `data[].commit` from `sd describe <ref>`.
 ## Tracked files and file bytes (`sd files`, `sd print`, `sd materialize`)
 
 ```text
-sd files <pattern...>                   # list tracked files matching path, glob, or dir/...
-sd print "<path>@<sha>"                 # file bytes at a past commit (e.g. sd print "src/foo.ts@550e17c")
+sd files <pattern...>                   # list tracked files: dir/... (recursive), dir/* (direct children), ., *, ?
+sd print "<path>@<sha>"                 # file bytes at a past commit (e.g. sd print "src/foo.ts@550e17c", "src/*@HEAD~1")
 sd print "<path>@HEAD~1"                # relative revs, branches, and tags work too
 sd materialize <path>                   # inspect base/post bytes for an opened file (or -c <cl>)
 sd materialize <path> -r <sequence>     # inspect base/post bytes for a specific DPK/history record
 ```
 
-Quote `"<path>@<rev>"` so the shell does not treat `@` specially. `sd files` and
-`sd print` use tracked-file selectors; `sd materialize` requires one concrete
-repository file path.
+Quote `"<path>@<rev>"` so the shell does not treat `@` specially. `sd files`,
+`sd print`, and `sd filelog` resolve tracked-file selectors relative to `cwd`
+(`dir/...` recursive, `dir/*` direct children only, `.` under `cwd`, `*`, `?`);
+`sd materialize` requires one concrete repository file path.
 
 ## One commit: message, files, stat, and diff
 

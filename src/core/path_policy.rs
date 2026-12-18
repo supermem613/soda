@@ -555,10 +555,141 @@ fn normalize_path(path: &Path) -> PathBuf {
     normalized
 }
 
-#[derive(Debug)]
+#[derive(Debug, Eq, PartialEq)]
 pub(crate) enum RepoRelativeLiteralError {
     Invalid(String),
     Failed(String),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum OpenedSelector {
+    Literal(String),
+    Pattern(String),
+}
+
+impl OpenedSelector {
+    pub(crate) fn is_pattern(&self) -> bool {
+        matches!(self, Self::Pattern(_))
+    }
+
+    pub(crate) fn matches(&self, candidate_repo_rel: &str) -> bool {
+        let candidate = crate::workspace::normalize_workspace_path(candidate_repo_rel);
+        match self {
+            Self::Literal(literal) => {
+                candidate == crate::workspace::normalize_workspace_path(literal)
+            }
+            Self::Pattern(pattern) => {
+                let normalized_pattern = crate::workspace::normalize_workspace_path(pattern);
+                glob_match(&normalized_pattern, &candidate)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum GlobToken {
+    Recursive,
+    RecursiveDirSegment,
+    Star,
+    One,
+    Literal(u16),
+}
+
+pub(crate) fn glob_match(pattern: &str, value: &str) -> bool {
+    let mut tokens = Vec::new();
+    let mut remaining = pattern;
+    let mut at_segment_start = true;
+    while !remaining.is_empty() {
+        if at_segment_start && remaining.starts_with(".../") {
+            tokens.push(GlobToken::RecursiveDirSegment);
+            remaining = &remaining[4..];
+            at_segment_start = true;
+        } else if let Some(rest) = remaining.strip_prefix("...") {
+            tokens.push(GlobToken::Recursive);
+            remaining = rest;
+            at_segment_start = false;
+        } else if let Some(character) = remaining.chars().next() {
+            match character {
+                '*' => {
+                    tokens.push(GlobToken::Star);
+                    at_segment_start = false;
+                }
+                '?' => {
+                    tokens.push(GlobToken::One);
+                    at_segment_start = false;
+                }
+                _ => {
+                    tokens.extend(
+                        remaining[..character.len_utf8()]
+                            .encode_utf16()
+                            .map(GlobToken::Literal),
+                    );
+                    at_segment_start = character == '/';
+                }
+            }
+            remaining = &remaining[character.len_utf8()..];
+        }
+    }
+    let pattern = tokens;
+    // Preserve the source JavaScript regex contract: UTF-16 widths and
+    // non-dotall `.` for `?`/`...`, `[^/]*` for `*`, and zero-or-more
+    // directory segments for `.../` at segment boundaries.
+    let value: Vec<_> = value.encode_utf16().collect();
+    let mut table = vec![vec![false; value.len() + 1]; pattern.len() + 1];
+    table[0][0] = true;
+    for index in 1..=pattern.len() {
+        if matches!(
+            pattern[index - 1],
+            GlobToken::Star | GlobToken::Recursive | GlobToken::RecursiveDirSegment
+        ) {
+            table[index][0] = table[index - 1][0];
+        }
+    }
+    for row in 1..=pattern.len() {
+        for column in 1..=value.len() {
+            let dot_matches = !matches!(value[column - 1], 0x000a | 0x000d | 0x2028 | 0x2029);
+            table[row][column] = match pattern[row - 1] {
+                GlobToken::Recursive => {
+                    table[row - 1][column] || (dot_matches && table[row][column - 1])
+                }
+                GlobToken::RecursiveDirSegment => {
+                    // Match empty (zero intermediate dirs), or consume any prefix
+                    // ending at `/` whose characters all satisfy `dot_matches`.
+                    if table[row - 1][column] {
+                        true
+                    } else if value[column - 1] == u16::from(b'/') {
+                        let mut matched = false;
+                        let mut start = column - 1;
+                        loop {
+                            if table[row - 1][start] {
+                                matched = true;
+                                break;
+                            }
+                            if start == 0 {
+                                break;
+                            }
+                            start -= 1;
+                            if matches!(value[start], 0x000a | 0x000d | 0x2028 | 0x2029) {
+                                break;
+                            }
+                        }
+                        matched
+                    } else {
+                        false
+                    }
+                }
+                GlobToken::Star => {
+                    table[row - 1][column]
+                        || (value[column - 1] != u16::from(b'/') && table[row][column - 1])
+                }
+                GlobToken::One => dot_matches && table[row - 1][column - 1],
+                GlobToken::Literal(character) => {
+                    table[row - 1][column - 1] && character == value[column - 1]
+                }
+            };
+        }
+    }
+    table[pattern.len()][value.len()]
 }
 
 pub(crate) fn repo_relative_literal_for_root(
@@ -566,15 +697,46 @@ pub(crate) fn repo_relative_literal_for_root(
     repo_root: &Path,
     requested_root: &Path,
 ) -> Result<String, RepoRelativeLiteralError> {
-    let repo_root = repo_root.canonicalize().map_err(|error| {
+    let canonical_repo_root = repo_root.canonicalize().map_err(|error| {
         RepoRelativeLiteralError::Failed(format!("could not resolve repository root: {error}"))
     })?;
-    let cwd = requested_root.canonicalize().map_err(|error| {
+    let canonical_cwd = requested_root.canonicalize().map_err(|error| {
         RepoRelativeLiteralError::Failed(format!("could not resolve invocation directory: {error}"))
     })?;
     let normalized = raw_path.replace('\\', "/");
-    let cleaned = normalized.strip_prefix("//depot/").unwrap_or(&normalized);
-    let joined = cwd.join(cleaned);
+    let (depot_anchored, cleaned) = match normalized.strip_prefix("//depot/") {
+        Some(rest) => (true, rest),
+        None => (false, normalized.as_str()),
+    };
+    if !depot_anchored && Path::new(cleaned).is_absolute() {
+        let normalized_abs = normalize_path(Path::new(cleaned));
+        let relative = crate::git_engine::rel_repo_path(&normalized_abs, repo_root);
+        if relative == ".." || relative.starts_with("../") {
+            let canonical_rel =
+                crate::git_engine::rel_repo_path(&normalized_abs, &canonical_repo_root);
+            if canonical_rel == ".." || canonical_rel.starts_with("../") {
+                return Err(RepoRelativeLiteralError::Invalid(format!(
+                    "path '{raw_path}' must stay inside the repository"
+                )));
+            }
+            return Ok(if canonical_rel == "." {
+                String::new()
+            } else {
+                canonical_rel
+            });
+        }
+        return Ok(if relative == "." {
+            String::new()
+        } else {
+            relative
+        });
+    }
+    let anchor = if depot_anchored {
+        &canonical_repo_root
+    } else {
+        &canonical_cwd
+    };
+    let joined = anchor.join(cleaned);
     let mut absolute = PathBuf::new();
     for component in joined.components() {
         match component {
@@ -589,7 +751,7 @@ pub(crate) fn repo_relative_literal_for_root(
             component => absolute.push(component.as_os_str()),
         }
     }
-    let relative = absolute.strip_prefix(&repo_root).map_err(|_| {
+    let relative = absolute.strip_prefix(&canonical_repo_root).map_err(|_| {
         RepoRelativeLiteralError::Invalid(format!(
             "path '{raw_path}' must stay inside the repository"
         ))
@@ -600,6 +762,214 @@ pub(crate) fn repo_relative_literal_for_root(
         .ok_or_else(|| {
             RepoRelativeLiteralError::Invalid(format!("path '{raw_path}' is not valid UTF-8"))
         })
+}
+
+fn segment_has_wildcard(segment: &str) -> bool {
+    segment.contains('*') || segment.contains('?') || segment.contains("...")
+}
+
+fn resolve_wildcard_pattern(
+    raw_path: &str,
+    repo_root: &Path,
+    requested_root: &Path,
+) -> Result<Option<String>, RepoRelativeLiteralError> {
+    let normalized = raw_path.replace('\\', "/");
+    let (depot_anchored, cleaned_raw) = match normalized.strip_prefix("//depot/") {
+        Some(rest) => (true, rest),
+        None => (false, normalized.as_str()),
+    };
+    let anchor_root = if depot_anchored {
+        repo_root
+    } else {
+        requested_root
+    };
+    let mut trimmed = cleaned_raw;
+    if !depot_anchored && !Path::new(trimmed).is_absolute() {
+        while let Some(rest) = trimmed.strip_prefix("./") {
+            trimmed = rest;
+        }
+    }
+    if matches!(trimmed, "" | "." | "...") {
+        if depot_anchored {
+            return Ok(Some("...".to_owned()));
+        }
+        let prefix = repo_relative_literal_for_root(".", repo_root, anchor_root)?;
+        return Ok(Some(if prefix.is_empty() {
+            "...".to_owned()
+        } else {
+            format!("{prefix}/...")
+        }));
+    }
+    if !segment_has_wildcard(trimmed) {
+        return Ok(None);
+    }
+
+    let is_absolute = !depot_anchored && Path::new(trimmed).is_absolute();
+    let segments = trimmed.split('/').collect::<Vec<_>>();
+    let Some(first_wildcard_index) = segments
+        .iter()
+        .position(|segment| segment_has_wildcard(segment))
+    else {
+        return Ok(None);
+    };
+
+    let mut suffix = Vec::new();
+    for segment in &segments[first_wildcard_index..] {
+        if *segment == ".." {
+            return Err(RepoRelativeLiteralError::Invalid(format!(
+                "path '{raw_path}' must stay inside the repository"
+            )));
+        }
+        if segment.is_empty() || *segment == "." {
+            continue;
+        }
+        suffix.push(*segment);
+    }
+    if suffix.is_empty() {
+        return Ok(None);
+    }
+
+    let resolved_prefix = if first_wildcard_index == 0 {
+        if depot_anchored {
+            String::new()
+        } else {
+            repo_relative_literal_for_root(".", repo_root, anchor_root)?
+        }
+    } else {
+        let prefix_raw = if is_absolute {
+            let joined = segments[..first_wildcard_index].join("/");
+            if joined.is_empty() {
+                "/".to_owned()
+            } else if joined.ends_with(':') {
+                format!("{joined}/")
+            } else {
+                joined
+            }
+        } else {
+            segments[..first_wildcard_index].join("/")
+        };
+        let literal_input = if depot_anchored {
+            format!("//depot/{prefix_raw}")
+        } else {
+            prefix_raw
+        };
+        repo_relative_literal_for_root(&literal_input, repo_root, anchor_root).map_err(|error| {
+            match error {
+                RepoRelativeLiteralError::Invalid(_) => RepoRelativeLiteralError::Invalid(format!(
+                    "path '{raw_path}' must stay inside the repository"
+                )),
+                RepoRelativeLiteralError::Failed(message) => {
+                    RepoRelativeLiteralError::Failed(message)
+                }
+            }
+        })?
+    };
+
+    let suffix_joined = suffix.join("/");
+    Ok(Some(if resolved_prefix.is_empty() {
+        suffix_joined
+    } else {
+        format!("{resolved_prefix}/{suffix_joined}")
+    }))
+}
+
+pub(crate) fn resolve_opened_selector(
+    raw_path: &str,
+    repo_root: &Path,
+    requested_root: &Path,
+    is_known_dir: impl Fn(&str) -> bool,
+) -> Result<OpenedSelector, RepoRelativeLiteralError> {
+    if raw_path.trim().is_empty() {
+        return Err(RepoRelativeLiteralError::Invalid(
+            "file path must not be empty".to_owned(),
+        ));
+    }
+    if let Some(pattern) = resolve_wildcard_pattern(raw_path, repo_root, requested_root)? {
+        return Ok(OpenedSelector::Pattern(pattern));
+    }
+
+    let normalized = raw_path.replace('\\', "/");
+    let explicit_trailing_slash = normalized.ends_with('/');
+    let relative = repo_relative_literal_for_root(raw_path, repo_root, requested_root)?;
+    let bare_directory_hint = |raw: &str| {
+        let trimmed = raw.replace('\\', "/");
+        let trimmed = trimmed.trim_end_matches('/');
+        if trimmed.is_empty() || trimmed == "." {
+            "...".to_owned()
+        } else {
+            format!("{trimmed}/...")
+        }
+    };
+    if relative.is_empty() {
+        return Err(RepoRelativeLiteralError::Invalid(format!(
+            "a bare directory is not a selector; use {}",
+            bare_directory_hint(raw_path)
+        )));
+    }
+    if explicit_trailing_slash || repo_root.join(&relative).is_dir() || is_known_dir(&relative) {
+        return Err(RepoRelativeLiteralError::Invalid(format!(
+            "a bare directory is not a selector; use {}",
+            bare_directory_hint(raw_path)
+        )));
+    }
+    Ok(OpenedSelector::Literal(relative))
+}
+
+pub(crate) fn resolve_opened_filter_selector(
+    raw_path: &str,
+    repo_root: &Path,
+    requested_root: &Path,
+    is_known_dir: impl Fn(&str) -> bool,
+) -> Result<OpenedSelector, RepoRelativeLiteralError> {
+    if raw_path.trim().is_empty() {
+        return Err(RepoRelativeLiteralError::Invalid(
+            "file path must not be empty".to_owned(),
+        ));
+    }
+    if let Some(pattern) = resolve_wildcard_pattern(raw_path, repo_root, requested_root)? {
+        return Ok(OpenedSelector::Pattern(pattern));
+    }
+
+    let normalized = raw_path.replace('\\', "/");
+    let explicit_trailing_slash = normalized.ends_with('/');
+    let relative = repo_relative_literal_for_root(raw_path, repo_root, requested_root)?;
+    if relative.is_empty() {
+        return Ok(OpenedSelector::Pattern("...".to_owned()));
+    }
+    if explicit_trailing_slash || repo_root.join(&relative).is_dir() || is_known_dir(&relative) {
+        return Ok(OpenedSelector::Pattern(format!("{relative}/...")));
+    }
+    Ok(OpenedSelector::Literal(relative))
+}
+
+pub(crate) fn resolve_tracked_selector_patterns(
+    raw_path: &str,
+    repo_root: &Path,
+    requested_root: &Path,
+    is_known_dir: impl Fn(&str) -> bool,
+) -> Result<Vec<String>, RepoRelativeLiteralError> {
+    if raw_path.trim().is_empty() {
+        return Err(RepoRelativeLiteralError::Invalid(
+            "file path must not be empty".to_owned(),
+        ));
+    }
+    if let Some(pattern) = resolve_wildcard_pattern(raw_path, repo_root, requested_root)? {
+        return Ok(vec![pattern]);
+    }
+
+    let normalized = raw_path.replace('\\', "/");
+    let explicit_trailing_slash = normalized.ends_with('/');
+    let relative = repo_relative_literal_for_root(raw_path, repo_root, requested_root)?;
+    if relative.is_empty() {
+        return Ok(vec!["...".to_owned()]);
+    }
+    let is_directory =
+        explicit_trailing_slash || repo_root.join(&relative).is_dir() || is_known_dir(&relative);
+    let mut patterns = vec![relative.clone()];
+    if is_directory {
+        patterns.push(format!("{relative}/..."));
+    }
+    Ok(patterns)
 }
 
 #[cfg(test)]
@@ -756,5 +1126,87 @@ mod path_policy_tests {
             resolve_repo_worktree_path(&working_dir, Path::new("../sibling/.")),
             expected
         );
+    }
+
+    #[test]
+    fn glob_match_distinguishes_single_dir_star_from_recursive_ellipsis() {
+        use super::glob_match;
+
+        assert!(glob_match("foo/*", "foo/a.rs"));
+        assert!(!glob_match("foo/*", "foo/sub/b.rs"));
+        assert!(glob_match("foo/...", "foo/a.rs"));
+        assert!(glob_match("foo/...", "foo/sub/b.rs"));
+        assert!(!glob_match("foo/...", "foobar/a.rs"));
+        assert!(glob_match("foo/.../*.rs", "foo/a.rs"));
+        assert!(glob_match("foo/.../*.rs", "foo/sub/b.rs"));
+        assert!(glob_match("foo/.../*.rs", "foo/sub/deep/c.rs"));
+        assert!(!glob_match("foo/.../*.rs", "foo/sub/b.txt"));
+        assert!(glob_match(".../*.rs", "root.rs"));
+        assert!(glob_match(".../*.rs", "foo/sub/b.rs"));
+    }
+
+    #[test]
+    fn resolve_opened_selector_handles_subdir_globs_depot_and_bare_dir_rejection() {
+        use super::{
+            resolve_opened_filter_selector, resolve_opened_selector,
+            resolve_tracked_selector_patterns, OpenedSelector, RepoRelativeLiteralError,
+        };
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        let unique = format!(
+            "soda-path-policy-{}-{}",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        );
+        let root = std::env::temp_dir().join(unique);
+        let foo = root.join("foo");
+        let sub = foo.join("sub");
+        std::fs::create_dir_all(&sub).required("create temp dirs");
+
+        assert_eq!(
+            resolve_opened_selector("./foo/...", &root, &root, |_| false).required("dir/..."),
+            OpenedSelector::Pattern("foo/...".to_owned())
+        );
+        assert_eq!(
+            resolve_opened_selector("./foo/*", &root, &root, |_| false).required("dir/*"),
+            OpenedSelector::Pattern("foo/*".to_owned())
+        );
+        assert_eq!(
+            resolve_opened_selector("*", &root, &foo, |_| false).required("subdir *"),
+            OpenedSelector::Pattern("foo/*".to_owned())
+        );
+        assert_eq!(
+            resolve_opened_selector(".", &root, &foo, |_| false).required("subdir ."),
+            OpenedSelector::Pattern("foo/...".to_owned())
+        );
+        assert_eq!(
+            resolve_opened_selector("//depot/foo/*", &root, &sub, |_| false)
+                .required("depot anchor"),
+            OpenedSelector::Pattern("foo/*".to_owned())
+        );
+        let bare = resolve_opened_selector("foo", &root, &root, |_| false)
+            .required_err("bare dir rejected");
+        assert_eq!(
+            bare,
+            RepoRelativeLiteralError::Invalid(
+                "a bare directory is not a selector; use foo/...".to_owned()
+            )
+        );
+        let escape = resolve_opened_selector("../outside/*", &root, &root, |_| false)
+            .required_err("escape rejected");
+        assert!(matches!(escape, RepoRelativeLiteralError::Invalid(_)));
+
+        assert_eq!(
+            resolve_opened_filter_selector("foo/", &root, &root, |_| false)
+                .required("opened accepts bare dir"),
+            OpenedSelector::Pattern("foo/...".to_owned())
+        );
+        assert_eq!(
+            resolve_tracked_selector_patterns("*.rs", &root, &foo, |_| false)
+                .required("tracked subdir wildcard"),
+            vec!["foo/*.rs".to_owned()]
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

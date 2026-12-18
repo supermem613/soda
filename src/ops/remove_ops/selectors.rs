@@ -205,6 +205,57 @@ pub(super) fn resolve_operand(
 ) -> Result<Vec<String>, RemoveError> {
     validate_raw_operand(operand)?;
     let normalized = operand.replace('\\', "/");
+    if normalized.contains('*')
+        || normalized.contains('?')
+        || (normalized.contains("...") && normalized != "..." && !normalized.ends_with("/..."))
+    {
+        let repo_root = repository.info().worktree.as_ref().ok_or_else(|| {
+            RemoveError::Failed("the current repository has no worktree".to_owned())
+        })?;
+        let patterns = crate::path_policy::resolve_tracked_selector_patterns(
+            operand,
+            repo_root,
+            requested_root,
+            |_| false,
+        )
+        .map_err(|error| match error {
+            crate::path_policy::RepoRelativeLiteralError::Invalid(message) => {
+                RemoveError::Invalid(message)
+            }
+            crate::path_policy::RepoRelativeLiteralError::Failed(message) => {
+                RemoveError::Failed(message)
+            }
+        })?;
+        for pattern in &patterns {
+            if pattern.split('/').any(|component| {
+                component.eq_ignore_ascii_case(".git") || component.eq_ignore_ascii_case(".sd")
+            }) {
+                return Err(RemoveError::Invalid(format!(
+                    "path '{operand}' is not allowed"
+                )));
+            }
+        }
+        let mut matches = index
+            .modes
+            .keys()
+            .filter(|path| {
+                let folded_path = normalize_workspace_path(path);
+                patterns.iter().any(|pattern| {
+                    let folded_pattern = normalize_workspace_path(pattern);
+                    crate::path_policy::glob_match(&folded_pattern, &folded_path)
+                })
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        matches.sort();
+        matches.dedup();
+        if matches.is_empty() {
+            return Err(RemoveError::Invalid(format!(
+                "no tracked file matches '{operand}'"
+            )));
+        }
+        return Ok(matches);
+    }
     let (base, recursive) = if normalized == "." || normalized == "..." {
         (".".to_owned(), true)
     } else if let Some(prefix) = normalized.strip_suffix("/...") {

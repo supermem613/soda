@@ -55,14 +55,6 @@ pub(super) fn timestamp_now() -> Result<String, CliCommandError> {
     Ok(elapsed.as_millis().to_string())
 }
 
-pub(super) fn repo_relative_argument(
-    repo_root: &Path,
-    argument: &str,
-) -> Result<String, CliCommandError> {
-    let relative = repo_relative_argument_preserving_case(repo_root, argument)?;
-    Ok(normalize_workspace_path(&relative))
-}
-
 pub(super) fn repo_relative_argument_preserving_case(
     repo_root: &Path,
     argument: &str,
