@@ -2,20 +2,38 @@ Usage:
   sd history
 
 Description
-Consolidated code history: streams plus a bounded submitted tail.
+Consolidated code history: streams plus a bounded submitted tail in the legacy form. With -o, return full outgoing commit inspection: live by default, or local-only with -l, with an optional explicit base from -r, a binding guard from -b, literal path-list filtering from -f/-0, and positional literal or selector path filtering.
 
 Arguments
 None.
 
 Flags
-- -m <count>: Max submitted changes.
+- -m <count>: Max submitted changes, applied after outgoing path filtering.
+- -o: Inspect full-history outgoing commits.
+- -r <rev|none>: Explicit outgoing base revision; none has no base.
+- -l: Disable live remote fetch and use the local remote-tracking ref.
+- -b <remote>/<branch>: Require the resolved outgoing remote and branch binding.
+- -f <file|->: Read literal repository path filters from a file or stdin.
+- -0: Read -f input as NUL-delimited paths.
 
 Examples
 - Run: sd history
 - Example 2: sd history -m 10
+- sd history -o
+- sd history -o -l
+- sd history -o -r none
+- sd history -o -b origin/main
+- sd history -o -f - -0
+- sd history -o src/... pkg/*.rs
 
 Critical cases
-- Consolidated code history: streams plus a bounded submitted tail.
+- Legacy history without -o preserves the streams and bounded submitted-tail output.
+- -o returns full outgoing history, including merge commits, with per-file blobOid, sha256, and optional crlfSha256.
+- -r <rev|none> selects the outgoing base; none means no base, while -l disables live fetching.
+- -l cannot be combined with -r, and -0 requires -f.
+- -b <remote>/<branch> validates the resolved outgoing binding.
+- -f reads literal repository paths and positional paths support normalized literals and selectors.
+- -m is applied after outgoing path filtering.
 
 Pitfalls
 - Use `sd help` for command-specific guidance.

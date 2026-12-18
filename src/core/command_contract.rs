@@ -107,6 +107,16 @@ pub(crate) fn validate(args: &[String]) -> Result<(), ArityError> {
         }
     }
     let positionals = positional_count(&args[contract.path.len()..], &contract.value_flags);
+    if contract.path.as_slice() == ["assign"]
+        && positionals == 0
+        && !slice_has_flag(&args[contract.path.len()..], &contract.value_flags, "-f")
+    {
+        return Err(ArityError {
+            command: command.clone(),
+            message: "soda: missing required argument 'files'".to_owned(),
+            missing_parameter: Some("files".to_owned()),
+        });
+    }
     let required = contract
         .arguments
         .iter()
@@ -133,6 +143,23 @@ pub(crate) fn validate(args: &[String]) -> Result<(), ArityError> {
         });
     }
     Ok(())
+}
+
+fn slice_has_flag(args: &[String], value_flags: &[String], flag: &str) -> bool {
+    let mut index = 0;
+    while let Some(argument) = args.get(index) {
+        if argument == "--" {
+            break;
+        }
+        if argument == flag {
+            return true;
+        }
+        if value_flags.iter().any(|vf| vf == argument) {
+            index += 1;
+        }
+        index += 1;
+    }
+    false
 }
 
 fn positional_count(args: &[String], value_flags: &[String]) -> usize {

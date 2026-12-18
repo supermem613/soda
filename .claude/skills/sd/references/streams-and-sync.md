@@ -118,12 +118,14 @@ sd pull -f                     # back up local work, then adopt the exact bound 
 ```text
 sd push                                 # publish current stream using its stored bind
 sd push -n                              # preview without pushing
+                                        # live returns remoteTip; absent remote branch omits it
 sd push -r <remote>                     # select remote (default: origin)
 sd push <branch>                        # bind and publish a named stream (refused on default)
 sd push <branch> -t <target>            # publish named stream with explicit PR target provenance
 sd push -f                              # leased force push (freshly fetched remote-tip lease)
 sd push -e <oid|none>                   # caller-verified expected remote-tip lease
 sd push -b <remote>/<branch>            # verify the stream binding before fetch/push
+sd submit -p [-e <oid|none>] [-b <remote>/<branch>] # commit then leased push
 ```
 
 - `sd push -e <oid|none>` supplies the caller-verified expected remote tip.
@@ -132,6 +134,12 @@ sd push -b <remote>/<branch>            # verify the stream binding before fetch
   for an absent expected remote branch tip.
 - `sd push -b <remote>/<branch>` verifies the stream binding before fetch/push.
   It refuses unless the binding matches the supplied remote and branch.
+- `sd push -n` performs a live fetch for preview. It returns `remoteTip` when
+  the resolved remote branch exists and omits it when that branch is absent.
+  It never publishes.
+- `sd submit -p [-e <oid|none>] [-b <remote>/<branch>]` makes one combined
+  operation: submit a local commit, then push it to the resolved stream binding.
+  `-e` supplies the remote-tip lease and `-b` validates the binding.
 - `sd push -f` is **not** a blind force push: it checks a freshly fetched
   remote-tip lease and refuses if the remote moved before publication. Push
   policy (`push.blocked`) and hooks still apply.

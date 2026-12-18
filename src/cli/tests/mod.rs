@@ -1605,7 +1605,7 @@ fn history_command_returns_newest_first_submitted_commits_and_rejects_invalid_ar
     assert_invalid(&invalid, "history");
     assert_eq!(
         json_output(&invalid)["error"],
-        "soda: too many arguments for 'history'. Expected 0 arguments but got 1."
+        "soda: usage: history [-m <count>]"
     );
 }
 

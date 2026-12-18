@@ -182,9 +182,7 @@
         "Preview or execute a safe default-stream repair transaction."
       ],
       "pitfalls": [
-        "Use `sd help` for command-specific guidance.",
-        "-f, -0, -r, -u, and -b require -s; -0 requires -f.",
-        "Status output is `FileStatusEntry[]`; matchesRemoteTip is null without -r/-u and false for -r none."
+        "Use `sd help` for command-specific guidance."
       ],
       "seeAlso": [
         {

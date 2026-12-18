@@ -10,6 +10,13 @@ None.
 Flags
 - -c <cl>: CL to submit.
 - -d <description>: Description override.
+- -f <file|->: Read literal repo-relative paths from a file or stdin.
+- -0: Read NUL-separated paths from -f.
+- -o: Only submit files owned by the default or selected changelist.
+- -i: Ignore unopened files and unmatched selectors.
+- -p: Submit a local commit and push it to the resolved stream binding.
+- -e <oid|none>: Require the remote tip to match this lease before submit.
+- -b <remote>/<branch>: Require the push binding to match this remote and branch.
 
 Examples
 - Run: sd submit -d 'fix'

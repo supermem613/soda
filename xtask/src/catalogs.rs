@@ -475,7 +475,7 @@ mod tests {
         for bad_help in [
             "Usage: sd update [options]\n\nOptions:\n  --from <path>  source path\n  -h             display help for command\n",
             "Usage: sd update [options]\n\nOptions:\n  -foo  invalid multi-letter switch\n  -h    display help for command\n",
-            "Usage: sd update [options]\n\nOptions:\n  -1  invalid digit switch\n  -h  display help for command\n",
+            "Usage: sd update [options]\n\nOptions:\n  -!  invalid symbol switch\n  -h  display help for command\n",
             "Usage: sd update [--from <path>]\n\nOptions:\n  -h  display help for command\n",
             "Usage: sd update [options]\n\nOptions:\n  -h, --help  display help for command\n",
         ] {

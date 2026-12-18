@@ -76,16 +76,17 @@ VCS). Guard tests: `node --test scripts/vcs-mode.test.mjs` and
 | `git add <f>` | Auto-tracked in `default`; `sd assign -c <cl> <f>` / `sd chunk -c <cl> <f:a-b>` |
 | `git mv <src> <dst>` | `sd move [-f] [-n] [-c <cl>] <source...> <destination>` (handles case-only renames, CL/chunk ownership, undo) |
 | `git rm <f>` / `git rm --cached <f>` | `sd remove [-n] [-c <cl>] <path...>` / `sd remove -k [-n] [-c <cl>] <path...>` (keep-local requires an ignore rule) |
-| `git commit -m "..."` | `sd submit -d "..."` (or `-c <cl>`; returns `{ submittedChange, commit, subject }`) |
+| `git commit -m "..."` | `sd submit [files...] [-c <cl>] [-d "..."] [-f/-0/-o/-i]` (add `-p [-e <oid|none>] [-b <remote>/<branch>]` to submit and push; returns commit scope plus optional push result) |
 | `git commit --amend -m "..."` | `sd reword -d "..."` (or `-c <cl>`) |
 | `git reset HEAD^` | `sd unsubmit` (single unpublished tip) or `sd unsubmit -a [-n]` (range) |
 | `git checkout -- <f>` / `git revert <sha>` | `sd revert <f>` / `sd revert <sha>` / `sd rewind "<f>@<rev>"` |
 | `git clean -fd` / `-fdx` | `sd clean [-n]` / `sd clean -x` (writes recovery `.dpk` first) |
 | `git branch` / `switch` / `branch -d` | `sd stream` / `create` / `switch` / `delete` / `bind` / `unbind` / `compact` |
-| `git fetch` / `pull` / `push` / sync | `sd pull -e` / `sd pull` / `sd push` / `sd sync` |
+| `git fetch` / `pull` / `push` / sync | `sd pull -e` / `sd pull` / `sd push [-n]` / `sd sync`; `-n` live-previews `remoteTip` without pushing |
 | `git merge <branch>` | `sd merge <stream>` / `sd merge ancestry -d "..." <remote>/<branch>` |
 | `git stash` / `stash pop` | `sd shelf save [cl]` / `sd shelf restore [id]` |
-| `git log` / `show` / `diff` / `blame` | `sd history [-m <count>]` (never `--limit` or `-n`) / `sd describe` / `sd diff [-v stat\|patch\|full]` / `sd filelog` / `sd annotate` / `sd print` |
+| `git log` / `show` / `diff` / `blame` | `sd history [-m <count>]` or `sd history -o [-r/-l/-b/-f/-0] [paths...]` for full outgoing history / `sd describe` / `sd diff [-v stat\|patch\|full]` / `sd filelog` / `sd annotate` / `sd print` |
+| `git ls-files <pattern>` | `sd files [patterns...]` or `sd files -s [-f/-0/-r/-u/-b] [patterns...]` for batch path status |
 | `git tag` | `sd label [-d "<msg>"] <name>` / `sd labels` |
 | `git rev-parse` | `sd status` (`head`, `branch`, `repoRoot`) / `sd describe <ref>` |
 
@@ -96,7 +97,7 @@ Load the reference that matches the task before running multi-step commands:
 | Need | Reference | Covers |
 | --- | --- | --- |
 | Pending work, commits, undo-commit, tags | [Changelists, chunks, and commits](references/changelists-and-commits.md) | `opened`, `change`, `assign`, `move`, `remove`, `chunk`, `chunks`, `submit`, `unsubmit`, `reword`, `revert`, `rewind`, `clean`, `label`, `labels`, path selectors, freezing verified work |
-| Repo setup, streams, remote sync | [Streams, adoption, and remote sync](references/streams-and-sync.md) | `init`, `clone`, `connect`, `uninit`, `stream` (`create`/`switch`/`delete`/`bind`/`unbind`/`compact`), `pull` (`-e`/`-f`/`-n`/`-k`), `push` (`-f`/`-t`/`-e`/`-b`), `sync`, `repair` |
+| Repo setup, streams, remote sync | [Streams, adoption, and remote sync](references/streams-and-sync.md) | `init`, `clone`, `connect`, `uninit`, `stream` (`create`/`switch`/`delete`/`bind`/`unbind`/`compact`), `pull` (`-e`/`-f`/`-n`/`-k`), `push` (`-n`/`-f`/`-t`/`-e`/`-b`), `sync`, `repair` |
 | Folding streams or recording ancestry | [Merging streams](references/merge.md) | `merge <stream>`, `merge -f`, `merge ancestry`, `merge continue`, `merge abort` |
 | Resolving conflicts in any transaction | [Conflict workflow](references/conflict-workflow.md) | `conflicts`, `resolve` (`-u`/`-i`/`-b`/`-a`/`-c`), `continue`, `abort`, transaction matrix |
 | Isolated worktrees & PR-backed sidequests | [Sidequest workflows](references/sidequest/README.md) | All 15 `sidequest` verbs → [start](references/sidequest/start.md), [finish](references/sidequest/finish.md), [target-pull](references/sidequest/target-pull.md) |

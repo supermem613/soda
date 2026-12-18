@@ -529,7 +529,6 @@ pub(super) fn run_assign_with_repository(
     repo_root: &Path,
     discovered_repository: Option<GitRepository>,
 ) -> Result<Value, CliCommandError> {
-    let context = workspace_context_with_repository_and_barrier(repo_root, discovered_repository)?;
     let usage = || {
         CliCommandError::Invalid(
             "usage: assign -c <changelist> [-d <description>] [-f <file|->] [-0] [-o] [-i] [files...]"
@@ -571,6 +570,7 @@ pub(super) fn run_assign_with_repository(
     }
     crate::workspace::validate_changelist_name(target)
         .map_err(|error| CliCommandError::Invalid(error.to_string()))?;
+    let context = workspace_context_with_repository_and_barrier(repo_root, discovered_repository)?;
     let _ = crate::config::migrate_legacy_workspace_routing_config_for_doctor(
         &context.repo_root.join(".sd").join("config.json"),
     );

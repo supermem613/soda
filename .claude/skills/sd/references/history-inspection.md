@@ -10,6 +10,11 @@ diff <sha>` never. Output is JSON-only; parse `data`.
 sd history          # streams with { sha, subject } per commit + submitted tail
 sd history -m 1     # latest submitted change (never --limit or -n)
 sd history -m 20    # cap the submitted tail
+sd history -o       # full outgoing commits against live/local remote
+sd history -o -r <rev|none> -b <remote>/<branch>
+                    # base override and binding guard
+sd history -o -l    # local-only outgoing resolution
+sd history -o -f <file|-> [-0] [paths...] # literal/batched plus positional path filters
 ```
 
 Replaces `git log` / `git log --oneline`. `sd history` accepts only `-m <count>`
@@ -17,6 +22,14 @@ Replaces `git log` / `git log --oneline`. `sd history` accepts only `-m <count>`
 by stream and adds a bounded submitted tail rather than a single flat list,
 carrying the `sha` + `subject` (and `submitted[].description`) you need to pick
 a commit to inspect.
+
+With `-o`, the result is the full outgoing history object:
+`{ head, base, remote, remoteBranch, fullHistory, commits[] }`. Each commit carries
+`commit`, `parents`, `subject`, and per-file rows
+`{ path, status, blobOid, sha256, crlfSha256? }`. The scan includes merge commits;
+`-r <rev|none>` selects the base (`none` walks to root), `-l` disables live fetch,
+`-b` guards the resolved binding, `-f/-0` read literal path filters, and `-m` caps
+the result after outgoing path filtering.
 
 ## Status and revision resolution (rev-parse)
 
@@ -35,6 +48,10 @@ sha, read `data[].commit` from `sd describe <ref>`.
 
 ```text
 sd files <pattern...>                   # list tracked files: dir/... (recursive), dir/* (direct children), ., *, ?
+sd files -s                             # batch status for repo-relative paths
+sd files -s -f <file|-> [-0]             # literal path list; -0 for NUL separators
+sd files -s -r <rev|none> [paths...]     # compare against explicit revision/absent remote
+sd files -s -u [-b <remote>/<branch>]    # live-fetch upstream and optionally guard binding
 sd print "<path>@<sha>"                 # file bytes at a past commit (e.g. sd print "src/foo.ts@550e17c", "src/*@HEAD~1")
 sd print "<path>@HEAD~1"                # relative revs, branches, and tags work too
 sd materialize <path>                   # inspect base/post bytes for an opened file (or -c <cl>)
@@ -45,6 +62,11 @@ Quote `"<path>@<rev>"` so the shell does not treat `@` specially. `sd files`,
 `sd print`, and `sd filelog` resolve tracked-file selectors relative to `cwd`
 (`dir/...` recursive, `dir/*` direct children only, `.` under `cwd`, `*`, `?`);
 `sd materialize` requires one concrete repository file path.
+
+`files -s` returns one deduplicated status row per repo-relative path:
+`{ path, tracked, ignored, opened, changelist, matchesRemoteTip }`.
+`matchesRemoteTip` is null without `-r`/`-u` and false for `-r none`; `-u` uses
+a live upstream fetch and `-b` can validate or select the remote binding.
 
 ## One commit: message, files, stat, and diff
 

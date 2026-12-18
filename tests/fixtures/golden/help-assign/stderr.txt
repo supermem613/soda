@@ -1,5 +1,5 @@
 Usage:
-  sd assign <files>
+  sd assign [files]
 
 Description
 Move opened files between pending changelists.
@@ -10,12 +10,17 @@ Arguments
 Flags
 - -c <cl>: Target changelist.
 - -d <description>: Set or update the target changelist description when files are assigned.
+- -f <file|->: Read literal paths from a batch file, or from stdin with -.
+- -0: Use NUL separators for batch input from -f.
+- -o: Only move files owned by the default changelist.
+- -i: Ignore unopened files and unmatched selectors.
 
 Examples
 - Run: sd assign -c 1234.5 src/main.ts
 - Example 2: sd assign -c 1234.5 .
 - Example 3: sd assign -c 1234.5 src/...
 - sd assign -c 1234.5 src/*
+- sd assign -c 1234.5 -f batch.txt
 
 Critical cases
 - Move opened files between pending changelists.
