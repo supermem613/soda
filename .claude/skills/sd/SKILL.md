@@ -76,13 +76,13 @@ VCS). Guard tests: `node --test scripts/vcs-mode.test.mjs` and
 | `git add <f>` | Auto-tracked in `default`; `sd assign -c <cl> <f>` / `sd chunk -c <cl> <f:a-b>` |
 | `git mv <src> <dst>` | `sd move [-f] [-n] [-c <cl>] <source...> <destination>` (handles case-only renames, CL/chunk ownership, undo) |
 | `git rm <f>` / `git rm --cached <f>` | `sd remove [-n] [-c <cl>] <path...>` / `sd remove -k [-n] [-c <cl>] <path...>` (keep-local requires an ignore rule) |
-| `git commit -m "..."` | `sd submit [files...] [-c <cl>] [-d "..."] [-f/-0/-o/-i]` (add `-p [-e <oid|none>] [-b <remote>/<branch>]` to submit and push; returns commit scope plus optional push result) |
+| `git commit -m "..."` | `sd submit [files...] [-c <cl>] [-d "..."] [-f/-0/-o/-i]` (add `-p [-s <oid>] [-e <oid|none>] [-b <remote>/<branch>]` to submit and push. `-s` guards the parent and scope. Check `detail.submit` on push failure.) |
 | `git commit --amend -m "..."` | `sd reword -d "..."` (or `-c <cl>`) |
 | `git reset HEAD^` | `sd unsubmit` (single unpublished tip) or `sd unsubmit -a [-n]` (range) |
 | `git checkout -- <f>` / `git revert <sha>` | `sd revert <f>` / `sd revert <sha>` / `sd rewind "<f>@<rev>"` |
 | `git clean -fd` / `-fdx` | `sd clean [-n]` / `sd clean -x` (writes recovery `.dpk` first) |
 | `git branch` / `switch` / `branch -d` | `sd stream` / `create` / `switch` / `delete` / `bind` / `unbind` / `compact` |
-| `git fetch` / `pull` / `push` / sync | `sd pull -e` / `sd pull` / `sd push [-n]` / `sd sync`; `-n` live-previews `remoteTip` without pushing |
+| `git fetch` / `pull` / `push` / sync | `sd pull -e` / `sd pull` / `sd push [-n] [-s <oid>] [-e <oid|none>]` / `sd sync`; `-n` previews `pushEndpoint` and its live `remoteTip`. `-s` pins local HEAD. |
 | `git merge <branch>` | `sd merge <stream>` / `sd merge ancestry -d "..." <remote>/<branch>` |
 | `git stash` / `stash pop` | `sd shelf save [cl]` / `sd shelf restore [id]` |
 | `git log` / `show` / `diff` / `blame` | `sd history [-m <count>]` or `sd history -o [-r/-l/-b/-f/-0] [paths...]` for full outgoing history / `sd describe` / `sd diff [-v stat\|patch\|full]` / `sd filelog` / `sd annotate` / `sd print` |

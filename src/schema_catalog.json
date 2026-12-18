@@ -2532,6 +2532,12 @@
             "type": "string",
             "value": "<remote>/<branch>",
             "summary": "Require the push binding to match this remote and branch."
+          },
+          {
+            "name": "-s",
+            "type": "string",
+            "value": "<oid>",
+            "summary": "Require this exact HEAD before submit with -p."
           }
         ]
       },
@@ -2543,7 +2549,7 @@
         "submit -d 'fix'"
       ],
       "aliases": [],
-      "description": "Submit a pending changelist as a git commit.",
+      "description": "Submit all or selected opened files. Positional selectors support patterns. -f reads literal paths. Use -p -s <oid> to require the exact parent and verify the committed scope before pushing.",
       "labeledExamples": [
         {
           "label": "Run",
@@ -2552,7 +2558,10 @@
         }
       ],
       "criticalCases": [
-        "Submit a pending changelist as a git commit."
+        "Submit a pending changelist as a git commit.",
+        "-s requires a full nonzero 40-character hexadecimal source HEAD, not a remote lease. Use -e to guard the destination.",
+        "Positional files use opened-file selectors. -f reads literal paths. remainingOpened is limited to committed paths still open in any changelist. With -p -s, require the expected parent, exact selected path set and no remaining opens in scope before publishing the new commit. On post-commit push failure, ok is false and detail.submit is the local receipt. Verify the remote before retrying.",
+        "Guarded submit refuses active merges. Run sd merge continue and review the result before pushing."
       ],
       "pitfalls": [
         "Use `sd help` for command-specific guidance."
@@ -2571,6 +2580,13 @@
         {
           "code": 1,
           "summary": "The command failed."
+        }
+      ],
+      "usage": "submit [options] [files...]",
+      "arguments": [
+        {
+          "name": "files",
+          "summary": "Opened paths or selectors: dir/... (recursive), dir/* (direct children), . (under the current directory), *, or ?. Use -f for literal paths. Bare directories are rejected."
         }
       ]
     },
@@ -2996,7 +3012,7 @@
       "path": [
         "push"
       ],
-      "summary": "Publish the current stream. Use -n for a live-fetched remoteTip preview, -e for a caller-verified expected-tip lease, -b for a resolved stream binding guard, and -f only for an explicit history rewrite.",
+      "summary": "Publish the current stream. Use -n for a live remoteTip preview, -s for the expected local HEAD, -e for a caller-verified expected-tip lease, -b for a resolved stream binding guard, and -f only for an explicit history rewrite.",
       "effect": "network",
       "input": {
         "positionals": [
@@ -3038,7 +3054,13 @@
           {
             "name": "-n",
             "type": "boolean",
-            "summary": "Perform a live remote fetch for preview and return remoteTip when the resolved remote branch exists; omit remoteTip when absent."
+            "summary": "Read the live push destination without updating tracking refs. Omit remoteTip for an absent branch."
+          },
+          {
+            "name": "-s",
+            "type": "string",
+            "value": "<oid>",
+            "summary": "Require this exact source HEAD before publication."
           }
         ]
       },
@@ -3057,7 +3079,7 @@
         "push -f -n",
         "push -f"
       ],
-      "description": "Push publishes a sidequest stream through its binding: `sd push <branch>` explicitly establishes or changes the stream binding, while argumentless `sd push` publishes using the stored branch and remote binding. `sd push -n` performs a live fetch and returns the live remoteTip in preview output; remoteTip is omitted when the resolved remote branch is absent. `sd push -e <oid|none>` supplies a caller-verified expected-tip lease; a 40-character hex OID must match the fetched remote tip, while none requires the destination ref to be absent. `sd push -b <remote>/<branch>` fails closed unless the resolved target still matches that binding. `sd push -t <target>` records explicit target provenance in the existing PR metadata fields. When `-t` is omitted, push preserves an existing recorded target; only a stream with no recorded target falls back to the repository default and records repo-default provenance. Push branch and remote arguments follow push binding/publication rules; the sidequest safeguard that rejects alternate branches or remotes applies to pull before fetch, not to push. On the reserved default stream, `sd push <branch>` refuses; bind with `sd stream bind origin/<branch>` then run argumentless `sd push`.",
+      "description": "Push publishes a sidequest stream through its binding: `sd push <branch>` explicitly establishes or changes the stream binding, while argumentless `sd push` publishes using the stored branch and remote binding. `sd push -n` reads the live pushEndpoint and remoteTip without updating tracking refs; remoteTip is omitted when the resolved remote branch is absent. `sd push -s <oid>` checks the exact local HEAD. `sd push -e <oid|none>` supplies a caller-verified expected-tip lease; a 40-character hex OID must match the fetched remote tip, while none requires the destination ref to be absent. `sd push -b <remote>/<branch>` fails closed unless the resolved target still matches that binding. `sd push -t <target>` records explicit target provenance in the existing PR metadata fields. When `-t` is omitted, push preserves an existing recorded target; only a stream with no recorded target falls back to the repository default and records repo-default provenance. Push branch and remote arguments follow push binding/publication rules; the sidequest safeguard that rejects alternate branches or remotes applies to pull before fetch, not to push. On the reserved default stream, `sd push <branch>` refuses; bind with `sd stream bind origin/<branch>` then run argumentless `sd push`.",
       "labeledExamples": [
         {
           "label": "Explicit branch binding",
@@ -3092,7 +3114,9 @@
         "`-e <oid|none>` is a caller-verified expected-tip lease: oid requires the matching existing remote tip and none requires the destination ref to be absent.",
         "`-b <remote>/<branch>` fails closed before fetch or publication if the resolved target differs from the expected binding.",
         "Do not supply `-e` as a force override: `-e` without `-f` refuses a non-fast-forward or diverged remote.",
-        "The sidequest rejection of alternate branches or remotes is a pull safeguard before fetch, not a categorical push rejection."
+        "The sidequest rejection of alternate branches or remotes is a pull safeguard before fetch, not a categorical push rejection.",
+        "Preview and push report pushEndpoint without credentials. Multiple push destinations are rejected. Inspection reads the push URL, not a different fetch URL.",
+        "-s requires a full nonzero 40-character hexadecimal source HEAD, not a remote lease. Use -e to guard the destination."
       ],
       "pitfalls": [
         "Use `sd push <branch>` when deliberately establishing or changing a sidequest binding; then use argumentless `sd push` to publish from the stored binding.",
@@ -4134,7 +4158,7 @@
           {
             "name": "-s",
             "type": "boolean",
-            "summary": "Return batch tracked/ignored/opened/changelist/matchesRemoteTip status."
+            "summary": "Return batch tracked, ignored, opened, changelist, remoteExists, and matchesRemoteTip status."
           },
           {
             "name": "-f",
@@ -4189,7 +4213,7 @@
         }
       ],
       "aliases": [],
-      "description": "List tracked files matching pattern(s). With -s, return one deduplicated status object per repo-relative path from positional selectors or -f <file|->, including tracked, ignored, opened, changelist, and matchesRemoteTip. Positional wildcards, ., trailing /, and existing directories expand tracked HEAD and opened workspace paths; other positional values are literal paths.",
+      "description": "List tracked files matching pattern(s). With -s, return one deduplicated status object per repo-relative path from positional selectors or -f <file|->, including tracked, ignored, opened, changelist, remoteExists, and matchesRemoteTip. Positional wildcards, ., trailing /, and existing directories expand tracked HEAD and opened workspace paths; other positional values are literal paths.",
       "labeledExamples": [
         {
           "label": "Run",
@@ -4225,7 +4249,8 @@
       "criticalCases": [
         "List tracked files matching pattern(s).",
         "With -s, require at least one positional path/pattern or -f.",
-        "With -s, -0 requires -f and -u cannot be combined with -r."
+        "With -s, -0 requires -f and -u cannot be combined with -r.",
+        "With -s, remoteExists is null without comparison, false for an absent file or tip, and true for a file at the comparison tip even if local bytes differ or are missing. matchesRemoteTip still compares content."
       ],
       "pitfalls": [
         "Use `sd help` for command-specific guidance.",
@@ -4619,7 +4644,7 @@
       },
       "output": {
         "documented": true,
-        "schema": "{ streams: { name, current, ahead, remote?, remoteBranch?, commits: { sha, subject }[] }[], submitted: { cl, date, user, description }[] } | { head: oid, base: oid|null, remote: string, remoteBranch: string, fullHistory: true, commits: [{ commit: oid, parents: oid[], subject: string, files: [{ path: string, status: 'added'|'modified'|'deleted'|'renamed'|'copied'|'typechange', blobOid: oid|null, sha256: hex|null, crlfSha256?: hex }] }] }"
+        "schema": "{ streams: { name, current, ahead, remote?, remoteBranch?, commits: { sha, subject }[] }[], submitted: { cl, date, user, description }[] } | { head: oid, base: oid|null, remote: string, remoteBranch: string, pushEndpoint: string|null, fullHistory: true, commits: [{ commit: oid, parents: oid[], subject: string, files: [{ path: string, oldPath?: string, status: 'added'|'modified'|'deleted'|'renamed'|'copied'|'typechange', blobOid: oid|null, sha256: hex|null, crlfSha256?: hex }] }] }"
       },
       "examples": [
         "history",
@@ -4652,7 +4677,9 @@
         "-l cannot be combined with -r, and -0 requires -f.",
         "-b <remote>/<branch> validates the resolved outgoing binding.",
         "-f reads literal repository paths and positional paths support normalized literals and selectors.",
-        "-m is applied after outgoing path filtering."
+        "-m is applied after outgoing path filtering.",
+        "Live -o and -o -b use the single effective pushEndpoint without updating tracking refs. -l rejects split fetch and push URLs. With an explicit -r base, pushEndpoint is null.",
+        "Renames match either oldPath or path before -m is applied. Hashes describe the destination."
       ],
       "pitfalls": [
         "Use `sd help` for command-specific guidance."
@@ -4678,6 +4705,13 @@
           "git": "git log",
           "intent": "Read commit history for the current stream.",
           "coverage": "full"
+        }
+      ],
+      "usage": "history [options] [paths...]",
+      "arguments": [
+        {
+          "name": "paths",
+          "summary": "With -o, filter by paths or selectors. Either end of a rename matches."
         }
       ]
     },

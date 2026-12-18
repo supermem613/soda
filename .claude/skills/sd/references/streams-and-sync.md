@@ -124,8 +124,9 @@ sd push <branch>                        # bind and publish a named stream (refus
 sd push <branch> -t <target>            # publish named stream with explicit PR target provenance
 sd push -f                              # leased force push (freshly fetched remote-tip lease)
 sd push -e <oid|none>                   # caller-verified expected remote-tip lease
+sd push -s <oid> -e <oid|none>          # pin both local HEAD and remote tip
 sd push -b <remote>/<branch>            # verify the stream binding before fetch/push
-sd submit -p [-e <oid|none>] [-b <remote>/<branch>] # commit then leased push
+sd submit -p [-s <oid>] [-e <oid|none>] [-b <remote>/<branch>] # commit then leased push
 ```
 
 - `sd push -e <oid|none>` supplies the caller-verified expected remote tip.
@@ -134,10 +135,16 @@ sd submit -p [-e <oid|none>] [-b <remote>/<branch>] # commit then leased push
   for an absent expected remote branch tip.
 - `sd push -b <remote>/<branch>` verifies the stream binding before fetch/push.
   It refuses unless the binding matches the supplied remote and branch.
-- `sd push -n` performs a live fetch for preview. It returns `remoteTip` when
-  the resolved remote branch exists and omits it when that branch is absent.
-  It never publishes.
-- `sd submit -p [-e <oid|none>] [-b <remote>/<branch>]` makes one combined
+- `sd push -n` and `sd history -o` inspect the same single push destination.
+  They report `pushEndpoint` without credentials and do not update tracking
+  refs or `FETCH_HEAD`. Preview omits `remoteTip` for an absent branch.
+  Multiple push destinations are rejected. Pull and `files -s -u` still use
+  the fetch URL.
+- `-s <oid>` requires a full, nonzero 40-character hexadecimal local HEAD.
+  For `submit -p`, this is the parent. Soda checks the commit scope and
+  remaining opens before it pushes the new commit. If the push fails, read
+  `detail.submit` and verify the destination before retrying.
+- `sd submit -p [-s <oid>] [-e <oid|none>] [-b <remote>/<branch>]` makes one combined
   operation: submit a local commit, then push it to the resolved stream binding.
   `-e` supplies the remote-tip lease and `-b` validates the binding.
 - `sd push -f` is **not** a blind force push: it checks a freshly fetched

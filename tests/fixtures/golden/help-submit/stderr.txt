@@ -1,11 +1,11 @@
 Usage:
-  sd submit
+  sd submit [options] [files...]
 
 Description
-Submit a pending changelist as a git commit.
+Submit all or selected opened files. Positional selectors support patterns. -f reads literal paths. Use -p -s <oid> to require the exact parent and verify the committed scope before pushing.
 
 Arguments
-None.
+- files: Opened paths or selectors: dir/... (recursive), dir/* (direct children), . (under the current directory), *, or ?. Use -f for literal paths. Bare directories are rejected.
 
 Flags
 - -c <cl>: CL to submit.
@@ -17,12 +17,16 @@ Flags
 - -p: Submit a local commit and push it to the resolved stream binding.
 - -e <oid|none>: Require the remote tip to match this lease before submit.
 - -b <remote>/<branch>: Require the push binding to match this remote and branch.
+- -s <oid>: Require this exact HEAD before submit with -p.
 
 Examples
 - Run: sd submit -d 'fix'
 
 Critical cases
 - Submit a pending changelist as a git commit.
+- -s requires a full nonzero 40-character hexadecimal source HEAD, not a remote lease. Use -e to guard the destination.
+- Positional files use opened-file selectors. -f reads literal paths. remainingOpened is limited to committed paths still open in any changelist. With -p -s, require the expected parent, exact selected path set and no remaining opens in scope before publishing the new commit. On post-commit push failure, ok is false and detail.submit is the local receipt. Verify the remote before retrying.
+- Guarded submit refuses active merges. Run sd merge continue and review the result before pushing.
 
 Pitfalls
 - Use `sd help` for command-specific guidance.

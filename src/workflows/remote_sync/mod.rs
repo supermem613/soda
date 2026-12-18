@@ -84,6 +84,7 @@ struct PushOptions {
     branch: Option<String>,
     target: Option<String>,
     expected_tip: Option<ExpectedTip>,
+    expected_source: Option<Oid>,
     expected_binding: Option<(String, String)>,
 }
 
@@ -431,7 +432,7 @@ pub(crate) fn run_with_hook_journal_with_repository_slot(
     }
     let result = match operation {
         Operation::Pull => run_pull(&context, &timestamp, parse_pull(args)?),
-        Operation::Push => run_push(&context, &timestamp, parse_push(args)?, hook_journal),
+        Operation::Push => run_push(&context, &timestamp, parse_push(args)?, None, hook_journal),
         Operation::Sync => run_sync(&context, &timestamp, parse_sync(args)?, hook_journal),
     };
     *repository_slot = Some(context.repository);
@@ -464,10 +465,11 @@ fn run_push(
     context: &WorkspaceContext,
     timestamp: &str,
     options: PushOptions,
+    prefetched: Option<&PrefetchedRemoteTip>,
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<Value, RemoteSyncError> {
-    push_core(context, timestamp, &options, None, hook_journal).map(|outcome| {
-        if options.preview {
+    push_core(context, timestamp, &options, prefetched, hook_journal).map(|(outcome, endpoint)| {
+        let mut result = if options.preview {
             let mut value = outcome.push_preview_value(&outcome.status);
             if options.force {
                 value[0]["action"] = json!(outcome.action);
@@ -475,7 +477,9 @@ fn run_push(
             value
         } else {
             outcome.push_value()
-        }
+        };
+        result[0]["pushEndpoint"] = json!(endpoint);
+        result
     })
 }
 
@@ -705,9 +709,10 @@ fn run_sync(
         branch: None,
         target: None,
         expected_tip: None,
+        expected_source: None,
         expected_binding: None,
     };
-    let pushed = push_core(
+    let (pushed, _) = push_core(
         context,
         timestamp,
         &push_options,
@@ -809,12 +814,12 @@ fn pull_core(
             None,
         ));
     }
-    if !remotes.iter().any(|entry| entry.name == target.remote) {
+    let Some(fetch_remote) = remotes.iter().find(|entry| entry.name == target.remote) else {
         return Err(RemoteSyncError::Failed(format!(
             "no remote '{}' configured",
             target.remote
         )));
-    }
+    };
     ensure_no_pending_merge(context, options.preview)?;
     if !options.preview && !options.fetch_only && !options.force {
         refuse_dirty_worktree(context)?;
@@ -825,7 +830,8 @@ fn pull_core(
         branch: target.branch.clone(),
         tip: remote_tip,
         binding: Some(binding),
-        remote_validated: true,
+        endpoint: fetch_remote.fetch_url.clone(),
+        publication: false,
     });
     let Some(theirs) = remote_tip else {
         let remote_name = target.remote.clone();
@@ -1029,13 +1035,17 @@ fn pull_unbound_named_stream(
         .map(|remote| fetch_branch(&context.repository, remote, branch))
         .transpose()?
         .flatten();
-    let prefetched = remote.map(|remote| PrefetchedRemoteTip {
-        remote: remote.to_owned(),
-        branch: branch.to_owned(),
-        tip: remote_tip,
-        binding: None,
-        remote_validated: true,
-    });
+    let prefetched = remotes
+        .iter()
+        .find(|entry| Some(entry.name.as_str()) == remote)
+        .map(|entry| PrefetchedRemoteTip {
+            remote: entry.name.clone(),
+            branch: branch.to_owned(),
+            tip: remote_tip,
+            binding: None,
+            endpoint: entry.fetch_url.clone(),
+            publication: false,
+        });
     let remote_name = remote.unwrap_or("local").to_owned();
 
     crate::progress::phase("Reconciling local changes");
@@ -1261,8 +1271,10 @@ fn unbound_stream_outcome(
 mod transport;
 pub(crate) use transport::fetch_branch;
 use transport::*;
-pub(crate) use transport::{resolve_remote_tip_with_context, ResolvedRemoteTip};
-pub(crate) use transport::{run_push_with_context, validate_push_preconditions};
+pub(crate) use transport::{
+    parse_expected_source, run_push_with_context, validate_push_preconditions,
+};
+pub(crate) use transport::{resolve_remote_tip_with_context, ResolvedRemoteTip, TipSource};
 
 #[cfg(test)]
 mod tests;

@@ -16,11 +16,12 @@ pub(super) fn run_submit(
     let mut ignore_unopened = false;
     let mut push = false;
     let mut expected_tip = None;
+    let mut expected_source = None;
     let mut expected_binding = None;
     let mut file_arguments = Vec::new();
     let usage = || {
         CliCommandError::Invalid(
-            "usage: submit [-c <cl>] [-d <description>] [-f <file|->] [-0] [-o] [-i] [-p] [-e <oid|none>] [-b <remote>/<branch>] [files...]"
+            "usage: submit [-c <cl>] [-d <description>] [-f <file|->] [-0] [-o] [-i] [-p] [-s <oid>] [-e <oid|none>] [-b <remote>/<branch>] [files...]"
                 .to_owned(),
         )
     };
@@ -31,6 +32,13 @@ pub(super) fn run_submit(
             "-d" => description = Some(arguments.next().ok_or_else(usage)?.as_str()),
             "-f" => path_list_source = Some(arguments.next().ok_or_else(usage)?.as_str()),
             "-p" => push = true,
+            "-s" => {
+                let value = arguments.next().ok_or_else(usage)?;
+                expected_source = Some(
+                    crate::workflows::remote_sync::parse_expected_source(value)
+                        .map_err(CliCommandError::Invalid)?,
+                );
+            }
             "-e" => expected_tip = Some(arguments.next().ok_or_else(usage)?.to_owned()),
             "-b" => expected_binding = Some(arguments.next().ok_or_else(usage)?.to_owned()),
             "-0" => nul_delimited = true,
@@ -48,6 +56,9 @@ pub(super) fn run_submit(
         return Err(CliCommandError::Invalid(
             "-0 requires -f <file|->".to_owned(),
         ));
+    }
+    if expected_source.is_some() && !push {
+        return Err(CliCommandError::Invalid("-s requires -p".to_owned()));
     }
     if expected_tip.is_some() && !push {
         return Err(CliCommandError::Invalid("-e requires -p".to_owned()));
@@ -94,6 +105,7 @@ pub(super) fn run_submit(
             &timestamp,
             expected_binding.as_deref(),
             expected_tip.as_deref(),
+            expected_source,
         ) {
             Ok(prefetched) => prefetched,
             Err(error) => {
@@ -140,6 +152,11 @@ pub(super) fn run_submit(
         .merge_transaction_path(&context.worktree)
         .exists()
     {
+        if expected_source.is_some() {
+            return Err(CliCommandError::Failed(
+                "guarded submit requires a single parent. Run 'sd merge continue' and review the merge before pushing.".to_owned(),
+            ));
+        }
         return crate::merge::continue_from_submit(&context).map_err(|error| {
             CliCommandError::Failed(format!("could not finalize merge during submit: {error}"))
         });
@@ -615,6 +632,9 @@ pub(super) fn run_submit(
                 .repository
                 .optional_head_commit()
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            if expected_source.is_some() && head != expected_source {
+                return Err(CliCommandError::Failed("source HEAD mismatch after submit preflight".to_owned()));
+            }
             let submit_target = crate::stream::submit_target(&context, &timestamp)
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
             if submit_target.named_stream.is_some() && head.is_none() {
@@ -832,6 +852,9 @@ pub(super) fn run_submit(
                 .repository
                 .commit_files(&changes, &message, &signature, &signature)
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            if let Some(source) = expected_source {
+                validate_guarded_commit(&context.repository, source, commit, &paths)?;
+            }
             let old_oid = head
                 .map(|oid| oid.to_string())
                 .unwrap_or_else(|| git2::Oid::ZERO_SHA1.to_string());
@@ -1213,17 +1236,19 @@ pub(super) fn run_submit(
                 .cloned()
                 .collect::<Vec<_>>();
 
-            Ok(json!([{
+            let has_remaining = !remaining_opened.is_empty();
+            let receipt = json!({
                 "submittedChange": commit.to_string(),
                 "commit": commit.to_string(),
                 "subject": subject,
                 "parents": parents,
                 "committedPaths": committed_paths,
                 "remainingOpened": remaining_opened,
-            }]))
+            });
+            Ok((commit, has_remaining, receipt))
         })
         .map_err(|error| map_submit_lock_error(submitted_commit.as_deref(), error))?;
-    let mut submit_value = submit_result?;
+    let (commit, has_remaining, mut receipt) = submit_result?;
     if push {
         let mut push_args = Vec::new();
         if let Some(binding) = expected_binding {
@@ -1234,22 +1259,21 @@ pub(super) fn run_submit(
             push_args.push("-e".to_owned());
             push_args.push(tip);
         }
-        let committed_sha = match &submit_value {
-            Value::Array(data) if data.len() == 1 => data[0]
-                .get("commit")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            _ => None,
+        let push_failure = |error: String| CliCommandError::FailedWithDetail {
+            error: format!("submitted {commit}, but push failed: {error}"),
+            hint: "Check 'sd push -n' before retrying. Do not resubmit the local commit.",
+            detail: json!({"submit": receipt}).to_string(),
+        };
+        if expected_source.is_some() {
+            if has_remaining {
+                return Err(push_failure(
+                    "committed paths remain open in another changelist".to_owned(),
+                ));
+            }
+            push_args.extend(["-s".to_owned(), commit.to_string()]);
         }
-        .or_else(|| submitted_commit.as_deref().map(str::to_owned))
-        .unwrap_or_else(|| "unknown".to_owned());
-
-        if let Err(error) = migrate_workspace_config_version_for_push(repo_root) {
-            return Err(CliCommandError::Failed(format!(
-                "submitted {committed_sha}, but push failed: {error}"
-            )));
-        }
-        let push_timestamp = timestamp_now()?;
+        migrate_workspace_config_version_for_push(repo_root).map_err(push_failure)?;
+        let push_timestamp = timestamp_now().map_err(|error| push_failure(error.message()))?;
         let push_value = crate::workflows::remote_sync::run_push_with_context(
             &context,
             &push_timestamp,
@@ -1257,25 +1281,43 @@ pub(super) fn run_submit(
             prefetched_push.as_ref(),
             hook_journal,
         )
-        .map_err(|error| {
-            CliCommandError::Failed(format!(
-                "submitted {committed_sha}, but push failed: {error}"
-            ))
-        })?;
+        .map_err(|error| push_failure(error.to_string()))?;
         let push_value = match push_value {
             Value::Array(mut data) if data.len() == 1 && data[0].is_object() => data.remove(0),
             push_value => push_value,
         };
-        match &mut submit_value {
-            Value::Array(data) if data.len() == 1 => {
-                if let Some(map) = data[0].as_object_mut() {
-                    map.insert("push".to_owned(), push_value);
-                }
-            }
-            _ => {}
-        }
+        receipt["push"] = push_value;
     }
-    Ok(submit_value)
+    Ok(Value::Array(vec![receipt]))
+}
+
+fn validate_guarded_commit(
+    repository: &GitRepository,
+    source: git2::Oid,
+    commit: git2::Oid,
+    paths: &[String],
+) -> Result<(), CliCommandError> {
+    let parents = repository
+        .commit_parents(commit)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    if parents != [source] {
+        return Err(CliCommandError::Failed(
+            "source HEAD mismatch in submit parent".to_owned(),
+        ));
+    }
+    // Git tree paths are case-sensitive even when pending workspace identity is not.
+    let changed = repository
+        .diff_commits(source, commit)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        .into_iter()
+        .flat_map(|entry| entry.old_path.into_iter().chain(entry.new_path))
+        .collect::<BTreeSet<_>>();
+    if changed != paths.iter().cloned().collect() {
+        return Err(CliCommandError::Failed(
+            "commit paths do not match the selected submit scope".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn migrate_workspace_config_version_for_push(repo_root: &Path) -> Result<(), String> {

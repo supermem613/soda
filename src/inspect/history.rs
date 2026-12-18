@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::git_engine::{GitRepository, GitRepositoryError};
-use crate::remote_sync::{resolve_remote_tip_with_context, ResolvedRemoteTip};
+use crate::remote_sync::{resolve_remote_tip_with_context, ResolvedRemoteTip, TipSource};
 
 const DEFAULT_STREAM: &str = "default";
 
@@ -414,9 +414,15 @@ fn run_outgoing(args: HistoryArgs, requested_root: &Path) -> Result<Value, Histo
         crate::workspace_init::cli_workspace_from_repository(repository, timestamp.clone())
             .map_err(|error| HistoryError::Failed(error.to_string()))?;
     let repository = &context.repository;
-    let live_fetch = !args.local_only && args.binding.is_none();
+    let source = if args.revision.is_some() {
+        TipSource::Explicit
+    } else if args.local_only {
+        TipSource::Tracking
+    } else {
+        TipSource::Push
+    };
     let resolved: ResolvedRemoteTip =
-        resolve_remote_tip_with_context(&context, &timestamp, args.binding.as_deref(), live_fetch)
+        resolve_remote_tip_with_context(&context, &timestamp, args.binding.as_deref(), source)
             .map_err(|error| HistoryError::Failed(error.to_string()))?;
 
     let base = match args.revision.as_deref() {
@@ -508,6 +514,9 @@ fn run_outgoing(args: HistoryArgs, requested_root: &Path) -> Result<Value, Histo
                         "blobOid": file.blob_oid.map(|oid| oid.to_string()),
                         "sha256": file.sha256,
                     });
+                    if let Some(old_path) = file.old_path {
+                        value["oldPath"] = json!(old_path);
+                    }
                     if let Some(crlf_sha256) = file.crlf_sha256 {
                         value["crlfSha256"] = json!(crlf_sha256);
                     }
@@ -528,6 +537,7 @@ fn run_outgoing(args: HistoryArgs, requested_root: &Path) -> Result<Value, Histo
         "base": base.map(|oid| oid.to_string()),
         "remote": resolved.remote,
         "remoteBranch": resolved.branch,
+        "pushEndpoint": resolved.push_endpoint,
         "fullHistory": true,
         "commits": commit_values,
     }))

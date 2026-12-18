@@ -1,11 +1,11 @@
 Usage:
-  sd history
+  sd history [options] [paths...]
 
 Description
 Consolidated code history: streams plus a bounded submitted tail in the legacy form. With -o, return full outgoing commit inspection: live by default, or local-only with -l, with an optional explicit base from -r, a binding guard from -b, literal path-list filtering from -f/-0, and positional literal or selector path filtering.
 
 Arguments
-None.
+- paths: With -o, filter by paths or selectors. Either end of a rename matches.
 
 Flags
 - -m <count>: Max submitted changes, applied after outgoing path filtering.
@@ -34,6 +34,8 @@ Critical cases
 - -b <remote>/<branch> validates the resolved outgoing binding.
 - -f reads literal repository paths and positional paths support normalized literals and selectors.
 - -m is applied after outgoing path filtering.
+- Live -o and -o -b use the single effective pushEndpoint without updating tracking refs. -l rejects split fetch and push URLs. With an explicit -r base, pushEndpoint is null.
+- Renames match either oldPath or path before -m is applied. Hashes describe the destination.
 
 Pitfalls
 - Use `sd help` for command-specific guidance.

@@ -24,9 +24,13 @@ carrying the `sha` + `subject` (and `submitted[].description`) you need to pick
 a commit to inspect.
 
 With `-o`, the result is the full outgoing history object:
-`{ head, base, remote, remoteBranch, fullHistory, commits[] }`. Each commit carries
+`{ head, base, remote, remoteBranch, pushEndpoint, fullHistory, commits[] }`.
+Live history reads the push destination, even with `-b`. `-l` refuses a tracking
+ref from a different fetch URL. `-r` works offline and returns a null endpoint.
+Each commit carries
 `commit`, `parents`, `subject`, and per-file rows
-`{ path, status, blobOid, sha256, crlfSha256? }`. The scan includes merge commits;
+`{ path, oldPath?, status, blobOid, sha256, crlfSha256? }`. For a rename, either
+`oldPath` or `path` matches the filter. Hashes describe `path`. The scan includes merge commits;
 `-r <rev|none>` selects the base (`none` walks to root), `-l` disables live fetch,
 `-b` guards the resolved binding, `-f/-0` read literal path filters, and `-m` caps
 the result after outgoing path filtering.
@@ -64,8 +68,10 @@ Quote `"<path>@<rev>"` so the shell does not treat `@` specially. `sd files`,
 `sd materialize` requires one concrete repository file path.
 
 `files -s` returns one deduplicated status row per repo-relative path:
-`{ path, tracked, ignored, opened, changelist, matchesRemoteTip }`.
-`matchesRemoteTip` is null without `-r`/`-u` and false for `-r none`; `-u` uses
+`{ path, tracked, ignored, opened, changelist, remoteExists, matchesRemoteTip }`.
+Check `remoteExists` to distinguish a remote file from a deletion. A missing
+local file never matches remote content. Both fields are null without
+`-r`/`-u` and false for `-r none`; `-u` uses
 a live upstream fetch and `-b` can validate or select the remote binding.
 
 ## One commit: message, files, stat, and diff

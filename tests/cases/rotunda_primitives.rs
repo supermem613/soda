@@ -921,6 +921,125 @@ fn push_preview_resolves_live_remote_tip_and_absent_branch(
 }
 
 #[test]
+fn relay_publish_endpoint_uses_push_endpoint() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = RotundaRemoteFixture::new()?;
+    let client = fixture.client();
+    let second = fixture.root.join("push.git");
+    let second_bare = git2::build::RepoBuilder::new()
+        .bare(true)
+        .clone(fixture.origin.to_string_lossy().as_ref(), &second)?;
+    let push_tip = second_bare.refname_to_id("refs/heads/main")?;
+    drop(second_bare);
+
+    let origin_bare = Repository::open_bare(&fixture.origin)?;
+    let origin_c0 = origin_bare.find_commit(fixture.c0)?;
+    let origin_tree = origin_c0.tree()?;
+    let fetch_signature = Signature::now("Soda Rotunda Fetch", "rotunda-fetch@example.invalid")?;
+    let fetch_oid = origin_bare.commit(
+        Some("refs/heads/main"),
+        &fetch_signature,
+        &fetch_signature,
+        "advance configured fetch destination",
+        &origin_tree,
+        &[&origin_c0],
+    )?;
+    drop(origin_tree);
+    drop(origin_c0);
+    drop(origin_bare);
+
+    fs::write(client.join("a.txt"), b"outgoing edit\n")?;
+    let submitted = run_sd(
+        &client,
+        &["submit", "-d", "outgoing publish endpoint edit", "a.txt"],
+        None,
+    )?;
+    let _ = expect_binary_success(&submitted, "submit outgoing endpoint edit")?;
+    let outgoing_repository = Repository::open(&client)?;
+    let outgoing_oid = outgoing_repository.head()?.peel_to_commit()?.id();
+    let second_text = second.to_string_lossy().replace('\\', "/");
+    outgoing_repository.remote_set_pushurl("origin", Some(second_text.as_str()))?;
+    drop(outgoing_repository);
+
+    let preview = render_at(&client, ["push", "-n", "-b", "origin/main"]);
+    let preview_data = expect_success_json(&preview, "push endpoint preview")?;
+    let preview_item = preview_data
+        .as_array()
+        .and_then(|items| items.first())
+        .ok_or_else(|| io::Error::other("push endpoint preview missing its record"))?;
+
+    let history = render_at(&client, ["history", "-o", "-b", "origin/main"]);
+    let history_data = expect_success_json(&history, "push endpoint history")?;
+    let history_commits = history_data["commits"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("push endpoint history missing commits"))?;
+    let stale_repository = Repository::open(&client)?;
+    let stale_oid = stale_repository.refname_to_id("refs/remotes/origin/main")?;
+    drop(stale_repository);
+    let push_tip_text = push_tip.to_string();
+    let outgoing_oid_text = outgoing_oid.to_string();
+    let preview_endpoint = preview_item["pushEndpoint"].as_str();
+    let history_endpoint = history_data["pushEndpoint"].as_str();
+    let preview_tip = preview_item["remoteTip"].as_str();
+    let history_tip = history_data["base"].as_str();
+    let history_has_outgoing = history_commits
+        .iter()
+        .any(|record| record["commit"].as_str() == Some(outgoing_oid_text.as_str()));
+    let first_behavior = preview_tip == Some(push_tip_text.as_str())
+        && history_tip == Some(push_tip_text.as_str())
+        && history_has_outgoing
+        && preview_endpoint == Some(second_text.as_str())
+        && history_endpoint == Some(second_text.as_str())
+        && stale_oid == fixture.c0
+        && push_tip == fixture.c0
+        && fetch_oid != fixture.c0;
+
+    let configured_repository = Repository::open(&client)?;
+    {
+        let mut config = configured_repository.config()?;
+        config.set_str(
+            "remote.origin.pushurl",
+            &fixture.origin.to_string_lossy().replace('\\', "/"),
+        )?;
+        config.set_multivar("remote.origin.pushurl", "^$", second_text.as_str())?;
+    }
+    drop(configured_repository);
+
+    let preview_ambiguous = run_sd(&client, &["push", "-n", "-b", "origin/main"], None)?;
+    let history_ambiguous = run_sd(&client, &["history", "-o", "-b", "origin/main"], None)?;
+    let preview_error = format!(
+        "{}{}",
+        String::from_utf8_lossy(&preview_ambiguous.stdout),
+        String::from_utf8_lossy(&preview_ambiguous.stderr)
+    );
+    let history_error = format!(
+        "{}{}",
+        String::from_utf8_lossy(&history_ambiguous.stdout),
+        String::from_utf8_lossy(&history_ambiguous.stderr)
+    );
+    let preview_json_error = serde_json::from_slice::<Value>(&preview_ambiguous.stdout)
+        .ok()
+        .is_some_and(|value| value.get("ok") == Some(&Value::Bool(false)));
+    let history_json_error = serde_json::from_slice::<Value>(&history_ambiguous.stdout)
+        .ok()
+        .is_some_and(|value| value.get("ok") == Some(&Value::Bool(false)));
+    let preview_is_error = preview_json_error
+        && preview_ambiguous.status.code() == Some(1)
+        && preview_error
+            .contains("publish inspection must use exactly one effective push endpoint");
+    let history_is_error = history_json_error
+        && history_ambiguous.status.code() == Some(1)
+        && history_error
+            .contains("publish inspection must use exactly one effective push endpoint");
+
+    assert!(
+        first_behavior && preview_is_error && history_is_error,
+        "publish inspection must use exactly one effective push endpoint; preview remoteTip={preview_tip:?}, pushEndpoint={preview_endpoint:?}; history base={history_tip:?}, pushEndpoint={history_endpoint:?}; pushTip={push_tip_text}, fetchTip={fetch_oid}, outgoingCommit={outgoing_oid_text}, staleTracking={stale_oid}"
+    );
+
+    Ok(())
+}
+
+#[test]
 fn history_outgoing_full_history_includes_merge_side_branch_and_content_hashes(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = RotundaRemoteFixture::new()?;
@@ -1222,6 +1341,7 @@ fn files_status_reports_tracked_ignored_opened_changelist_and_stdin_literals(
             "ignored": false,
             "opened": false,
             "changelist": null,
+            "remoteExists": null,
             "matchesRemoteTip": null
         })
     );
@@ -1233,6 +1353,7 @@ fn files_status_reports_tracked_ignored_opened_changelist_and_stdin_literals(
             "ignored": true,
             "opened": false,
             "changelist": null,
+            "remoteExists": null,
             "matchesRemoteTip": null
         })
     );
@@ -1244,6 +1365,7 @@ fn files_status_reports_tracked_ignored_opened_changelist_and_stdin_literals(
             "ignored": false,
             "opened": true,
             "changelist": "default",
+            "remoteExists": null,
             "matchesRemoteTip": null
         })
     );
@@ -1255,6 +1377,7 @@ fn files_status_reports_tracked_ignored_opened_changelist_and_stdin_literals(
             "ignored": false,
             "opened": true,
             "changelist": "feat-cl",
+            "remoteExists": null,
             "matchesRemoteTip": null
         })
     );
@@ -1266,6 +1389,7 @@ fn files_status_reports_tracked_ignored_opened_changelist_and_stdin_literals(
             "ignored": false,
             "opened": false,
             "changelist": null,
+            "remoteExists": null,
             "matchesRemoteTip": null
         })
     );
@@ -1362,6 +1486,7 @@ fn files_status_compares_against_live_remote_tip_explicit_rev_and_binding_guard(
         .iter()
         .find(|item| item["path"] == serde_json::json!("ahead.txt"))
         .ok_or_else(|| io::Error::other("live files status omitted ahead.txt"))?;
+    assert_eq!(clean_live["remoteExists"], true);
     assert_eq!(clean_live["matchesRemoteTip"], serde_json::json!(false));
     assert_eq!(ahead_live["matchesRemoteTip"], serde_json::json!(false));
 

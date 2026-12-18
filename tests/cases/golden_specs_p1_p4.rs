@@ -1666,6 +1666,27 @@ fn p3_shared_tdiff_and_vdiff_projection_produces_identical_text_files() -> TestR
 }
 
 #[test]
+fn p3_files_status_distinguishes_remote_presence_after_deletion() -> TestResult {
+    let fixture = GoldenFixture::new(&[("gone.txt", "seed\n")])?;
+    fixture.sd_json(&["init"])?;
+    let before = fixture.head_id()?;
+    fixture.sd_json(&["remove", "gone.txt"])?;
+    fixture.sd_json(&["submit", "-d", "remove gone.txt"])?;
+    let after = fixture.head_id()?;
+    for (tip, exists) in [
+        (before.as_str(), true),
+        (after.as_str(), false),
+        ("none", false),
+    ] {
+        let rows = fixture.sd_json(&["files", "-s", "-r", tip, "gone.txt"])?;
+        assert_eq!(rows[0]["remoteExists"], exists);
+        assert_eq!(rows[0]["matchesRemoteTip"], false);
+        assert_eq!(rows[0]["tracked"], false);
+    }
+    Ok(())
+}
+
+#[test]
 fn p3_scoped_files_print_and_filelog_match_subtree_semantics() -> TestResult {
     let fixture = GoldenFixture::new(&[
         ("pkg/top.txt", "top-v1\n"),
@@ -1962,6 +1983,27 @@ impl P4OracleDriver {
     }
 }
 
+#[test]
+fn p4_source_guard_refuses_to_finalize_a_resolved_merge() -> TestResult {
+    let driver = P4OracleDriver::new()?;
+    let fixture = &driver.fixture;
+    let destination = fixture.root.with_file_name("publish.git");
+    let remote = Repository::init_bare(&destination)?;
+    Repository::open(&fixture.root)?
+        .remote("origin", destination.to_str().ok_or("remote path")?)?;
+    fixture.sd_json(&["stream", "bind", "origin/ours"])?;
+    fixture.sd_raw(&["merge", "theirs", "-f"]);
+    fixture.write(P4_CONFLICT, "resolved\n")?;
+    fixture.sd_json(&["resolve", P4_CONFLICT])?;
+    let (code, out, _) = fixture.sd_raw(&["submit", "-p", "-s", &driver.initial_head]);
+    assert!(code == 1 && out.contains("sd merge continue"), "{out}");
+    assert_eq!(fixture.head_id()?, driver.initial_head);
+    assert!(remote.is_empty()?);
+    fixture.sd_json(&["merge", "continue"])?;
+    assert_ne!(fixture.head_id()?, driver.initial_head);
+    Ok(())
+}
+
 impl OracleDriver for P4OracleDriver {
     type ModelState = P4State;
     type Action = P4Action;
@@ -2154,6 +2196,7 @@ fn p3_history_outgoing_full_history_includes_file_hashes() -> TestResult {
 
     let result = fixture.sd_json(&["history", "-o", "-l", "-m", "10"])?;
     assert_eq!(result["fullHistory"], true);
+    assert_eq!(result.get("pushEndpoint"), Some(&serde_json::Value::Null));
     assert_eq!(result["base"], serde_json::Value::Null);
     let commits = result["commits"]
         .as_array()
@@ -2185,6 +2228,17 @@ fn p3_history_outgoing_full_history_includes_file_hashes() -> TestResult {
 
     let repeat = fixture.sd_json(&["history", "-o", "-l", "-m", "1", "tracked.txt"])?;
     assert_eq!(repeat["commits"], filtered["commits"]);
+
+    fixture.sd_json(&["move", "tracked.txt", "renamed.txt"])?;
+    fixture.sd_json(&["submit", "-d", "rename tracked file"])?;
+    for selector in ["tracked.txt", "renamed.txt"] {
+        let history = fixture.sd_json(&["history", "-o", "-l", "-m", "1", selector])?;
+        let renamed = &history["commits"][0]["files"][0];
+        assert_eq!(renamed["oldPath"], "tracked.txt");
+        assert_eq!(renamed["path"], "renamed.txt");
+        assert_eq!(renamed["status"], "renamed");
+        assert_eq!(renamed["sha256"], file["sha256"]);
+    }
     Ok(())
 }
 
