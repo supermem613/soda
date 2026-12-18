@@ -684,15 +684,19 @@
       "path": [
         "files"
       ],
-      "help": "Usage: sd files [options] <pattern...>\n\nList files in the depot matching pattern(s)\n\nSelectors: dir/... (recursive, includes subdirs), dir/* (direct children only),\n. (under cwd), dir/, *, ?.\n\nOptions:\n  -h  display help for command\n",
+      "help": "Usage: sd files [options] [pattern...]\n\nList tracked files matching pattern(s), or use -s for batch path status\n\nSelectors: dir/... (recursive, includes subdirs), dir/* (direct children only),\n. (under cwd), dir/, *, ?. \n\nStatus options:\n  -s            batch tracked/ignored/opened/changelist/matchesRemoteTip status\n  -f <file|->   read a literal repo-relative path list from a file or stdin\n  -0            NUL-delimited path list (requires -f)\n  -r <rev|none> compare against an explicit revision, or report no remote tip\n  -u            fetch and compare against the live upstream remote tip\n  -b <remote>/<branch> validate or select the remote binding\n  -h            display help for command\n",
       "arguments": [
         {
           "name": "pattern",
-          "required": true,
+          "required": false,
           "variadic": true
         }
       ],
-      "valueFlags": []
+      "valueFlags": [
+        "-f",
+        "-r",
+        "-b"
+      ]
     },
     {
       "path": [

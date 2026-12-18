@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use git2::{ObjectType, Oid};
 use serde_json::{json, Value};
@@ -24,6 +25,38 @@ impl fmt::Display for FilesError {
 impl std::error::Error for FilesError {}
 
 pub fn run(args: &[String], requested_root: &Path) -> Result<Value, FilesError> {
+    let mut separator = false;
+    let mut status_mode = false;
+    for argument in args {
+        if argument == "--" {
+            separator = true;
+        } else if !separator && argument == "-s" {
+            status_mode = true;
+            break;
+        }
+    }
+
+    if !status_mode {
+        let mut separator = false;
+        for argument in args {
+            if argument == "--" {
+                separator = true;
+                continue;
+            }
+            if separator {
+                continue;
+            }
+            if matches!(argument.as_str(), "-f" | "-0" | "-r" | "-u" | "-b") {
+                return Err(FilesError::Invalid(format!("{argument} requires -s")));
+            }
+        }
+        return run_legacy(args, requested_root);
+    }
+
+    run_status(args, requested_root)
+}
+
+fn run_legacy(args: &[String], requested_root: &Path) -> Result<Value, FilesError> {
     if args.is_empty() {
         return Err(FilesError::Invalid("usage: files <pattern>...".to_owned()));
     }
@@ -60,6 +93,406 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, FilesError> 
         .collect();
 
     Ok(Value::Array(records))
+}
+
+#[derive(Default)]
+struct FilesStatusArgs {
+    status: bool,
+    path_source: Option<String>,
+    nul_delimited: bool,
+    revision: Option<String>,
+    live_upstream: bool,
+    binding: Option<String>,
+    paths: Vec<String>,
+}
+
+fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesError> {
+    let mut parsed = FilesStatusArgs::default();
+    let mut index = 0;
+    let mut positional_only = false;
+
+    while index < args.len() {
+        let argument = args[index].as_str();
+        if positional_only {
+            parsed.paths.push(argument.to_owned());
+        } else {
+            match argument {
+                "--" => positional_only = true,
+                "-s" => parsed.status = true,
+                "-f" => {
+                    index += 1;
+                    let value = args
+                        .get(index)
+                        .ok_or_else(|| FilesError::Invalid("-f requires <file|->".to_owned()))?;
+                    if parsed.path_source.replace(value.to_owned()).is_some() {
+                        return Err(FilesError::Invalid(
+                            "files -s accepts at most one -f".to_owned(),
+                        ));
+                    }
+                }
+                "-0" => parsed.nul_delimited = true,
+                "-r" => {
+                    index += 1;
+                    let value = args
+                        .get(index)
+                        .ok_or_else(|| FilesError::Invalid("-r requires <rev|none>".to_owned()))?;
+                    if parsed.revision.replace(value.to_owned()).is_some() {
+                        return Err(FilesError::Invalid(
+                            "files -s accepts at most one -r".to_owned(),
+                        ));
+                    }
+                }
+                "-u" => parsed.live_upstream = true,
+                "-b" => {
+                    index += 1;
+                    let value = args.get(index).ok_or_else(|| {
+                        FilesError::Invalid("-b requires <remote>/<branch>".to_owned())
+                    })?;
+                    if parsed.binding.replace(value.to_owned()).is_some() {
+                        return Err(FilesError::Invalid(
+                            "files -s accepts at most one -b".to_owned(),
+                        ));
+                    }
+                }
+                value if value.starts_with('-') => {
+                    return Err(FilesError::Invalid(
+                        "usage: files -s [-f <file|->] [-0] [-r <rev|none>] [-u] [-b <remote>/<branch>] [--] [pattern...]"
+                            .to_owned(),
+                    ));
+                }
+                value => parsed.paths.push(value.to_owned()),
+            }
+        }
+        index += 1;
+    }
+
+    if parsed.nul_delimited && parsed.path_source.is_none() {
+        return Err(FilesError::Invalid("-0 requires -f <file|->".to_owned()));
+    }
+    if parsed.live_upstream && parsed.revision.is_some() {
+        return Err(FilesError::Invalid("-u cannot be used with -r".to_owned()));
+    }
+    if parsed.paths.is_empty() && parsed.path_source.is_none() {
+        return Err(FilesError::Invalid(
+            "files -s requires at least one path/pattern or -f".to_owned(),
+        ));
+    }
+
+    let repository = GitRepository::discover(requested_root)
+        .map_err(|error| FilesError::Failed(error.to_string()))?;
+    let repo_root = repository
+        .info()
+        .worktree
+        .as_deref()
+        .unwrap_or(requested_root);
+    let head = repository
+        .head_commit()
+        .map_err(|error| FilesError::Failed(error.to_string()))?;
+
+    let mut targets: BTreeSet<String> = BTreeSet::new();
+
+    if let Some(source) = parsed.path_source.as_deref() {
+        let raw_paths =
+            crate::cli::path_list::read_path_list(source, parsed.nul_delimited, requested_root)
+                .map_err(|error| match error {
+                    crate::cli::path_list::PathListError::Invalid(message) => {
+                        FilesError::Invalid(message)
+                    }
+                    crate::cli::path_list::PathListError::Failed(message) => {
+                        FilesError::Failed(message)
+                    }
+                })?;
+        let literal_paths = crate::cli::path_list::resolve_literal_repo_paths(
+            &raw_paths,
+            repo_root,
+            requested_root,
+        )
+        .map_err(|error| match error {
+            crate::cli::path_list::PathListError::Invalid(message) => FilesError::Invalid(message),
+            crate::cli::path_list::PathListError::Failed(message) => FilesError::Failed(message),
+        })?;
+        targets.extend(literal_paths);
+    }
+
+    for raw_path in &parsed.paths {
+        if is_status_selector(raw_path, repo_root, requested_root) {
+            targets.extend(expand_tracked_paths_at(
+                raw_path,
+                head,
+                &repository,
+                requested_root,
+            )?);
+        } else {
+            let literal_paths = crate::cli::path_list::resolve_literal_repo_paths(
+                std::slice::from_ref(raw_path),
+                repo_root,
+                requested_root,
+            )
+            .map_err(|error| match error {
+                crate::cli::path_list::PathListError::Invalid(message) => {
+                    FilesError::Invalid(message)
+                }
+                crate::cli::path_list::PathListError::Failed(message) => {
+                    FilesError::Failed(message)
+                }
+            })?;
+            targets.extend(literal_paths);
+        }
+    }
+
+    let timestamp = current_timestamp()?;
+    let workspace_repository = GitRepository::discover(requested_root)
+        .map_err(|error| FilesError::Failed(error.to_string()))?;
+    let context = crate::workspace_init::cli_workspace_from_repository(
+        workspace_repository,
+        timestamp.clone(),
+    )
+    .map_err(|error| FilesError::Failed(error.to_string()))?;
+
+    let pending_path = context.store.pending_path();
+    let (pending, _) = crate::sidecar::read_pending(
+        &pending_path,
+        crate::workspace::default_pending_state(timestamp),
+    )
+    .map_err(|error| FilesError::Failed(error.to_string()))?;
+
+    let mut opened_by_path: BTreeMap<String, String> = BTreeMap::new();
+    for (name, value) in &pending.changelists {
+        for opened_file in &value.files {
+            if let Some(candidate) =
+                pending_opened_repo_relative(repo_root, opened_file.workspace_path.as_str())
+            {
+                let key = crate::workspace::normalize_workspace_path(&candidate);
+                opened_by_path
+                    .entry(key)
+                    .and_modify(|existing| {
+                        if existing == "default" && name != "default" {
+                            *existing = name.to_owned();
+                        }
+                    })
+                    .or_insert_with(|| name.to_owned());
+            }
+            if opened_file.moved_from.is_some() {
+                if let Some(candidate) =
+                    pending_opened_repo_relative(repo_root, opened_file.head_workspace_path())
+                {
+                    let key = crate::workspace::normalize_workspace_path(&candidate);
+                    opened_by_path
+                        .entry(key)
+                        .and_modify(|existing| {
+                            if existing == "default" && name != "default" {
+                                *existing = name.to_owned();
+                            }
+                        })
+                        .or_insert_with(|| name.to_owned());
+                }
+            }
+        }
+    }
+    for entry in repository
+        .raw_worktree_status()
+        .map_err(|error| FilesError::Failed(error.to_string()))?
+    {
+        if !entry.ignored
+            && (entry.conflicted || !entry.staged.is_empty() || !entry.worktree.is_empty())
+        {
+            let key = crate::workspace::normalize_workspace_path(&entry.path);
+            opened_by_path
+                .entry(key)
+                .or_insert_with(|| "default".to_owned());
+        }
+    }
+
+    for raw_path in &parsed.paths {
+        if is_status_selector(raw_path, repo_root, requested_root) {
+            let selector = crate::path_policy::resolve_opened_filter_selector(
+                raw_path,
+                repo_root,
+                requested_root,
+                |relative| {
+                    repository
+                        .tree_has_directory(head, relative)
+                        .unwrap_or(false)
+                },
+            )
+            .map_err(|error| match error {
+                crate::path_policy::RepoRelativeLiteralError::Invalid(message) => {
+                    FilesError::Invalid(message)
+                }
+                crate::path_policy::RepoRelativeLiteralError::Failed(message) => {
+                    FilesError::Failed(message)
+                }
+            })?;
+            for candidate in opened_by_path.keys() {
+                let matches = match &selector {
+                    crate::path_policy::OpenedSelector::Literal(literal) => {
+                        candidate.as_str()
+                            == crate::workspace::normalize_workspace_path(literal).as_str()
+                    }
+                    crate::path_policy::OpenedSelector::Pattern(pattern) => {
+                        glob_match(pattern, candidate)
+                    }
+                };
+                if matches {
+                    targets.insert(candidate.clone());
+                }
+            }
+        }
+    }
+
+    let remote_comparison = resolve_status_remote_comparison(
+        &repository,
+        requested_root,
+        parsed.revision.as_deref(),
+        parsed.live_upstream,
+        parsed.binding.as_deref(),
+    )?;
+
+    let mut path_bufs: Vec<PathBuf> = targets.iter().map(PathBuf::from).collect();
+    path_bufs.sort();
+    path_bufs.dedup();
+
+    let head_blobs = repository
+        .read_blobs_at_batch(head, &path_bufs)
+        .map_err(|error| FilesError::Failed(error.to_string()))?;
+    let mut remote_blobs = remote_comparison
+        .as_ref()
+        .and_then(|comparison| *comparison)
+        .map(|remote_oid| {
+            repository
+                .read_blobs_at_batch(remote_oid, &path_bufs)
+                .map_err(|error| FilesError::Failed(error.to_string()))
+        })
+        .transpose()?;
+
+    let mut records = Vec::with_capacity(targets.len());
+    for path in &targets {
+        let path_buf = PathBuf::from(path);
+        let tracked = head_blobs
+            .get(&path_buf)
+            .is_some_and(|contents| contents.is_some());
+        let ignored = if tracked {
+            false
+        } else {
+            repository
+                .is_path_ignored(path)
+                .map_err(|error| FilesError::Failed(error.to_string()))?
+        };
+
+        let normalized = crate::workspace::normalize_workspace_path(path);
+        let changelist = opened_by_path.get(&normalized).cloned();
+        let opened = changelist.is_some();
+
+        let matches_remote_tip = match &remote_comparison {
+            None => None,
+            Some(None) => Some(false),
+            Some(Some(_remote_oid)) => {
+                let remote_matches = remote_blobs
+                    .as_mut()
+                    .and_then(|blobs| blobs.remove(&path_buf))
+                    .flatten();
+                match remote_matches {
+                    None => Some(false),
+                    Some(remote_bytes) => {
+                        let worktree_bytes = std::fs::read(repo_root.join(path)).ok();
+                        match worktree_bytes {
+                            None => Some(false),
+                            Some(worktree_bytes) => Some(
+                                worktree_bytes == remote_bytes
+                                    || crlf_normalized_lf(&worktree_bytes)
+                                        == crlf_normalized_lf(&remote_bytes),
+                            ),
+                        }
+                    }
+                }
+            }
+        };
+
+        records.push(json!({
+            "path": path,
+            "tracked": tracked,
+            "ignored": ignored,
+            "opened": opened,
+            "changelist": changelist,
+            "matchesRemoteTip": matches_remote_tip,
+        }));
+    }
+
+    Ok(Value::Array(records))
+}
+
+fn is_status_selector(raw_path: &str, repo_root: &Path, requested_root: &Path) -> bool {
+    raw_path.contains("...")
+        || raw_path.contains('*')
+        || raw_path.contains('?')
+        || raw_path == "."
+        || raw_path.replace('\\', "/").ends_with('/')
+        || repo_root.join(raw_path).is_dir()
+        || requested_root.join(raw_path).is_dir()
+}
+
+fn pending_opened_repo_relative(repo_root: &Path, workspace_path: &str) -> Option<String> {
+    let path = Path::new(workspace_path);
+    let relative = if path.is_absolute() {
+        crate::git_engine::rel_repo_path(path, repo_root)
+    } else {
+        workspace_path.replace('\\', "/")
+    };
+    if relative.is_empty() {
+        None
+    } else {
+        Some(crate::workspace::normalize_workspace_path(&relative))
+    }
+}
+
+fn current_timestamp() -> Result<String, FilesError> {
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| FilesError::Failed("system clock is before Unix epoch".to_owned()))?;
+    Ok(elapsed.as_millis().to_string())
+}
+
+fn resolve_status_remote_comparison(
+    repository: &GitRepository,
+    requested_root: &Path,
+    revision: Option<&str>,
+    live_upstream: bool,
+    binding: Option<&str>,
+) -> Result<Option<Option<Oid>>, FilesError> {
+    match revision {
+        Some("none") => Ok(Some(None)),
+        Some(rev) => {
+            if let Some(binding) = binding {
+                crate::remote_sync::resolve_remote_tip(requested_root, Some(binding), false)
+                    .map_err(|error| FilesError::Failed(error.to_string()))?;
+            }
+            let oid = repository.resolve_commitish(rev).map_err(|error| {
+                FilesError::Invalid(format!("cannot resolve revision @{rev}: {error}"))
+            })?;
+            Ok(Some(Some(oid)))
+        }
+        None if live_upstream => {
+            let resolved = crate::remote_sync::resolve_remote_tip(requested_root, binding, true)
+                .map_err(|error| FilesError::Failed(error.to_string()))?;
+            Ok(Some(resolved.tip))
+        }
+        None => Ok(None),
+    }
+}
+
+fn crlf_normalized_lf(bytes: &[u8]) -> Vec<u8> {
+    let mut normalized = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if index + 1 < bytes.len() && bytes[index] == b'\r' && bytes[index + 1] == b'\n' {
+            normalized.push(b'\n');
+            index += 2;
+        } else {
+            normalized.push(bytes[index]);
+            index += 1;
+        }
+    }
+    normalized
 }
 
 pub(crate) fn split_path_revision(argument: &str) -> (&str, Option<&str>) {

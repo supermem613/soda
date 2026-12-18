@@ -1162,3 +1162,274 @@ fn history_outgoing_supports_path_list_stdin_binding_guard_and_none_base(
 
     Ok(())
 }
+
+#[test]
+fn files_status_reports_tracked_ignored_opened_changelist_and_stdin_literals(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = RotundaRemoteFixture::new()?;
+    let client = fixture.client();
+
+    fs::write(client.join(".gitignore"), b"*.log\n")?;
+    fs::create_dir_all(client.join("docs"))?;
+    fs::write(client.join("docs/[v1].md"), b"clean\n")?;
+    let submitted = run_sd(
+        &client,
+        &[
+            "submit",
+            "-d",
+            "add ignore and tracked literal path",
+            ".gitignore",
+            "docs/[v1].md",
+        ],
+        None,
+    )?;
+    let _ = expect_binary_success(&submitted, "submit files status baseline")?;
+    let pushed = run_sd(&client, &["push"], None)?;
+    let _ = expect_binary_success(&pushed, "push files status baseline")?;
+
+    fs::write(client.join("debug.log"), b"ignored\n")?;
+    fs::write(client.join("new.txt"), b"new\n")?;
+    fs::write(client.join("a.txt"), b"dirty\n")?;
+
+    let changed = render_at(&client, ["change", "feat-cl"]);
+    let _ = expect_success_json(&changed, "create feat-cl")?;
+    let assigned = run_sd(&client, &["assign", "-c", "feat-cl", "a.txt"], None)?;
+    let _ = expect_binary_success(&assigned, "assign a.txt to feat-cl")?;
+
+    let status = render_at_with_stdin(
+        &client,
+        &["files", "-s", "-f", "-", "-0"],
+        b"docs/[v1].md\0debug.log\0new.txt\0a.txt\0missing.txt\0",
+    )?;
+    let data = expect_success_json(&status, "files status literal stdin paths")?;
+    let items = data
+        .as_array()
+        .ok_or_else(|| io::Error::other("files status data must be an array"))?;
+    assert_eq!(items.len(), 5);
+
+    let find = |path: &str| {
+        items
+            .iter()
+            .find(|item| item["path"] == serde_json::json!(path))
+            .ok_or_else(|| io::Error::other(format!("files status omitted {path}")))
+    };
+
+    assert_eq!(
+        find("docs/[v1].md")?,
+        &serde_json::json!({
+            "path": "docs/[v1].md",
+            "tracked": true,
+            "ignored": false,
+            "opened": false,
+            "changelist": null,
+            "matchesRemoteTip": null
+        })
+    );
+    assert_eq!(
+        find("debug.log")?,
+        &serde_json::json!({
+            "path": "debug.log",
+            "tracked": false,
+            "ignored": true,
+            "opened": false,
+            "changelist": null,
+            "matchesRemoteTip": null
+        })
+    );
+    assert_eq!(
+        find("new.txt")?,
+        &serde_json::json!({
+            "path": "new.txt",
+            "tracked": false,
+            "ignored": false,
+            "opened": true,
+            "changelist": "default",
+            "matchesRemoteTip": null
+        })
+    );
+    assert_eq!(
+        find("a.txt")?,
+        &serde_json::json!({
+            "path": "a.txt",
+            "tracked": true,
+            "ignored": false,
+            "opened": true,
+            "changelist": "feat-cl",
+            "matchesRemoteTip": null
+        })
+    );
+    assert_eq!(
+        find("missing.txt")?,
+        &serde_json::json!({
+            "path": "missing.txt",
+            "tracked": false,
+            "ignored": false,
+            "opened": false,
+            "changelist": null,
+            "matchesRemoteTip": null
+        })
+    );
+
+    Ok(())
+}
+
+#[test]
+fn files_status_compares_against_live_remote_tip_explicit_rev_and_binding_guard(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = RotundaRemoteFixture::new()?;
+    let client = fixture.client();
+
+    fs::write(client.join("clean.txt"), b"v1\n")?;
+    fs::write(client.join("ahead.txt"), b"v1\n")?;
+    let submitted = run_sd(
+        &client,
+        &[
+            "submit",
+            "-d",
+            "push clean and ahead baseline",
+            "clean.txt",
+            "ahead.txt",
+        ],
+        None,
+    )?;
+    let _ = expect_binary_success(&submitted, "submit remote-tip baseline")?;
+    let pushed = run_sd(&client, &["push"], None)?;
+    let _ = expect_binary_success(&pushed, "push remote-tip baseline")?;
+
+    let client_repository = Repository::open(&client).map_err(io::Error::other)?;
+    let pushed_oid = client_repository.head()?.peel_to_commit()?.id();
+    drop(client_repository);
+
+    fs::write(client.join("ahead.txt"), b"v2\n")?;
+    let local_submit = run_sd(
+        &client,
+        &["submit", "-d", "locally advance ahead", "ahead.txt"],
+        None,
+    )?;
+    let _ = expect_binary_success(&local_submit, "submit local ahead commit")?;
+
+    let bare = Repository::open_bare(&fixture.origin).map_err(io::Error::other)?;
+    let base_commit = bare.find_commit(pushed_oid).map_err(io::Error::other)?;
+    let base_tree = base_commit.tree().map_err(io::Error::other)?;
+    let remote_blob = bare.blob(b"remote-v2\n").map_err(io::Error::other)?;
+    let mut tree_builder = bare
+        .treebuilder(Some(&base_tree))
+        .map_err(io::Error::other)?;
+    tree_builder
+        .insert("clean.txt", remote_blob, 0o100644)
+        .map_err(io::Error::other)?;
+    let remote_tree_id = tree_builder.write().map_err(io::Error::other)?;
+    drop(tree_builder);
+    let remote_tree = bare.find_tree(remote_tree_id).map_err(io::Error::other)?;
+    let signature = Signature::now("Soda Rotunda Remote", "rotunda-remote@example.invalid")
+        .map_err(io::Error::other)?;
+    let remote_oid = bare
+        .commit(
+            Some("refs/heads/main"),
+            &signature,
+            &signature,
+            "advance origin clean.txt",
+            &remote_tree,
+            &[&base_commit],
+        )
+        .map_err(io::Error::other)?;
+    drop(remote_tree);
+    drop(base_tree);
+    drop(base_commit);
+    drop(bare);
+
+    let live = render_at(
+        &client,
+        [
+            "files",
+            "-s",
+            "-u",
+            "-b",
+            "origin/main",
+            "clean.txt",
+            "ahead.txt",
+        ],
+    );
+    let live_data = expect_success_json(&live, "files status live remote tip")?;
+    let live_items = live_data
+        .as_array()
+        .ok_or_else(|| io::Error::other("live files status data must be an array"))?;
+    let clean_live = live_items
+        .iter()
+        .find(|item| item["path"] == serde_json::json!("clean.txt"))
+        .ok_or_else(|| io::Error::other("live files status omitted clean.txt"))?;
+    let ahead_live = live_items
+        .iter()
+        .find(|item| item["path"] == serde_json::json!("ahead.txt"))
+        .ok_or_else(|| io::Error::other("live files status omitted ahead.txt"))?;
+    assert_eq!(clean_live["matchesRemoteTip"], serde_json::json!(false));
+    assert_eq!(ahead_live["matchesRemoteTip"], serde_json::json!(false));
+
+    let pushed_oid_text = pushed_oid.to_string();
+    let explicit = render_at(
+        &client,
+        [
+            "files",
+            "-s",
+            "-r",
+            pushed_oid_text.as_str(),
+            "clean.txt",
+            "ahead.txt",
+        ],
+    );
+    let explicit_data = expect_success_json(&explicit, "files status explicit rev")?;
+    let explicit_items = explicit_data
+        .as_array()
+        .ok_or_else(|| io::Error::other("explicit files status data must be an array"))?;
+    let clean_explicit = explicit_items
+        .iter()
+        .find(|item| item["path"] == serde_json::json!("clean.txt"))
+        .ok_or_else(|| io::Error::other("explicit files status omitted clean.txt"))?;
+    let ahead_explicit = explicit_items
+        .iter()
+        .find(|item| item["path"] == serde_json::json!("ahead.txt"))
+        .ok_or_else(|| io::Error::other("explicit files status omitted ahead.txt"))?;
+    assert_eq!(clean_explicit["matchesRemoteTip"], serde_json::json!(true));
+    assert_eq!(ahead_explicit["matchesRemoteTip"], serde_json::json!(false));
+
+    let none = render_at(&client, ["files", "-s", "-r", "none", "clean.txt"]);
+    let none_data = expect_success_json(&none, "files status none rev")?;
+    let none_items = none_data
+        .as_array()
+        .ok_or_else(|| io::Error::other("none files status data must be an array"))?;
+    let clean_none = none_items
+        .iter()
+        .find(|item| item["path"] == serde_json::json!("clean.txt"))
+        .ok_or_else(|| io::Error::other("none files status omitted clean.txt"))?;
+    assert_eq!(clean_none["matchesRemoteTip"], serde_json::json!(false));
+
+    let wrong_binding = run_sd(
+        &client,
+        &["files", "-s", "-u", "-b", "origin/wrong", "clean.txt"],
+        None,
+    )?;
+    assert_ne!(
+        wrong_binding.status.code(),
+        Some(SUCCESS_EXIT_CODE as i32),
+        "files status binding mismatch must fail"
+    );
+    let binding_error = format!(
+        "{}{}",
+        String::from_utf8_lossy(&wrong_binding.stdout),
+        String::from_utf8_lossy(&wrong_binding.stderr)
+    );
+    assert!(
+        binding_error.contains("binding mismatch"),
+        "files -b mismatch must mention binding mismatch: {binding_error}"
+    );
+
+    let bare = Repository::open_bare(&fixture.origin).map_err(io::Error::other)?;
+    assert_eq!(
+        bare.refname_to_id("refs/heads/main")
+            .map_err(io::Error::other)?,
+        remote_oid,
+        "test setup must advance bare origin main"
+    );
+
+    Ok(())
+}

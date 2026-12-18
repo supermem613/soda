@@ -182,7 +182,9 @@
         "Preview or execute a safe default-stream repair transaction."
       ],
       "pitfalls": [
-        "Use `sd help` for command-specific guidance."
+        "Use `sd help` for command-specific guidance.",
+        "-f, -0, -r, -u, and -b require -s; -0 requires -f.",
+        "Status output is `FileStatusEntry[]`; matchesRemoteTip is null without -r/-u and false for -r none."
       ],
       "seeAlso": [
         {
@@ -4121,36 +4123,75 @@
       "path": [
         "files"
       ],
-      "summary": "List tracked files matching pattern(s).",
+      "summary": "List tracked files or batch repo-relative path status.",
       "effect": "read",
       "input": {
         "positionals": [
           {
             "name": "patterns",
-            "required": true
+            "required": false
           }
         ],
-        "flags": []
+        "flags": [
+          {
+            "name": "-s",
+            "type": "boolean",
+            "summary": "Return batch tracked/ignored/opened/changelist/matchesRemoteTip status."
+          },
+          {
+            "name": "-f",
+            "type": "string",
+            "value": "<file|->",
+            "summary": "Read repo-relative literal paths from a file or stdin."
+          },
+          {
+            "name": "-0",
+            "type": "boolean",
+            "summary": "Read the -f path list as NUL-delimited entries; requires -f."
+          },
+          {
+            "name": "-r",
+            "type": "string",
+            "value": "<rev|none>",
+            "summary": "Compare against an explicit revision or report an absent remote tip."
+          },
+          {
+            "name": "-u",
+            "type": "boolean",
+            "summary": "Live-fetch and compare against the upstream remote tip."
+          },
+          {
+            "name": "-b",
+            "type": "string",
+            "value": "<remote>/<branch>",
+            "summary": "Validate or select the remote binding used by -r or -u."
+          }
+        ]
       },
       "output": {
         "documented": true,
-        "schema": "FileEntry[]"
+        "schema": "FileEntry[] | FileStatusEntry[]"
       },
       "examples": [
         "files .",
         "files src/...",
         "files src/*",
         "files README.md",
-        "files ...@HEAD~1"
+        "files ...@HEAD~1",
+        "files -s",
+        "files -s -f -",
+        "files -s -0 -f paths.txt",
+        "files -s -r HEAD~1 src/...",
+        "files -s -u -b origin/main"
       ],
       "arguments": [
         {
           "name": "patterns",
-          "summary": "One or more tracked file paths or selectors: dir/... (recursive, includes subdirectories), dir/* (direct children only, single directory), . (under cwd), dir/, *, ?."
+          "summary": "Optional tracked file paths or selectors; in -s mode paths may include literal paths or selectors, and -f supplies a literal path list."
         }
       ],
       "aliases": [],
-      "description": "List tracked files matching pattern(s).",
+      "description": "List tracked files matching pattern(s). With -s, return one deduplicated status object per repo-relative path from positional selectors or -f <file|->, including tracked, ignored, opened, changelist, and matchesRemoteTip. Positional wildcards, ., trailing /, and existing directories expand tracked HEAD and opened workspace paths; other positional values are literal paths.",
       "labeledExamples": [
         {
           "label": "Run",
@@ -4171,13 +4212,27 @@
           "label": "Example 4",
           "command": "files ...@HEAD~1",
           "explanation": "List tracked files matching pattern(s)."
+        },
+        {
+          "label": "Batch status",
+          "command": "files -s -f -",
+          "explanation": "Read newline-delimited literal repo-relative paths from stdin and return batch status."
+        },
+        {
+          "label": "Live remote status",
+          "command": "files -s -u -b origin/main",
+          "explanation": "Fetch the selected upstream remote and compare each selected path with its live tip."
         }
       ],
       "criticalCases": [
-        "List tracked files matching pattern(s)."
+        "List tracked files matching pattern(s).",
+        "With -s, require at least one positional path/pattern or -f.",
+        "With -s, -0 requires -f and -u cannot be combined with -r."
       ],
       "pitfalls": [
-        "Use `sd help` for command-specific guidance."
+        "Use `sd help` for command-specific guidance.",
+        "-f, -0, -r, -u, and -b require -s; -0 requires -f.",
+        "Status output is `FileStatusEntry[]`; matchesRemoteTip is null without -r/-u and false for -r none."
       ],
       "seeAlso": [
         {
