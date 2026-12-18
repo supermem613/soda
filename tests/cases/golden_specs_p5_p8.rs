@@ -2261,6 +2261,8 @@ mod p8 {
         assert_eq!(help_code, 0, "sd help failed: {help_err}");
         let help_text = format!("{help_out}{help_err}");
         assert!(help_text.contains("dir/...") && help_text.contains("dir/*"));
+        assert!(help_text.contains("submit [options] [files...]"));
+        assert!(help_text.contains("history [options] [paths...]"));
         Ok(())
     }
 

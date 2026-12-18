@@ -2581,6 +2581,13 @@
           "code": 1,
           "summary": "The command failed."
         }
+      ],
+      "usage": "submit [options] [files...]",
+      "arguments": [
+        {
+          "name": "files",
+          "summary": "Opened paths or selectors: dir/... (recursive), dir/* (direct children), . (under the current directory), *, or ?. Use -f for literal paths. Bare directories are rejected."
+        }
       ]
     },
     {
@@ -4698,6 +4705,13 @@
           "git": "git log",
           "intent": "Read commit history for the current stream.",
           "coverage": "full"
+        }
+      ],
+      "usage": "history [options] [paths...]",
+      "arguments": [
+        {
+          "name": "paths",
+          "summary": "With -o, filter by paths or selectors. Either end of a rename matches."
         }
       ]
     },

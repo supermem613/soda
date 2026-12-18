@@ -30,10 +30,17 @@ fn display_endpoint(endpoint: &str) -> String {
     endpoint.to_owned()
 }
 
-fn publication_endpoint(context: &WorkspaceContext, name: &str) -> Result<String, RemoteSyncError> {
+fn publication_endpoint(
+    context: &WorkspaceContext,
+    name: &str,
+) -> Result<(String, bool), RemoteSyncError> {
     validate_remote(context, name)?;
     let remote = context.repository.publication_remote(name)?;
-    Ok(remote.push_url.unwrap_or(remote.fetch_url))
+    let split = remote
+        .push_url
+        .as_ref()
+        .is_some_and(|url| url != &remote.fetch_url);
+    Ok((remote.push_url.unwrap_or(remote.fetch_url), split))
 }
 
 fn inspect_publication(
@@ -71,7 +78,7 @@ pub(crate) fn resolve_remote_tip_with_context(
             fetch_branch(&context.repository, &target.remote, &target.branch)?
         }
         TipSource::Push => {
-            let endpoint = publication_endpoint(context, &target.remote)?;
+            let (endpoint, _) = publication_endpoint(context, &target.remote)?;
             push_endpoint = Some(display_endpoint(&endpoint));
             inspect_publication(context, &target, &endpoint)?
         }
@@ -731,7 +738,7 @@ pub(super) fn push_core(
             "'-t' is only valid for a named stream".to_owned(),
         ));
     }
-    let endpoint = publication_endpoint(context, &target.remote)?;
+    let (endpoint, split) = publication_endpoint(context, &target.remote)?;
     let remote_tip = match prefetched_remote {
         Some(entry)
             if entry.remote == target.remote
@@ -744,6 +751,11 @@ pub(super) fn push_core(
             return Err(RemoteSyncError::Failed(
                 "push destination changed after submit preflight".to_owned(),
             ))
+        }
+        // A real push refreshes the fetch tracking ref even on remote drift,
+        // but a separate publication destination must never populate that ref.
+        _ if !options.preview && !split => {
+            fetch_branch(&context.repository, &target.remote, &target.branch)?
         }
         _ => inspect_publication(context, &target, &endpoint)?,
     };
@@ -1178,7 +1190,7 @@ pub(super) fn push_ref(
 ) -> Result<(), RemoteSyncError> {
     crate::config::require_push_allowed(&context.repository.info().common_git_dir)
         .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
-    let endpoint = publication_endpoint(context, &target.remote)?;
+    let (endpoint, _) = publication_endpoint(context, &target.remote)?;
     push_ref_checked(context, target, &endpoint, force, lease)
 }
 
@@ -1651,7 +1663,7 @@ pub(crate) fn validate_push_preconditions(
             )));
         }
     }
-    let endpoint = publication_endpoint(context, &target.remote)?;
+    let (endpoint, _) = publication_endpoint(context, &target.remote)?;
     let remote_tip = inspect_publication(context, &target, &endpoint)?;
     if let Some(expected) = expected_tip {
         match (expected, remote_tip) {
