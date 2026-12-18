@@ -33,7 +33,8 @@ pub(crate) fn reconcile_auto_discovered_submit_files_scoped(
     pathspecs: Option<&[String]>,
 ) -> Result<bool, CliCommandError> {
     let repository = context.repository.native_repository();
-    let scoped = pathspecs.filter(|specs| !specs.is_empty());
+    let scoped = pathspecs
+        .filter(|specs| !specs.is_empty() && specs.iter().all(|spec| !spec.contains('\0')));
     let mut options = StatusOptions::new();
     options.include_untracked(true).recurse_untracked_dirs(true);
     if let Some(specs) = scoped {
@@ -264,6 +265,24 @@ pub(crate) fn reconcile_auto_discovered_files_with_lock(
     timestamp: &str,
 ) -> Result<(), crate::workspace_store::WorkspaceStoreError> {
     reconcile_auto_discovered_files_with_forced_lock(context, timestamp, &BTreeSet::new())
+}
+
+pub(crate) fn reconcile_auto_discovered_files_scoped_with_lock(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    pathspecs: Option<&[String]>,
+) -> Result<(), crate::workspace_store::WorkspaceStoreError> {
+    context.store.with_pending_lock(timestamp, |state| {
+        reconcile_auto_discovered_submit_files_scoped(
+            context,
+            state,
+            timestamp,
+            &BTreeSet::new(),
+            pathspecs,
+        )
+        .map(|_| ())
+        .map_err(|error| crate::workspace_store::WorkspaceStoreError::Reconcile(error.message()))
+    })
 }
 
 pub(crate) fn reconcile_auto_discovered_files_with_forced_lock(

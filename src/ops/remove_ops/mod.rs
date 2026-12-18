@@ -20,8 +20,8 @@ pub(crate) use crate::workspace::UNTRACK_ACTION;
 
 use self::execute::validate_ownership_and_conflicts;
 use self::selectors::{
-    build_index, check_case_ambiguity, resolve_operand, validate_tracked_mode,
-    validate_worktree_file,
+    build_index, check_case_ambiguity, resolve_operand, scope_queries_for_operands,
+    validate_tracked_mode, validate_worktree_file,
 };
 
 const USAGE: &str = "usage: remove [-k] [-n] [-c <changelist>] <path>...";
@@ -105,6 +105,56 @@ pub fn parse_args(args: &[String]) -> Result<RemoveOptions, RemoveError> {
     })
 }
 
+pub fn scope_pathspecs_for_operands(
+    repository: &crate::git_engine::GitRepository,
+    requested_root: &Path,
+    operands: &[String],
+) -> Option<Vec<String>> {
+    scope_queries_for_operands(repository, requested_root, operands).map(|queries| {
+        queries
+            .into_iter()
+            .map(|(prefix, _)| prefix)
+            .collect::<Vec<_>>()
+    })
+}
+
+fn load_plan_tree_entries(
+    repository: &crate::git_engine::GitRepository,
+    head: git2::Oid,
+    requested_root: &Path,
+    operands: &[String],
+) -> Result<Vec<crate::git_engine::GitTreeEntry>, RemoveError> {
+    if let Some(queries) = scope_queries_for_operands(repository, requested_root, operands) {
+        let mut scoped_entries = BTreeMap::new();
+        let mut all_hit = true;
+        for (prefix, direct_children_only) in &queries {
+            if repository
+                .tree_prefix_has_case_collision(head, prefix)
+                .map_err(|error| RemoveError::Failed(error.to_string()))?
+            {
+                all_hit = false;
+                break;
+            }
+            let batch = repository
+                .list_tree_prefix(head, Some(prefix), *direct_children_only)
+                .map_err(|error| RemoveError::Failed(error.to_string()))?;
+            if batch.is_empty() {
+                all_hit = false;
+                break;
+            }
+            for entry in batch {
+                scoped_entries.entry(entry.path.clone()).or_insert(entry);
+            }
+        }
+        if all_hit && !scoped_entries.is_empty() {
+            return Ok(scoped_entries.into_values().collect());
+        }
+    }
+    repository
+        .list_tree(head)
+        .map_err(|error| RemoveError::Failed(error.to_string()))
+}
+
 pub fn plan_remove(
     context: &WorkspaceContext,
     pending: &PendingState,
@@ -115,10 +165,8 @@ pub fn plan_remove(
         .repository
         .head_commit()
         .map_err(|error| RemoveError::Failed(error.to_string()))?;
-    let entries = context
-        .repository
-        .list_tree(head)
-        .map_err(|error| RemoveError::Failed(error.to_string()))?;
+    let entries =
+        load_plan_tree_entries(&context.repository, head, requested_root, &options.operands)?;
     let index = build_index(entries);
     let mut selected = BTreeSet::new();
     for operand in &options.operands {

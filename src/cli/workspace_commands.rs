@@ -280,8 +280,17 @@ pub(super) fn run_remove(
     crate::workspace_init::transaction_barrier(repo_root, timestamp.clone())
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     let context = workspace_context(repo_root)?;
-    reconcile_auto_discovered_files_with_lock(&context, &timestamp)
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let pre_scope_pathspecs = crate::remove_ops::scope_pathspecs_for_operands(
+        &context.repository,
+        repo_root,
+        &parsed.operands,
+    );
+    reconcile_auto_discovered_files_scoped_with_lock(
+        &context,
+        &timestamp,
+        pre_scope_pathspecs.as_deref(),
+    )
+    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     let before_state = context
         .store
         .read(timestamp.clone())
@@ -509,8 +518,50 @@ pub(super) fn run_revert(
             }
         }
     }
-    reconcile_auto_discovered_files_with_lock(&context, &timestamp)
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let pre_scope_pathspecs = if !all && !raw_paths.is_empty() {
+        let pre_state = context
+            .store
+            .read(timestamp.clone())
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        let pending_dir_exists = |relative_dir: &str| {
+            let prefix = format!("{}/", normalize_workspace_path(relative_dir));
+            pre_state.changelists.values().any(|change| {
+                change.files.iter().any(|file| {
+                    state_relative_path(&context.repo_root, &file.workspace_path)
+                        .starts_with(&prefix)
+                })
+            })
+        };
+        let mut pre_selectors = Vec::with_capacity(raw_paths.len());
+        let mut all_resolved = true;
+        for raw_path in &raw_paths {
+            match crate::path_policy::resolve_opened_selector(
+                raw_path,
+                &context.repo_root,
+                repo_root,
+                pending_dir_exists,
+            ) {
+                Ok(selector) => pre_selectors.push(selector),
+                Err(_) => {
+                    all_resolved = false;
+                    break;
+                }
+            }
+        }
+        if all_resolved {
+            crate::path_policy::scope_pathspecs_for_selectors(&pre_selectors)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    reconcile_auto_discovered_files_scoped_with_lock(
+        &context,
+        &timestamp,
+        pre_scope_pathspecs.as_deref(),
+    )
+    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     let event_id = journal_event_id
         .map(str::to_owned)
         .unwrap_or_else(|| Uuid::new_v4().to_string());
@@ -576,12 +627,13 @@ pub(super) fn run_revert(
         &before_state,
         &target_paths,
     )?;
-    let targets = match context.store.revert_opened_files(
+    let targets = match context.store.revert_opened_files_with_repository(
         &context.repo_root,
         &paths,
         changelist,
         all,
         &timestamp,
+        &context.repository,
     ) {
         Ok(targets) => targets,
         Err(error) => {

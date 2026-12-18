@@ -1327,4 +1327,50 @@ impl GitRepository {
         }
         Ok(found)
     }
+
+    pub(crate) fn tree_prefix_has_case_collision(
+        &self,
+        commit: Oid,
+        prefix: &str,
+    ) -> Result<bool, GitRepositoryError> {
+        let clean = prefix.trim_matches('/');
+        if clean.is_empty() {
+            return Ok(false);
+        }
+        let commit = self
+            ._repository
+            .find_commit(commit)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut current = commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        for component in clean.split('/') {
+            let folded = component.to_lowercase();
+            let mut match_count = 0usize;
+            let mut next_tree_oid = None;
+            for entry in current.iter() {
+                let Ok(name) = entry.name() else {
+                    continue;
+                };
+                if name.to_lowercase() == folded {
+                    match_count += 1;
+                    if match_count > 1 {
+                        return Ok(true);
+                    }
+                    if entry.kind() == Some(git2::ObjectType::Tree) {
+                        next_tree_oid = Some(entry.id());
+                    }
+                }
+            }
+            if let Some(oid) = next_tree_oid {
+                current = self
+                    ._repository
+                    .find_tree(oid)
+                    .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            } else {
+                break;
+            }
+        }
+        Ok(false)
+    }
 }

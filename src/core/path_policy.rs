@@ -576,9 +576,12 @@ impl OpenedSelector {
         match self {
             Self::Literal(path) => {
                 let trimmed = path.trim_matches('/');
-                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                (!trimmed.is_empty() && !trimmed.contains('\0')).then(|| trimmed.to_owned())
             }
             Self::Pattern(pattern) => {
+                if pattern.contains('\0') {
+                    return None;
+                }
                 let mut literal_segments = Vec::new();
                 for segment in pattern.split('/') {
                     if segment.is_empty() {

@@ -197,6 +197,79 @@ fn relative_from_invocation(
     Ok(relative)
 }
 
+pub(super) fn scope_queries_for_operands(
+    repository: &GitRepository,
+    requested_root: &Path,
+    operands: &[String],
+) -> Option<Vec<(String, bool)>> {
+    if operands.is_empty() {
+        return None;
+    }
+    let repo_root = repository.info().worktree.as_ref()?;
+    let mut queries: Vec<(String, bool)> = Vec::with_capacity(operands.len());
+    for operand in operands {
+        if operand.contains('\0') || validate_raw_operand(operand).is_err() {
+            return None;
+        }
+        let normalized = operand.replace('\\', "/");
+        if normalized.contains('*')
+            || normalized.contains('?')
+            || (normalized.contains("...") && normalized != "..." && !normalized.ends_with("/..."))
+        {
+            let patterns = crate::path_policy::resolve_tracked_selector_patterns(
+                operand,
+                repo_root,
+                requested_root,
+                |_| false,
+            )
+            .ok()?;
+            for pattern in patterns {
+                let selector = crate::path_policy::OpenedSelector::Pattern(pattern);
+                let prefix = selector.scope_pathspec()?;
+                if prefix.is_empty() {
+                    return None;
+                }
+                let direct_only = selector.is_direct_children_only();
+                queries.push((prefix, direct_only));
+            }
+            continue;
+        }
+        let base = if normalized == "." || normalized == "..." {
+            return None;
+        } else if let Some(prefix) = normalized.strip_suffix("/...") {
+            let trimmed = prefix.trim_end_matches('/');
+            if trimmed.is_empty() {
+                return None;
+            }
+            trimmed.to_owned()
+        } else if normalized.ends_with('/') {
+            let trimmed = normalized.trim_end_matches('/');
+            if trimmed.is_empty() {
+                return None;
+            }
+            trimmed.to_owned()
+        } else {
+            normalized
+        };
+        let relative = relative_from_invocation(&base, repository, requested_root).ok()?;
+        if relative.is_empty() {
+            return None;
+        }
+        queries.push((relative, false));
+    }
+    if queries.is_empty() {
+        return None;
+    }
+    let mut merged: BTreeMap<String, bool> = BTreeMap::new();
+    for (prefix, direct_only) in queries {
+        merged
+            .entry(prefix)
+            .and_modify(|existing| *existing = *existing && direct_only)
+            .or_insert(direct_only);
+    }
+    Some(merged.into_iter().collect())
+}
+
 pub(super) fn resolve_operand(
     operand: &str,
     repository: &GitRepository,

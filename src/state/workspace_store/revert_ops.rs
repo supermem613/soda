@@ -60,6 +60,31 @@ impl WorkspaceStore {
         )
     }
 
+    pub(crate) fn revert_opened_files_with_repository(
+        &self,
+        repo_root: &Path,
+        paths: &[String],
+        changelist: Option<&str>,
+        all: bool,
+        timestamp: &str,
+        repository: &GitRepository,
+    ) -> Result<Vec<workspace_ops::RevertResult>, WorkspaceStoreError> {
+        self.revert_opened_files_with_options_and_repository(
+            RevertRequest {
+                repo_root,
+                paths,
+                changelist,
+                options: PendingRevertOptions {
+                    all,
+                    shelved_archive: None,
+                },
+                timestamp,
+                provided_repository: Some(repository),
+            },
+            sidecar::write_pending,
+        )
+    }
+
     pub(crate) fn revert_shelved_files_with_repository(
         &self,
         repo_root: &Path,

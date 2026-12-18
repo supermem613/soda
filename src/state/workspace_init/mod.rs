@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 mod auto_discover;
 pub(crate) use auto_discover::{
     reconcile_auto_discovered_files, reconcile_auto_discovered_files_scoped,
-    reconcile_auto_discovered_files_with_lock, reconcile_auto_discovered_submit_files,
+    reconcile_auto_discovered_files_scoped_with_lock, reconcile_auto_discovered_files_with_lock,
+    reconcile_auto_discovered_submit_files,
 };
 
 #[cfg(test)]

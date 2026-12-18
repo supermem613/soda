@@ -1073,6 +1073,45 @@ fn p2_oracle_write_trace() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn p2_scoped_revert_and_remove_preserve_sibling_subtrees() -> TestResult {
+    let fixture = GoldenFixture::new(&[
+        ("dir/top.txt", "one\n"),
+        ("dir/sub/deep.txt", "two\n"),
+        ("rem/a.txt", "ra\n"),
+        ("rem/sub/b.txt", "rb\n"),
+        ("other/keep.txt", "keep\n"),
+    ])?;
+    fixture.sd_json(&["init"])?;
+    fs::write(fixture.root.join("dir/top.txt"), "one\ndirty\n")?;
+    fs::write(fixture.root.join("dir/sub/deep.txt"), "two\ndirty\n")?;
+    fs::write(fixture.root.join("other/keep.txt"), "keep\ndirty\n")?;
+
+    fixture.sd_json(&["revert", "./dir/*"])?;
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("dir/top.txt"))?,
+        "one\n"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("dir/sub/deep.txt"))?,
+        "two\ndirty\n"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("other/keep.txt"))?,
+        "keep\ndirty\n"
+    );
+
+    let removed = fixture.sd_json(&["remove", "./rem/*"])?;
+    let removed_files: Vec<&str> = removed["files"]
+        .as_array()
+        .map(|items| items.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    assert_eq!(removed_files, vec!["rem/a.txt"]);
+    assert!(!fixture.root.join("rem/a.txt").exists());
+    assert!(fixture.root.join("rem/sub/b.txt").exists());
+    Ok(())
+}
+
 fn p3_laws() -> Vec<Law> {
     laws_for(
         "P3",
