@@ -514,6 +514,9 @@ fn run_outgoing(args: HistoryArgs, requested_root: &Path) -> Result<Value, Histo
                         "blobOid": file.blob_oid.map(|oid| oid.to_string()),
                         "sha256": file.sha256,
                     });
+                    if let Some(old_path) = file.old_path {
+                        value["oldPath"] = json!(old_path);
+                    }
                     if let Some(crlf_sha256) = file.crlf_sha256 {
                         value["crlfSha256"] = json!(crlf_sha256);
                     }

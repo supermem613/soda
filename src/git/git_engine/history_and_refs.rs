@@ -39,6 +39,7 @@ fn outgoing_blob_hashes(bytes: &[u8], crlf_buf: &mut Vec<u8>) -> (String, Option
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct OutgoingCommitFile {
     pub path: String,
+    pub old_path: Option<String>,
     pub status: &'static str,
     pub blob_oid: Option<Oid>,
     pub sha256: Option<String>,
@@ -959,17 +960,22 @@ impl GitRepository {
                     git2::Delta::Typechange => "typechange",
                     _ => continue,
                 };
-                let path = if status == "deleted" {
-                    delta.old_file().path()
-                } else {
-                    delta.new_file().path()
+                let file_path = |file: git2::DiffFile<'_>| {
+                    file.path()
+                        .and_then(Path::to_str)
+                        .map(str::to_owned)
+                        .ok_or(GitRepositoryError::NonUtf8Path)
                 };
-                let path = path
-                    .and_then(|path| path.to_str())
-                    .map(str::to_owned)
-                    .ok_or(GitRepositoryError::NonUtf8Path)?;
+                let path = file_path(if status == "deleted" {
+                    delta.old_file()
+                } else {
+                    delta.new_file()
+                })?;
+                let old_path = (status == "renamed")
+                    .then(|| file_path(delta.old_file()))
+                    .transpose()?;
                 if let Some(matches) = path_filter {
-                    if !matches(&path) {
+                    if !matches(&path) && !old_path.as_deref().is_some_and(matches) {
                         continue;
                     }
                 }
@@ -997,6 +1003,7 @@ impl GitRepository {
                 };
                 files.push(OutgoingCommitFile {
                     path,
+                    old_path,
                     status,
                     blob_oid,
                     sha256,

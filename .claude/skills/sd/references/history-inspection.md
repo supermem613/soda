@@ -29,7 +29,8 @@ Live history reads the push destination, even with `-b`. `-l` refuses a tracking
 ref from a different fetch URL. `-r` works offline and returns a null endpoint.
 Each commit carries
 `commit`, `parents`, `subject`, and per-file rows
-`{ path, status, blobOid, sha256, crlfSha256? }`. The scan includes merge commits;
+`{ path, oldPath?, status, blobOid, sha256, crlfSha256? }`. For a rename, either
+`oldPath` or `path` matches the filter. Hashes describe `path`. The scan includes merge commits;
 `-r <rev|none>` selects the base (`none` walks to root), `-l` disables live fetch,
 `-b` guards the resolved binding, `-f/-0` read literal path filters, and `-m` caps
 the result after outgoing path filtering.

@@ -4620,7 +4620,7 @@
       },
       "output": {
         "documented": true,
-        "schema": "{ streams: { name, current, ahead, remote?, remoteBranch?, commits: { sha, subject }[] }[], submitted: { cl, date, user, description }[] } | { head: oid, base: oid|null, remote: string, remoteBranch: string, fullHistory: true, commits: [{ commit: oid, parents: oid[], subject: string, files: [{ path: string, status: 'added'|'modified'|'deleted'|'renamed'|'copied'|'typechange', blobOid: oid|null, sha256: hex|null, crlfSha256?: hex }] }] }"
+        "schema": "{ streams: { name, current, ahead, remote?, remoteBranch?, commits: { sha, subject }[] }[], submitted: { cl, date, user, description }[] } | { head: oid, base: oid|null, remote: string, remoteBranch: string, pushEndpoint: string|null, fullHistory: true, commits: [{ commit: oid, parents: oid[], subject: string, files: [{ path: string, oldPath?: string, status: 'added'|'modified'|'deleted'|'renamed'|'copied'|'typechange', blobOid: oid|null, sha256: hex|null, crlfSha256?: hex }] }] }"
       },
       "examples": [
         "history",
@@ -4654,7 +4654,8 @@
         "-b <remote>/<branch> validates the resolved outgoing binding.",
         "-f reads literal repository paths and positional paths support normalized literals and selectors.",
         "-m is applied after outgoing path filtering.",
-        "Live -o and -o -b use the single effective pushEndpoint without updating tracking refs. -l rejects split fetch and push URLs. With an explicit -r base, pushEndpoint is null."
+        "Live -o and -o -b use the single effective pushEndpoint without updating tracking refs. -l rejects split fetch and push URLs. With an explicit -r base, pushEndpoint is null.",
+        "Renames match either oldPath or path before -m is applied. Hashes describe the destination."
       ],
       "pitfalls": [
         "Use `sd help` for command-specific guidance."

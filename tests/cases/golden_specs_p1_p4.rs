@@ -2186,6 +2186,17 @@ fn p3_history_outgoing_full_history_includes_file_hashes() -> TestResult {
 
     let repeat = fixture.sd_json(&["history", "-o", "-l", "-m", "1", "tracked.txt"])?;
     assert_eq!(repeat["commits"], filtered["commits"]);
+
+    fixture.sd_json(&["move", "tracked.txt", "renamed.txt"])?;
+    fixture.sd_json(&["submit", "-d", "rename tracked file"])?;
+    for selector in ["tracked.txt", "renamed.txt"] {
+        let history = fixture.sd_json(&["history", "-o", "-l", "-m", "1", selector])?;
+        let renamed = &history["commits"][0]["files"][0];
+        assert_eq!(renamed["oldPath"], "tracked.txt");
+        assert_eq!(renamed["path"], "renamed.txt");
+        assert_eq!(renamed["status"], "renamed");
+        assert_eq!(renamed["sha256"], file["sha256"]);
+    }
     Ok(())
 }
 

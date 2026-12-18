@@ -45,7 +45,7 @@ Read-only commands never mutate workspace state.
 | `sd diff [paths...]` | Emit a structured, lossless change bundle for opened files, revision ranges (`-i` / `-t`), or a stream (`-s <name>`). |
 | `sd tdiff` | Review a diff synchronously in the terminal. |
 | `sd vdiff` | Open the working diff and history in the native Windows visual diff viewer. |
-| `sd history [options] [paths...]` | Show stream history and bounded submitted commits. `-o` uses the live push destination, even with the `-b` binding guard. `-r` and `-l` work offline. `-l` refuses a tracking ref from a different fetch URL. `-f/-0` read literal filters. |
+| `sd history [options] [paths...]` | Show stream history and bounded submitted commits. `-o` uses the live push destination, even with the `-b` binding guard. `-r` and `-l` work offline. `-l` refuses a tracking ref from a different fetch URL. `-f/-0` read literal filters. Renames match either name before `-m` limits the result. |
 | `sd describe <rev...>` | Describe one or more submitted commits. |
 | `sd annotate <path[@rev]>` | Attribute each line of a file to the commit that last changed it. |
 | `sd files [options] [patterns...]` | List tracked files; `-s` enables batch path status, and `-f/-0/-r/-u/-b` provide literal lists, NUL input, remote comparison, live upstream fetch, or binding selection. |
