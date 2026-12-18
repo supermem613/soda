@@ -45,7 +45,7 @@ Read-only commands never mutate workspace state.
 | `sd diff [paths...]` | Emit a structured, lossless change bundle for opened files, revision ranges (`-i` / `-t`), or a stream (`-s <name>`). |
 | `sd tdiff` | Review a diff synchronously in the terminal. |
 | `sd vdiff` | Open the working diff and history in the native Windows visual diff viewer. |
-| `sd history [options] [paths...]` | Show consolidated stream history and bounded submitted commits; `-o` returns full outgoing history, with `-r/-l/-b/-f/-0` controlling base, live/local resolution, binding, and path filters. |
+| `sd history [options] [paths...]` | Show stream history and bounded submitted commits. `-o` uses the live push destination, even with the `-b` binding guard. `-r` and `-l` work offline. `-l` refuses a tracking ref from a different fetch URL. `-f/-0` read literal filters. |
 | `sd describe <rev...>` | Describe one or more submitted commits. |
 | `sd annotate <path[@rev]>` | Attribute each line of a file to the commit that last changed it. |
 | `sd files [options] [patterns...]` | List tracked files; `-s` enables batch path status, and `-f/-0/-r/-u/-b` provide literal lists, NUL input, remote comparison, live upstream fetch, or binding selection. |
@@ -88,7 +88,7 @@ Every worktree is always on a stream. `default` is the base stream and the only 
 | `sd stream unbind` | Clear a named stream bind, or restore `default` to `init.defaultBranch`. |
 | `sd stream compact` | Collapse unpushed commits on the current stream onto a verified base tip while preserving tree bytes. |
 | `sd pull` | Reconcile the current stream inbound without publishing. Use `-f` to back up local work and adopt the exact remote tip. |
-| `sd push` | Publish the current stream. Use `-n` for a live-fetched preview with `remoteTip` when the resolved remote branch exists (omit it when absent), `-e <oid|none>` for a caller-verified remote-tip lease (fast-forward unless `-f`, failing closed on drift), `-b <remote>/<branch>` to verify the stream binding before fetch/push, `-f` for an explicit history rewrite protected by a fresh check, or `-t <target>` to record explicit PR target provenance. |
+| `sd push` | Publish the current stream to one effective `pushEndpoint`. Use `-n` to preview the live `remoteTip` without updating tracking refs (omit it for an absent branch), `-e <oid|none>` for a remote-tip lease, `-b <remote>/<branch>` to verify the stream binding, `-f` for a lease-protected rewrite, or `-t <target>` to record explicit PR target provenance. |
 | `sd sync` | Reconcile inbound and publish the current stream (`pull` then `push`). Pass `-k` to skip lifecycle hooks for one run. |
 
 On `default`, bind a remote with `sd stream bind origin/main`, then run argumentless `sd pull` and `sd push`. Explicit branch arguments on `default` (such as `sd push main` or `sd pull main`) are rejected to prevent accidental cross-branch publication.

@@ -6,13 +6,55 @@ pub(crate) struct ResolvedRemoteTip {
     pub branch: String,
     pub tip: Option<Oid>,
     pub head: Oid,
+    pub push_endpoint: Option<String>,
+}
+
+pub(crate) enum TipSource {
+    Fetch,
+    Push,
+    Tracking,
+    Explicit,
+}
+
+fn display_endpoint(endpoint: &str) -> String {
+    if endpoint.contains("://") {
+        return crate::transport_trace::redact_url(endpoint);
+    }
+    if let Some((host, path)) = endpoint.split_once(':') {
+        if !host.contains(['/', '\\']) {
+            if let Some((_, host)) = host.rsplit_once('@') {
+                return format!("{host}:{path}");
+            }
+        }
+    }
+    endpoint.to_owned()
+}
+
+fn publication_endpoint(context: &WorkspaceContext, name: &str) -> Result<String, RemoteSyncError> {
+    validate_remote(context, name)?;
+    let remote = context.repository.publication_remote(name)?;
+    Ok(remote.push_url.unwrap_or(remote.fetch_url))
+}
+
+fn inspect_publication(
+    context: &WorkspaceContext,
+    target: &StreamTarget,
+    endpoint: &str,
+) -> Result<Option<Oid>, RemoteSyncError> {
+    crate::progress::phase("Inspecting push destination");
+    context
+        .repository
+        .publication_tip(&target.remote, endpoint, &target.branch)
+        .map_err(|error| {
+            RemoteSyncError::Failed(crate::transport_trace::redact_text(&error.to_string()))
+        })
 }
 
 pub(crate) fn resolve_remote_tip_with_context(
     context: &WorkspaceContext,
     timestamp: &str,
     expected_binding: Option<&str>,
-    live_fetch: bool,
+    source: TipSource,
 ) -> Result<ResolvedRemoteTip, RemoteSyncError> {
     let options = PushOptions {
         expected_binding: expected_binding
@@ -21,25 +63,46 @@ pub(crate) fn resolve_remote_tip_with_context(
         ..Default::default()
     };
     let target = resolve_push_target(context, timestamp, &options)?;
-    let head = context.repository.head_commit().map_err(git_error)?;
-    let tip = if live_fetch {
-        validate_remote(context, &target.remote)?;
-        fetch_branch(&context.repository, &target.remote, &target.branch)?
-    } else {
-        match context
-            .repository
-            .resolve_commitish(&format!("refs/remotes/{}/{}", target.remote, target.branch))
-        {
-            Ok(oid) => Some(oid),
-            Err(GitRepositoryError::Reference(details)) if details.code == "NotFound" => None,
-            Err(error) => return Err(git_error(error)),
+    let mut push_endpoint = None;
+    let tip = match source {
+        TipSource::Explicit => None,
+        TipSource::Fetch => {
+            validate_remote(context, &target.remote)?;
+            fetch_branch(&context.repository, &target.remote, &target.branch)?
+        }
+        TipSource::Push => {
+            let endpoint = publication_endpoint(context, &target.remote)?;
+            push_endpoint = Some(display_endpoint(&endpoint));
+            inspect_publication(context, &target, &endpoint)?
+        }
+        TipSource::Tracking => {
+            if context.repository.has_remote(&target.remote)? {
+                let remote = context.repository.publication_remote(&target.remote)?;
+                if remote
+                    .push_url
+                    .as_ref()
+                    .is_some_and(|url| url != &remote.fetch_url)
+                {
+                    return Err(RemoteSyncError::Failed("history -l cannot use a fetch tracking ref for a different push endpoint; specify -r or use live history".to_owned()));
+                }
+                push_endpoint = Some(display_endpoint(&remote.fetch_url));
+            }
+            match context
+                .repository
+                .resolve_commitish(&format!("refs/remotes/{}/{}", target.remote, target.branch))
+            {
+                Ok(oid) => Some(oid),
+                Err(GitRepositoryError::Reference(details)) if details.code == "NotFound" => None,
+                Err(error) => return Err(git_error(error)),
+            }
         }
     };
     Ok(ResolvedRemoteTip {
         remote: target.remote,
         branch: target.branch,
         tip,
-        head,
+        head: target.ours,
+        push_endpoint,
     })
 }
 
@@ -607,7 +670,8 @@ pub(crate) struct PrefetchedRemoteTip {
     pub(super) branch: String,
     pub(super) tip: Option<Oid>,
     pub(super) binding: Option<stream::StreamBinding>,
-    pub(super) remote_validated: bool,
+    pub(super) endpoint: String,
+    pub(super) publication: bool,
 }
 
 pub(crate) fn run_push_with_context(
@@ -620,24 +684,7 @@ pub(crate) fn run_push_with_context(
     crate::config::require_push_allowed(&context.repository.info().common_git_dir)
         .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
     let options = parse_push(args)?;
-    push_core(
-        context,
-        timestamp,
-        &options,
-        prefetched_remote,
-        hook_journal,
-    )
-    .map(|outcome| {
-        if options.preview {
-            let mut value = outcome.push_preview_value(&outcome.status);
-            if options.force {
-                value[0]["action"] = json!(outcome.action);
-            }
-            value
-        } else {
-            outcome.push_value()
-        }
-    })
+    run_push(context, timestamp, options, prefetched_remote, hook_journal)
 }
 
 pub(super) fn push_core(
@@ -646,7 +693,7 @@ pub(super) fn push_core(
     options: &PushOptions,
     prefetched_remote: Option<&PrefetchedRemoteTip>,
     hook_journal: &mut Vec<JournalLifecycleHook>,
-) -> Result<Outcome, RemoteSyncError> {
+) -> Result<(Outcome, String), RemoteSyncError> {
     let target = match prefetched_remote.and_then(|entry| entry.binding.clone()) {
         Some(binding) => resolve_target_with_binding(
             context,
@@ -683,17 +730,43 @@ pub(super) fn push_core(
             "'-t' is only valid for a named stream".to_owned(),
         ));
     }
-    let remote_already_validated = prefetched_remote
-        .is_some_and(|entry| entry.remote_validated && entry.remote == target.remote);
-    if !remote_already_validated {
-        validate_remote(context, &target.remote)?;
-    }
-    let remote_tip = match prefetched_remote
-        .filter(|entry| entry.remote == target.remote && entry.branch == target.branch)
-    {
-        Some(prefetched) => prefetched.tip,
-        None => fetch_branch(&context.repository, &target.remote, &target.branch)?,
+    let endpoint = publication_endpoint(context, &target.remote)?;
+    let remote_tip = match prefetched_remote {
+        Some(entry)
+            if entry.remote == target.remote
+                && entry.branch == target.branch
+                && entry.endpoint == endpoint =>
+        {
+            entry.tip
+        }
+        Some(entry) if entry.publication => {
+            return Err(RemoteSyncError::Failed(
+                "push destination changed after submit preflight".to_owned(),
+            ))
+        }
+        _ => inspect_publication(context, &target, &endpoint)?,
     };
+    let outcome = push_to(
+        context,
+        timestamp,
+        options,
+        target,
+        &endpoint,
+        remote_tip,
+        hook_journal,
+    )?;
+    Ok((outcome, display_endpoint(&endpoint)))
+}
+
+fn push_to(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    options: &PushOptions,
+    target: StreamTarget,
+    endpoint: &str,
+    remote_tip: Option<Oid>,
+    hook_journal: &mut Vec<JournalLifecycleHook>,
+) -> Result<Outcome, RemoteSyncError> {
     let Some(remote_tip) = remote_tip else {
         if let Some(expected) = options.expected_tip {
             if expected != ExpectedTip::Absent {
@@ -748,12 +821,12 @@ pub(super) fn push_core(
                 ),
             });
         }
-        run_pre_push_guard(context, &target, None, hook_journal)?;
+        run_pre_push_guard(context, &target, endpoint, None, hook_journal)?;
         let lease = match options.expected_tip {
             Some(expected) => Some(expected.oid()),
             None => options.force.then_some(Oid::ZERO_SHA1),
         };
-        push_ref_checked(context, &target, options.force, lease)?;
+        push_ref_checked(context, &target, endpoint, options.force, lease)?;
         stream::record_published(
             context,
             timestamp,
@@ -864,14 +937,14 @@ pub(super) fn push_core(
         )));
     }
     if action != "up-to-date" {
-        run_pre_push_guard(context, &target, Some(remote_tip), hook_journal)?;
+        run_pre_push_guard(context, &target, endpoint, Some(remote_tip), hook_journal)?;
         let force = action == "force-with-lease";
         let lease = if let Some(expected) = options.expected_tip {
             Some(expected.oid())
         } else {
             force.then_some(remote_tip)
         };
-        push_ref_checked(context, &target, force, lease)?;
+        push_ref_checked(context, &target, endpoint, force, lease)?;
     }
     stream::record_published(
         context,
@@ -1104,12 +1177,14 @@ pub(super) fn push_ref(
 ) -> Result<(), RemoteSyncError> {
     crate::config::require_push_allowed(&context.repository.info().common_git_dir)
         .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
-    push_ref_checked(context, target, force, lease)
+    let endpoint = publication_endpoint(context, &target.remote)?;
+    push_ref_checked(context, target, &endpoint, force, lease)
 }
 
 fn push_ref_checked(
     context: &WorkspaceContext,
     target: &StreamTarget,
+    endpoint: &str,
     force: bool,
     lease: Option<Oid>,
 ) -> Result<(), RemoteSyncError> {
@@ -1119,12 +1194,13 @@ fn push_ref_checked(
     let refspec = format!("{prefix}{}:{target_ref}", target.source_ref);
     context
         .repository
-        .push_remote_pinned(
+        .push_remote_at(
             &target.remote,
             &[refspec.as_str()],
             &target_ref,
             target.ours,
             lease,
+            Some(endpoint),
         )
         .map_err(git_error)
 }
@@ -1132,6 +1208,7 @@ fn push_ref_checked(
 pub(super) fn run_pre_push_guard(
     context: &WorkspaceContext,
     target: &StreamTarget,
+    remote_url: &str,
     remote_tip: Option<Oid>,
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<(), RemoteSyncError> {
@@ -1141,16 +1218,6 @@ pub(super) fn run_pre_push_guard(
         &context.repo_root,
         "pre-push",
         || -> Result<(Vec<std::ffi::OsString>, Vec<u8>), RemoteSyncError> {
-            let remote = context
-                .repository
-                .list_remotes()
-                .map_err(git_error)?
-                .into_iter()
-                .find(|remote| remote.name == target.remote)
-                .ok_or_else(|| {
-                    RemoteSyncError::Failed(format!("remote {} is not configured", target.remote))
-                })?;
-            let remote_url = remote.push_url.unwrap_or(remote.fetch_url);
             let remote_ref = format!("refs/heads/{}", target.branch);
             let old_oid = remote_tip
                 .map(|oid| oid.to_string())
@@ -1563,9 +1630,9 @@ pub(crate) fn validate_push_preconditions(
             )));
         }
     }
+    let endpoint = publication_endpoint(context, &target.remote)?;
+    let remote_tip = inspect_publication(context, &target, &endpoint)?;
     if let Some(expected) = expected_tip {
-        validate_remote(context, &target.remote)?;
-        let remote_tip = fetch_branch(&context.repository, &target.remote, &target.branch)?;
         match (expected, remote_tip) {
             (ExpectedTip::Absent, Some(actual)) => {
                 return Err(RemoteSyncError::Failed(format!(
@@ -1587,15 +1654,15 @@ pub(crate) fn validate_push_preconditions(
             }
             _ => {}
         }
-        return Ok(Some(PrefetchedRemoteTip {
-            remote: target.remote,
-            branch: target.branch,
-            tip: remote_tip,
-            binding: Some(binding),
-            remote_validated: true,
-        }));
     }
-    Ok(None)
+    Ok(Some(PrefetchedRemoteTip {
+        remote: target.remote,
+        branch: target.branch,
+        tip: remote_tip,
+        binding: Some(binding),
+        endpoint,
+        publication: true,
+    }))
 }
 
 pub(super) fn parse_pull(args: &[String]) -> Result<PullOptions, RemoteSyncError> {

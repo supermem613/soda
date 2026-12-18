@@ -680,6 +680,74 @@ mod p5 {
     }
 
     #[test]
+    fn p5_empty_pushurl_checks_fallback_destinations() -> TestResult {
+        let fixture = OracleFixture::new("p5-empty-pushurl")?;
+        let mut config = Repository::open(&fixture.root)?.config()?;
+        config.set_str("remote.origin.pushurl", "")?;
+        config.set_multivar(
+            "remote.origin.url",
+            "^$",
+            &fixture.root.to_string_lossy().replace('\\', "/"),
+        )?;
+        let (code, out, _) = fixture.raw(&["push", "-n"]);
+        assert!(
+            code == 1 && out.contains("exactly one effective push endpoint"),
+            "{out}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn p5_split_publication_rejects_second_rewrite() -> TestResult {
+        let fixture = OracleFixture::new("p5-second-rewrite")?;
+        let local = Repository::open(&fixture.root)?;
+        let destination = fixture.origin.with_file_name("publish.git");
+        Repository::init_bare(&destination)?;
+        let url = destination.to_str().ok_or("destination path")?;
+        local.remote_set_pushurl("origin", Some(url))?;
+        local
+            .config()?
+            .set_str("url.other.git.pushInsteadOf", url)?;
+        for args in [&["push", "-n"][..], &["history", "-o", "-b", "origin/main"]] {
+            let (code, out, _) = fixture.raw(args);
+            assert!(code == 1 && out.contains("push endpoint changed"), "{out}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn p5_split_publication_pins_the_inspected_destination() -> TestResult {
+        let fixture = OracleFixture::new("p5-push-destination")?;
+        let local = Repository::open(&fixture.root)?;
+        let source = local.refname_to_id("HEAD")?;
+        let destination = fixture.origin.with_file_name("publish.git");
+        let publish = Repository::init_bare(&destination)?;
+        let url = destination.to_str().ok_or("destination path")?;
+        local.remote_set_pushurl("origin", Some(url))?;
+        let (code, out, err) = fixture.raw(&["push", "-n", "-e", "none"]);
+        assert_eq!(code, 0, "{out} {err}");
+        let preview: Value = serde_json::from_str(&out)?;
+        assert_eq!(preview["data"][0]["pushEndpoint"], url);
+        assert!(preview["data"][0].get("remoteTip").is_none());
+        assert_ne!(fixture.raw(&["history", "-o", "-l"]).0, 0);
+        fs::write(fixture.root.join("tracked.txt"), PENDING_BYTES)?;
+        let (code, out, err) =
+            fixture.raw(&["submit", "-d", "split", "-p", "-e", "none", "tracked.txt"]);
+        assert_eq!(code, 0, "{out} {err}");
+        let receipt: Value = serde_json::from_str(&out)?;
+        assert_eq!(receipt["data"][0]["push"]["pushEndpoint"], url);
+        assert_eq!(
+            publish.refname_to_id("refs/heads/main")?,
+            local.refname_to_id("HEAD")?
+        );
+        assert_eq!(
+            Repository::open(&fixture.origin)?.refname_to_id("refs/heads/main")?,
+            source
+        );
+        Ok(())
+    }
+
+    #[test]
     fn p5_push_preview_returns_live_remote_tip() -> TestResult {
         let fixture = OracleFixture::new("p5-push-preview-live-tip")?;
         let (code, stdout, stderr) = fixture.raw(&["push", "-n"]);

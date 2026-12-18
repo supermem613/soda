@@ -3038,7 +3038,7 @@
           {
             "name": "-n",
             "type": "boolean",
-            "summary": "Perform a live remote fetch for preview and return remoteTip when the resolved remote branch exists; omit remoteTip when absent."
+            "summary": "Read the live push destination without updating tracking refs. Omit remoteTip for an absent branch."
           }
         ]
       },
@@ -3092,7 +3092,8 @@
         "`-e <oid|none>` is a caller-verified expected-tip lease: oid requires the matching existing remote tip and none requires the destination ref to be absent.",
         "`-b <remote>/<branch>` fails closed before fetch or publication if the resolved target differs from the expected binding.",
         "Do not supply `-e` as a force override: `-e` without `-f` refuses a non-fast-forward or diverged remote.",
-        "The sidequest rejection of alternate branches or remotes is a pull safeguard before fetch, not a categorical push rejection."
+        "The sidequest rejection of alternate branches or remotes is a pull safeguard before fetch, not a categorical push rejection.",
+        "Preview and push report pushEndpoint without credentials. Multiple push destinations are rejected. Inspection reads the push URL, not a different fetch URL."
       ],
       "pitfalls": [
         "Use `sd push <branch>` when deliberately establishing or changing a sidequest binding; then use argumentless `sd push` to publish from the stored binding.",
@@ -4652,7 +4653,8 @@
         "-l cannot be combined with -r, and -0 requires -f.",
         "-b <remote>/<branch> validates the resolved outgoing binding.",
         "-f reads literal repository paths and positional paths support normalized literals and selectors.",
-        "-m is applied after outgoing path filtering."
+        "-m is applied after outgoing path filtering.",
+        "Live -o and -o -b use the single effective pushEndpoint without updating tracking refs. -l rejects split fetch and push URLs. With an explicit -r base, pushEndpoint is null."
       ],
       "pitfalls": [
         "Use `sd help` for command-specific guidance."

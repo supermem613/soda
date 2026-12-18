@@ -580,7 +580,7 @@ fn resolve_status_remote_comparison(
                     context,
                     timestamp,
                     Some(binding),
-                    false,
+                    crate::remote_sync::TipSource::Explicit,
                 )
                 .map_err(|error| FilesError::Failed(error.to_string()))?;
             }
@@ -591,7 +591,10 @@ fn resolve_status_remote_comparison(
         }
         None if live_upstream => {
             let resolved = crate::remote_sync::resolve_remote_tip_with_context(
-                context, timestamp, binding, true,
+                context,
+                timestamp,
+                binding,
+                crate::remote_sync::TipSource::Fetch,
             )
             .map_err(|error| FilesError::Failed(error.to_string()))?;
             Ok(Some(resolved.tip))

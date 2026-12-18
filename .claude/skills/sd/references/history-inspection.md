@@ -24,7 +24,10 @@ carrying the `sha` + `subject` (and `submitted[].description`) you need to pick
 a commit to inspect.
 
 With `-o`, the result is the full outgoing history object:
-`{ head, base, remote, remoteBranch, fullHistory, commits[] }`. Each commit carries
+`{ head, base, remote, remoteBranch, pushEndpoint, fullHistory, commits[] }`.
+Live history reads the push destination, even with `-b`. `-l` refuses a tracking
+ref from a different fetch URL. `-r` works offline and returns a null endpoint.
+Each commit carries
 `commit`, `parents`, `subject`, and per-file rows
 `{ path, status, blobOid, sha256, crlfSha256? }`. The scan includes merge commits;
 `-r <rev|none>` selects the base (`none` walks to root), `-l` disables live fetch,
