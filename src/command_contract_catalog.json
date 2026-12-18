@@ -408,11 +408,20 @@
       "path": [
         "submit"
       ],
-      "help": "Usage: sd submit [options]\n\nSubmit a pending changelist as a git commit\n\nOptions:\n  -c <cl>           changelist to submit (default: 'default')\n  -d <description>  override changelist description\n  -h                display help for command\n",
-      "arguments": [],
+      "help": "Usage: sd submit [options] [files...]\n\nSubmit a pending changelist as a git commit\n\nSelectors: dir/... (recursive, includes subdirs), dir/* (direct children only),\n. (recursive under cwd), *, ?. Bare directories are rejected; use dir/... or dir/*.\n\nOptions:\n  -c <cl>           changelist to submit (default: 'default')\n  -d <description>  override changelist description\n  -f <file|->       read literal paths from a batch file, or stdin with -\n  -0                use NUL separators for batch input from -f\n  -o                only submit files owned by the default or selected changelist\n  -i                ignore unopened files and unmatched selectors\n  -p                submit and push to the resolved stream binding\n  -e <oid|none>     require the remote tip lease before pushing\n  -b <remote>/<branch> require the push binding to match\n  -h                display help for command\n",
+      "arguments": [
+        {
+          "name": "files",
+          "required": false,
+          "variadic": true
+        }
+      ],
       "valueFlags": [
         "-c",
-        "-d"
+        "-d",
+        "-f",
+        "-e",
+        "-b"
       ]
     },
     {

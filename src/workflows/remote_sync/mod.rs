@@ -1260,6 +1260,7 @@ fn unbound_stream_outcome(
 
 mod transport;
 pub(crate) use transport::fetch_branch;
+pub(crate) use transport::validate_push_preconditions;
 use transport::*;
 
 #[cfg(test)]

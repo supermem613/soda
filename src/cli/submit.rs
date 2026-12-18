@@ -7,43 +7,107 @@ pub(super) fn run_submit(
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<Value, CliCommandError> {
     reject_native_typed_ownership_before_context(repo_root, true)?;
+    let invocation_cwd = repo_root;
     let mut changelist = DEFAULT_CHANGELIST;
     let mut description = None;
-    let mut index = 0;
-    while index < args.len() {
-        match args[index].as_str() {
-            "-c" => {
-                index += 1;
-                let Some(name) = args.get(index) else {
-                    return Err(CliCommandError::Invalid(
-                        "usage: submit [-c <changelist>] [-d <description>]".to_owned(),
-                    ));
-                };
-                changelist = name;
+    let mut path_list_source = None;
+    let mut nul_delimited = false;
+    let mut default_only = false;
+    let mut ignore_unopened = false;
+    let mut push = false;
+    let mut expected_tip = None;
+    let mut expected_binding = None;
+    let mut file_arguments = Vec::new();
+    let usage = || {
+        CliCommandError::Invalid(
+            "usage: submit [-c <cl>] [-d <description>] [-f <file|->] [-0] [-o] [-i] [-p] [-e <oid|none>] [-b <remote>/<branch>] [files...]"
+                .to_owned(),
+        )
+    };
+    let mut arguments = args.iter();
+    while let Some(argument) = arguments.next() {
+        match argument.as_str() {
+            "-c" => changelist = arguments.next().ok_or_else(usage)?.as_str(),
+            "-d" => description = Some(arguments.next().ok_or_else(usage)?.as_str()),
+            "-f" => path_list_source = Some(arguments.next().ok_or_else(usage)?.as_str()),
+            "-p" => push = true,
+            "-e" => expected_tip = Some(arguments.next().ok_or_else(usage)?.to_owned()),
+            "-b" => expected_binding = Some(arguments.next().ok_or_else(usage)?.to_owned()),
+            "-0" => nul_delimited = true,
+            "-o" => default_only = true,
+            "-i" => ignore_unopened = true,
+            "--" => {
+                file_arguments.extend(arguments);
+                break;
             }
-            "-d" => {
-                index += 1;
-                let Some(value) = args.get(index) else {
-                    return Err(CliCommandError::Invalid(
-                        "usage: submit [-c <changelist>] [-d <description>]".to_owned(),
-                    ));
-                };
-                description = Some(value.as_str());
-            }
-            _ => {
-                return Err(CliCommandError::Invalid(
-                    "usage: submit [-c <changelist>] [-d <description>]".to_owned(),
-                ));
-            }
+            flag if flag.starts_with('-') => return Err(usage()),
+            _ => file_arguments.push(argument),
         }
-        index += 1;
+    }
+    if nul_delimited && path_list_source.is_none() {
+        return Err(CliCommandError::Invalid(
+            "-0 requires -f <file|->".to_owned(),
+        ));
+    }
+    if expected_tip.is_some() && !push {
+        return Err(CliCommandError::Invalid("-e requires -p".to_owned()));
+    }
+    if expected_binding.is_some() && !push {
+        return Err(CliCommandError::Invalid("-b requires -p".to_owned()));
     }
 
     let context =
         crate::workspace_init::cli_workspace_for_transaction_recovery(repo_root, timestamp_now()?)
             .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     let repo_root = context.repo_root.as_path();
+    let mut literal_paths = Vec::new();
+    if let Some(source) = path_list_source {
+        let raw_paths =
+            crate::cli::path_list::read_path_list(source, nul_delimited, invocation_cwd).map_err(
+                |error| match error {
+                    crate::cli::path_list::PathListError::Invalid(message) => {
+                        CliCommandError::Invalid(message)
+                    }
+                    crate::cli::path_list::PathListError::Failed(message) => {
+                        CliCommandError::Failed(message)
+                    }
+                },
+            )?;
+        literal_paths = crate::cli::path_list::resolve_literal_repo_paths(
+            &raw_paths,
+            repo_root,
+            invocation_cwd,
+        )
+        .map_err(|error| match error {
+            crate::cli::path_list::PathListError::Invalid(message) => {
+                CliCommandError::Invalid(message)
+            }
+            crate::cli::path_list::PathListError::Failed(message) => {
+                CliCommandError::Failed(message)
+            }
+        })?;
+    }
     let timestamp = timestamp_now()?;
+    if push {
+        if let Err(error) = crate::workflows::remote_sync::validate_push_preconditions(
+            &context,
+            &timestamp,
+            expected_binding.as_deref(),
+            expected_tip.as_deref(),
+        ) {
+            return Err(match error {
+                crate::workflows::remote_sync::RemoteSyncError::Invalid(message) => {
+                    CliCommandError::Invalid(message)
+                }
+                crate::workflows::remote_sync::RemoteSyncError::Failed(message) => {
+                    CliCommandError::Failed(message)
+                }
+                crate::workflows::remote_sync::RemoteSyncError::SidequestsDisabled => {
+                    CliCommandError::Failed(crate::config::SIDEQUEST_DISABLED_MESSAGE.to_owned())
+                }
+            });
+        }
+    }
     let guard_state = context
         .store
         .read(timestamp.clone())
@@ -91,8 +155,138 @@ pub(super) fn run_submit(
                 true
             };
             canonicalize_submit_paths(&context, state, changelist)?;
-            let targets = crate::workspace_ops::select_submit_targets(state, changelist)
+            let mut targets = crate::workspace_ops::select_submit_targets(state, changelist)
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            let scoped_submit = !file_arguments.is_empty() || path_list_source.is_some();
+            if scoped_submit {
+                let mut requested_paths = BTreeSet::new();
+                for path in &literal_paths {
+                    requested_paths.insert(normalize_workspace_path(path));
+                }
+
+                let opened_dir_exists = |relative_dir: &str| {
+                    let prefix = format!("{}/", normalize_workspace_path(relative_dir));
+                    state.changelists.values().any(|change| {
+                        change.files.iter().any(|file| {
+                            state_relative_path(repo_root, &file.workspace_path)
+                                .starts_with(&prefix)
+                        })
+                    })
+                };
+                for raw_argument in &file_arguments {
+                    let selector = crate::path_policy::resolve_opened_selector(
+                        raw_argument,
+                        repo_root,
+                        invocation_cwd,
+                        opened_dir_exists,
+                    )
+                    .map_err(|error| match error {
+                        crate::path_policy::RepoRelativeLiteralError::Invalid(message) => {
+                            CliCommandError::Invalid(message)
+                        }
+                        crate::path_policy::RepoRelativeLiteralError::Failed(message) => {
+                            CliCommandError::Failed(message)
+                        }
+                    })?;
+                    match selector {
+                        crate::path_policy::OpenedSelector::Literal(path) => {
+                            requested_paths.insert(normalize_workspace_path(&path));
+                        }
+                        pattern @ crate::path_policy::OpenedSelector::Pattern(_) => {
+                            let mut candidates = BTreeSet::new();
+                            for change in state.changelists.values() {
+                                for file in &change.files {
+                                    candidates.insert(state_relative_path(
+                                        repo_root,
+                                        &file.workspace_path,
+                                    ));
+                                }
+                            }
+                            let mut matched = false;
+                            for candidate in &candidates {
+                                if pattern.matches(candidate) {
+                                    requested_paths.insert(normalize_workspace_path(candidate));
+                                    matched = true;
+                                }
+                            }
+                            if !matched {
+                                if ignore_unopened {
+                                    continue;
+                                }
+                                return Err(CliCommandError::Invalid(format!(
+                                    "no opened files match {raw_argument}"
+                                )));
+                            }
+                        }
+                    }
+                }
+
+                let owned_by_other_named = |state: &PendingState,
+                                            requested: &str,
+                                            depot_path: &str|
+                 -> bool {
+                    state.changelists.iter().any(|(name, change)| {
+                        name != DEFAULT_CHANGELIST
+                            && name != changelist
+                            && (change.files.iter().any(|file| {
+                                state_relative_path(repo_root, &file.workspace_path)
+                                    == normalize_workspace_path(requested)
+                            }) || crate::workspace_ops::has_explicit_chunk_owner(
+                                state,
+                                depot_path,
+                                name,
+                            ) || crate::workspace_ops::has_explicit_chunk_owner(
+                                state,
+                                requested,
+                                name,
+                            ))
+                    })
+                };
+
+                for requested in &requested_paths {
+                    let exists_in_targets = targets.iter().any(|target| {
+                        state_relative_path(repo_root, &target.file.workspace_path)
+                            == normalize_workspace_path(requested)
+                    });
+                    if exists_in_targets {
+                        continue;
+                    }
+                    if ignore_unopened {
+                        continue;
+                    }
+                    let depot_path = format!(
+                        "//depot/{}",
+                        normalize_workspace_path_preserving_case(requested)
+                    );
+                    if default_only && owned_by_other_named(state, requested, &depot_path) {
+                        continue;
+                    }
+                    return Err(CliCommandError::Invalid(format!(
+                        "file is not opened: {requested}"
+                    )));
+                }
+
+                targets.retain(|target| {
+                    let target_path =
+                        normalize_workspace_path(&state_relative_path(repo_root, &target.file.workspace_path));
+                    if !requested_paths.contains(&target_path) {
+                        return false;
+                    }
+                    if !default_only {
+                        return true;
+                    }
+                    !owned_by_other_named(
+                        state,
+                        &target_path,
+                        &target.file.depot_path,
+                    )
+                });
+                if targets.is_empty() {
+                    return Err(CliCommandError::Failed(
+                        "no opened files selected for submit".to_owned(),
+                    ));
+                }
+            }
             let message = match description {
                 Some(value)
                     if !value.trim().is_empty()
@@ -119,12 +313,33 @@ pub(super) fn run_submit(
                     .unwrap_or_else(|| format!("Submitted from soda CL {changelist}")),
             };
             let staged = if check_staged_index {
-                crate::workspace_ops::staged_opened_files_from_repository(
+                let staged = crate::workspace_ops::staged_opened_files_from_repository(
                     state,
                     &context.repository,
                     Some(changelist),
                 )
-                .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                if scoped_submit {
+                    let filtered_targets = targets
+                        .iter()
+                        .map(|target| {
+                            normalize_workspace_path(&state_relative_path(
+                                repo_root,
+                                &target.file.workspace_path,
+                            ))
+                        })
+                        .collect::<BTreeSet<_>>();
+                    staged
+                        .into_iter()
+                        .filter(|opened| {
+                            filtered_targets.contains(&normalize_workspace_path(
+                                &opened.file.workspace_path,
+                            ))
+                        })
+                        .collect()
+                } else {
+                    staged
+                }
             } else {
                 Vec::new()
             };
@@ -914,15 +1129,140 @@ pub(super) fn run_submit(
                         "submitted {commit}, but reading commit subject failed: {error}"
                     ))
                 })?;
+            let parents = context
+                .repository
+                .commit_parents(commit)
+                .map_err(|error| {
+                    CliCommandError::Failed(format!(
+                        "submitted {commit}, but reading commit parents failed: {error}"
+                    ))
+                })?
+                .into_iter()
+                .map(|parent| parent.to_string())
+                .collect::<Vec<_>>();
+            let committed_paths = paths
+                .iter()
+                .map(|path| normalize_workspace_path(path))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>();
+            let opened_paths = state
+                .changelists
+                .values()
+                .flat_map(|change| {
+                    change
+                        .files
+                        .iter()
+                        .map(|file| state_relative_path(repo_root, &file.workspace_path))
+                })
+                .map(|path| normalize_workspace_path(&path))
+                .collect::<BTreeSet<_>>();
+            let remaining_opened = committed_paths
+                .iter()
+                .filter(|path| {
+                    opened_paths.contains(&normalize_workspace_path(path))
+                })
+                .cloned()
+                .collect::<Vec<_>>();
 
             Ok(json!([{
                 "submittedChange": commit.to_string(),
                 "commit": commit.to_string(),
                 "subject": subject,
+                "parents": parents,
+                "committedPaths": committed_paths,
+                "remainingOpened": remaining_opened,
             }]))
         })
         .map_err(|error| map_submit_lock_error(submitted_commit.as_deref(), error))?;
-    submit_result
+    let mut submit_value = submit_result?;
+    if push {
+        let mut push_args = Vec::new();
+        if let Some(binding) = expected_binding {
+            push_args.push("-b".to_owned());
+            push_args.push(binding);
+        }
+        if let Some(tip) = expected_tip {
+            push_args.push("-e".to_owned());
+            push_args.push(tip);
+        }
+        let committed_sha = match &submit_value {
+            Value::Array(data) if data.len() == 1 => data[0]
+                .get("commit")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            _ => None,
+        }
+        .or_else(|| submitted_commit.as_deref().map(str::to_owned))
+        .unwrap_or_else(|| "unknown".to_owned());
+
+        if let Err(error) = migrate_workspace_config_version_for_push(repo_root) {
+            return Err(CliCommandError::Failed(format!(
+                "submitted {committed_sha}, but push failed: {error}"
+            )));
+        }
+        let push_value = crate::workflows::remote_sync::run_with_hook_journal(
+            "push",
+            &push_args,
+            repo_root,
+            hook_journal,
+        )
+        .map_err(|error| {
+            CliCommandError::Failed(format!(
+                "submitted {committed_sha}, but push failed: {error}"
+            ))
+        })?;
+        let push_value = match push_value {
+            Value::Array(mut data) if data.len() == 1 && data[0].is_object() => data.remove(0),
+            push_value => push_value,
+        };
+        match &mut submit_value {
+            Value::Array(data) if data.len() == 1 => {
+                if let Some(map) = data[0].as_object_mut() {
+                    map.insert("push".to_owned(), push_value);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(submit_value)
+}
+
+fn migrate_workspace_config_version_for_push(repo_root: &Path) -> Result<(), String> {
+    let path = repo_root.join(".sd").join("config.json");
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(format!(
+                "could not read workspace config {}: {error}",
+                path.display()
+            ));
+        }
+    };
+    let mut value = match serde_json::from_slice::<Value>(&bytes) {
+        Ok(value) => value,
+        Err(_) => return Ok(()),
+    };
+    let Some(object) = value.as_object_mut() else {
+        return Ok(());
+    };
+    if object.contains_key("version") {
+        return Ok(());
+    }
+    object.insert("version".to_owned(), serde_json::json!(1));
+    let bytes = serde_json::to_vec_pretty(&value).map_err(|error| {
+        format!(
+            "could not serialize workspace config {}: {error}",
+            path.display()
+        )
+    })?;
+    std::fs::write(&path, bytes).map_err(|error| {
+        format!(
+            "could not migrate workspace config {}: {error}",
+            path.display()
+        )
+    })
 }
 
 pub(super) fn synchronize_submitted_index(

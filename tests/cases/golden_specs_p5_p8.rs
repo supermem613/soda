@@ -678,6 +678,51 @@ mod p5 {
         assert_eq!(rewind_apply_json["ok"], true);
         Ok(())
     }
+
+    #[test]
+    fn p5_submit_push_binding_guard() -> TestResult {
+        let fixture = OracleFixture::new("p5-submit-push-binding")?;
+        fs::write(fixture.root.join("tracked.txt"), PENDING_BYTES)?;
+        let (change_code, change_out, change_err) = fixture.raw(&["change", "p5-pending"]);
+        assert_eq!(
+            change_code, 0,
+            "seed pending changelist: {change_out} {change_err}"
+        );
+        let (assign_code, assign_out, assign_err) =
+            fixture.raw(&["assign", "-c", "p5-pending", "tracked.txt"]);
+        assert_eq!(
+            assign_code, 0,
+            "assign pending file: {assign_out} {assign_err}"
+        );
+
+        let before = Repository::open(&fixture.root)?
+            .head()?
+            .peel_to_commit()?
+            .id();
+        let (code, stdout, stderr) = fixture.raw(&[
+            "submit",
+            "-d",
+            "P5 mismatch",
+            "-p",
+            "-b",
+            "origin/wrong",
+            "tracked.txt",
+        ]);
+        assert_ne!(code, 0, "submit -p -b mismatch unexpectedly succeeded");
+        assert!(
+            stdout.contains("binding mismatch") || stderr.contains("binding mismatch"),
+            "submit mismatch did not report binding mismatch: stdout={stdout} stderr={stderr}"
+        );
+        let after = Repository::open(&fixture.root)?
+            .head()?
+            .peel_to_commit()?
+            .id();
+        assert_eq!(
+            after, before,
+            "mismatched submit push created a local commit"
+        );
+        Ok(())
+    }
 }
 
 mod p6 {

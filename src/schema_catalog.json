@@ -2475,7 +2475,13 @@
       "summary": "Submit a pending changelist as a git commit.",
       "effect": "write",
       "input": {
-        "positionals": [],
+        "positionals": [
+          {
+            "name": "files",
+            "required": false,
+            "variadic": true
+          }
+        ],
         "flags": [
           {
             "name": "-c",
@@ -2488,12 +2494,50 @@
             "type": "string",
             "value": "<description>",
             "summary": "Description override."
+          },
+          {
+            "name": "-f",
+            "type": "string",
+            "value": "<file|->",
+            "summary": "Read literal repo-relative paths from a file or stdin."
+          },
+          {
+            "name": "-0",
+            "type": "boolean",
+            "summary": "Read NUL-separated paths from -f."
+          },
+          {
+            "name": "-o",
+            "type": "boolean",
+            "summary": "Only submit files owned by the default or selected changelist."
+          },
+          {
+            "name": "-i",
+            "type": "boolean",
+            "summary": "Ignore unopened files and unmatched selectors."
+          },
+          {
+            "name": "-p",
+            "type": "boolean",
+            "summary": "Submit a local commit and push it to the resolved stream binding."
+          },
+          {
+            "name": "-e",
+            "type": "string",
+            "value": "<oid|none>",
+            "summary": "Require the remote tip to match this lease before submit."
+          },
+          {
+            "name": "-b",
+            "type": "string",
+            "value": "<remote>/<branch>",
+            "summary": "Require the push binding to match this remote and branch."
           }
         ]
       },
       "output": {
         "documented": true,
-        "schema": "{ submittedChange, commit, subject }[]"
+        "schema": "{ submittedChange, commit, subject, parents, committedPaths, remainingOpened, push? }[]"
       },
       "examples": [
         "submit -d 'fix'"
