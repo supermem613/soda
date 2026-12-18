@@ -2182,6 +2182,9 @@ fn p3_history_outgoing_full_history_includes_file_hashes() -> TestResult {
         filtered_commits[0]["files"][0]["crlfSha256"],
         file["crlfSha256"]
     );
+
+    let repeat = fixture.sd_json(&["history", "-o", "-l", "-m", "1", "tracked.txt"])?;
+    assert_eq!(repeat["commits"], filtered["commits"]);
     Ok(())
 }
 

@@ -809,6 +809,15 @@ mod p5 {
             .id()
             .to_string();
         assert_eq!(final_origin_tip, committed2);
+
+        let (code, stdout, stderr) =
+            fixture.raw(&["files", "-s", "-u", "-b", "origin/main", "tracked.txt"]);
+        assert_eq!(code, 0, "files -s -u -b failed: {stdout} {stderr}");
+        let status_output: Value = serde_json::from_str(&stdout)?;
+        assert_eq!(
+            status_output["data"][0]["matchesRemoteTip"],
+            Value::Bool(true)
+        );
         Ok(())
     }
 }

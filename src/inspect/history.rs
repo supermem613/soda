@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::git_engine::{GitRepository, GitRepositoryError};
-use crate::remote_sync::{resolve_remote_tip, ResolvedRemoteTip};
+use crate::remote_sync::{resolve_remote_tip_with_context, ResolvedRemoteTip};
 
 const DEFAULT_STREAM: &str = "default";
 
@@ -405,9 +405,18 @@ fn run_outgoing(args: HistoryArgs, requested_root: &Path) -> Result<Value, Histo
 
     let repository = GitRepository::discover(requested_root)
         .map_err(|error| HistoryError::Failed(error.to_string()))?;
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| HistoryError::Failed("system clock is before Unix epoch".to_owned()))?
+        .as_millis()
+        .to_string();
+    let context =
+        crate::workspace_init::cli_workspace_from_repository(repository, timestamp.clone())
+            .map_err(|error| HistoryError::Failed(error.to_string()))?;
+    let repository = &context.repository;
     let live_fetch = !args.local_only && args.binding.is_none();
     let resolved: ResolvedRemoteTip =
-        resolve_remote_tip(requested_root, args.binding.as_deref(), live_fetch)
+        resolve_remote_tip_with_context(&context, &timestamp, args.binding.as_deref(), live_fetch)
             .map_err(|error| HistoryError::Failed(error.to_string()))?;
 
     let base = match args.revision.as_deref() {

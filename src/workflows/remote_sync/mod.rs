@@ -1261,7 +1261,7 @@ fn unbound_stream_outcome(
 mod transport;
 pub(crate) use transport::fetch_branch;
 use transport::*;
-pub(crate) use transport::{resolve_remote_tip, ResolvedRemoteTip};
+pub(crate) use transport::{resolve_remote_tip_with_context, ResolvedRemoteTip};
 pub(crate) use transport::{run_push_with_context, validate_push_preconditions};
 
 #[cfg(test)]

@@ -8,25 +8,22 @@ pub(crate) struct ResolvedRemoteTip {
     pub head: Oid,
 }
 
-pub(crate) fn resolve_remote_tip(
-    requested_root: &Path,
+pub(crate) fn resolve_remote_tip_with_context(
+    context: &WorkspaceContext,
+    timestamp: &str,
     expected_binding: Option<&str>,
     live_fetch: bool,
 ) -> Result<ResolvedRemoteTip, RemoteSyncError> {
-    let repository = GitRepository::discover(requested_root).map_err(git_error)?;
-    let timestamp = timestamp_now()?;
-    let context = cli_workspace_from_repository(repository, timestamp.clone())
-        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
     let options = PushOptions {
         expected_binding: expected_binding
             .map(parse_expected_binding_value)
             .transpose()?,
         ..Default::default()
     };
-    let target = resolve_push_target(&context, &timestamp, &options)?;
+    let target = resolve_push_target(context, timestamp, &options)?;
     let head = context.repository.head_commit().map_err(git_error)?;
     let tip = if live_fetch {
-        validate_remote(&context, &target.remote)?;
+        validate_remote(context, &target.remote)?;
         fetch_branch(&context.repository, &target.remote, &target.branch)?
     } else {
         match context

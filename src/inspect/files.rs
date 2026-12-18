@@ -246,7 +246,7 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
     let pending_path = context.store.pending_path();
     let (pending, _) = crate::sidecar::read_pending(
         &pending_path,
-        crate::workspace::default_pending_state(timestamp),
+        crate::workspace::default_pending_state(timestamp.clone()),
     )
     .map_err(|error| FilesError::Failed(error.to_string()))?;
 
@@ -434,8 +434,8 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
     }
 
     let remote_comparison = resolve_status_remote_comparison(
-        repository,
-        requested_root,
+        &context,
+        &timestamp,
         parsed.revision.as_deref(),
         parsed.live_upstream,
         parsed.binding.as_deref(),
@@ -566,8 +566,8 @@ fn current_timestamp() -> Result<String, FilesError> {
 }
 
 fn resolve_status_remote_comparison(
-    repository: &GitRepository,
-    requested_root: &Path,
+    context: &crate::workspace_init::WorkspaceContext,
+    timestamp: &str,
     revision: Option<&str>,
     live_upstream: bool,
     binding: Option<&str>,
@@ -576,17 +576,24 @@ fn resolve_status_remote_comparison(
         Some("none") => Ok(Some(None)),
         Some(rev) => {
             if let Some(binding) = binding {
-                crate::remote_sync::resolve_remote_tip(requested_root, Some(binding), false)
-                    .map_err(|error| FilesError::Failed(error.to_string()))?;
+                crate::remote_sync::resolve_remote_tip_with_context(
+                    context,
+                    timestamp,
+                    Some(binding),
+                    false,
+                )
+                .map_err(|error| FilesError::Failed(error.to_string()))?;
             }
-            let oid = repository.resolve_commitish(rev).map_err(|error| {
+            let oid = context.repository.resolve_commitish(rev).map_err(|error| {
                 FilesError::Invalid(format!("cannot resolve revision @{rev}: {error}"))
             })?;
             Ok(Some(Some(oid)))
         }
         None if live_upstream => {
-            let resolved = crate::remote_sync::resolve_remote_tip(requested_root, binding, true)
-                .map_err(|error| FilesError::Failed(error.to_string()))?;
+            let resolved = crate::remote_sync::resolve_remote_tip_with_context(
+                context, timestamp, binding, true,
+            )
+            .map_err(|error| FilesError::Failed(error.to_string()))?;
             Ok(Some(resolved.tip))
         }
         None => Ok(None),
