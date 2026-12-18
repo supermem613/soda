@@ -778,6 +778,37 @@ mod p5 {
             .id()
             .to_string();
         assert_eq!(new_origin_tip, committed);
+
+        // Exercise multi-commit packfile creation with parallel packbuilder and lease validation.
+        fs::write(fixture.root.join("tracked.txt"), b"p5-multi-commit-1\n")?;
+        let (code, stdout, stderr) = fixture.raw(&["submit", "-d", "P5 local 1", "tracked.txt"]);
+        assert_eq!(code, 0, "local submit 1 failed: {stdout} {stderr}");
+        fs::write(fixture.root.join("tracked.txt"), b"p5-multi-commit-2\n")?;
+        let (code, stdout, stderr) = fixture.raw(&[
+            "submit",
+            "-d",
+            "P5 multi-commit leased push",
+            "-p",
+            "-e",
+            &new_origin_tip,
+            "-b",
+            "origin/main",
+            "tracked.txt",
+        ]);
+        assert_eq!(
+            code, 0,
+            "multi-commit leased push failed: {stdout} {stderr}"
+        );
+        let output2: Value = serde_json::from_str(&stdout)?;
+        let committed2 = output2["data"][0]["commit"]
+            .as_str()
+            .ok_or("second submit -p missing commit")?;
+        let final_origin_tip = Repository::open(&fixture.origin)?
+            .find_reference("refs/heads/main")?
+            .peel_to_commit()?
+            .id()
+            .to_string();
+        assert_eq!(final_origin_tip, committed2);
         Ok(())
     }
 }

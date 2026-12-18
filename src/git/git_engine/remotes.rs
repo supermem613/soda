@@ -1643,6 +1643,8 @@ pub(super) fn push_remote_with_provider(
         });
     }
     let mut options = PushOptions::new();
+    // WHY: libgit2 defaults pb_parallelism to 1 (single-threaded); 0 auto-detects CPU threads to match git push pack.threads.
+    options.packbuilder_parallelism(0);
     options.remote_callbacks(callbacks);
     let effective_url = remote
         .pushurl()
