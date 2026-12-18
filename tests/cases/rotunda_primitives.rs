@@ -1,5 +1,6 @@
 use git2::{Oid, Repository, RepositoryInitOptions, Signature};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use soda_rs::{render_at, CliOutput, SUCCESS_EXIT_CODE};
 use std::collections::BTreeSet;
 use std::fs;
@@ -7,6 +8,13 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use uuid::Uuid;
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
 
 struct RotundaFixture {
     root: PathBuf,
@@ -188,6 +196,19 @@ fn run_sd(root: &Path, args: &[&str], stdin_bytes: Option<&[u8]>) -> io::Result<
         }
     }
     child.wait_with_output()
+}
+
+fn render_at_with_stdin(root: &Path, args: &[&str], stdin_bytes: &[u8]) -> io::Result<CliOutput> {
+    let output = run_sd(root, args, Some(stdin_bytes))?;
+    Ok(CliOutput {
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        exit_code: output
+            .status
+            .code()
+            .and_then(|code| u8::try_from(code).ok())
+            .unwrap_or(1),
+    })
 }
 
 fn collect_opened_paths(value: &Value) -> BTreeSet<String> {
@@ -790,6 +811,353 @@ fn submit_push_binding_mismatch_fails_before_creating_local_commit(
         b_without_p.status.code(),
         Some(1),
         "sd submit -b without -p must exit 1"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn push_preview_resolves_live_remote_tip_and_absent_branch(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = RotundaRemoteFixture::new()?;
+    let client = fixture.client();
+
+    let bare = Repository::open_bare(&fixture.origin).map_err(io::Error::other)?;
+    let base_commit = bare.find_commit(fixture.c0).map_err(io::Error::other)?;
+    let base_tree = base_commit.tree().map_err(io::Error::other)?;
+    let remote_blob = bare
+        .blob(b"advanced remote tip\n")
+        .map_err(io::Error::other)?;
+    let mut tree_builder = bare
+        .treebuilder(Some(&base_tree))
+        .map_err(io::Error::other)?;
+    tree_builder
+        .insert("a.txt", remote_blob, 0o100644)
+        .map_err(io::Error::other)?;
+    let new_tree_id = tree_builder.write().map_err(io::Error::other)?;
+    drop(tree_builder);
+    let new_tree = bare.find_tree(new_tree_id).map_err(io::Error::other)?;
+    let signature = Signature::now("Soda Rotunda Remote", "rotunda-remote@example.invalid")
+        .map_err(io::Error::other)?;
+    let new_origin_oid = bare
+        .commit(
+            Some("refs/heads/main"),
+            &signature,
+            &signature,
+            "advance origin main live",
+            &new_tree,
+            &[&base_commit],
+        )
+        .map_err(io::Error::other)?;
+    drop(new_tree);
+    drop(base_tree);
+    drop(base_commit);
+    drop(bare);
+
+    let client_repository = Repository::open(&client).map_err(io::Error::other)?;
+    assert_eq!(
+        client_repository
+            .refname_to_id("refs/remotes/origin/main")
+            .map_err(io::Error::other)?,
+        fixture.c0,
+        "the local origin/main tracking ref must remain stale"
+    );
+    drop(client_repository);
+
+    let preview = render_at(&client, ["push", "-n"]);
+    let preview_data = expect_success_json(&preview, "push preview")?;
+    let preview_item = preview_data
+        .as_array()
+        .and_then(|items| items.first())
+        .ok_or_else(|| io::Error::other("push preview data must be a non-empty array"))?;
+    assert_eq!(
+        preview_item["remoteTip"],
+        serde_json::json!(new_origin_oid.to_string())
+    );
+    assert_eq!(preview_item["behind"], serde_json::json!(1));
+    assert_eq!(preview_item["branch"], serde_json::json!("main"));
+    assert_eq!(preview_item["upstream"], serde_json::json!("origin/main"));
+
+    let absent_binding = render_at(&client, ["push", "-n", "-b", "origin/other"]);
+    assert_ne!(
+        absent_binding.exit_code, SUCCESS_EXIT_CODE,
+        "push preview with an absent binding must fail"
+    );
+
+    let help = render_at(&client, ["help", "push"]);
+    let help_text = format!("{}{}", help.stdout, help.stderr).to_ascii_lowercase();
+    assert!(
+        help_text.contains("live"),
+        "sd help push must mention live remote tip resolution: {help_text}"
+    );
+    let schema = render_at(&client, ["schema", "push"]);
+    let schema_text = format!("{}{}", schema.stdout, schema.stderr).to_ascii_lowercase();
+    assert!(
+        schema_text.contains("live"),
+        "sd schema push must mention live remote tip resolution: {schema_text}"
+    );
+
+    let created = render_at(&client, ["stream", "create", "feat"]);
+    let _ = expect_success_json(&created, "create feat stream")?;
+    let bound = render_at(&client, ["stream", "bind", "origin/new-branch"]);
+    let _ = expect_success_json(&bound, "bind absent new-branch")?;
+    let absent_preview = render_at(&client, ["push", "-n"]);
+    let absent_data = expect_success_json(&absent_preview, "absent branch push preview")?;
+    let absent_item = absent_data
+        .as_array()
+        .and_then(|items| items.first())
+        .ok_or_else(|| io::Error::other("absent push preview data must be a non-empty array"))?;
+    assert!(
+        absent_item.get("remoteTip").is_none() || absent_item["remoteTip"].is_null(),
+        "absent remote branch must not report an existing remoteTip: {absent_item}"
+    );
+    assert_eq!(absent_item["status"], serde_json::json!("preview"));
+    assert_eq!(
+        absent_item["upstream"],
+        serde_json::json!("origin/new-branch")
+    );
+
+    Ok(())
+}
+
+#[test]
+fn history_outgoing_full_history_includes_merge_side_branch_and_content_hashes(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = RotundaRemoteFixture::new()?;
+    let client = fixture.client();
+    let client_repository = Repository::open(&client).map_err(io::Error::other)?;
+    let base_commit = client_repository
+        .find_commit(fixture.c0)
+        .map_err(io::Error::other)?;
+    let base_tree = base_commit.tree().map_err(io::Error::other)?;
+
+    let secret_blob = client_repository
+        .blob(b"line1\nline2\n")
+        .map_err(io::Error::other)?;
+    let binary_blob = client_repository
+        .blob(&[0xff, 0x00, 0x0a])
+        .map_err(io::Error::other)?;
+    let mut side_directory = client_repository
+        .treebuilder(None)
+        .map_err(io::Error::other)?;
+    side_directory
+        .insert("secret.txt", secret_blob, 0o100644)
+        .map_err(io::Error::other)?;
+    side_directory
+        .insert("bin.dat", binary_blob, 0o100644)
+        .map_err(io::Error::other)?;
+    let side_directory_id = side_directory.write().map_err(io::Error::other)?;
+    drop(side_directory);
+    let mut side_builder = client_repository
+        .treebuilder(Some(&base_tree))
+        .map_err(io::Error::other)?;
+    side_builder
+        .insert("side", side_directory_id, 0o040000)
+        .map_err(io::Error::other)?;
+    let side_tree_id = side_builder.write().map_err(io::Error::other)?;
+    drop(side_builder);
+    let side_tree = client_repository
+        .find_tree(side_tree_id)
+        .map_err(io::Error::other)?;
+    let signature = Signature::now("Soda Rotunda Remote", "rotunda-remote@example.invalid")
+        .map_err(io::Error::other)?;
+    let side_oid = client_repository
+        .commit(
+            None,
+            &signature,
+            &signature,
+            "side branch commit",
+            &side_tree,
+            &[&base_commit],
+        )
+        .map_err(io::Error::other)?;
+    let side_commit = client_repository
+        .find_commit(side_oid)
+        .map_err(io::Error::other)?;
+
+    let merge_oid = client_repository
+        .commit(
+            Some("refs/heads/main"),
+            &signature,
+            &signature,
+            "merge side branch",
+            &base_tree,
+            &[&base_commit, &side_commit],
+        )
+        .map_err(io::Error::other)?;
+    drop(side_tree);
+    drop(base_tree);
+    drop(side_commit);
+    drop(base_commit);
+
+    let merge_commit = client_repository
+        .find_commit(merge_oid)
+        .map_err(io::Error::other)?;
+    client_repository
+        .reset(merge_commit.as_object(), git2::ResetType::Hard, None)
+        .map_err(io::Error::other)?;
+    drop(merge_commit);
+    drop(client_repository);
+
+    let history = render_at(&client, ["history", "-o"]);
+    let data = expect_success_json(&history, "full outgoing history")?;
+    assert_eq!(data["head"], serde_json::json!(merge_oid.to_string()));
+    assert_eq!(data["base"], serde_json::json!(fixture.c0.to_string()));
+    assert_eq!(data["fullHistory"], serde_json::json!(true));
+    assert_eq!(data["remote"], serde_json::json!("origin"));
+    assert_eq!(data["remoteBranch"], serde_json::json!("main"));
+
+    let commits = data["commits"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("history data.commits must be an array"))?;
+
+    fn commit_oid(record: &Value) -> Option<&str> {
+        for key in ["oid", "sha", "id", "commit"] {
+            if let Some(value) = record.get(key).and_then(Value::as_str) {
+                return Some(value);
+            }
+        }
+        None
+    }
+
+    fn find_commit<'a>(commits: &'a [Value], oid: &str) -> Option<&'a Value> {
+        commits
+            .iter()
+            .find(|record| commit_oid(record) == Some(oid))
+    }
+
+    let side_record = find_commit(commits, &side_oid.to_string())
+        .ok_or_else(|| io::Error::other(format!("history omitted side commit {side_oid}")))?;
+    let merge_record = find_commit(commits, &merge_oid.to_string())
+        .ok_or_else(|| io::Error::other(format!("history omitted merge commit {merge_oid}")))?;
+    assert_eq!(
+        merge_record["parents"],
+        serde_json::json!([fixture.c0.to_string(), side_oid.to_string()])
+    );
+
+    let side_files = side_record["files"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("side commit data.files must be an array"))?;
+    let secret = side_files
+        .iter()
+        .find(|file| file["path"] == serde_json::json!("side/secret.txt"))
+        .ok_or_else(|| io::Error::other("side/secret.txt missing from side commit"))?;
+    assert_eq!(secret["status"], serde_json::json!("added"));
+    let secret_blob_oid = secret["blobOid"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("side/secret.txt blobOid missing"))?;
+    assert_eq!(secret_blob_oid.len(), 40);
+    assert!(secret_blob_oid.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert_eq!(
+        secret["sha256"],
+        serde_json::json!(sha256_hex(b"line1\nline2\n"))
+    );
+    assert_eq!(
+        secret["crlfSha256"],
+        serde_json::json!(sha256_hex(b"line1\r\nline2\r\n"))
+    );
+
+    let binary = side_files
+        .iter()
+        .find(|file| file["path"] == serde_json::json!("side/bin.dat"))
+        .ok_or_else(|| io::Error::other("side/bin.dat missing from side commit"))?;
+    assert_eq!(binary["status"], serde_json::json!("added"));
+    let binary_blob_oid = binary["blobOid"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("side/bin.dat blobOid missing"))?;
+    assert_eq!(binary_blob_oid.len(), 40);
+    assert!(binary_blob_oid.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert_eq!(
+        binary["sha256"],
+        serde_json::json!(sha256_hex(&[0xff, 0x00, 0x0a]))
+    );
+    assert!(binary.get("crlfSha256").is_none());
+
+    let line_history = render_at(&client, ["history", "-o", "-l"]);
+    let line_data = expect_success_json(&line_history, "line-history outgoing history")?;
+    let line_commits = line_data["commits"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("line history data.commits must be an array"))?;
+
+    let range_history = render_at(
+        &client,
+        ["history", "-o", "-r", fixture.c0.to_string().as_str()],
+    );
+    let range_data = expect_success_json(&range_history, "range outgoing history")?;
+    let range_commits = range_data["commits"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("range history data.commits must be an array"))?;
+
+    let collect = |items: &[Value]| {
+        items
+            .iter()
+            .filter_map(commit_oid)
+            .map(str::to_owned)
+            .collect::<BTreeSet<String>>()
+    };
+    let expected_commits = BTreeSet::from([merge_oid.to_string(), side_oid.to_string()]);
+    assert_eq!(collect(commits), expected_commits);
+    assert_eq!(collect(line_commits), expected_commits);
+    assert_eq!(collect(range_commits), expected_commits);
+
+    Ok(())
+}
+
+#[test]
+fn history_outgoing_supports_path_list_stdin_binding_guard_and_none_base(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = RotundaRemoteFixture::new()?;
+    let client = fixture.client();
+    fs::create_dir_all(client.join("docs"))?;
+    fs::write(client.join("docs/[v1].md"), b"alpha\n")?;
+    let commit_one = run_sd(&client, &["submit", "-d", "add literal filename"], None)?;
+    let _ = expect_binary_success(&commit_one, "submit literal filename")?;
+
+    fs::write(client.join("other.txt"), b"beta\n")?;
+    let commit_two = run_sd(&client, &["submit", "-d", "add other file"], None)?;
+    let _ = expect_binary_success(&commit_two, "submit other filename")?;
+
+    let filtered = render_at_with_stdin(
+        &client,
+        &["history", "-o", "-f", "-", "-0"],
+        b"docs/[v1].md\0",
+    )?;
+    let filtered_data = expect_success_json(&filtered, "literal history path filter")?;
+    let filtered_commits = filtered_data["commits"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("filtered data.commits must be an array"))?;
+    assert_eq!(filtered_commits.len(), 1);
+    let filtered_files = filtered_commits[0]["files"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("filtered commit files must be an array"))?;
+    assert_eq!(filtered_files.len(), 1);
+    assert_eq!(filtered_files[0]["path"], serde_json::json!("docs/[v1].md"));
+
+    let none_history = render_at(&client, ["history", "-o", "-r", "none"]);
+    let none_data = expect_success_json(&none_history, "history with no base")?;
+    assert_eq!(none_data["base"], Value::Null);
+    let none_commits = none_data["commits"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("none-base data.commits must be an array"))?;
+    assert!(
+        none_commits.len() >= 3,
+        "none base must include the initial root and both submit commits"
+    );
+
+    let wrong_binding = run_sd(&client, &["history", "-o", "-b", "origin/wrong"], None)?;
+    assert_ne!(
+        wrong_binding.status.code(),
+        Some(SUCCESS_EXIT_CODE as i32),
+        "history binding mismatch must fail"
+    );
+    let binding_error = format!(
+        "{}{}",
+        String::from_utf8_lossy(&wrong_binding.stdout),
+        String::from_utf8_lossy(&wrong_binding.stderr)
+    );
+    assert!(
+        binding_error.contains("binding mismatch"),
+        "history -b mismatch must mention binding mismatch: {binding_error}"
     );
 
     Ok(())

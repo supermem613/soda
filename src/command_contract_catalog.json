@@ -497,7 +497,7 @@
       "path": [
         "push"
       ],
-      "help": "Usage: sd push [options] [branch]\n\nPublish the current stream. Use -e <oid|none> to require the caller-verified\nremote tip, and -b <remote>/<branch> to require the stream binding. With -f,\npermit a history rewrite only when the expected tip still matches. A changed\nremote tip stops publication. Existing publication policy and hooks still apply.\n\nOptions:\n  -r <remote>           remote to publish to (default: 'origin')\n  -n                    preview without pushing\n  -f                    permit a rewrite with a matching remote-tip lease\n  -t <branch>           explicit integration target branch for a named stream\n  -e <oid|none>         require the caller-verified remote tip (40-char hex OID or none)\n  -b <remote>/<branch>  require the resolved stream remote and branch binding\n  -h                    display help for command\n",
+      "help": "Usage: sd push [options] [branch]\n\nPublish the current stream. Use -e <oid|none> to require the caller-verified\nremote tip, and -b <remote>/<branch> to require the stream binding. With -f,\npermit a history rewrite only when the expected tip still matches. A changed\nremote tip stops publication. Existing publication policy and hooks still apply.\nWith -n, perform a live remote fetch and return the live remoteTip; remoteTip is\nomitted when the resolved remote branch is absent.\n\nOptions:\n  -r <remote>           remote to publish to (default: 'origin')\n  -n                    live-fetch preview without pushing\n  -f                    permit a rewrite with a matching remote-tip lease\n  -t <branch>           explicit integration target branch for a named stream\n  -e <oid|none>         require the caller-verified remote tip (40-char hex OID or none)\n  -b <remote>/<branch>  require the resolved stream remote and branch binding\n  -h                    display help for command\n",
       "arguments": [
         {
           "name": "branch",
@@ -757,10 +757,19 @@
       "path": [
         "history"
       ],
-      "help": "Usage: sd history [options]\n\nConsolidated code history: your streams and a bounded submitted tail\n\nOptions:\n  -m <count>  max number of submitted changes to include\n  -h          display help for command\n",
-      "arguments": [],
+      "help": "Usage: sd history [options] [paths...]\n\nConsolidated code history: your streams and a bounded submitted tail.\nWith -o, inspect full outgoing commit history against the live or local remote tip.\n\nOptions:\n  -m <count>            max submitted changes, or cap after outgoing path filtering\n  -o                    inspect full-history outgoing commits\n  -r <rev|none>         outgoing base revision; none walks to root\n  -l                    local-only outgoing base resolution (skip live fetch)\n  -b <remote>/<branch>  require the resolved outgoing remote binding\n  -f <file|->           read literal path filters from a file or stdin\n  -0                    with -f, parse path list as NUL-delimited\n  -h                    display help for command\n",
+      "arguments": [
+        {
+          "name": "paths",
+          "required": false,
+          "variadic": true
+        }
+      ],
       "valueFlags": [
-        "-m"
+        "-m",
+        "-r",
+        "-b",
+        "-f"
       ]
     },
     {

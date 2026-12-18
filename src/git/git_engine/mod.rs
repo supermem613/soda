@@ -1728,6 +1728,7 @@ mod trees_and_blobs;
 mod worktrees_and_status;
 
 use helpers::*;
+pub use history_and_refs::{OutgoingCommitFile, OutgoingCommitRecord};
 use remotes::*;
 pub(crate) use trees_and_blobs::{CheckoutIndexFormReader, CheckoutWorktreeFormSession};
 

@@ -2996,7 +2996,7 @@
       "path": [
         "push"
       ],
-      "summary": "Publish the current stream. Use -e for a caller-verified expected-tip lease, -b for a resolved stream binding guard, and -f only for an explicit history rewrite.",
+      "summary": "Publish the current stream. Use -n for a live-fetched remoteTip preview, -e for a caller-verified expected-tip lease, -b for a resolved stream binding guard, and -f only for an explicit history rewrite.",
       "effect": "network",
       "input": {
         "positionals": [
@@ -3038,7 +3038,7 @@
           {
             "name": "-n",
             "type": "boolean",
-            "summary": "Preview."
+            "summary": "Perform a live remote fetch for preview and return remoteTip when the resolved remote branch exists; omit remoteTip when absent."
           }
         ]
       },
@@ -3057,7 +3057,7 @@
         "push -f -n",
         "push -f"
       ],
-      "description": "Push publishes a sidequest stream through its binding: `sd push <branch>` explicitly establishes or changes the stream binding, while argumentless `sd push` publishes using the stored branch and remote binding. `sd push -e <oid|none>` supplies a caller-verified expected-tip lease; a 40-character hex OID must match the fetched remote tip, while none requires the destination ref to be absent. `sd push -b <remote>/<branch>` fails closed unless the resolved target still matches that binding. `sd push -t <target>` records explicit target provenance in the existing PR metadata fields. When `-t` is omitted, push preserves an existing recorded target; only a stream with no recorded target falls back to the repository default and records repo-default provenance. Push branch and remote arguments follow push binding/publication rules; the sidequest safeguard that rejects alternate branches or remotes applies to pull before fetch, not to push. On the reserved default stream, `sd push <branch>` refuses; bind with `sd stream bind origin/<branch>` then run argumentless `sd push`.",
+      "description": "Push publishes a sidequest stream through its binding: `sd push <branch>` explicitly establishes or changes the stream binding, while argumentless `sd push` publishes using the stored branch and remote binding. `sd push -n` performs a live fetch and returns the live remoteTip in preview output; remoteTip is omitted when the resolved remote branch is absent. `sd push -e <oid|none>` supplies a caller-verified expected-tip lease; a 40-character hex OID must match the fetched remote tip, while none requires the destination ref to be absent. `sd push -b <remote>/<branch>` fails closed unless the resolved target still matches that binding. `sd push -t <target>` records explicit target provenance in the existing PR metadata fields. When `-t` is omitted, push preserves an existing recorded target; only a stream with no recorded target falls back to the repository default and records repo-default provenance. Push branch and remote arguments follow push binding/publication rules; the sidequest safeguard that rejects alternate branches or remotes applies to pull before fetch, not to push. On the reserved default stream, `sd push <branch>` refuses; bind with `sd stream bind origin/<branch>` then run argumentless `sd push`.",
       "labeledExamples": [
         {
           "label": "Explicit branch binding",
@@ -4512,29 +4512,74 @@
       "path": [
         "history"
       ],
-      "summary": "Consolidated code history: streams plus a bounded submitted tail.",
+      "summary": "Consolidated code history: streams plus a bounded submitted tail, or full-history outgoing commit inspection with -o.",
       "effect": "read",
       "input": {
-        "positionals": [],
+        "positionals": [
+          {
+            "name": "paths",
+            "required": false,
+            "variadic": true
+          }
+        ],
         "flags": [
           {
             "name": "-m",
             "type": "string",
             "value": "<count>",
-            "summary": "Max submitted changes."
+            "summary": "Max submitted changes, applied after outgoing path filtering."
+          },
+          {
+            "name": "-o",
+            "type": "boolean",
+            "summary": "Inspect full-history outgoing commits."
+          },
+          {
+            "name": "-r",
+            "type": "string",
+            "value": "<rev|none>",
+            "summary": "Explicit outgoing base revision; none has no base."
+          },
+          {
+            "name": "-l",
+            "type": "boolean",
+            "summary": "Disable live remote fetch and use the local remote-tracking ref."
+          },
+          {
+            "name": "-b",
+            "type": "string",
+            "value": "<remote>/<branch>",
+            "summary": "Require the resolved outgoing remote and branch binding."
+          },
+          {
+            "name": "-f",
+            "type": "string",
+            "value": "<file|->",
+            "summary": "Read literal repository path filters from a file or stdin."
+          },
+          {
+            "name": "-0",
+            "type": "boolean",
+            "summary": "Read -f input as NUL-delimited paths."
           }
         ]
       },
       "output": {
         "documented": true,
-        "schema": "{ streams: { name, current, ahead, remote?, remoteBranch?, commits: { sha, subject }[] }[], submitted: { cl, date, user, description }[] }"
+        "schema": "{ streams: { name, current, ahead, remote?, remoteBranch?, commits: { sha, subject }[] }[], submitted: { cl, date, user, description }[] } | { head: oid, base: oid|null, remote: string, remoteBranch: string, fullHistory: true, commits: [{ commit: oid, parents: oid[], subject: string, files: [{ path: string, status: 'added'|'modified'|'deleted'|'renamed'|'copied'|'typechange', blobOid: oid|null, sha256: hex|null, crlfSha256?: hex }] }] }"
       },
       "examples": [
         "history",
-        "history -m 10"
+        "history -m 10",
+        "history -o",
+        "history -o -l",
+        "history -o -r none",
+        "history -o -b origin/main",
+        "history -o -f - -0",
+        "history -o src/... pkg/*.rs"
       ],
       "aliases": [],
-      "description": "Consolidated code history: streams plus a bounded submitted tail.",
+      "description": "Consolidated code history: streams plus a bounded submitted tail in the legacy form. With -o, return full outgoing commit inspection: live by default, or local-only with -l, with an optional explicit base from -r, a binding guard from -b, literal path-list filtering from -f/-0, and positional literal or selector path filtering.",
       "labeledExamples": [
         {
           "label": "Run",
@@ -4548,7 +4593,13 @@
         }
       ],
       "criticalCases": [
-        "Consolidated code history: streams plus a bounded submitted tail."
+        "Legacy history without -o preserves the streams and bounded submitted-tail output.",
+        "-o returns full outgoing history, including merge commits, with per-file blobOid, sha256, and optional crlfSha256.",
+        "-r <rev|none> selects the outgoing base; none means no base, while -l disables live fetching.",
+        "-l cannot be combined with -r, and -0 requires -f.",
+        "-b <remote>/<branch> validates the resolved outgoing binding.",
+        "-f reads literal repository paths and positional paths support normalized literals and selectors.",
+        "-m is applied after outgoing path filtering."
       ],
       "pitfalls": [
         "Use `sd help` for command-specific guidance."

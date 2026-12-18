@@ -1,5 +1,51 @@
 use super::*;
 
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedRemoteTip {
+    pub remote: String,
+    pub branch: String,
+    pub tip: Option<Oid>,
+    pub head: Oid,
+}
+
+pub(crate) fn resolve_remote_tip(
+    requested_root: &Path,
+    expected_binding: Option<&str>,
+    live_fetch: bool,
+) -> Result<ResolvedRemoteTip, RemoteSyncError> {
+    let repository = GitRepository::discover(requested_root).map_err(git_error)?;
+    let timestamp = timestamp_now()?;
+    let context = cli_workspace_from_repository(repository, timestamp.clone())
+        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    let options = PushOptions {
+        expected_binding: expected_binding
+            .map(parse_expected_binding_value)
+            .transpose()?,
+        ..Default::default()
+    };
+    let target = resolve_push_target(&context, &timestamp, &options)?;
+    let head = context.repository.head_commit().map_err(git_error)?;
+    let tip = if live_fetch {
+        validate_remote(&context, &target.remote)?;
+        fetch_branch(&context.repository, &target.remote, &target.branch)?
+    } else {
+        match context
+            .repository
+            .resolve_commitish(&format!("refs/remotes/{}/{}", target.remote, target.branch))
+        {
+            Ok(oid) => Some(oid),
+            Err(GitRepositoryError::Reference(details)) if details.code == "NotFound" => None,
+            Err(error) => return Err(git_error(error)),
+        }
+    };
+    Ok(ResolvedRemoteTip {
+        remote: target.remote,
+        branch: target.branch,
+        tip,
+        head,
+    })
+}
+
 pub(super) fn rebase_unbound_stream(
     context: &WorkspaceContext,
     timestamp: &str,
@@ -877,6 +923,40 @@ pub(super) fn resolve_stream_target(
         allow_branch_override,
         restrict_named_target,
     )
+}
+
+pub(super) fn resolve_push_target(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    options: &PushOptions,
+) -> Result<StreamTarget, RemoteSyncError> {
+    let target = resolve_target(
+        context,
+        timestamp,
+        options.remote.as_deref(),
+        options.branch.as_deref(),
+        options.branch.is_some(),
+        false,
+    )?;
+    if let Some((ref expected_remote, ref expected_branch)) = options.expected_binding {
+        if target.remote != *expected_remote || target.branch != *expected_branch {
+            return Err(RemoteSyncError::Failed(format!(
+                "push binding mismatch: expected {expected_remote}/{expected_branch}, actual {}/{}",
+                target.remote, target.branch
+            )));
+        }
+    }
+    if target.stream == DEFAULT_STREAM && options.branch.is_some() {
+        return Err(RemoteSyncError::Invalid(
+            "'push <branch>' is only valid for a named stream".to_owned(),
+        ));
+    }
+    if target.stream == DEFAULT_STREAM && options.target.is_some() {
+        return Err(RemoteSyncError::Invalid(
+            "'-t' is only valid for a named stream".to_owned(),
+        ));
+    }
+    Ok(target)
 }
 
 pub(super) fn resolve_target_with_binding(

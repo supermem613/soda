@@ -2146,6 +2146,34 @@ impl OracleDriver for P4OracleDriver {
 }
 
 #[test]
+fn p3_history_outgoing_full_history_includes_file_hashes() -> TestResult {
+    let fixture = GoldenFixture::new(&[("tracked.txt", "seed\n")])?;
+    fixture.sd_json(&["init"])?;
+    fixture.write("tracked.txt", "outgoing\nline two\n")?;
+    fixture.sd_json(&["submit", "-d", "P3 outgoing full history"])?;
+
+    let result = fixture.sd_json(&["history", "-o", "-l", "-m", "10"])?;
+    assert_eq!(result["fullHistory"], true);
+    assert_eq!(result["base"], serde_json::Value::Null);
+    let commits = result["commits"]
+        .as_array()
+        .ok_or("history commits array")?;
+    let commit = commits
+        .iter()
+        .find(|record| record["subject"] == "P3 outgoing full history")
+        .ok_or("outgoing submitted commit missing")?;
+    let file = commit["files"]
+        .as_array()
+        .and_then(|files| files.iter().find(|record| record["path"] == "tracked.txt"))
+        .ok_or("tracked.txt outgoing file missing")?;
+    assert_eq!(file["status"], "modified");
+    assert!(file["blobOid"].is_string());
+    assert!(file["sha256"].is_string());
+    assert!(file["crlfSha256"].is_string());
+    Ok(())
+}
+
+#[test]
 fn p4_oracle_write_trace() -> TestResult {
     let mut driver = P4OracleDriver::new()?;
     let actions = [

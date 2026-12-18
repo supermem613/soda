@@ -1262,6 +1262,7 @@ mod transport;
 pub(crate) use transport::fetch_branch;
 pub(crate) use transport::validate_push_preconditions;
 use transport::*;
+pub(crate) use transport::{resolve_remote_tip, ResolvedRemoteTip};
 
 #[cfg(test)]
 mod tests;

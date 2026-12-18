@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::git_engine::{GitRepository, GitRepositoryError};
+use crate::remote_sync::{resolve_remote_tip, ResolvedRemoteTip};
 
 const DEFAULT_STREAM: &str = "default";
 
@@ -54,6 +55,15 @@ impl fmt::Display for HistoryError {
 impl std::error::Error for HistoryError {}
 
 pub fn run(args: &[String], requested_root: &Path) -> Result<Value, HistoryError> {
+    let parsed = parse_history_args(args)?;
+    if parsed.outgoing {
+        return run_outgoing(parsed, requested_root);
+    }
+
+    run_legacy(args, requested_root)
+}
+
+fn run_legacy(args: &[String], requested_root: &Path) -> Result<Value, HistoryError> {
     let limit = parse_args(args)?;
 
     let repository = GitRepository::discover(requested_root)
@@ -300,6 +310,219 @@ fn parse_oid(name: &str, field: &str, value: &str) -> Result<Oid, HistoryError> 
             error.message()
         ))
     })
+}
+
+#[derive(Debug, Default)]
+struct HistoryArgs {
+    outgoing: bool,
+    maximum: Option<usize>,
+    revision: Option<String>,
+    local_only: bool,
+    binding: Option<String>,
+    path_source: Option<String>,
+    nul_delimited: bool,
+    paths: Vec<String>,
+}
+
+fn parse_history_args(args: &[String]) -> Result<HistoryArgs, HistoryError> {
+    let mut parsed = HistoryArgs::default();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-m" => {
+                index += 1;
+                let value = args.get(index).ok_or_else(|| {
+                    HistoryError::Invalid("usage: history [-m <count>]".to_owned())
+                })?;
+                if !value.is_empty() {
+                    parsed.maximum = Some(
+                        crate::filelog::parse_maximum(value)
+                            .map_err(|error| HistoryError::Invalid(error.to_string()))?,
+                    );
+                }
+            }
+            "-o" => parsed.outgoing = true,
+            "-r" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| HistoryError::Invalid("-r requires <rev|none>".to_owned()))?;
+                if parsed.revision.replace(value.to_owned()).is_some() {
+                    return Err(HistoryError::Invalid(
+                        "history accepts at most one -r".to_owned(),
+                    ));
+                }
+            }
+            "-l" => parsed.local_only = true,
+            "-b" => {
+                index += 1;
+                let value = args.get(index).ok_or_else(|| {
+                    HistoryError::Invalid("-b requires <remote>/<branch>".to_owned())
+                })?;
+                if parsed.binding.replace(value.to_owned()).is_some() {
+                    return Err(HistoryError::Invalid(
+                        "history accepts at most one -b".to_owned(),
+                    ));
+                }
+            }
+            "-f" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| HistoryError::Invalid("-f requires <file|->".to_owned()))?;
+                if parsed.path_source.replace(value.to_owned()).is_some() {
+                    return Err(HistoryError::Invalid(
+                        "history accepts at most one -f".to_owned(),
+                    ));
+                }
+            }
+            "-0" => parsed.nul_delimited = true,
+            "--" => {
+                parsed.paths.extend(args[index + 1..].iter().cloned());
+                break;
+            }
+            value if value.starts_with('-') => {
+                return Err(HistoryError::Invalid(
+                    "usage: history [-m <count>]".to_owned(),
+                ));
+            }
+            value => parsed.paths.push(value.to_owned()),
+        }
+        index += 1;
+    }
+    Ok(parsed)
+}
+
+fn run_outgoing(args: HistoryArgs, requested_root: &Path) -> Result<Value, HistoryError> {
+    if args.local_only && args.revision.is_some() {
+        return Err(HistoryError::Invalid(
+            "-l cannot be used with -r".to_owned(),
+        ));
+    }
+    if args.nul_delimited && args.path_source.is_none() {
+        return Err(HistoryError::Invalid("-0 requires -f <file|->".to_owned()));
+    }
+
+    let repository = GitRepository::discover(requested_root)
+        .map_err(|error| HistoryError::Failed(error.to_string()))?;
+    let live_fetch = !args.local_only && args.binding.is_none();
+    let resolved: ResolvedRemoteTip =
+        resolve_remote_tip(requested_root, args.binding.as_deref(), live_fetch)
+            .map_err(|error| HistoryError::Failed(error.to_string()))?;
+
+    let base = match args.revision.as_deref() {
+        None => resolved.tip,
+        Some("none") => None,
+        Some(revision) => Some(
+            repository
+                .resolve_commitish(revision)
+                .map_err(|error| HistoryError::Failed(error.to_string()))?,
+        ),
+    };
+
+    let repo_root = repository
+        .info()
+        .worktree
+        .as_deref()
+        .unwrap_or(requested_root);
+    let mut filters = Vec::new();
+    if let Some(source) = args.path_source.as_deref() {
+        let raw_paths =
+            crate::cli::path_list::read_path_list(source, args.nul_delimited, requested_root)
+                .map_err(|error| match error {
+                    crate::cli::path_list::PathListError::Invalid(message) => {
+                        HistoryError::Invalid(message)
+                    }
+                    crate::cli::path_list::PathListError::Failed(message) => {
+                        HistoryError::Failed(message)
+                    }
+                })?;
+        let literal_paths = crate::cli::path_list::resolve_literal_repo_paths(
+            &raw_paths,
+            repo_root,
+            requested_root,
+        )
+        .map_err(|error| match error {
+            crate::cli::path_list::PathListError::Invalid(message) => {
+                HistoryError::Invalid(message)
+            }
+            crate::cli::path_list::PathListError::Failed(message) => HistoryError::Failed(message),
+        })?;
+        filters.extend(
+            literal_paths
+                .into_iter()
+                .map(crate::path_policy::OpenedSelector::Literal),
+        );
+    }
+    for raw_path in &args.paths {
+        let selector = crate::path_policy::resolve_opened_filter_selector(
+            raw_path,
+            repo_root,
+            requested_root,
+            |_| false,
+        )
+        .map_err(|error| match error {
+            crate::path_policy::RepoRelativeLiteralError::Invalid(message) => {
+                HistoryError::Invalid(message)
+            }
+            crate::path_policy::RepoRelativeLiteralError::Failed(message) => {
+                HistoryError::Failed(message)
+            }
+        })?;
+        filters.push(selector);
+    }
+
+    let mut commits = repository
+        .list_outgoing_commits_full_history(base, resolved.head)
+        .map_err(|error| HistoryError::Failed(error.to_string()))?;
+    if !filters.is_empty() {
+        commits.retain_mut(|commit| {
+            commit
+                .files
+                .retain(|file| filters.iter().any(|filter| filter.matches(&file.path)));
+            !commit.files.is_empty()
+        });
+    }
+    if let Some(limit) = args.maximum {
+        commits.truncate(limit);
+    }
+
+    let commit_values = commits
+        .into_iter()
+        .map(|commit| {
+            let files = commit
+                .files
+                .into_iter()
+                .map(|file| {
+                    let mut value = json!({
+                        "path": file.path,
+                        "status": file.status,
+                        "blobOid": file.blob_oid.map(|oid| oid.to_string()),
+                        "sha256": file.sha256,
+                    });
+                    if let Some(crlf_sha256) = file.crlf_sha256 {
+                        value["crlfSha256"] = json!(crlf_sha256);
+                    }
+                    value
+                })
+                .collect::<Vec<_>>();
+            json!({
+                "commit": commit.oid.to_string(),
+                "parents": commit.parents.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                "subject": commit.subject,
+                "files": files,
+            })
+        })
+        .collect::<Vec<_>>();
+
+    Ok(json!({
+        "head": resolved.head.to_string(),
+        "base": base.map(|oid| oid.to_string()),
+        "remote": resolved.remote,
+        "remoteBranch": resolved.branch,
+        "fullHistory": true,
+        "commits": commit_values,
+    }))
 }
 
 fn parse_args(args: &[String]) -> Result<Option<usize>, HistoryError> {

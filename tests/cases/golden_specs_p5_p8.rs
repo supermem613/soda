@@ -680,6 +680,25 @@ mod p5 {
     }
 
     #[test]
+    fn p5_push_preview_returns_live_remote_tip() -> TestResult {
+        let fixture = OracleFixture::new("p5-push-preview-live-tip")?;
+        let (code, stdout, stderr) = fixture.raw(&["push", "-n"]);
+        assert_eq!(code, 0, "sd push -n failed: {stdout} {stderr}");
+        let output: Value = serde_json::from_str(&stdout)?;
+        let remote_tip = output["data"][0]["remoteTip"]
+            .as_str()
+            .ok_or("push -n preview omitted live remoteTip")?;
+        let origin = Repository::open(&fixture.origin)?;
+        let expected = origin
+            .find_reference("refs/heads/main")?
+            .peel_to_commit()?
+            .id()
+            .to_string();
+        assert_eq!(remote_tip, expected);
+        Ok(())
+    }
+
+    #[test]
     fn p5_submit_push_binding_guard() -> TestResult {
         let fixture = OracleFixture::new("p5-submit-push-binding")?;
         fs::write(fixture.root.join("tracked.txt"), PENDING_BYTES)?;

@@ -1,5 +1,34 @@
 use super::*;
 
+use sha2::{Digest, Sha256};
+
+fn outgoing_sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct OutgoingCommitFile {
+    pub path: String,
+    pub status: &'static str,
+    pub blob_oid: Option<Oid>,
+    pub sha256: Option<String>,
+    pub crlf_sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct OutgoingCommitRecord {
+    pub oid: Oid,
+    pub parents: Vec<Oid>,
+    pub subject: String,
+    pub files: Vec<OutgoingCommitFile>,
+}
+
 impl GitRepository {
     pub fn commit_subject(&self, commit: Oid) -> Result<String, GitRepositoryError> {
         let commit = self
@@ -803,6 +832,140 @@ impl GitRepository {
                 commit_value(&commit)
             })
             .collect()
+    }
+
+    pub fn list_outgoing_commits_full_history(
+        &self,
+        base: Option<Oid>,
+        tip: Oid,
+    ) -> Result<Vec<OutgoingCommitRecord>, GitRepositoryError> {
+        self.commit_start(tip)?;
+        if let Some(base) = base {
+            self.commit_start(base)?;
+            if base == tip {
+                return Ok(Vec::new());
+            }
+        }
+
+        let mut revwalk = self
+            ._repository
+            .revwalk()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        revwalk
+            .set_sorting(Sort::TOPOLOGICAL | Sort::TIME)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        revwalk
+            .push(tip)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        if let Some(base) = base {
+            revwalk
+                .hide(base)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        }
+
+        let mut records = Vec::new();
+        for oid_result in revwalk {
+            let oid =
+                oid_result.map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let commit = self
+                ._repository
+                .find_commit(oid)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let commit_tree = commit
+                .tree()
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let parent_tree = if commit.parent_count() == 0 {
+                None
+            } else {
+                let parent = commit
+                    .parent(0)
+                    .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+                Some(
+                    parent
+                        .tree()
+                        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?,
+                )
+            };
+            let mut options = DiffOptions::new();
+            options
+                .context_lines(0)
+                .force_text(true)
+                .include_typechange(true);
+            let mut diff = self
+                ._repository
+                .diff_tree_to_tree(parent_tree.as_ref(), Some(&commit_tree), Some(&mut options))
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            diff.find_similar(None)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+
+            let mut files = Vec::new();
+            for delta in diff.deltas() {
+                let status = match delta.status() {
+                    git2::Delta::Added => "added",
+                    git2::Delta::Modified => "modified",
+                    git2::Delta::Deleted => "deleted",
+                    git2::Delta::Renamed => "renamed",
+                    git2::Delta::Copied => "copied",
+                    git2::Delta::Typechange => "typechange",
+                    _ => continue,
+                };
+                let path = if status == "deleted" {
+                    delta.old_file().path()
+                } else {
+                    delta.new_file().path()
+                };
+                let path = path
+                    .and_then(|path| path.to_str())
+                    .map(str::to_owned)
+                    .ok_or(GitRepositoryError::NonUtf8Path)?;
+
+                let (blob_oid, sha256, crlf_sha256) = if status == "deleted" {
+                    (None, None, None)
+                } else {
+                    let oid = delta.new_file().id();
+                    if oid == Oid::ZERO_SHA1 {
+                        (None, None, None)
+                    } else {
+                        let blob = self
+                            ._repository
+                            .find_blob(oid)
+                            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+                        let bytes = blob.content();
+                        let sha256 = outgoing_sha256_hex(bytes);
+                        let crlf_sha256 = if std::str::from_utf8(bytes).is_ok()
+                            && bytes.contains(&b'\n')
+                            && !bytes.contains(&b'\r')
+                        {
+                            let mut converted = Vec::with_capacity(bytes.len());
+                            for byte in bytes {
+                                if *byte == b'\n' {
+                                    converted.push(b'\r');
+                                }
+                                converted.push(*byte);
+                            }
+                            Some(outgoing_sha256_hex(&converted))
+                        } else {
+                            None
+                        };
+                        (Some(oid), Some(sha256), crlf_sha256)
+                    }
+                };
+                files.push(OutgoingCommitFile {
+                    path,
+                    status,
+                    blob_oid,
+                    sha256,
+                    crlf_sha256,
+                });
+            }
+            records.push(OutgoingCommitRecord {
+                oid,
+                parents: commit.parent_ids().collect(),
+                subject: commit.summary().ok().flatten().unwrap_or("").to_owned(),
+                files,
+            });
+        }
+        Ok(records)
     }
 
     pub fn head_commit(&self) -> Result<Oid, GitRepositoryError> {
