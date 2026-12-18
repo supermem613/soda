@@ -4135,7 +4135,7 @@
           {
             "name": "-s",
             "type": "boolean",
-            "summary": "Return batch tracked/ignored/opened/changelist/matchesRemoteTip status."
+            "summary": "Return batch tracked, ignored, opened, changelist, remoteExists, and matchesRemoteTip status."
           },
           {
             "name": "-f",
@@ -4190,7 +4190,7 @@
         }
       ],
       "aliases": [],
-      "description": "List tracked files matching pattern(s). With -s, return one deduplicated status object per repo-relative path from positional selectors or -f <file|->, including tracked, ignored, opened, changelist, and matchesRemoteTip. Positional wildcards, ., trailing /, and existing directories expand tracked HEAD and opened workspace paths; other positional values are literal paths.",
+      "description": "List tracked files matching pattern(s). With -s, return one deduplicated status object per repo-relative path from positional selectors or -f <file|->, including tracked, ignored, opened, changelist, remoteExists, and matchesRemoteTip. Positional wildcards, ., trailing /, and existing directories expand tracked HEAD and opened workspace paths; other positional values are literal paths.",
       "labeledExamples": [
         {
           "label": "Run",
@@ -4226,7 +4226,8 @@
       "criticalCases": [
         "List tracked files matching pattern(s).",
         "With -s, require at least one positional path/pattern or -f.",
-        "With -s, -0 requires -f and -u cannot be combined with -r."
+        "With -s, -0 requires -f and -u cannot be combined with -r.",
+        "With -s, remoteExists is null without comparison, false for an absent file or tip, and true for a file at the comparison tip even if local bytes differ or are missing. matchesRemoteTip still compares content."
       ],
       "pitfalls": [
         "Use `sd help` for command-specific guidance.",

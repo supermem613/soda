@@ -68,8 +68,10 @@ Quote `"<path>@<rev>"` so the shell does not treat `@` specially. `sd files`,
 `sd materialize` requires one concrete repository file path.
 
 `files -s` returns one deduplicated status row per repo-relative path:
-`{ path, tracked, ignored, opened, changelist, matchesRemoteTip }`.
-`matchesRemoteTip` is null without `-r`/`-u` and false for `-r none`; `-u` uses
+`{ path, tracked, ignored, opened, changelist, remoteExists, matchesRemoteTip }`.
+Check `remoteExists` to distinguish a remote file from a deletion. A missing
+local file never matches remote content. Both fields are null without
+`-r`/`-u` and false for `-r none`; `-u` uses
 a live upstream fetch and `-b` can validate or select the remote binding.
 
 ## One commit: message, files, stat, and diff

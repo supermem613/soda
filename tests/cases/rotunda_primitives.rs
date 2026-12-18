@@ -1341,6 +1341,7 @@ fn files_status_reports_tracked_ignored_opened_changelist_and_stdin_literals(
             "ignored": false,
             "opened": false,
             "changelist": null,
+            "remoteExists": null,
             "matchesRemoteTip": null
         })
     );
@@ -1352,6 +1353,7 @@ fn files_status_reports_tracked_ignored_opened_changelist_and_stdin_literals(
             "ignored": true,
             "opened": false,
             "changelist": null,
+            "remoteExists": null,
             "matchesRemoteTip": null
         })
     );
@@ -1363,6 +1365,7 @@ fn files_status_reports_tracked_ignored_opened_changelist_and_stdin_literals(
             "ignored": false,
             "opened": true,
             "changelist": "default",
+            "remoteExists": null,
             "matchesRemoteTip": null
         })
     );
@@ -1374,6 +1377,7 @@ fn files_status_reports_tracked_ignored_opened_changelist_and_stdin_literals(
             "ignored": false,
             "opened": true,
             "changelist": "feat-cl",
+            "remoteExists": null,
             "matchesRemoteTip": null
         })
     );
@@ -1385,6 +1389,7 @@ fn files_status_reports_tracked_ignored_opened_changelist_and_stdin_literals(
             "ignored": false,
             "opened": false,
             "changelist": null,
+            "remoteExists": null,
             "matchesRemoteTip": null
         })
     );
@@ -1481,6 +1486,7 @@ fn files_status_compares_against_live_remote_tip_explicit_rev_and_binding_guard(
         .iter()
         .find(|item| item["path"] == serde_json::json!("ahead.txt"))
         .ok_or_else(|| io::Error::other("live files status omitted ahead.txt"))?;
+    assert_eq!(clean_live["remoteExists"], true);
     assert_eq!(clean_live["matchesRemoteTip"], serde_json::json!(false));
     assert_eq!(ahead_live["matchesRemoteTip"], serde_json::json!(false));
 

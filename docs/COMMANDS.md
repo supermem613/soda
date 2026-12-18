@@ -48,7 +48,7 @@ Read-only commands never mutate workspace state.
 | `sd history [options] [paths...]` | Show stream history and bounded submitted commits. `-o` uses the live push destination, even with the `-b` binding guard. `-r` and `-l` work offline. `-l` refuses a tracking ref from a different fetch URL. `-f/-0` read literal filters. Renames match either name before `-m` limits the result. |
 | `sd describe <rev...>` | Describe one or more submitted commits. |
 | `sd annotate <path[@rev]>` | Attribute each line of a file to the commit that last changed it. |
-| `sd files [options] [patterns...]` | List tracked files; `-s` enables batch path status, and `-f/-0/-r/-u/-b` provide literal lists, NUL input, remote comparison, live upstream fetch, or binding selection. |
+| `sd files [options] [patterns...]` | List tracked files. `-s` enables batch path status. Use `-f/-0` for literal lists, `-r` for a revision or `-u` for a live upstream fetch, and `-b` for binding selection. `remoteExists` reports file presence separately from `matchesRemoteTip`. |
 | `sd print <path[@rev]>` | Print file contents at a specific revision. |
 | `sd filelog <selectors...>` | Show revision history for matching tracked files. |
 | `sd materialize <path>` | Return base (`HEAD`) and changelist-owned post-image bytes for one file or selected DPK archive. |

@@ -1666,6 +1666,27 @@ fn p3_shared_tdiff_and_vdiff_projection_produces_identical_text_files() -> TestR
 }
 
 #[test]
+fn p3_files_status_distinguishes_remote_presence_after_deletion() -> TestResult {
+    let fixture = GoldenFixture::new(&[("gone.txt", "seed\n")])?;
+    fixture.sd_json(&["init"])?;
+    let before = fixture.head_id()?;
+    fixture.sd_json(&["remove", "gone.txt"])?;
+    fixture.sd_json(&["submit", "-d", "remove gone.txt"])?;
+    let after = fixture.head_id()?;
+    for (tip, exists) in [
+        (before.as_str(), true),
+        (after.as_str(), false),
+        ("none", false),
+    ] {
+        let rows = fixture.sd_json(&["files", "-s", "-r", tip, "gone.txt"])?;
+        assert_eq!(rows[0]["remoteExists"], exists);
+        assert_eq!(rows[0]["matchesRemoteTip"], false);
+        assert_eq!(rows[0]["tracked"], false);
+    }
+    Ok(())
+}
+
+#[test]
 fn p3_scoped_files_print_and_filelog_match_subtree_semantics() -> TestResult {
     let fixture = GoldenFixture::new(&[
         ("pkg/top.txt", "top-v1\n"),

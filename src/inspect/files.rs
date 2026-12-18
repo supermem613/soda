@@ -474,51 +474,46 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
         let changelist = opened_by_path.get(&normalized).cloned();
         let opened = changelist.is_some();
 
-        let matches_remote_tip = match (&remote_comparison, &remote_tree) {
-            (None, _) => None,
-            (Some(None), _) => Some(false),
-            (Some(Some(_remote_oid)), Some(tree)) => {
-                let remote_blob_oid = tree
-                    .get_path(path_ref)
-                    .ok()
-                    .filter(|entry| entry.kind() == Some(git2::ObjectType::Blob))
-                    .map(|entry| entry.id());
-                match remote_blob_oid {
-                    None => Some(false),
-                    Some(remote_oid) => {
-                        if head_blob_oid == Some(remote_oid) && decided_clean.contains(&normalized)
-                        {
-                            Some(true)
-                        } else {
-                            match std::fs::read(repo_root.join(path_ref)).ok() {
-                                None => Some(false),
-                                Some(worktree_bytes) => {
-                                    let exact_oid_match = git2::Oid::hash_object(
-                                        git2::ObjectType::Blob,
-                                        &worktree_bytes,
-                                    )
+        let remote_blob_oid = match remote_tree.as_ref().map(|tree| tree.get_path(path_ref)) {
+            Some(Ok(entry)) if entry.kind() == Some(git2::ObjectType::Blob) => Some(entry.id()),
+            Some(Err(error)) if error.code() != git2::ErrorCode::NotFound => {
+                return Err(FilesError::Failed(format!(
+                    "could not inspect remote path {path}: {error}"
+                )));
+            }
+            _ => None,
+        };
+        let remote_exists = remote_comparison.map(|_| remote_blob_oid.is_some());
+        let matches_remote_tip = match remote_blob_oid {
+            None => remote_exists,
+            Some(remote_oid) => {
+                if head_blob_oid == Some(remote_oid) && decided_clean.contains(&normalized) {
+                    Some(true)
+                } else {
+                    match std::fs::read(repo_root.join(path_ref)).ok() {
+                        None => Some(false),
+                        Some(worktree_bytes) => {
+                            let exact_oid_match =
+                                git2::Oid::hash_object(git2::ObjectType::Blob, &worktree_bytes)
                                     .is_ok_and(|oid| oid == remote_oid);
-                                    if exact_oid_match {
-                                        Some(true)
-                                    } else {
-                                        let remote_blob =
-                                            native.find_blob(remote_oid).map_err(|error| {
-                                                FilesError::Failed(format!(
-                                                    "could not read remote blob: {error}"
-                                                ))
-                                            })?;
-                                        Some(bytes_equal_ignoring_crlf(
-                                            &worktree_bytes,
-                                            remote_blob.content(),
+                            if exact_oid_match {
+                                Some(true)
+                            } else {
+                                let remote_blob =
+                                    native.find_blob(remote_oid).map_err(|error| {
+                                        FilesError::Failed(format!(
+                                            "could not read remote blob: {error}"
                                         ))
-                                    }
-                                }
+                                    })?;
+                                Some(bytes_equal_ignoring_crlf(
+                                    &worktree_bytes,
+                                    remote_blob.content(),
+                                ))
                             }
                         }
                     }
                 }
             }
-            (Some(Some(_)), None) => Some(false),
         };
 
         records.push(json!({
@@ -527,6 +522,7 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
             "ignored": ignored,
             "opened": opened,
             "changelist": changelist,
+            "remoteExists": remote_exists,
             "matchesRemoteTip": matches_remote_tip,
         }));
     }
