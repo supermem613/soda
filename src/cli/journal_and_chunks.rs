@@ -1,8 +1,8 @@
 #[cfg(test)]
 use super::assign_status::record_test_assign_status_file;
 use super::assign_status::{
-    ensure_assign_status_snapshot, opened_file_may_be_native_move, AssignHeadCache,
-    AssignStatusSnapshot,
+    ensure_assign_status_snapshot, opened_file_may_be_native_move,
+    repo_may_have_deleted_tracked_files, AssignHeadCache, AssignStatusSnapshot,
 };
 #[cfg(test)]
 pub(crate) use super::assign_status::{
@@ -605,6 +605,7 @@ pub(super) fn run_assign_with_repository(
         .read(timestamp_now()?)
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     let mut snapshot: Option<AssignStatusSnapshot> = None;
+    let mut may_have_deleted_tracked: Option<bool> = None;
     let mut head_cache = AssignHeadCache::default();
     let batch_timestamp = timestamp_now()?;
     let opened_dir_exists = |relative_dir: &str| {
@@ -782,7 +783,10 @@ pub(super) fn run_assign_with_repository(
             }
         }
         let native_move = if opened.is_some() {
-            if opened_file_may_be_native_move(&state, &context.repo_root, &requested_path) {
+            if opened_file_may_be_native_move(&state, &context.repo_root, &requested_path)
+                && (snapshot.is_some()
+                    || repo_may_have_deleted_tracked_files(&mut may_have_deleted_tracked, &context))
+            {
                 let snap = ensure_assign_status_snapshot(&mut snapshot, &context)?;
                 snap.native_moves.get(&requested_path).cloned()
             } else {
@@ -846,6 +850,7 @@ pub(super) fn run_assign_with_repository(
                     let (opened, native_move) = prepare_auto_open_for_assign(
                         &context,
                         &mut snapshot,
+                        &mut may_have_deleted_tracked,
                         &mut head_cache,
                         &canonical_path,
                         &batch_timestamp,
@@ -867,6 +872,7 @@ pub(super) fn run_assign_with_repository(
             let (opened, native_move) = prepare_auto_open_for_assign(
                 &context,
                 &mut snapshot,
+                &mut may_have_deleted_tracked,
                 &mut head_cache,
                 &canonical_path,
                 &batch_timestamp,
@@ -929,6 +935,7 @@ pub(super) fn run_assign_with_repository(
                         let (opened, _) = prepare_auto_open_for_assign(
                             &context,
                             &mut snapshot,
+                            &mut may_have_deleted_tracked,
                             &mut head_cache,
                             &old_path,
                             &batch_timestamp,
@@ -1020,11 +1027,13 @@ pub(super) fn auto_open_for_assign<'repo>(
     requested_path: &str,
 ) -> Result<(), CliCommandError> {
     let mut snapshot: Option<AssignStatusSnapshot> = None;
+    let mut may_have_deleted_tracked: Option<bool> = None;
     let mut head_cache = AssignHeadCache::<'repo>::default();
     let timestamp = timestamp_now()?;
     let (opened, _) = prepare_auto_open_for_assign(
         context,
         &mut snapshot,
+        &mut may_have_deleted_tracked,
         &mut head_cache,
         requested_path,
         &timestamp,
@@ -1041,6 +1050,7 @@ pub(super) fn auto_open_for_assign<'repo>(
 fn prepare_auto_open_for_assign<'repo>(
     context: &'repo WorkspaceContext,
     snapshot: &mut Option<AssignStatusSnapshot>,
+    may_have_deleted_tracked: &mut Option<bool>,
     head_cache: &mut AssignHeadCache<'repo>,
     requested_path: &str,
     timestamp: &str,
@@ -1069,7 +1079,9 @@ fn prepare_auto_open_for_assign<'repo>(
             if status_file_status.is_empty() {
                 return Ok((None, None));
             }
-            if status_file_status.intersects(Status::WT_NEW | Status::INDEX_NEW) {
+            if status_file_status.intersects(Status::WT_NEW | Status::INDEX_NEW)
+                && repo_may_have_deleted_tracked_files(may_have_deleted_tracked, context)
+            {
                 let snap = ensure_assign_status_snapshot(snapshot, context)?;
                 if let Some(entry) = snap.entries.get(&requested_normalized) {
                     (
@@ -1108,7 +1120,9 @@ fn prepare_auto_open_for_assign<'repo>(
         if status_file_status.is_empty() {
             return Ok((None, None));
         }
-        if status_file_status.intersects(Status::WT_NEW | Status::INDEX_NEW) {
+        if status_file_status.intersects(Status::WT_NEW | Status::INDEX_NEW)
+            && repo_may_have_deleted_tracked_files(may_have_deleted_tracked, context)
+        {
             let snap = ensure_assign_status_snapshot(snapshot, context)?;
             if let Some(entry) = snap.entries.get(&requested_normalized) {
                 (

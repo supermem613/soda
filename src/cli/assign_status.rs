@@ -170,6 +170,100 @@ impl AssignStatusSnapshot {
     }
 }
 
+pub(super) fn repo_may_have_deleted_tracked_files(
+    cache: &mut Option<bool>,
+    context: &WorkspaceContext,
+) -> bool {
+    if let Some(value) = *cache {
+        return value;
+    }
+    let may_have_deleted = compute_repo_may_have_deleted_tracked_files(context);
+    *cache = Some(may_have_deleted);
+    may_have_deleted
+}
+
+fn compute_repo_may_have_deleted_tracked_files(context: &WorkspaceContext) -> bool {
+    // WHY: A native move (WT_RENAMED or INDEX_RENAMED) requires at least one deleted tracked file.
+    // Proving zero INDEX_DELETED (in-memory tree-to-index diff) and zero WT_DELETED (one read_dir
+    // per unique index parent dir) avoids a full-repo libgit2 status + content re-hash scan.
+    let native = context.repository.native_repository();
+    let Ok(head) = context.repository.head_commit() else {
+        return true;
+    };
+    let Ok(head_commit) = native.find_commit(head) else {
+        return true;
+    };
+    let Ok(head_tree) = head_commit.tree() else {
+        return true;
+    };
+    let Ok(index) = native.index() else {
+        return true;
+    };
+    if index.has_conflicts() {
+        return true;
+    }
+    let Ok(tree_to_index) = native.diff_tree_to_index(Some(&head_tree), Some(&index), None) else {
+        return true;
+    };
+    if tree_to_index
+        .deltas()
+        .any(|delta| matches!(delta.status(), git2::Delta::Deleted | git2::Delta::Renamed))
+    {
+        return true;
+    }
+
+    let mut by_dir: HashMap<&str, Vec<(&str, bool)>> = HashMap::new();
+    let mut owned_paths = Vec::with_capacity(index.len());
+    for entry in index.iter() {
+        let Ok(path_str) = std::str::from_utf8(entry.path.as_slice()) else {
+            return true;
+        };
+        if path_str.is_empty() {
+            return true;
+        }
+        let is_gitlink = (entry.mode & 0o170000) == 0o160000;
+        owned_paths.push((path_str.to_owned(), is_gitlink));
+    }
+    for (path_str, is_gitlink) in &owned_paths {
+        let (parent, name) = match path_str.rsplit_once('/') {
+            Some((parent, name)) => (parent, name),
+            None => ("", path_str.as_str()),
+        };
+        by_dir.entry(parent).or_default().push((name, *is_gitlink));
+    }
+
+    for (parent, expected) in by_dir {
+        let dir_path = if parent.is_empty() {
+            context.repo_root.clone()
+        } else {
+            context.repo_root.join(parent)
+        };
+        let Ok(read_dir) = fs::read_dir(&dir_path) else {
+            return true;
+        };
+        let mut present: HashMap<std::ffi::OsString, bool> = HashMap::with_capacity(expected.len());
+        for entry_result in read_dir {
+            let Ok(entry) = entry_result else {
+                return true;
+            };
+            let Ok(file_type) = entry.file_type() else {
+                return true;
+            };
+            present.insert(entry.file_name(), file_type.is_dir());
+        }
+        for (name, is_gitlink) in expected {
+            // Exact OsStr lookup also returns missing on case-only renames on Windows/macOS.
+            let Some(&entry_is_dir) = present.get(std::ffi::OsStr::new(name)) else {
+                return true;
+            };
+            if !is_gitlink && entry_is_dir {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub(super) fn opened_file_may_be_native_move(
     state: &PendingState,
     repo_root: &Path,
