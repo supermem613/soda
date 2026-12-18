@@ -849,10 +849,32 @@ fn materialization_selection(
     Ok(selection)
 }
 
+pub(super) fn scope_matches_set(
+    path: &Path,
+    exact_scopes: &std::collections::HashSet<&Path>,
+) -> bool {
+    let mut cursor = Some(path);
+    while let Some(current) = cursor {
+        if exact_scopes.contains(current) {
+            return true;
+        }
+        cursor = current.parent();
+    }
+    false
+}
+
 fn materialization_batch_selection(
     repository: &Repository,
     target: &mut git2::Index,
     scope: &Path,
+) -> Result<BTreeSet<PathBuf>, GitRepositoryError> {
+    materialization_batch_selection_scopes(repository, target, &[scope])
+}
+
+fn materialization_batch_selection_scopes(
+    repository: &Repository,
+    target: &mut git2::Index,
+    scopes: &[&Path],
 ) -> Result<BTreeSet<PathBuf>, GitRepositoryError> {
     let mut selected = BTreeSet::new();
     let mut missing_path = false;
@@ -864,10 +886,16 @@ fn materialization_batch_selection(
         .refresh(false)
         .disable_pathspec_match(true)
         .dry_run_with_notifications();
+    let full_scope = scopes.is_empty() || scopes.iter().any(|scope| scope.as_os_str().is_empty());
+    let exact_scopes: std::collections::HashSet<&Path> = if full_scope {
+        std::collections::HashSet::new()
+    } else {
+        scopes.iter().copied().collect()
+    };
     let mut has_paths = false;
     for entry in target.iter() {
         let path = materialization_path(&entry)?;
-        if path.starts_with(scope) {
+        if full_scope || scope_matches_set(&path, &exact_scopes) {
             options.path(path);
             has_paths = true;
         }

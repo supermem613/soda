@@ -564,9 +564,10 @@ fn run_rewind(
             .repository
             .resolve_commitish(&revision)
             .map_err(|error| StreamOpsError::Failed(error.to_string()))?;
+        let (tree_prefix, direct_only) = rewind_tree_scope(&path_spec);
         let target_paths = context
             .repository
-            .list_tree(target)
+            .list_tree_prefix(target, tree_prefix.as_deref(), direct_only)
             .map_err(|error| StreamOpsError::Failed(error.to_string()))?
             .into_iter()
             .filter(|entry| entry.kind == Some(git2::ObjectType::Blob))
@@ -613,14 +614,11 @@ fn run_rewind(
         .repository
         .head_commit()
         .map_err(|error| StreamOpsError::Failed(error.to_string()))?;
+    let selected_refs = selected.keys().map(String::as_str).collect::<Vec<_>>();
     let head_paths = context
         .repository
-        .list_tree(head)
-        .map_err(|error| StreamOpsError::Failed(error.to_string()))?
-        .into_iter()
-        .filter(|entry| entry.kind == Some(git2::ObjectType::Blob))
-        .map(|entry| entry.path)
-        .collect::<BTreeSet<_>>();
+        .tree_contains_paths(head, &selected_refs)
+        .map_err(|error| StreamOpsError::Failed(error.to_string()))?;
     let mut original = BTreeMap::new();
     for path in selected.keys() {
         let absolute = context.repo_root.join(path);
@@ -636,13 +634,22 @@ fn run_rewind(
         };
         original.insert(path.clone(), bytes);
     }
-    let mut applied = Vec::new();
+    let mut batches: BTreeMap<Oid, Vec<&str>> = BTreeMap::new();
     for (path, (_, target)) in &selected {
-        if let Err(error) = context.repository.checkout_path_at(*target, path) {
+        batches.entry(*target).or_default().push(path.as_str());
+    }
+    let mut applied = Vec::new();
+    for (target, batch_paths) in batches {
+        if let Err(error) = context.repository.checkout_paths_at(target, &batch_paths) {
+            for path in &batch_paths {
+                applied.push((*path).to_owned());
+            }
             rollback_rewind(context, head, &applied, &original)?;
             return Err(StreamOpsError::Failed(error.to_string()));
         }
-        applied.push(path.clone());
+        for path in batch_paths {
+            applied.push(path.to_owned());
+        }
     }
     if let Err(error) =
         reconcile_rewind_pending(context, pending, &selected, &head_paths, timestamp)
@@ -651,6 +658,24 @@ fn run_rewind(
         return Err(error);
     }
     Ok(Value::Array(records))
+}
+
+fn rewind_tree_scope(spec: &str) -> (Option<String>, bool) {
+    if spec == "." || spec == "..." {
+        return (None, false);
+    }
+    if let Some(prefix) = spec.strip_suffix("/.") {
+        return ((!prefix.is_empty()).then(|| prefix.to_owned()), false);
+    }
+    let normalized = spec.trim_end_matches('/');
+    if normalized.contains('*') || normalized.contains('?') || normalized.contains("...") {
+        let selector = crate::path_policy::OpenedSelector::Pattern(normalized.to_owned());
+        return (
+            selector.scope_pathspec(),
+            selector.is_direct_children_only(),
+        );
+    }
+    (Some(normalized.to_owned()), false)
 }
 
 fn split_revision(spec: &str) -> (&str, Option<String>) {

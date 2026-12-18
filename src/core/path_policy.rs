@@ -594,6 +594,25 @@ impl OpenedSelector {
         }
     }
 
+    /// Returns true when this selector can only match direct children of
+    /// `scope_pathspec()` (or repository root when `scope_pathspec()` is `None`).
+    pub(crate) fn is_direct_children_only(&self) -> bool {
+        let Self::Pattern(pattern) = self else {
+            return false;
+        };
+        if pattern.contains("...") {
+            return false;
+        }
+        let remainder = match self.scope_pathspec() {
+            Some(prefix) => pattern
+                .strip_prefix(&prefix)
+                .and_then(|rest| rest.strip_prefix('/'))
+                .unwrap_or(""),
+            None => pattern.as_str(),
+        };
+        !remainder.is_empty() && !remainder.contains('/')
+    }
+
     pub(crate) fn matches(&self, candidate_repo_rel: &str) -> bool {
         let candidate = crate::workspace::normalize_workspace_path(candidate_repo_rel);
         match self {
@@ -1278,6 +1297,12 @@ mod path_policy_tests {
             ]),
             None
         );
+
+        assert!(OpenedSelector::Pattern("foo/*".to_owned()).is_direct_children_only());
+        assert!(OpenedSelector::Pattern("*.rs".to_owned()).is_direct_children_only());
+        assert!(!OpenedSelector::Pattern("foo/sub/...".to_owned()).is_direct_children_only());
+        assert!(!OpenedSelector::Pattern("foo/*/bar.rs".to_owned()).is_direct_children_only());
+        assert!(!OpenedSelector::Literal("foo/a.rs".to_owned()).is_direct_children_only());
 
         let _ = std::fs::remove_dir_all(&root);
     }

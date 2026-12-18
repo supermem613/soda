@@ -723,10 +723,7 @@ impl GitRepository {
             if self.try_materialize_scoped_paths_locked(root, &original, &tree, &validated)? {
                 return Ok(());
             }
-            for path in &validated {
-                self.materialize_checkout_locked(target, path, None, None, false)?;
-            }
-            Ok(())
+            self.materialize_checkout_locked_scopes(target, &validated, None, None, false)
         })
     }
 
@@ -916,6 +913,30 @@ impl GitRepository {
         sparse: Option<&BTreeSet<PathBuf>>,
         worktree_verified_clean: bool,
     ) -> Result<(), GitRepositoryError> {
+        self.materialize_checkout_locked_scopes(
+            target,
+            &[scope],
+            attribute_commit,
+            sparse,
+            worktree_verified_clean,
+        )
+    }
+
+    pub(super) fn materialize_checkout_locked_scopes(
+        &self,
+        target: Oid,
+        scopes: &[&Path],
+        attribute_commit: Option<Oid>,
+        sparse: Option<&BTreeSet<PathBuf>>,
+        worktree_verified_clean: bool,
+    ) -> Result<(), GitRepositoryError> {
+        let full_scope =
+            scopes.is_empty() || scopes.iter().any(|scope| scope.as_os_str().is_empty());
+        let exact_scopes: HashSet<&Path> = if full_scope {
+            HashSet::new()
+        } else {
+            scopes.iter().copied().collect()
+        };
         let root = self
             .info
             .worktree
@@ -931,7 +952,7 @@ impl GitRepository {
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
         if worktree_verified_clean
             && sparse.is_none()
-            && scope.as_os_str().is_empty()
+            && full_scope
             && self.try_materialize_clean_diff_locked(
                 root,
                 &original,
@@ -989,66 +1010,64 @@ impl GitRepository {
         regular blobs with identical (path, oid, mode) and no case collisions already match disk.
         Skip libgit2 checkout_index dry-run to avoid hashing stale stat caches or re-smudging. */
         let mut skipped_unchanged: HashSet<Vec<u8>> = HashSet::new();
-        let mut changed_index =
-            if worktree_verified_clean && sparse.is_none() && scope.as_os_str().is_empty() {
-                let mut original_clean: HashMap<Vec<u8>, (Oid, u32)> =
-                    HashMap::with_capacity(original.len());
-                let mut folded_counts: HashMap<String, usize> =
-                    HashMap::with_capacity(original.len());
-                for entry in original.iter() {
+        let mut changed_index = if worktree_verified_clean && sparse.is_none() && full_scope {
+            let mut original_clean: HashMap<Vec<u8>, (Oid, u32)> =
+                HashMap::with_capacity(original.len());
+            let mut folded_counts: HashMap<String, usize> = HashMap::with_capacity(original.len());
+            for entry in original.iter() {
+                if let Ok(path) = std::str::from_utf8(&entry.path) {
+                    *folded_counts.entry(path.to_lowercase()).or_insert(0) += 1;
+                }
+                if entry.flags & (0x3000 | git2::IndexEntryFlag::VALID.bits()) == 0
+                    && entry.flags_extended & git2::IndexEntryExtendedFlag::SKIP_WORKTREE.bits()
+                        == 0
+                    && matches!(entry.mode, 0o100644 | 0o100755)
+                {
+                    original_clean.insert(entry.path, (entry.id, entry.mode));
+                }
+            }
+            for entry in target_index.iter() {
+                if !original_clean.contains_key(&entry.path) {
                     if let Ok(path) = std::str::from_utf8(&entry.path) {
                         *folded_counts.entry(path.to_lowercase()).or_insert(0) += 1;
                     }
-                    if entry.flags & (0x3000 | git2::IndexEntryFlag::VALID.bits()) == 0
-                        && entry.flags_extended & git2::IndexEntryExtendedFlag::SKIP_WORKTREE.bits()
-                            == 0
-                        && matches!(entry.mode, 0o100644 | 0o100755)
-                    {
-                        original_clean.insert(entry.path, (entry.id, entry.mode));
-                    }
                 }
-                for entry in target_index.iter() {
-                    if !original_clean.contains_key(&entry.path) {
-                        if let Ok(path) = std::str::from_utf8(&entry.path) {
-                            *folded_counts.entry(path.to_lowercase()).or_insert(0) += 1;
-                        }
-                    }
+            }
+            let mut filtered = git2::Index::new()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            for entry in target_index.iter() {
+                let path_str = std::str::from_utf8(&entry.path).ok();
+                let is_sd = path_str.is_some_and(|path| {
+                    path == ".sd" || path.starts_with(".sd/") || path.starts_with(".sd\\")
+                });
+                let collides = path_str
+                    .and_then(|path| folded_counts.get(&path.to_lowercase()).copied())
+                    .is_none_or(|count| count > 1);
+                let unchanged = !is_sd
+                    && !collides
+                    && matches!(entry.mode, 0o100644 | 0o100755)
+                    && original_clean
+                        .get(&entry.path)
+                        .is_some_and(|&(oid, mode)| oid == entry.id && mode == entry.mode);
+                if unchanged {
+                    skipped_unchanged.insert(entry.path);
+                } else {
+                    filtered
+                        .add(&entry)
+                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
                 }
-                let mut filtered = git2::Index::new()
-                    .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-                for entry in target_index.iter() {
-                    let path_str = std::str::from_utf8(&entry.path).ok();
-                    let is_sd = path_str.is_some_and(|path| {
-                        path == ".sd" || path.starts_with(".sd/") || path.starts_with(".sd\\")
-                    });
-                    let collides = path_str
-                        .and_then(|path| folded_counts.get(&path.to_lowercase()).copied())
-                        .is_none_or(|count| count > 1);
-                    let unchanged = !is_sd
-                        && !collides
-                        && matches!(entry.mode, 0o100644 | 0o100755)
-                        && original_clean
-                            .get(&entry.path)
-                            .is_some_and(|&(oid, mode)| oid == entry.id && mode == entry.mode);
-                    if unchanged {
-                        skipped_unchanged.insert(entry.path);
-                    } else {
-                        filtered
-                            .add(&entry)
-                            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-                    }
-                }
-                Some(filtered)
-            } else {
-                None
-            };
-        let selection = materialization_batch_selection(
+            }
+            Some(filtered)
+        } else {
+            None
+        };
+        let selection = materialization_batch_selection_scopes(
             native,
             sparse_index
                 .as_mut()
                 .or(changed_index.as_mut())
                 .unwrap_or(&mut target_index),
-            scope,
+            scopes,
         );
         let target_entries: Vec<_> = target_index.iter().collect();
         for entry in target_entries {
@@ -1067,7 +1086,8 @@ impl GitRepository {
                     ),
                 }));
             }
-            if !path.starts_with(scope) || sparse.is_some_and(|selected| !selected.contains(&path))
+            if (!full_scope && !scope_matches_set(&path, &exact_scopes))
+                || sparse.is_some_and(|selected| !selected.contains(&path))
             {
                 continue;
             }
@@ -1120,7 +1140,9 @@ impl GitRepository {
         }
         for entry in original.iter().chain(baseline.iter()) {
             let path = materialization_path(&entry)?;
-            if path.starts_with(scope) && target_index.get_path(&path, 0).is_none() {
+            if (full_scope || scope_matches_set(&path, &exact_scopes))
+                && target_index.get_path(&path, 0).is_none()
+            {
                 if entry.mode == 0o160000 && leaf_ancestors.contains(&path) {
                     blockers.insert(path.clone());
                 }
@@ -1240,11 +1262,7 @@ impl GitRepository {
                 materialization_remove(&writer, &empty_tree, root, path)?;
             }
         }
-        let publication_source = if scope.as_os_str().is_empty() {
-            &target_index
-        } else {
-            &original
-        };
+        let publication_source = if full_scope { &target_index } else { &original };
         let mut publication = materialization_scratch(publication_source, None)?;
         for path in &deletions {
             if publication.get_path(path, 0).is_some() {

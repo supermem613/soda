@@ -668,6 +668,14 @@ mod p5 {
         assert_eq!(rewind_code, 0, "sd rewind -n ./*@HEAD failed: {rewind_err}");
         let rewind_json: Value = serde_json::from_str(&rewind_out)?;
         assert_eq!(rewind_json["ok"], true);
+        let (rewind_apply_code, rewind_apply_out, rewind_apply_err) =
+            fixture.raw(&["rewind", "-f", "./...@HEAD"]);
+        assert_eq!(
+            rewind_apply_code, 0,
+            "sd rewind -f ./... failed: {rewind_apply_err}"
+        );
+        let rewind_apply_json: Value = serde_json::from_str(&rewind_apply_out)?;
+        assert_eq!(rewind_apply_json["ok"], true);
         Ok(())
     }
 }

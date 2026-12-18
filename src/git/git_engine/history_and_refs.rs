@@ -1206,4 +1206,125 @@ impl GitRepository {
         }
         Ok(entries)
     }
+
+    pub fn list_tree_prefix(
+        &self,
+        commit: Oid,
+        prefix: Option<&str>,
+        direct_children_only: bool,
+    ) -> Result<Vec<GitTreeEntry>, GitRepositoryError> {
+        let object = self
+            ._repository
+            .find_object(commit, None)
+            .map_err(|error| {
+                if error.code() == ErrorCode::NotFound {
+                    missing_commit_start_error(commit)
+                } else {
+                    GitRepositoryError::Reference(error_details(error))
+                }
+            })?;
+        if object.kind() != Some(git2::ObjectType::Commit) {
+            return Err(non_commit_start_error(commit));
+        }
+
+        let commit = self
+            ._repository
+            .find_commit(commit)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let root_tree = commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let clean_prefix = prefix
+            .map(|value| value.trim_matches('/'))
+            .filter(|value| !value.is_empty());
+
+        let (walk_prefix, subtree) = match clean_prefix {
+            None => (String::new(), root_tree),
+            Some(prefix_path) => match root_tree.get_path(Path::new(prefix_path)) {
+                Ok(entry) if entry.kind() == Some(git2::ObjectType::Tree) => {
+                    let subtree = self
+                        ._repository
+                        .find_tree(entry.id())
+                        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+                    (format!("{prefix_path}/"), subtree)
+                }
+                Ok(entry) => {
+                    return Ok(vec![GitTreeEntry {
+                        path: prefix_path.to_owned(),
+                        oid: entry.id(),
+                        mode: entry.filemode(),
+                        kind: entry.kind(),
+                    }]);
+                }
+                Err(error) if error.code() == ErrorCode::NotFound => return Ok(Vec::new()),
+                Err(error) => return Err(GitRepositoryError::Reference(error_details(error))),
+            },
+        };
+
+        let mut entries = Vec::new();
+        if direct_children_only {
+            for entry in subtree.iter() {
+                let name = entry.name().map_err(|_| GitRepositoryError::NonUtf8Path)?;
+                entries.push(GitTreeEntry {
+                    path: format!("{walk_prefix}{name}"),
+                    oid: entry.id(),
+                    mode: entry.filemode(),
+                    kind: entry.kind(),
+                });
+            }
+        } else {
+            let mut path_error = None;
+            let walk_result = subtree.walk(git2::TreeWalkMode::PreOrder, |root, entry| {
+                let name = match entry.name() {
+                    Ok(name) => name,
+                    Err(_) => {
+                        path_error = Some(GitRepositoryError::NonUtf8Path);
+                        return git2::TreeWalkResult::Abort;
+                    }
+                };
+                entries.push(GitTreeEntry {
+                    path: format!("{walk_prefix}{root}{name}"),
+                    oid: entry.id(),
+                    mode: entry.filemode(),
+                    kind: entry.kind(),
+                });
+                git2::TreeWalkResult::Ok
+            });
+            if let Some(error) = path_error {
+                return Err(error);
+            }
+            walk_result.map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        }
+        entries.sort_by(|left, right| left.path.cmp(&right.path));
+        Ok(entries)
+    }
+
+    pub fn tree_contains_paths(
+        &self,
+        commit: Oid,
+        paths: &[&str],
+    ) -> Result<BTreeSet<String>, GitRepositoryError> {
+        let mut found = BTreeSet::new();
+        if paths.is_empty() {
+            return Ok(found);
+        }
+        let commit = self
+            ._repository
+            .find_commit(commit)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let tree = commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        for path in paths {
+            match tree.get_path(Path::new(path)) {
+                Ok(entry) if entry.kind() == Some(git2::ObjectType::Blob) => {
+                    found.insert((*path).to_owned());
+                }
+                Ok(_) => {}
+                Err(error) if error.code() == ErrorCode::NotFound => {}
+                Err(error) => return Err(GitRepositoryError::Reference(error_details(error))),
+            }
+        }
+        Ok(found)
+    }
 }
