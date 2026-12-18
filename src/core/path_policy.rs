@@ -572,6 +572,28 @@ impl OpenedSelector {
         matches!(self, Self::Pattern(_))
     }
 
+    pub(crate) fn scope_pathspec(&self) -> Option<String> {
+        match self {
+            Self::Literal(path) => {
+                let trimmed = path.trim_matches('/');
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            }
+            Self::Pattern(pattern) => {
+                let mut literal_segments = Vec::new();
+                for segment in pattern.split('/') {
+                    if segment.is_empty() {
+                        continue;
+                    }
+                    if segment.contains('*') || segment.contains('?') || segment.contains("...") {
+                        break;
+                    }
+                    literal_segments.push(segment);
+                }
+                (!literal_segments.is_empty()).then(|| literal_segments.join("/"))
+            }
+        }
+    }
+
     pub(crate) fn matches(&self, candidate_repo_rel: &str) -> bool {
         let candidate = crate::workspace::normalize_workspace_path(candidate_repo_rel);
         match self {
@@ -584,6 +606,20 @@ impl OpenedSelector {
             }
         }
     }
+}
+
+pub(crate) fn scope_pathspecs_for_selectors(selectors: &[OpenedSelector]) -> Option<Vec<String>> {
+    if selectors.is_empty() {
+        return None;
+    }
+    let mut prefixes = Vec::with_capacity(selectors.len());
+    for selector in selectors {
+        let prefix = selector.scope_pathspec()?;
+        if !prefixes.contains(&prefix) {
+            prefixes.push(prefix);
+        }
+    }
+    Some(prefixes)
 }
 
 #[derive(Clone, Copy)]
@@ -1205,6 +1241,42 @@ mod path_policy_tests {
             resolve_tracked_selector_patterns("*.rs", &root, &foo, |_| false)
                 .required("tracked subdir wildcard"),
             vec!["foo/*.rs".to_owned()]
+        );
+
+        assert_eq!(
+            OpenedSelector::Pattern("foo/*".to_owned()).scope_pathspec(),
+            Some("foo".to_owned())
+        );
+        assert_eq!(
+            OpenedSelector::Pattern("foo/sub/...".to_owned()).scope_pathspec(),
+            Some("foo/sub".to_owned())
+        );
+        assert_eq!(
+            OpenedSelector::Pattern("foo/sub/f*.rs".to_owned()).scope_pathspec(),
+            Some("foo/sub".to_owned())
+        );
+        assert_eq!(
+            OpenedSelector::Pattern("...".to_owned()).scope_pathspec(),
+            None
+        );
+        assert_eq!(
+            OpenedSelector::Pattern("*.rs".to_owned()).scope_pathspec(),
+            None
+        );
+        assert_eq!(
+            super::scope_pathspecs_for_selectors(&[
+                OpenedSelector::Pattern("foo/*".to_owned()),
+                OpenedSelector::Literal("bar/a.rs".to_owned()),
+                OpenedSelector::Pattern("foo/...".to_owned()),
+            ]),
+            Some(vec!["foo".to_owned(), "bar/a.rs".to_owned()])
+        );
+        assert_eq!(
+            super::scope_pathspecs_for_selectors(&[
+                OpenedSelector::Pattern("foo/*".to_owned()),
+                OpenedSelector::Pattern("*.rs".to_owned()),
+            ]),
+            None
         );
 
         let _ = std::fs::remove_dir_all(&root);

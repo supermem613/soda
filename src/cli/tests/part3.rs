@@ -1709,7 +1709,7 @@ fn assign_selector_uses_one_full_status_scan_zero_status_file_calls_and_one_pend
     assert_eq!(star["data"].as_array().required("star array").len(), 10);
     assert_eq!(
         crate::cli::journal_and_chunks::test_assign_full_status_scan_count(),
-        1
+        0
     );
     assert_eq!(
         crate::cli::journal_and_chunks::test_assign_status_file_count(),
@@ -1727,7 +1727,7 @@ fn assign_selector_uses_one_full_status_scan_zero_status_file_calls_and_one_pend
     assert_eq!(tree["data"].as_array().required("tree array").len(), 20);
     assert_eq!(
         crate::cli::journal_and_chunks::test_assign_full_status_scan_count(),
-        1
+        0
     );
     assert_eq!(
         crate::cli::journal_and_chunks::test_assign_status_file_count(),

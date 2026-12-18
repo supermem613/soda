@@ -64,6 +64,7 @@ fn journal_capture_policy(command: &str, staging_read_only: bool) -> JournalCapt
     }
 }
 
+mod assign_status;
 mod dispatch;
 mod helpers;
 mod journal_and_chunks;
