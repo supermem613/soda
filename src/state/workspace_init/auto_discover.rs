@@ -13,7 +13,7 @@ pub(crate) fn reconcile_auto_discovered_submit_files(
     state: &mut PendingState,
     timestamp: &str,
 ) -> Result<bool, CliCommandError> {
-    reconcile_auto_discovered_submit_files_forced(context, state, timestamp, &BTreeSet::new())
+    reconcile_auto_discovered_submit_files_scoped(context, state, timestamp, &BTreeSet::new(), None)
 }
 
 pub(crate) fn reconcile_auto_discovered_submit_files_forced(
@@ -22,15 +22,36 @@ pub(crate) fn reconcile_auto_discovered_submit_files_forced(
     timestamp: &str,
     forced_paths: &BTreeSet<String>,
 ) -> Result<bool, CliCommandError> {
+    reconcile_auto_discovered_submit_files_scoped(context, state, timestamp, forced_paths, None)
+}
+
+pub(crate) fn reconcile_auto_discovered_submit_files_scoped(
+    context: &WorkspaceContext,
+    state: &mut PendingState,
+    timestamp: &str,
+    forced_paths: &BTreeSet<String>,
+    pathspecs: Option<&[String]>,
+) -> Result<bool, CliCommandError> {
     let repository = context.repository.native_repository();
+    let scoped = pathspecs.filter(|specs| !specs.is_empty());
     let mut options = StatusOptions::new();
     options.include_untracked(true).recurse_untracked_dirs(true);
-    let fast_repo = context
-        .repository
-        .open_fast_clean_status_repository()
-        .map_err(|error| {
-            CliCommandError::Failed(format!("could not read worktree status: {error}"))
-        })?;
+    if let Some(specs) = scoped {
+        options.disable_pathspec_match(true);
+        for spec in specs {
+            options.pathspec(spec);
+        }
+    }
+    let fast_repo = if scoped.is_some() {
+        None
+    } else {
+        context
+            .repository
+            .open_fast_clean_status_repository()
+            .map_err(|error| {
+                CliCommandError::Failed(format!("could not read worktree status: {error}"))
+            })?
+    };
     if fast_repo.is_some() {
         options.no_refresh(true);
     }
@@ -220,6 +241,22 @@ pub(crate) fn reconcile_auto_discovered_files(
     timestamp: &str,
 ) -> Result<(), CliCommandError> {
     reconcile_auto_discovered_submit_files(context, state, timestamp).map(|_| ())
+}
+
+pub(crate) fn reconcile_auto_discovered_files_scoped(
+    context: &WorkspaceContext,
+    state: &mut PendingState,
+    timestamp: &str,
+    pathspecs: Option<&[String]>,
+) -> Result<(), CliCommandError> {
+    reconcile_auto_discovered_submit_files_scoped(
+        context,
+        state,
+        timestamp,
+        &BTreeSet::new(),
+        pathspecs,
+    )
+    .map(|_| ())
 }
 
 pub(crate) fn reconcile_auto_discovered_files_with_lock(

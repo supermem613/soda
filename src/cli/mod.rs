@@ -82,8 +82,8 @@ use submit::*;
 use workspace_commands::*;
 
 pub(super) use crate::workspace_init::{
-    reconcile_auto_discovered_files, reconcile_auto_discovered_files_with_lock,
-    reconcile_auto_discovered_submit_files,
+    reconcile_auto_discovered_files, reconcile_auto_discovered_files_scoped,
+    reconcile_auto_discovered_files_with_lock, reconcile_auto_discovered_submit_files,
 };
 pub(crate) use journal_and_chunks::run_review_chunk;
 pub(crate) use workspace_commands::revert_file_chunk_journaled;

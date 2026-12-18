@@ -1354,7 +1354,45 @@ pub(super) fn run_chunks(args: &[String], repo_root: &Path) -> Result<Value, Cli
         .store
         .read(timestamp.clone())
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    reconcile_auto_discovered_files(&context, &mut state, &timestamp)?;
+    let pre_scope_pathspecs = if raw_filters.is_empty() {
+        None
+    } else {
+        let pending_dir_exists = |relative_dir: &str| {
+            let prefix = format!("{}/", normalize_workspace_path(relative_dir));
+            state.changelists.values().any(|change| {
+                change.files.iter().any(|file| {
+                    state_relative_path(&context.repo_root, &file.workspace_path)
+                        .starts_with(&prefix)
+                })
+            })
+        };
+        let mut pre_selectors = Vec::with_capacity(raw_filters.len());
+        for raw_filter in &raw_filters {
+            pre_selectors.push(
+                crate::path_policy::resolve_opened_selector(
+                    raw_filter,
+                    &context.repo_root,
+                    repo_root,
+                    pending_dir_exists,
+                )
+                .map_err(|error| match error {
+                    crate::path_policy::RepoRelativeLiteralError::Invalid(message) => {
+                        CliCommandError::Invalid(message)
+                    }
+                    crate::path_policy::RepoRelativeLiteralError::Failed(message) => {
+                        CliCommandError::Failed(message)
+                    }
+                })?,
+            );
+        }
+        crate::path_policy::scope_pathspecs_for_selectors(&pre_selectors)
+    };
+    reconcile_auto_discovered_files_scoped(
+        &context,
+        &mut state,
+        &timestamp,
+        pre_scope_pathspecs.as_deref(),
+    )?;
     let mut files = BTreeMap::new();
     for changelist in state.changelists.values() {
         for file in &changelist.files {
@@ -1558,11 +1596,41 @@ pub(super) fn run_opened_with_repository(
     }
     let workspace =
         crate::workspace_paths::WorkspacePaths::new(context.store.workspace_root().to_path_buf());
-    let opened_status = crate::status::read_opened_status(
+    let pre_scope_pathspecs = match raw_filter {
+        Some(raw) => {
+            let pending_dir_exists = |relative_dir: &str| {
+                let prefix = format!("{}/", normalize_workspace_path(relative_dir));
+                state.changelists.values().any(|change| {
+                    change.files.iter().any(|file| {
+                        state_relative_path(&context.repo_root, &file.workspace_path)
+                            .starts_with(&prefix)
+                    })
+                })
+            };
+            let pre_selector = crate::path_policy::resolve_opened_filter_selector(
+                raw,
+                &context.repo_root,
+                repo_root,
+                pending_dir_exists,
+            )
+            .map_err(|error| match error {
+                crate::path_policy::RepoRelativeLiteralError::Invalid(message) => {
+                    CliCommandError::Invalid(message)
+                }
+                crate::path_policy::RepoRelativeLiteralError::Failed(message) => {
+                    CliCommandError::Failed(message)
+                }
+            })?;
+            pre_selector.scope_pathspec().map(|spec| vec![spec])
+        }
+        None => None,
+    };
+    let opened_status = crate::status::read_opened_status_scoped(
         &context.repository,
         &state,
         &workspace,
         &context.worktree,
+        pre_scope_pathspecs.as_deref(),
     )
     .map_err(|error| match error {
         crate::status::StatusError::Invalid(message) => CliCommandError::Invalid(message),

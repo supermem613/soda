@@ -145,11 +145,12 @@ pub(crate) fn run_for_opened(args: &[String], requested_root: &Path) -> Result<V
     run_internal(args, requested_root, false, None).map(|output| output.value)
 }
 
-pub(crate) fn read_opened_status(
+pub(crate) fn read_opened_status_scoped(
     discovered: &GitRepository,
     pending: &PendingState,
     workspace: &WorkspacePaths,
     worktree: &str,
+    pathspecs: Option<&[String]>,
 ) -> Result<OpenedStatus, StatusError> {
     let repo_root =
         discovered.info().worktree.clone().ok_or_else(|| {
@@ -162,8 +163,13 @@ pub(crate) fn read_opened_status(
     }
     let repository = discovered.native_repository();
     let mut native_diagnostics = Vec::new();
-    let (native_files, _phantom_candidates, has_staged_or_conflicted) =
-        read_native_files(repository, discovered, &repo_root, &mut native_diagnostics)?;
+    let (native_files, _phantom_candidates, has_staged_or_conflicted) = read_native_files(
+        repository,
+        discovered,
+        &repo_root,
+        pathspecs,
+        &mut native_diagnostics,
+    )?;
     diagnostics.extend(native_diagnostics);
     let files = project_files(pending, &native_files, &repo_root);
     let carried = crate::conflicts::read_carried_conflicts(&workspace.conflicts_path(worktree))
@@ -234,8 +240,13 @@ fn run_internal(
 
     let repository = discovered.native_repository();
     let mut native_diagnostics = Vec::new();
-    let (native_files, phantom_candidates, has_staged_or_conflicted) =
-        read_native_files(repository, discovered, &repo_root, &mut native_diagnostics)?;
+    let (native_files, phantom_candidates, has_staged_or_conflicted) = read_native_files(
+        repository,
+        discovered,
+        &repo_root,
+        None,
+        &mut native_diagnostics,
+    )?;
     if expose_phantom_health && initialized && !summary_only && !phantom_candidates.is_empty() {
         let candidate_refs: Vec<&str> = phantom_candidates.iter().map(String::as_str).collect();
         match crate::reconcile::phantom_dirty_paths_for_candidates(discovered, &candidate_refs) {
@@ -602,17 +613,31 @@ fn read_native_files(
     repository: &Repository,
     git_repository: &GitRepository,
     repo_root: &Path,
+    pathspecs: Option<&[String]>,
     diagnostics: &mut Vec<String>,
 ) -> Result<(Vec<NativeFile>, Vec<String>, bool), StatusError> {
+    let scoped = pathspecs.filter(|specs| !specs.is_empty());
     let mut options = StatusOptions::new();
     options
         .include_untracked(true)
         .recurse_untracked_dirs(true)
         .renames_head_to_index(true)
         .renames_index_to_workdir(true);
-    let fast_repo = git_repository
-        .open_fast_clean_status_repository()
-        .map_err(|error| StatusError::Failed(format!("could not read worktree status: {error}")))?;
+    if let Some(specs) = scoped {
+        options.disable_pathspec_match(true);
+        for spec in specs {
+            options.pathspec(spec);
+        }
+    }
+    let fast_repo = if scoped.is_some() {
+        None
+    } else {
+        git_repository
+            .open_fast_clean_status_repository()
+            .map_err(|error| {
+                StatusError::Failed(format!("could not read worktree status: {error}"))
+            })?
+    };
     if fast_repo.is_some() {
         options.no_refresh(true);
     }
@@ -620,6 +645,17 @@ fn read_native_files(
     let statuses = status_repository
         .statuses(Some(&mut options))
         .map_err(|error| StatusError::Failed(format!("could not read worktree status: {error}")))?;
+    if scoped.is_some()
+        && statuses.iter().any(|entry| {
+            let s = entry.status();
+            s.intersects(Status::WT_NEW | Status::INDEX_NEW)
+                && !s.intersects(Status::WT_RENAMED | Status::INDEX_RENAMED)
+        })
+    {
+        /* WHY: A newly created path inside the scoped subtree may be the destination of a
+        cross-directory native rename whose deleted source sits outside the pathspec. */
+        return read_native_files(repository, git_repository, repo_root, None, diagnostics);
+    }
     let mut files = Vec::new();
     let mut phantom_candidates = Vec::new();
     let mut has_staged_or_conflicted = false;

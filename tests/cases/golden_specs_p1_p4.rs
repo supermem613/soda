@@ -580,6 +580,46 @@ fn p1_uninit_refuses_managed_hooks_without_provenance_and_init_rolls_back_fresh_
     Ok(())
 }
 
+#[test]
+fn p1_scoped_opened_and_chunks_reconcile_only_matching_subtree() -> TestResult {
+    let fixture = GoldenFixture::new(&[
+        ("dir/top.txt", "one\n"),
+        ("dir/sub/deep.txt", "two\n"),
+        ("other/sibling.txt", "three\n"),
+    ])?;
+    fixture.sd_json(&["init"])?;
+    fs::write(fixture.root.join("dir/top.txt"), "one\nedit\n")?;
+    fs::write(fixture.root.join("dir/sub/deep.txt"), "two\nedit\n")?;
+    fs::write(fixture.root.join("other/sibling.txt"), "three\nedit\n")?;
+
+    let opened_star = fixture.sd_json(&["opened", "./dir/*"])?;
+    let opened_paths: Vec<&str> = opened_star["changelists"]
+        .as_array()
+        .map(|changelists| {
+            changelists
+                .iter()
+                .filter_map(|cl| cl["files"].as_array())
+                .flat_map(|items| items.iter())
+                .filter_map(|item| item["path"].as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(opened_paths, vec!["dir/top.txt"]);
+
+    let chunks_ellipsis = fixture.sd_json(&["chunks", "./dir/..."])?;
+    let chunk_paths: Vec<&str> = chunks_ellipsis
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item["path"].as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(chunk_paths, vec!["dir/sub/deep.txt", "dir/top.txt"]);
+    Ok(())
+}
+
 fn p2_laws() -> Vec<Law> {
     laws_for(
         "P2",
