@@ -712,6 +712,7 @@ pub(super) fn push_core(
             false,
         )?,
     };
+    check_source(options.expected_source, target.ours)?;
     if let Some((ref expected_remote, ref expected_branch)) = options.expected_binding {
         if target.remote != *expected_remote || target.branch != *expected_branch {
             return Err(RemoteSyncError::Failed(format!(
@@ -1570,6 +1571,24 @@ pub(super) fn validate_branch(branch: &str) -> Result<(), RemoteSyncError> {
     Ok(())
 }
 
+pub(crate) fn parse_expected_source(value: &str) -> Result<Oid, String> {
+    Oid::from_str(value)
+        .ok()
+        .filter(|oid| value.len() == 40 && *oid != Oid::ZERO_SHA1)
+        .ok_or_else(|| "-s requires a nonzero 40-character hex source HEAD".to_owned())
+}
+
+fn check_source(expected: Option<Oid>, actual: Oid) -> Result<(), RemoteSyncError> {
+    if let Some(expected) = expected {
+        if expected != actual {
+            return Err(RemoteSyncError::Failed(format!(
+                "source HEAD mismatch: expected {expected}, actual {actual}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn parse_expected_tip_value(value: &str) -> Result<ExpectedTip, RemoteSyncError> {
     if value.is_empty() {
         return Err(RemoteSyncError::Invalid(
@@ -1614,6 +1633,7 @@ pub(crate) fn validate_push_preconditions(
     timestamp: &str,
     expected_binding: Option<&str>,
     expected_tip: Option<&str>,
+    expected_source: Option<Oid>,
 ) -> Result<Option<PrefetchedRemoteTip>, RemoteSyncError> {
     let expected_tip = expected_tip.map(parse_expected_tip_value).transpose()?;
     let expected_binding = expected_binding
@@ -1621,7 +1641,8 @@ pub(crate) fn validate_push_preconditions(
         .transpose()?;
     let binding = stream::current_binding(context, timestamp)
         .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
-    let target = resolve_target_with_binding(context, binding.clone(), None, None, false, false)?;
+    let target = resolve_target_with_binding(context, binding, None, None, false, false)?;
+    check_source(expected_source, target.ours)?;
     if let Some((expected_remote, expected_branch)) = expected_binding {
         if target.remote != expected_remote || target.branch != expected_branch {
             return Err(RemoteSyncError::Failed(format!(
@@ -1659,7 +1680,8 @@ pub(crate) fn validate_push_preconditions(
         remote: target.remote,
         branch: target.branch,
         tip: remote_tip,
-        binding: Some(binding),
+        // Resolve the binding again after submit hooks before reusing the tip.
+        binding: None,
         endpoint,
         publication: true,
     }))
@@ -1712,6 +1734,12 @@ pub(super) fn parse_push(args: &[String]) -> Result<PushOptions, RemoteSyncError
                 index += 1;
                 let value = args.get(index).ok_or_else(|| missing_value("-e"))?.as_str();
                 options.expected_tip = Some(parse_expected_tip_value(value)?);
+            }
+            "-s" => {
+                index += 1;
+                let value = args.get(index).ok_or_else(|| missing_value("-s"))?;
+                options.expected_source =
+                    Some(parse_expected_source(value).map_err(RemoteSyncError::Invalid)?);
             }
             "-b" => {
                 index += 1;

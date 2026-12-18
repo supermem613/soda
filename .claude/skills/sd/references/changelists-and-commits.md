@@ -149,7 +149,7 @@ sd submit -d "<description>"            # submit default CL as a Git commit
 sd submit -c <cl> -d "<description>"    # submit one named CL without touching other CLs
 sd submit [files...] [-c <cl>] [-d "<description>"] [-f <file|->] [-0] [-o] [-i]
                                         # scope the commit by paths; -f batch input, -0 NUL input
-sd submit -p [-e <oid|none>] [-b <remote>/<branch>] # commit, then push the resolved binding
+sd submit -p [-s <oid>] [-e <oid|none>] [-b <remote>/<branch>] # commit, then push the resolved binding
 sd reword -c <cl> -d "<description>"    # update a pending CL description
 sd reword -d "<description>"            # rewrite current HEAD commit message
 sd reword -d "<description>" <rev>      # rewrite commit message (current HEAD)
@@ -157,10 +157,17 @@ sd reword -d "<description>" <rev>      # rewrite commit message (current HEAD)
 
 `sd submit` returns `data[]` rows shaped as
 `{ submittedChange, commit, subject, parents, committedPaths, remainingOpened, push? }`.
-`committedPaths` scopes the committed files, `remainingOpened` reports opened work
-left after the commit, and `push?` is present only when `-p` successfully combines
-submission with push. `-e <oid|none>` is the push remote-tip lease and
-`-b <remote>/<branch>` validates the resolved push binding.
+Positional paths use opened-file selectors. `-f` reads literal paths.
+`remainingOpened` includes only paths in `committedPaths` still open in any
+changelist. Unrelated work does not block publication.
+
+With `-p`, use `-s <oid>` for the exact pre-submit HEAD, `-e <oid|none>` for
+the remote tip, and `-b <remote>/<branch>` for the binding. `-s` checks the
+single parent and selected paths and stops publication if any committed path remains
+open. Complete active merges separately with `sd merge continue` and review the result.
+On success `push` reports the result. On a post-commit push failure,
+read `detail.submit` from the error. Check `sd push -n` before retrying the
+push. Do not repeat the submit.
 
 `sd submit` and `sd reword` honor `commit.blocked` (see
 [Config and diagnostics](config-and-diagnostics.md)).

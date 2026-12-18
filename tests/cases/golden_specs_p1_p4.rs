@@ -1983,6 +1983,27 @@ impl P4OracleDriver {
     }
 }
 
+#[test]
+fn p4_source_guard_refuses_to_finalize_a_resolved_merge() -> TestResult {
+    let driver = P4OracleDriver::new()?;
+    let fixture = &driver.fixture;
+    let destination = fixture.root.with_file_name("publish.git");
+    let remote = Repository::init_bare(&destination)?;
+    Repository::open(&fixture.root)?
+        .remote("origin", destination.to_str().ok_or("remote path")?)?;
+    fixture.sd_json(&["stream", "bind", "origin/ours"])?;
+    fixture.sd_raw(&["merge", "theirs", "-f"]);
+    fixture.write(P4_CONFLICT, "resolved\n")?;
+    fixture.sd_json(&["resolve", P4_CONFLICT])?;
+    let (code, out, _) = fixture.sd_raw(&["submit", "-p", "-s", &driver.initial_head]);
+    assert!(code == 1 && out.contains("sd merge continue"), "{out}");
+    assert_eq!(fixture.head_id()?, driver.initial_head);
+    assert!(remote.is_empty()?);
+    fixture.sd_json(&["merge", "continue"])?;
+    assert_ne!(fixture.head_id()?, driver.initial_head);
+    Ok(())
+}
+
 impl OracleDriver for P4OracleDriver {
     type ModelState = P4State;
     type Action = P4Action;

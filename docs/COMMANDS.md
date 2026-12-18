@@ -67,7 +67,7 @@ Soda tracks multiple named, stackable changelists over one working tree with chu
 | `sd move [-f] [-n] [-c <cl>] <source...> <destination>` | Move or rename files or directories across disk and pending state, including case-only renames. |
 | `sd remove [-k] [-n] [-c <cl>] <path...>` | Remove tracked files from disk and tracking, or keep local bytes (`-k`, ignore rule required) until submit. |
 | `sd chunk -c <cl> <file:start-end>` | Assign changed line ranges of a file to a changelist. |
-| `sd submit [files...] [-c <cl>] [-d "<msg>"] [-f <file|->] [-0] [-o] [-i] [-p] [-e <oid|none>] [-b <remote>/<branch>]` | Submit an optionally scoped pending changelist as a Git commit; `-p` additionally pushes with `-e` for a remote-tip lease and `-b` for binding validation. |
+| `sd submit [files...] [-c <cl>] [-d "<msg>"] [-f <file|->] [-0] [-o] [-i] [-p] [-s <oid>] [-e <oid|none>] [-b <remote>/<branch>]` | Positional paths use opened-file selectors. `-f` reads literal paths. `-p` also pushes. Use `-s` for the expected pre-submit HEAD, `-e` for the remote tip, and `-b` for the binding. With `-p -s`, Soda publishes only the new commit if its paths match the selection and none remain open. |
 | `sd unsubmit` | Reopen the last local submit, or the verified unpublished range, back into a pending changelist. |
 | `sd reword` | Reword a pending changelist description or rewrite the current `HEAD` commit message. |
 | `sd revert [paths...]` | Discard pending changes (`-c <cl>` / `-a`) or revert a submitted change into a new pending changelist. |
@@ -88,7 +88,7 @@ Every worktree is always on a stream. `default` is the base stream and the only 
 | `sd stream unbind` | Clear a named stream bind, or restore `default` to `init.defaultBranch`. |
 | `sd stream compact` | Collapse unpushed commits on the current stream onto a verified base tip while preserving tree bytes. |
 | `sd pull` | Reconcile the current stream inbound without publishing. Use `-f` to back up local work and adopt the exact remote tip. |
-| `sd push` | Publish the current stream to one effective `pushEndpoint`. Use `-n` to preview the live `remoteTip` without updating tracking refs (omit it for an absent branch), `-e <oid|none>` for a remote-tip lease, `-b <remote>/<branch>` to verify the stream binding, `-f` for a lease-protected rewrite, or `-t <target>` to record explicit PR target provenance. |
+| `sd push` | Publish the current stream to one effective `pushEndpoint`. Use `-n` to preview the live `remoteTip` without updating tracking refs (omit it for an absent branch), `-s <oid>` to require the exact local HEAD (a nonzero 40-character hexadecimal OID), `-e <oid|none>` for a remote-tip lease, `-b <remote>/<branch>` to verify the stream binding, `-f` for a lease-protected rewrite, or `-t <target>` to record explicit PR target provenance. |
 | `sd sync` | Reconcile inbound and publish the current stream (`pull` then `push`). Pass `-k` to skip lifecycle hooks for one run. |
 
 On `default`, bind a remote with `sd stream bind origin/main`, then run argumentless `sd pull` and `sd push`. Explicit branch arguments on `default` (such as `sd push main` or `sd pull main`) are rejected to prevent accidental cross-branch publication.

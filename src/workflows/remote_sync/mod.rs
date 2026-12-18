@@ -84,6 +84,7 @@ struct PushOptions {
     branch: Option<String>,
     target: Option<String>,
     expected_tip: Option<ExpectedTip>,
+    expected_source: Option<Oid>,
     expected_binding: Option<(String, String)>,
 }
 
@@ -708,6 +709,7 @@ fn run_sync(
         branch: None,
         target: None,
         expected_tip: None,
+        expected_source: None,
         expected_binding: None,
     };
     let (pushed, _) = push_core(
@@ -1269,8 +1271,10 @@ fn unbound_stream_outcome(
 mod transport;
 pub(crate) use transport::fetch_branch;
 use transport::*;
+pub(crate) use transport::{
+    parse_expected_source, run_push_with_context, validate_push_preconditions,
+};
 pub(crate) use transport::{resolve_remote_tip_with_context, ResolvedRemoteTip, TipSource};
-pub(crate) use transport::{run_push_with_context, validate_push_preconditions};
 
 #[cfg(test)]
 mod tests;

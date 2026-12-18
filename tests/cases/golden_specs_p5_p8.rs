@@ -812,6 +812,118 @@ mod p5 {
     }
 
     #[test]
+    fn p5_source_guard_checks_local_head_independently_of_remote_lease() -> TestResult {
+        let fixture = OracleFixture::new("p5-source-guard")?;
+        let local = Repository::open(&fixture.root)?;
+        let remote = Repository::open(&fixture.origin)?;
+        let base = local.refname_to_id("HEAD")?.to_string();
+        fs::write(fixture.root.join("tracked.txt"), PENDING_BYTES)?;
+        let stale = "1111111111111111111111111111111111111111";
+        for args in [
+            &["submit", "-p", "-d", "stale", "-e", &base, "-s", stale][..],
+            &["push", "-e", &base, "-s", stale],
+        ] {
+            let (code, out, _) = fixture.raw(args);
+            assert!(code == 1 && out.contains("source HEAD mismatch"), "{out}");
+            assert_eq!(local.refname_to_id("HEAD")?.to_string(), base);
+            assert_eq!(remote.refname_to_id("refs/heads/main")?.to_string(), base);
+        }
+        for invalid in ["none", "1234", "0000000000000000000000000000000000000000"] {
+            let (code, out, _) = fixture.raw(&["push", "-s", invalid]);
+            assert!(code == 1 && out.contains("-s requires"), "{out}");
+        }
+        let (code, out, _) = fixture.raw(&["submit", "-s", &base, "-d", "no push"]);
+        assert!(code == 1 && out.contains("-s requires -p"), "{out}");
+        fs::write(fixture.root.join("other.txt"), b"not selected\n")?;
+        let (code, out, err) = fixture.raw(&[
+            "submit",
+            "-p",
+            "-d",
+            "guarded",
+            "-s",
+            &base,
+            "-e",
+            &base,
+            "tracked.txt",
+        ]);
+        assert_eq!(code, 0, "{out} {err}");
+        let receipt: Value = serde_json::from_str(&out)?;
+        let head = local.refname_to_id("HEAD")?;
+        assert_ne!(head.to_string(), base);
+        assert_eq!(receipt["data"][0]["push"]["commit"], head.to_string());
+        assert_eq!(
+            receipt["data"][0]["committedPaths"],
+            serde_json::json!(["tracked.txt"])
+        );
+        assert_eq!(remote.refname_to_id("refs/heads/main")?, head);
+        Ok(())
+    }
+
+    #[test]
+    fn p5_source_guard_stops_publication_for_remaining_chunks() -> TestResult {
+        let fixture = OracleFixture::new("p5-guard-chunks")?;
+        let local = Repository::open(&fixture.root)?;
+        let remote = Repository::open(&fixture.origin)?;
+        let base = remote.refname_to_id("refs/heads/main")?;
+        let file = fixture.root.join("tracked.txt");
+        fs::write(&file, "1\n2\n3\n4\n5\n6\n7\n8\n")?;
+        let (code, out, err) = fixture.raw(&["submit", "-d", "seed chunks"]);
+        assert_eq!(code, 0, "{out} {err}");
+        let parent = local.refname_to_id("HEAD")?.to_string();
+        fs::write(&file, "1\ntwo\n3\n4\nfive\n6\n7\n8\n")?;
+        for (cl, range) in [("first", "tracked.txt:2-2"), ("other", "tracked.txt:5-5")] {
+            let (code, out, err) = fixture.raw(&["chunk", "-c", cl, range]);
+            assert_eq!(code, 0, "{out} {err}");
+        }
+        let (code, out, _) = fixture.raw(&[
+            "submit", "-c", "first", "-d", "partial", "-p", "-s", &parent,
+        ]);
+        let result: Value = serde_json::from_str(&out)?;
+        let receipt = &result["detail"]["submit"];
+        assert_eq!(
+            receipt["remainingOpened"],
+            serde_json::json!(["tracked.txt"]),
+            "{out}"
+        );
+        assert_eq!(code, 1);
+        assert_eq!(receipt["commit"], local.refname_to_id("HEAD")?.to_string());
+        assert_ne!(receipt["commit"], parent);
+        assert_eq!(remote.refname_to_id("refs/heads/main")?, base);
+        Ok(())
+    }
+
+    #[test]
+    fn p5_failed_push_keeps_structured_local_receipt() -> TestResult {
+        let fixture = OracleFixture::new("p5-local-receipt")?;
+        let local = Repository::open(&fixture.root)?;
+        let base = local.refname_to_id("HEAD")?;
+        let (code, out, err) = fixture.raw(&["config", "set", "push.blocked", "true"]);
+        assert_eq!(code, 0, "{out} {err}");
+        fs::write(fixture.root.join("tracked.txt"), PENDING_BYTES)?;
+        let (code, out, _) = fixture.raw(&["submit", "-p", "-d", "local only", "tracked.txt"]);
+        let result: Value = serde_json::from_str(&out)?;
+        let head = local.refname_to_id("HEAD")?;
+        assert_eq!(
+            result["detail"]["submit"]["commit"],
+            head.to_string(),
+            "{out}"
+        );
+        assert_ne!(head, base);
+        assert_eq!(code, 1);
+        assert_eq!(result["ok"], false);
+        assert!(out.contains("push.blocked=true"));
+        assert_eq!(
+            result["detail"]["submit"]["parents"],
+            serde_json::json!([base.to_string()])
+        );
+        assert_eq!(
+            Repository::open(&fixture.origin)?.refname_to_id("refs/heads/main")?,
+            base
+        );
+        Ok(())
+    }
+
+    #[test]
     fn p5_submit_leased_push_reuses_prefetched_lease() -> TestResult {
         let fixture = OracleFixture::new("p5-submit-leased-push-reuse")?;
         fs::write(fixture.root.join("tracked.txt"), PENDING_BYTES)?;
