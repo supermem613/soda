@@ -150,6 +150,43 @@ pub(super) fn run_submit(
         .map(str::to_owned)
         .unwrap_or_else(|| Uuid::new_v4().to_string());
     let mut submitted_commit = None;
+    let scoped_submit = !file_arguments.is_empty() || path_list_source.is_some();
+    let scoped_reconcile_pathspecs = if scoped_submit && changelist == DEFAULT_CHANGELIST {
+        let all_literal = file_arguments.iter().all(|raw| {
+            !raw.contains("...")
+                && !raw.contains('*')
+                && !raw.contains('?')
+                && raw.as_str() != "."
+                && !raw.replace('\\', "/").ends_with('/')
+                && !repo_root.join(raw).is_dir()
+                && !invocation_cwd.join(raw).is_dir()
+        });
+        if all_literal {
+            let mut specs = literal_paths.clone();
+            let raw_args = file_arguments
+                .iter()
+                .map(|arg| (*arg).clone())
+                .collect::<Vec<_>>();
+            if let Ok(resolved) = crate::cli::path_list::resolve_literal_repo_paths(
+                &raw_args,
+                repo_root,
+                invocation_cwd,
+            ) {
+                specs.extend(resolved);
+                if specs.is_empty() {
+                    None
+                } else {
+                    Some(specs)
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let submit_result = context
         .store
         .with_submit_lock(&timestamp, |state, submit| {
@@ -157,14 +194,18 @@ pub(super) fn run_submit(
             let check_staged_index = if changelist == DEFAULT_CHANGELIST {
                 // WHY: Auto-discovery already scanned HEAD-to-index status; skip the redundant
                 // diff_tree_to_index scan when no staged or conflicted entries were observed.
-                reconcile_auto_discovered_submit_files(&context, state, &timestamp)?
+                reconcile_auto_discovered_submit_files(
+                    &context,
+                    state,
+                    &timestamp,
+                    scoped_reconcile_pathspecs.as_deref(),
+                )?
             } else {
                 true
             };
             canonicalize_submit_paths(&context, state, changelist)?;
             let mut targets = crate::workspace_ops::select_submit_targets(state, changelist)
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-            let scoped_submit = !file_arguments.is_empty() || path_list_source.is_some();
             if scoped_submit {
                 let mut requested_paths = BTreeSet::new();
                 for path in &literal_paths {

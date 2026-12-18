@@ -12,8 +12,15 @@ pub(crate) fn reconcile_auto_discovered_submit_files(
     context: &WorkspaceContext,
     state: &mut PendingState,
     timestamp: &str,
+    pathspecs: Option<&[String]>,
 ) -> Result<bool, CliCommandError> {
-    reconcile_auto_discovered_submit_files_scoped(context, state, timestamp, &BTreeSet::new(), None)
+    reconcile_auto_discovered_submit_files_scoped(
+        context,
+        state,
+        timestamp,
+        &BTreeSet::new(),
+        pathspecs,
+    )
 }
 
 pub(crate) fn reconcile_auto_discovered_submit_files_forced(
@@ -65,8 +72,12 @@ pub(crate) fn reconcile_auto_discovered_submit_files_scoped(
     let head_tree = repository.head().and_then(|head| head.peel_to_tree()).ok();
     let mut moved_from_paths = BTreeSet::new();
     let mut untrack_paths = BTreeSet::new();
-    for changelist in state.changelists.values() {
+    let mut default_opened_paths = std::collections::HashSet::new();
+    for (name, changelist) in &state.changelists {
         for file in &changelist.files {
+            if name == DEFAULT_CHANGELIST {
+                default_opened_paths.insert(normalize_workspace_path(&file.workspace_path));
+            }
             if file.action == "move" {
                 if let Some(moved_from) = file.moved_from.as_deref() {
                     moved_from_paths.insert(normalize_workspace_path(moved_from));
@@ -100,7 +111,10 @@ pub(crate) fn reconcile_auto_discovered_submit_files_scoped(
         if normalized_path == ".sd" || normalized_path.starts_with(".sd/") {
             continue;
         }
-        if moved_from_paths.contains(&normalized_path) || untrack_paths.contains(&normalized_path) {
+        if moved_from_paths.contains(&normalized_path)
+            || untrack_paths.contains(&normalized_path)
+            || default_opened_paths.contains(&normalized_path)
+        {
             continue;
         }
         let status = if forced_paths.contains(&normalized_path) {
@@ -129,15 +143,10 @@ pub(crate) fn reconcile_auto_discovered_submit_files_scoped(
         ) {
             continue;
         }
-        let default_changelist = state.changelists.get(DEFAULT_CHANGELIST).ok_or_else(|| {
-            CliCommandError::Failed("default changelist does not exist".to_owned())
-        })?;
-        if default_changelist
-            .files
-            .iter()
-            .any(|file| normalize_workspace_path(&file.workspace_path) == normalized_path)
-        {
-            continue;
+        if !state.changelists.contains_key(DEFAULT_CHANGELIST) {
+            return Err(CliCommandError::Failed(
+                "default changelist does not exist".to_owned(),
+            ));
         }
 
         let named_files = state
@@ -241,7 +250,7 @@ pub(crate) fn reconcile_auto_discovered_files(
     state: &mut PendingState,
     timestamp: &str,
 ) -> Result<(), CliCommandError> {
-    reconcile_auto_discovered_submit_files(context, state, timestamp).map(|_| ())
+    reconcile_auto_discovered_submit_files(context, state, timestamp, None).map(|_| ())
 }
 
 pub(crate) fn reconcile_auto_discovered_files_scoped(
