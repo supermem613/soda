@@ -88,26 +88,33 @@ pub(super) fn run_submit(
         })?;
     }
     let timestamp = timestamp_now()?;
-    if push {
-        if let Err(error) = crate::workflows::remote_sync::validate_push_preconditions(
+    let prefetched_push = if push {
+        match crate::workflows::remote_sync::validate_push_preconditions(
             &context,
             &timestamp,
             expected_binding.as_deref(),
             expected_tip.as_deref(),
         ) {
-            return Err(match error {
-                crate::workflows::remote_sync::RemoteSyncError::Invalid(message) => {
-                    CliCommandError::Invalid(message)
-                }
-                crate::workflows::remote_sync::RemoteSyncError::Failed(message) => {
-                    CliCommandError::Failed(message)
-                }
-                crate::workflows::remote_sync::RemoteSyncError::SidequestsDisabled => {
-                    CliCommandError::Failed(crate::config::SIDEQUEST_DISABLED_MESSAGE.to_owned())
-                }
-            });
+            Ok(prefetched) => prefetched,
+            Err(error) => {
+                return Err(match error {
+                    crate::workflows::remote_sync::RemoteSyncError::Invalid(message) => {
+                        CliCommandError::Invalid(message)
+                    }
+                    crate::workflows::remote_sync::RemoteSyncError::Failed(message) => {
+                        CliCommandError::Failed(message)
+                    }
+                    crate::workflows::remote_sync::RemoteSyncError::SidequestsDisabled => {
+                        CliCommandError::Failed(
+                            crate::config::SIDEQUEST_DISABLED_MESSAGE.to_owned(),
+                        )
+                    }
+                });
+            }
         }
-    }
+    } else {
+        None
+    };
     let guard_state = context
         .store
         .read(timestamp.clone())
@@ -1201,10 +1208,12 @@ pub(super) fn run_submit(
                 "submitted {committed_sha}, but push failed: {error}"
             )));
         }
-        let push_value = crate::workflows::remote_sync::run_with_hook_journal(
-            "push",
+        let push_timestamp = timestamp_now()?;
+        let push_value = crate::workflows::remote_sync::run_push_with_context(
+            &context,
+            &push_timestamp,
             &push_args,
-            repo_root,
+            prefetched_push.as_ref(),
             hook_journal,
         )
         .map_err(|error| {

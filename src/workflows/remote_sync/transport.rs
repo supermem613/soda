@@ -605,12 +605,42 @@ pub(super) fn file_mode_name(mode: GitFileMode) -> Option<String> {
     file_mode_number(mode).map(|mode| format!("{mode:06o}"))
 }
 
-pub(super) struct PrefetchedRemoteTip {
+pub(crate) struct PrefetchedRemoteTip {
     pub(super) remote: String,
     pub(super) branch: String,
     pub(super) tip: Option<Oid>,
     pub(super) binding: Option<stream::StreamBinding>,
     pub(super) remote_validated: bool,
+}
+
+pub(crate) fn run_push_with_context(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    args: &[String],
+    prefetched_remote: Option<&PrefetchedRemoteTip>,
+    hook_journal: &mut Vec<JournalLifecycleHook>,
+) -> Result<Value, RemoteSyncError> {
+    crate::config::require_push_allowed(&context.repository.info().common_git_dir)
+        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    let options = parse_push(args)?;
+    push_core(
+        context,
+        timestamp,
+        &options,
+        prefetched_remote,
+        hook_journal,
+    )
+    .map(|outcome| {
+        if options.preview {
+            let mut value = outcome.push_preview_value(&outcome.status);
+            if options.force {
+                value[0]["action"] = json!(outcome.action);
+            }
+            value
+        } else {
+            outcome.push_value()
+        }
+    })
 }
 
 pub(super) fn push_core(
@@ -900,24 +930,6 @@ pub(super) fn resolve_target(
     resolve_target_with_binding(
         context,
         binding,
-        remote_override,
-        branch_override,
-        allow_branch_override,
-        restrict_named_target,
-    )
-}
-
-pub(super) fn resolve_stream_target(
-    context: &WorkspaceContext,
-    timestamp: &str,
-    remote_override: Option<&str>,
-    branch_override: Option<&str>,
-    allow_branch_override: bool,
-    restrict_named_target: bool,
-) -> Result<StreamTarget, RemoteSyncError> {
-    resolve_target(
-        context,
-        timestamp,
         remote_override,
         branch_override,
         allow_branch_override,
@@ -1538,12 +1550,14 @@ pub(crate) fn validate_push_preconditions(
     timestamp: &str,
     expected_binding: Option<&str>,
     expected_tip: Option<&str>,
-) -> Result<(), RemoteSyncError> {
+) -> Result<Option<PrefetchedRemoteTip>, RemoteSyncError> {
     let expected_tip = expected_tip.map(parse_expected_tip_value).transpose()?;
     let expected_binding = expected_binding
         .map(parse_expected_binding_value)
         .transpose()?;
-    let target = resolve_stream_target(context, timestamp, None, None, false, false)?;
+    let binding = stream::current_binding(context, timestamp)
+        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    let target = resolve_target_with_binding(context, binding.clone(), None, None, false, false)?;
     if let Some((expected_remote, expected_branch)) = expected_binding {
         if target.remote != expected_remote || target.branch != expected_branch {
             return Err(RemoteSyncError::Failed(format!(
@@ -1576,8 +1590,15 @@ pub(crate) fn validate_push_preconditions(
             }
             _ => {}
         }
+        return Ok(Some(PrefetchedRemoteTip {
+            remote: target.remote,
+            branch: target.branch,
+            tip: remote_tip,
+            binding: Some(binding),
+            remote_validated: true,
+        }));
     }
-    Ok(())
+    Ok(None)
 }
 
 pub(super) fn parse_pull(args: &[String]) -> Result<PullOptions, RemoteSyncError> {

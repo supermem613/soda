@@ -742,6 +742,44 @@ mod p5 {
         );
         Ok(())
     }
+
+    #[test]
+    fn p5_submit_leased_push_reuses_prefetched_lease() -> TestResult {
+        let fixture = OracleFixture::new("p5-submit-leased-push-reuse")?;
+        fs::write(fixture.root.join("tracked.txt"), PENDING_BYTES)?;
+        let origin_tip = Repository::open(&fixture.origin)?
+            .find_reference("refs/heads/main")?
+            .peel_to_commit()?
+            .id()
+            .to_string();
+        let (code, stdout, stderr) = fixture.raw(&[
+            "submit",
+            "-d",
+            "P5 leased push",
+            "-p",
+            "-e",
+            &origin_tip,
+            "-b",
+            "origin/main",
+            "tracked.txt",
+        ]);
+        assert_eq!(code, 0, "leased submit -p failed: {stdout} {stderr}");
+        let output: Value = serde_json::from_str(&stdout)?;
+        let committed = output["data"][0]["commit"]
+            .as_str()
+            .ok_or("submit -p missing commit")?;
+        assert_eq!(
+            output["data"][0]["push"]["remoteTip"].as_str(),
+            Some(committed)
+        );
+        let new_origin_tip = Repository::open(&fixture.origin)?
+            .find_reference("refs/heads/main")?
+            .peel_to_commit()?
+            .id()
+            .to_string();
+        assert_eq!(new_origin_tip, committed);
+        Ok(())
+    }
 }
 
 mod p6 {
