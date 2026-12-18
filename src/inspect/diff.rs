@@ -388,19 +388,9 @@ fn render_worktree_diff(
         }
     }
 
-    let scoped_pathspecs: Option<Vec<String>> = if !path_filters.is_empty()
-        && path_filters.iter().all(|selector| !selector.is_pattern())
+    let scoped_pathspecs: Option<Vec<String>> = if let Some(cl) =
+        selected_cl.filter(|cl| *cl != DEFAULT_CHANGELIST)
     {
-        Some(
-            path_filters
-                .iter()
-                .filter_map(|selector| match selector {
-                    crate::path_policy::OpenedSelector::Literal(path) => Some(path.clone()),
-                    crate::path_policy::OpenedSelector::Pattern(_) => None,
-                })
-                .collect(),
-        )
-    } else if let Some(cl) = selected_cl.filter(|cl| *cl != DEFAULT_CHANGELIST) {
         let mut paths = BTreeSet::new();
         if let Some(changelist) = pending.changelists.get(cl) {
             for opened in &changelist.files {
@@ -409,22 +399,34 @@ fn render_worktree_diff(
                 }
                 if let Some(relative) = workspace_relative_path(&repo_root, &opened.workspace_path)
                 {
-                    paths.insert(relative);
+                    if path_matches_filter(&relative, &path_filters) {
+                        paths.insert(relative);
+                    }
                 }
             }
         }
         if let Some(ownership) = pending.chunk_ownership.as_ref() {
             for (depot_path, assignments) in ownership {
                 if assignments.iter().any(|assignment| assignment.cl == cl) {
-                    if let Some(relative) = depot_to_workspace.get(depot_path.as_str()) {
-                        paths.insert(relative.clone());
-                    } else if let Some(stripped) = depot_path.strip_prefix("//depot/") {
-                        paths.insert(normalize_workspace_path(stripped));
+                    let candidate = depot_to_workspace
+                        .get(depot_path.as_str())
+                        .cloned()
+                        .or_else(|| {
+                            depot_path
+                                .strip_prefix("//depot/")
+                                .map(normalize_workspace_path)
+                        });
+                    if let Some(relative) = candidate {
+                        if path_matches_filter(&relative, &path_filters) {
+                            paths.insert(relative);
+                        }
                     }
                 }
             }
         }
         Some(paths.into_iter().collect())
+    } else if !path_filters.is_empty() {
+        crate::path_policy::scope_pathspecs_for_selectors(&path_filters)
     } else {
         None
     };

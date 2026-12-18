@@ -1509,6 +1509,8 @@ fn p3_diff_path_preserves_split_chunk_ownership_and_readonly_snapshot() -> TestR
     assert_eq!(stat_file["cl"], "named");
     let glob_stat = fixture.sd_json(&["diff", "-v", "stat", "./*"])?;
     assert_eq!(file_record(&glob_stat)["path"], stat_file["path"]);
+    let ellipsis_stat = fixture.sd_json(&["diff", "-v", "stat", "./..."])?;
+    assert_eq!(file_record(&ellipsis_stat)["path"], stat_file["path"]);
     Ok(())
 }
 
