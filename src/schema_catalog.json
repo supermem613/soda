@@ -767,7 +767,7 @@
         "positionals": [
           {
             "name": "files",
-            "required": true
+            "required": false
           }
         ],
         "flags": [
@@ -782,6 +782,27 @@
             "type": "string",
             "value": "<description>",
             "summary": "Set or update the target changelist description when files are assigned."
+          },
+          {
+            "name": "-f",
+            "type": "string",
+            "value": "<file|->",
+            "summary": "Read literal paths from a batch file, or from stdin with -."
+          },
+          {
+            "name": "-0",
+            "type": "boolean",
+            "summary": "Use NUL separators for batch input from -f."
+          },
+          {
+            "name": "-o",
+            "type": "boolean",
+            "summary": "Only move files owned by the default changelist."
+          },
+          {
+            "name": "-i",
+            "type": "boolean",
+            "summary": "Ignore unopened files and unmatched selectors."
           }
         ]
       },
@@ -793,7 +814,8 @@
         "assign -c 1234.5 src/main.ts",
         "assign -c 1234.5 .",
         "assign -c 1234.5 src/...",
-        "assign -c 1234.5 src/*"
+        "assign -c 1234.5 src/*",
+        "assign -c 1234.5 -f batch.txt"
       ],
       "arguments": [
         {

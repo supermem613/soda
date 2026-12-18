@@ -180,7 +180,7 @@ pub(crate) fn check(root: &Path) -> Result<usize> {
 
 fn is_single_letter_switch(flag: &str) -> bool {
     let bytes = flag.as_bytes();
-    bytes.len() == 2 && bytes[0] == b'-' && bytes[1].is_ascii_alphabetic()
+    bytes.len() == 2 && bytes[0] == b'-' && bytes[1].is_ascii_alphanumeric()
 }
 
 fn validate_help_switches(command_name: &str, help: &str) -> Result<()> {

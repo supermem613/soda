@@ -68,6 +68,7 @@ mod assign_status;
 mod dispatch;
 mod helpers;
 mod journal_and_chunks;
+pub mod path_list;
 mod shelf_commands;
 mod submit;
 mod workspace_commands;

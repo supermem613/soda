@@ -532,17 +532,26 @@ pub(super) fn run_assign_with_repository(
     let context = workspace_context_with_repository_and_barrier(repo_root, discovered_repository)?;
     let usage = || {
         CliCommandError::Invalid(
-            "usage: assign -c <changelist> [-d <description>] <files...>".to_owned(),
+            "usage: assign -c <changelist> [-d <description>] [-f <file|->] [-0] [-o] [-i] [files...]"
+                .to_owned(),
         )
     };
     let mut target = None;
     let mut description = None;
+    let mut path_list_source = None;
+    let mut nul_delimited = false;
+    let mut default_only = false;
+    let mut ignore_unopened = false;
     let mut file_arguments = Vec::new();
     let mut arguments = args.iter();
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "-c" => target = Some(arguments.next().ok_or_else(usage)?),
             "-d" => description = Some(arguments.next().ok_or_else(usage)?.as_str()),
+            "-f" => path_list_source = Some(arguments.next().ok_or_else(usage)?.as_str()),
+            "-0" => nul_delimited = true,
+            "-o" => default_only = true,
+            "-i" => ignore_unopened = true,
             "--" => {
                 file_arguments.extend(arguments);
                 break;
@@ -551,8 +560,13 @@ pub(super) fn run_assign_with_repository(
             _ => file_arguments.push(argument),
         }
     }
+    if nul_delimited && path_list_source.is_none() {
+        return Err(CliCommandError::Invalid(
+            "-0 requires -f <file|->".to_owned(),
+        ));
+    }
     let target = target.ok_or_else(usage)?;
-    if file_arguments.is_empty() {
+    if file_arguments.is_empty() && path_list_source.is_none() {
         return Err(usage());
     }
     crate::workspace::validate_changelist_name(target)
@@ -560,6 +574,31 @@ pub(super) fn run_assign_with_repository(
     let _ = crate::config::migrate_legacy_workspace_routing_config_for_doctor(
         &context.repo_root.join(".sd").join("config.json"),
     );
+    let mut literal_paths = Vec::new();
+    if let Some(source) = path_list_source {
+        let raw_paths = crate::cli::path_list::read_path_list(source, nul_delimited, repo_root)
+            .map_err(|error| match error {
+                crate::cli::path_list::PathListError::Invalid(message) => {
+                    CliCommandError::Invalid(message)
+                }
+                crate::cli::path_list::PathListError::Failed(message) => {
+                    CliCommandError::Failed(message)
+                }
+            })?;
+        literal_paths = crate::cli::path_list::resolve_literal_repo_paths(
+            &raw_paths,
+            &context.repo_root,
+            repo_root,
+        )
+        .map_err(|error| match error {
+            crate::cli::path_list::PathListError::Invalid(message) => {
+                CliCommandError::Invalid(message)
+            }
+            crate::cli::path_list::PathListError::Failed(message) => {
+                CliCommandError::Failed(message)
+            }
+        })?;
+    }
 
     let mut state = context
         .store
@@ -597,7 +636,8 @@ pub(super) fn run_assign_with_repository(
         resolved_selectors.push((argument.as_str(), selector));
     }
 
-    let mut canonical_paths = Vec::with_capacity(resolved_selectors.len());
+    let mut canonical_paths = Vec::with_capacity(literal_paths.len() + resolved_selectors.len());
+    canonical_paths.extend(literal_paths);
     if has_selector_pattern {
         let selectors_only: Vec<_> = resolved_selectors
             .iter()
@@ -638,6 +678,9 @@ pub(super) fn run_assign_with_repository(
                         }
                     }
                     if !matched {
+                        if ignore_unopened {
+                            continue;
+                        }
                         return Err(CliCommandError::Invalid(format!(
                             "no opened files match {raw_argument}"
                         )));
@@ -712,6 +755,32 @@ pub(super) fn run_assign_with_repository(
     for canonical_path in canonical_paths {
         let requested_path = normalize_workspace_path(&canonical_path);
         let opened = opened_entry(&state, &context.repo_root, &requested_path);
+        if default_only {
+            let depot_path = opened.as_ref().map_or_else(
+                || {
+                    format!(
+                        "//depot/{}",
+                        normalize_workspace_path_preserving_case(&canonical_path)
+                    )
+                },
+                |(_, _, depot_path)| depot_path.clone(),
+            );
+            let owned_by_other_named = state.changelists.iter().any(|(name, change)| {
+                name != DEFAULT_CHANGELIST
+                    && name != target
+                    && (change.files.iter().any(|file| {
+                        state_relative_path(&context.repo_root, &file.workspace_path)
+                            == requested_path
+                    }) || crate::workspace_ops::has_explicit_chunk_owner(
+                        &state,
+                        &depot_path,
+                        name,
+                    ))
+            });
+            if owned_by_other_named {
+                continue;
+            }
+        }
         let native_move = if opened.is_some() {
             if opened_file_may_be_native_move(&state, &context.repo_root, &requested_path) {
                 let snap = ensure_assign_status_snapshot(&mut snapshot, &context)?;
@@ -817,6 +886,9 @@ pub(super) fn run_assign_with_repository(
         let Some((mut source, stored_path, _depot_path)) =
             opened_entry(&state, &context.repo_root, &requested_path)
         else {
+            if ignore_unopened {
+                continue;
+            }
             return Err(CliCommandError::Invalid(format!(
                 "file is not opened: {requested_path}"
             )));
@@ -925,6 +997,9 @@ pub(super) fn run_assign_with_repository(
             record.insert("from".to_owned(), json!(source));
         }
         records.push(Value::Object(record));
+    }
+    if files_to_open.is_empty() && stored_paths.is_empty() {
+        return Ok(Value::Array(records));
     }
     context
         .store

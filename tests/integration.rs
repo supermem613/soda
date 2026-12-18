@@ -137,6 +137,8 @@ mod review_tdiff_interactive;
 mod review_tdiff_live;
 #[path = "cases/review_vdiff_captured.rs"]
 mod review_vdiff_captured;
+#[path = "cases/rotunda_primitives.rs"]
+mod rotunda_primitives;
 #[path = "cases/runtime_state.rs"]
 mod runtime_state;
 #[path = "cases/sdk_checkout_materialization.rs"]
