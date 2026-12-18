@@ -131,7 +131,7 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, FilelogError
             }
         }));
     }
-    let mut result = Vec::new();
+    let mut expanded_paths = Vec::new();
     for file in files {
         let mut paths = expand_tracked_paths_at(file, head, &repository, requested_root)
             .map_err(|error| FilelogError::Invalid(error.to_string()))?;
@@ -141,15 +141,18 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, FilelogError
                     .map_err(|error| FilelogError::Invalid(error.to_string()))?,
             );
         }
-        for path in paths {
-            let revisions = repository
-                .file_history(&path, limit, search, None)
-                .map_err(|error| FilelogError::Failed(error.to_string()))?
-                .into_iter()
-                .map(|revision| revision_value(revision, false))
-                .collect::<Result<Vec<_>, _>>()?;
-            result.push(json!({"path": path, "revisions": revisions}));
-        }
+        expanded_paths.extend(paths);
+    }
+    let histories = repository
+        .file_histories_batch(&expanded_paths, limit, search)
+        .map_err(|error| FilelogError::Failed(error.to_string()))?;
+    let mut result = Vec::with_capacity(expanded_paths.len());
+    for (path, revisions) in expanded_paths.into_iter().zip(histories) {
+        let revisions = revisions
+            .into_iter()
+            .map(|revision| revision_value(revision, false))
+            .collect::<Result<Vec<_>, _>>()?;
+        result.push(json!({"path": path, "revisions": revisions}));
     }
     Ok(json!({"files": result}))
 }

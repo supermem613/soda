@@ -1665,6 +1665,88 @@ fn p3_shared_tdiff_and_vdiff_projection_produces_identical_text_files() -> TestR
     Ok(())
 }
 
+#[test]
+fn p3_scoped_files_print_and_filelog_match_subtree_semantics() -> TestResult {
+    let fixture = GoldenFixture::new(&[
+        ("pkg/top.txt", "top-v1\n"),
+        ("pkg/sub/deep.txt", "deep-v1\n"),
+        ("other/keep.txt", "keep-v1\n"),
+    ])?;
+    fixture.sd_json(&["init"])?;
+    fixture.write("pkg/top.txt", "top-v2\nneedle\n")?;
+    fixture.write("pkg/sub/deep.txt", "deep-v2\n")?;
+    fixture.sd_json(&["submit", "-d", "update pkg subtree"])?;
+
+    let direct = fixture.sd_json(&["files", "./pkg/*"])?;
+    let direct_paths: Vec<&str> = direct
+        .as_array()
+        .ok_or("files direct response should be array")?
+        .iter()
+        .filter_map(|row| row["path"].as_str())
+        .collect();
+    assert_eq!(direct_paths, vec!["pkg/top.txt"]);
+
+    let recursive = fixture.sd_json(&["files", "./pkg/..."])?;
+    let recursive_paths: Vec<&str> = recursive
+        .as_array()
+        .ok_or("files recursive response should be array")?
+        .iter()
+        .filter_map(|row| row["path"].as_str())
+        .collect();
+    assert_eq!(recursive_paths, vec!["pkg/sub/deep.txt", "pkg/top.txt"]);
+
+    let printed = fixture.sd_json(&["print", "./pkg/..."])?;
+    let printed_rows = printed.as_array().ok_or("print response should be array")?;
+    assert_eq!(printed_rows.len(), 2);
+    assert_eq!(printed_rows[0]["path"], "pkg/sub/deep.txt");
+    assert_eq!(printed_rows[0]["content"], "deep-v2\n");
+    assert_eq!(printed_rows[1]["path"], "pkg/top.txt");
+    assert_eq!(printed_rows[1]["content"], "top-v2\nneedle\n");
+
+    let filelog = fixture.sd_json(&["filelog", "-m", "5", "./pkg/..."])?;
+    let log_files = filelog["files"]
+        .as_array()
+        .ok_or("filelog files should be array")?;
+    assert_eq!(log_files.len(), 2);
+    assert_eq!(log_files[0]["path"], "pkg/sub/deep.txt");
+    assert_eq!(
+        log_files[0]["revisions"]
+            .as_array()
+            .ok_or("revisions array")?
+            .len(),
+        2
+    );
+    assert_eq!(log_files[1]["path"], "pkg/top.txt");
+    assert_eq!(
+        log_files[1]["revisions"]
+            .as_array()
+            .ok_or("revisions array")?
+            .len(),
+        2
+    );
+
+    let searched = fixture.sd_json(&["filelog", "-s", "needle", "./pkg/..."])?;
+    let search_files = searched["files"]
+        .as_array()
+        .ok_or("filelog search files should be array")?;
+    assert_eq!(search_files.len(), 2);
+    assert_eq!(
+        search_files[0]["revisions"]
+            .as_array()
+            .ok_or("deep search revisions")?
+            .len(),
+        0
+    );
+    assert_eq!(
+        search_files[1]["revisions"]
+            .as_array()
+            .ok_or("top search revisions")?
+            .len(),
+        1
+    );
+    Ok(())
+}
+
 fn p4_laws() -> Vec<Law> {
     laws_for(
         "P4",

@@ -557,6 +557,10 @@ impl GitRepository {
         if limit == 0 {
             return Ok(Vec::new());
         }
+        if range.is_none() {
+            let mut batch = self.file_histories_batch(&[path.to_owned()], limit, search)?;
+            return Ok(batch.pop().unwrap_or_default());
+        }
         let head = self.head_commit()?;
         let line_mode = range.is_some();
         let mut selections = BTreeMap::from([(
@@ -1328,6 +1332,319 @@ impl GitRepository {
         Ok(found)
     }
 
+    pub(crate) fn file_histories_batch(
+        &self,
+        paths: &[String],
+        limit: usize,
+        search: Option<&str>,
+    ) -> Result<Vec<Vec<GitFileHistoryRevision>>, GitRepositoryError> {
+        if search == Some("") {
+            return Err(file_history_error("search text must not be empty"));
+        }
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        if limit == 0 {
+            return Ok((0..paths.len()).map(|_| Vec::new()).collect());
+        }
+
+        let mut unique_paths: Vec<&str> = Vec::new();
+        let mut unique_index: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut path_to_unique: Vec<usize> = Vec::with_capacity(paths.len());
+        for path in paths {
+            let index = if let Some(&existing) = unique_index.get(path.as_str()) {
+                existing
+            } else {
+                let next = unique_paths.len();
+                unique_paths.push(path.as_str());
+                unique_index.insert(path.as_str(), next);
+                next
+            };
+            path_to_unique.push(index);
+        }
+
+        let head = self.head_commit()?;
+        let mut active_commits: BTreeMap<Oid, Vec<(usize, Vec<String>)>> = BTreeMap::from([(
+            head,
+            unique_paths
+                .iter()
+                .enumerate()
+                .map(|(index, path)| (index, vec![(*path).to_owned()]))
+                .collect(),
+        )]);
+        let mut walk = self
+            ._repository
+            .revwalk()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        walk.set_sorting(Sort::TIME)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        walk.push(head)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+
+        let mut revisions: Vec<Vec<GitFileHistoryRevision>> =
+            (0..unique_paths.len()).map(|_| Vec::new()).collect();
+        let mut remaining_targets = unique_paths.len();
+
+        for oid in walk {
+            if remaining_targets == 0 {
+                break;
+            }
+            let oid = oid.map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let Some(raw_entries) = active_commits.remove(&oid) else {
+                continue;
+            };
+            let mut merged_targets: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
+            for (target_index, target_paths) in raw_entries {
+                if revisions[target_index].len() >= limit {
+                    continue;
+                }
+                merged_targets
+                    .entry(target_index)
+                    .or_default()
+                    .extend(target_paths);
+            }
+            if merged_targets.is_empty() {
+                continue;
+            }
+
+            let commit = self.commit_start(oid)?;
+            let new_tree = commit
+                .tree()
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let parent_commits: Vec<git2::Commit<'_>> = commit.parents().collect();
+            let mut parent_trees: Vec<git2::Tree<'_>> = Vec::with_capacity(parent_commits.len());
+            for parent in &parent_commits {
+                parent_trees.push(
+                    parent
+                        .tree()
+                        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?,
+                );
+            }
+
+            let mut new_cache = TreeDirCache::new(&self._repository, &new_tree);
+            let mut parent_caches: Vec<TreeDirCache<'_>> = parent_trees
+                .iter()
+                .map(|tree| TreeDirCache::new(&self._repository, tree))
+                .collect();
+            let mut parent_diffs: Vec<Option<git2::Diff<'_>>> =
+                (0..parent_trees.len()).map(|_| None).collect();
+            let mut root_diff: Option<git2::Diff<'_>> = None;
+            let mut commit_val: Option<GitCommit> = None;
+
+            for (target_index, target_paths) in merged_targets {
+                let mut parent_results: Vec<(Option<Oid>, bool, Vec<String>)> =
+                    Vec::with_capacity(parent_commits.len().max(1));
+
+                if parent_commits.is_empty() {
+                    let mut changed = false;
+                    let mut next_paths = Vec::with_capacity(target_paths.len());
+                    for sel_path in &target_paths {
+                        let new_meta = new_cache.entry_meta(sel_path)?;
+                        match new_meta {
+                            None => {
+                                next_paths.push(sel_path.clone());
+                            }
+                            Some((new_oid, _, Some(git2::ObjectType::Blob))) => {
+                                let path_changed = if let Some(needle) = search {
+                                    let bytes = self.read_blob(new_oid)?;
+                                    literal_occurrences(&bytes, needle.as_bytes()) != 0
+                                } else {
+                                    true
+                                };
+                                changed |= path_changed;
+                                next_paths.push(sel_path.clone());
+                            }
+                            Some(_) => {
+                                let diff = get_or_build_history_diff(
+                                    &self._repository,
+                                    &mut root_diff,
+                                    None,
+                                    &new_tree,
+                                )?;
+                                let (path_changed, next_path) = self.eval_history_diff_fallback(
+                                    diff,
+                                    commit.id(),
+                                    None,
+                                    sel_path,
+                                    search,
+                                )?;
+                                changed |= path_changed;
+                                next_paths.push(next_path);
+                            }
+                        }
+                    }
+                    parent_results.push((None, changed, next_paths));
+                } else {
+                    for (parent_index, parent_commit) in parent_commits.iter().enumerate() {
+                        let parent_oid = parent_commit.id();
+                        let same_root_tree = parent_trees[parent_index].id() == new_tree.id();
+                        let mut changed = false;
+                        let mut next_paths = Vec::with_capacity(target_paths.len());
+
+                        for sel_path in &target_paths {
+                            if same_root_tree {
+                                next_paths.push(sel_path.clone());
+                                continue;
+                            }
+                            let dir = sel_path.rsplit_once('/').map_or("", |(dir, _)| dir);
+                            let old_dir_oid = parent_caches[parent_index].dir_oid(dir)?;
+                            let new_dir_oid = new_cache.dir_oid(dir)?;
+                            if old_dir_oid == new_dir_oid {
+                                next_paths.push(sel_path.clone());
+                                continue;
+                            }
+
+                            let old_meta = parent_caches[parent_index].entry_meta(sel_path)?;
+                            let new_meta = new_cache.entry_meta(sel_path)?;
+                            if old_meta == new_meta {
+                                next_paths.push(sel_path.clone());
+                                continue;
+                            }
+
+                            if let (
+                                Some((old_oid, _, Some(git2::ObjectType::Blob))),
+                                Some((new_oid, _, Some(git2::ObjectType::Blob))),
+                            ) = (old_meta, new_meta)
+                            {
+                                let path_changed = if let Some(needle) = search {
+                                    let old_bytes = self.read_blob(old_oid)?;
+                                    let new_bytes = self.read_blob(new_oid)?;
+                                    literal_occurrences(&old_bytes, needle.as_bytes())
+                                        != literal_occurrences(&new_bytes, needle.as_bytes())
+                                } else {
+                                    true
+                                };
+                                changed |= path_changed;
+                                next_paths.push(sel_path.clone());
+                                continue;
+                            }
+
+                            let diff = get_or_build_history_diff(
+                                &self._repository,
+                                &mut parent_diffs[parent_index],
+                                Some(&parent_trees[parent_index]),
+                                &new_tree,
+                            )?;
+                            let (path_changed, next_path) = self.eval_history_diff_fallback(
+                                diff,
+                                commit.id(),
+                                Some(parent_oid),
+                                sel_path,
+                                search,
+                            )?;
+                            changed |= path_changed;
+                            next_paths.push(next_path);
+                        }
+                        parent_results.push((Some(parent_oid), changed, next_paths));
+                    }
+                }
+
+                // An unchanged parent is the ancestry of the selected content, not
+                // an instruction to visit unrelated changes on every merge side.
+                let unchanged = parent_results.iter().position(|(_, changed, _)| !*changed);
+                let changed = unchanged.is_none();
+                for (index, (parent_oid, _, next_paths)) in parent_results.into_iter().enumerate() {
+                    if unchanged.is_some_and(|selected| selected != index) {
+                        continue;
+                    }
+                    if let Some(parent_oid) = parent_oid {
+                        active_commits
+                            .entry(parent_oid)
+                            .or_default()
+                            .push((target_index, next_paths));
+                    }
+                }
+                if changed && commit.parent_count() <= 1 {
+                    let value = match commit_val.as_ref() {
+                        Some(existing) => existing.clone(),
+                        None => {
+                            let built = commit_value(&commit)?;
+                            commit_val = Some(built.clone());
+                            built
+                        }
+                    };
+                    revisions[target_index].push(GitFileHistoryRevision {
+                        commit: value,
+                        diff: String::new(),
+                    });
+                    if revisions[target_index].len() == limit {
+                        remaining_targets -= 1;
+                    }
+                }
+            }
+        }
+
+        Ok(path_to_unique
+            .into_iter()
+            .map(|index| {
+                revisions[index]
+                    .iter()
+                    .map(|revision| GitFileHistoryRevision {
+                        commit: revision.commit.clone(),
+                        diff: revision.diff.clone(),
+                    })
+                    .collect()
+            })
+            .collect())
+    }
+
+    fn eval_history_diff_fallback(
+        &self,
+        diff: &git2::Diff<'_>,
+        commit_oid: Oid,
+        parent_oid: Option<Oid>,
+        sel_path: &str,
+        search: Option<&str>,
+    ) -> Result<(bool, String), GitRepositoryError> {
+        let delta = diff.deltas().find(|delta| {
+            delta.new_file().path().and_then(Path::to_str) == Some(sel_path)
+                || (delta.status() == git2::Delta::Deleted
+                    && delta.old_file().path().and_then(Path::to_str) == Some(sel_path))
+        });
+        let old_path = match delta.as_ref() {
+            Some(delta) if delta.status() == git2::Delta::Added => None,
+            Some(delta) => diff_path(delta.old_file().path())?,
+            None => Some(sel_path.to_owned()),
+        };
+        let changed = if let Some(needle) = search {
+            let old_oid = match (parent_oid, old_path.as_ref()) {
+                (Some(parent_oid), Some(path)) => self.lookup_blob_at(parent_oid, path)?,
+                _ => None,
+            };
+            let new_oid = self.lookup_blob_at(commit_oid, sel_path)?;
+            let old = old_oid.map(|oid| self.read_blob(oid)).transpose()?;
+            let new = new_oid.map(|oid| self.read_blob(oid)).transpose()?;
+            literal_occurrences(old.as_deref().unwrap_or(&[]), needle.as_bytes())
+                != literal_occurrences(new.as_deref().unwrap_or(&[]), needle.as_bytes())
+        } else {
+            delta.is_some()
+        };
+        Ok((changed, old_path.unwrap_or_else(|| sel_path.to_owned())))
+    }
+
+    pub(crate) fn tree_has_directory(
+        &self,
+        commit: Oid,
+        path: &str,
+    ) -> Result<bool, GitRepositoryError> {
+        let clean = path.trim_matches('/');
+        if clean.is_empty() {
+            return Ok(true);
+        }
+        let commit = self
+            ._repository
+            .find_commit(commit)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let tree = commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        match tree.get_path(Path::new(clean)) {
+            Ok(entry) => Ok(entry.kind() == Some(git2::ObjectType::Tree)),
+            Err(error) if error.code() == ErrorCode::NotFound => Ok(false),
+            Err(error) => Err(GitRepositoryError::Reference(error_details(error))),
+        }
+    }
+
     pub(crate) fn tree_prefix_has_case_collision(
         &self,
         commit: Oid,
@@ -1373,4 +1690,86 @@ impl GitRepository {
         }
         Ok(false)
     }
+}
+
+struct TreeDirCache<'repo> {
+    repo: &'repo git2::Repository,
+    root: &'repo git2::Tree<'repo>,
+    dirs: BTreeMap<String, Option<git2::Tree<'repo>>>,
+}
+
+impl<'repo> TreeDirCache<'repo> {
+    fn new(repo: &'repo git2::Repository, root: &'repo git2::Tree<'repo>) -> Self {
+        Self {
+            repo,
+            root,
+            dirs: BTreeMap::new(),
+        }
+    }
+
+    fn dir_tree<'a>(
+        &'a mut self,
+        dir: &str,
+    ) -> Result<Option<&'a git2::Tree<'repo>>, GitRepositoryError> {
+        if dir.is_empty() {
+            return Ok(Some(self.root));
+        }
+        if !self.dirs.contains_key(dir) {
+            let loaded = match self.root.get_path(Path::new(dir)) {
+                Ok(entry) if entry.kind() == Some(git2::ObjectType::Tree) => Some(
+                    self.repo
+                        .find_tree(entry.id())
+                        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?,
+                ),
+                Ok(_) => None,
+                Err(error) if error.code() == ErrorCode::NotFound => None,
+                Err(error) => return Err(GitRepositoryError::Reference(error_details(error))),
+            };
+            self.dirs.insert(dir.to_owned(), loaded);
+        }
+        Ok(self.dirs.get(dir).and_then(Option::as_ref))
+    }
+
+    fn dir_oid(&mut self, dir: &str) -> Result<Option<Oid>, GitRepositoryError> {
+        Ok(self.dir_tree(dir)?.map(git2::Tree::id))
+    }
+
+    fn entry_meta(
+        &mut self,
+        path: &str,
+    ) -> Result<Option<(Oid, i32, Option<git2::ObjectType>)>, GitRepositoryError> {
+        let (dir, name) = match path.rsplit_once('/') {
+            Some((dir, name)) => (dir, name),
+            None => ("", path),
+        };
+        let Some(tree) = self.dir_tree(dir)? else {
+            return Ok(None);
+        };
+        Ok(tree
+            .get_name(name)
+            .map(|entry| (entry.id(), entry.filemode(), entry.kind())))
+    }
+}
+
+fn get_or_build_history_diff<'repo, 'a>(
+    repo: &'repo git2::Repository,
+    slot: &'a mut Option<git2::Diff<'repo>>,
+    old_tree: Option<&git2::Tree<'repo>>,
+    new_tree: &git2::Tree<'repo>,
+) -> Result<&'a git2::Diff<'repo>, GitRepositoryError> {
+    if slot.is_none() {
+        let mut options = DiffOptions::new();
+        options
+            .context_lines(0)
+            .force_text(true)
+            .include_typechange(true);
+        let mut diff = repo
+            .diff_tree_to_tree(old_tree, Some(new_tree), Some(&mut options))
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        diff.find_similar(None)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        *slot = Some(diff);
+    }
+    slot.as_ref()
+        .ok_or_else(|| file_history_error("native history diff unavailable"))
 }

@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 
@@ -44,20 +45,18 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, FilesError> 
         selectors.push(if path.is_empty() { "**" } else { path });
     }
     let commit = resolve_revision(&repository, revision)?;
-    let paths = tracked_paths_at(&repository, commit)?;
     let mut patterns = Vec::new();
     for selector in selectors {
-        patterns.extend(tracked_path_patterns(
+        patterns.extend(tracked_path_patterns_at(
             selector,
             requested_root,
             &repository,
-            &paths,
+            commit,
         )?);
     }
-    let records = paths
-        .iter()
-        .filter(|path| patterns.iter().any(|pattern| glob_match(pattern, path)))
-        .map(|path| json!({ "path": path }))
+    let records = matched_tracked_blobs_at(&repository, commit, &patterns)?
+        .into_iter()
+        .map(|(path, _)| json!({ "path": path }))
         .collect();
 
     Ok(Value::Array(records))
@@ -85,16 +84,119 @@ pub(crate) fn resolve_revision(
     }
 }
 
-fn tracked_paths_at(repository: &GitRepository, commit: Oid) -> Result<Vec<String>, FilesError> {
-    let mut paths: Vec<_> = repository
-        .list_tree(commit)
-        .map_err(|error| FilesError::Failed(error.to_string()))?
+fn pattern_tree_scope(pattern: &str) -> (Option<&str>, bool) {
+    if pattern.is_empty() || pattern.contains("//") {
+        return (None, false);
+    }
+    let first_wildcard = [pattern.find('*'), pattern.find('?'), pattern.find("...")]
         .into_iter()
-        .filter(|entry| entry.kind == Some(ObjectType::Blob))
-        .map(|entry| entry.path)
-        .collect();
-    paths.sort();
-    Ok(paths)
+        .flatten()
+        .min();
+    let Some(wildcard_index) = first_wildcard else {
+        return (Some(pattern), true);
+    };
+    let (prefix, remainder) = match pattern[..wildcard_index].rfind('/') {
+        Some(slash) => (Some(&pattern[..slash]), &pattern[slash + 1..]),
+        None => (None, pattern),
+    };
+    // `?` can match `/` in Soda's JS-compatible glob contract; only single-segment `*`
+    // without `/`, `...`, `?`, or `**` is bounded to direct children of `prefix`.
+    let direct_children_only = !remainder.contains('/')
+        && !remainder.contains("...")
+        && !remainder.contains('?')
+        && !remainder.contains("**");
+    (prefix, direct_children_only)
+}
+
+fn matched_tracked_blobs_at(
+    repository: &GitRepository,
+    commit: Oid,
+    patterns: &[String],
+) -> Result<Vec<(String, Oid)>, FilesError> {
+    if patterns.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut full_tree = false;
+    let mut recursive_prefixes: BTreeSet<String> = BTreeSet::new();
+    let mut direct_scopes: BTreeSet<Option<String>> = BTreeSet::new();
+    for pattern in patterns {
+        match pattern_tree_scope(pattern) {
+            (None, false) => {
+                full_tree = true;
+                break;
+            }
+            (Some(prefix), false) => {
+                recursive_prefixes.insert(prefix.to_owned());
+            }
+            (prefix, true) => {
+                direct_scopes.insert(prefix.map(str::to_owned));
+            }
+        }
+    }
+
+    let mut matched: BTreeMap<String, Oid> = BTreeMap::new();
+    if full_tree {
+        for entry in repository
+            .list_tree(commit)
+            .map_err(|error| FilesError::Failed(error.to_string()))?
+        {
+            if entry.kind == Some(ObjectType::Blob)
+                && patterns
+                    .iter()
+                    .any(|pattern| glob_match(pattern, &entry.path))
+            {
+                matched.insert(entry.path, entry.oid);
+            }
+        }
+        return Ok(matched.into_iter().collect());
+    }
+
+    for prefix in &recursive_prefixes {
+        for entry in repository
+            .list_tree_prefix(commit, Some(prefix), false)
+            .map_err(|error| FilesError::Failed(error.to_string()))?
+        {
+            if entry.kind == Some(ObjectType::Blob)
+                && patterns
+                    .iter()
+                    .any(|pattern| glob_match(pattern, &entry.path))
+            {
+                matched.insert(entry.path, entry.oid);
+            }
+        }
+    }
+
+    for scope in direct_scopes {
+        if let Some(prefix) = scope.as_deref() {
+            if recursive_prefixes.contains(prefix) {
+                continue;
+            }
+        }
+        for entry in repository
+            .list_tree_prefix(commit, scope.as_deref(), true)
+            .map_err(|error| FilesError::Failed(error.to_string()))?
+        {
+            if entry.kind == Some(ObjectType::Blob)
+                && patterns
+                    .iter()
+                    .any(|pattern| glob_match(pattern, &entry.path))
+            {
+                matched.insert(entry.path, entry.oid);
+            }
+        }
+    }
+
+    Ok(matched.into_iter().collect())
+}
+
+pub(crate) fn expand_tracked_blobs_at(
+    raw_path: &str,
+    commit: Oid,
+    repository: &GitRepository,
+    requested_root: &Path,
+) -> Result<Vec<(String, Oid)>, FilesError> {
+    let patterns = tracked_path_patterns_at(raw_path, requested_root, repository, commit)?;
+    matched_tracked_blobs_at(repository, commit, &patterns)
 }
 
 pub(crate) fn expand_tracked_paths_at(
@@ -103,19 +205,19 @@ pub(crate) fn expand_tracked_paths_at(
     repository: &GitRepository,
     requested_root: &Path,
 ) -> Result<Vec<String>, FilesError> {
-    let paths = tracked_paths_at(repository, commit)?;
-    let patterns = tracked_path_patterns(raw_path, requested_root, repository, &paths)?;
-    Ok(paths
-        .into_iter()
-        .filter(|path| patterns.iter().any(|pattern| glob_match(pattern, path)))
-        .collect())
+    Ok(
+        expand_tracked_blobs_at(raw_path, commit, repository, requested_root)?
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect(),
+    )
 }
 
-fn tracked_path_patterns(
+fn tracked_path_patterns_at(
     raw_path: &str,
     requested_root: &Path,
     repository: &GitRepository,
-    tracked_paths: &[String],
+    commit: Oid,
 ) -> Result<Vec<String>, FilesError> {
     let repo_root =
         repository.info().worktree.as_ref().ok_or_else(|| {
@@ -125,10 +227,7 @@ fn tracked_path_patterns(
         raw_path,
         repo_root,
         requested_root,
-        |relative| {
-            let prefix = format!("{relative}/");
-            tracked_paths.iter().any(|path| path.starts_with(&prefix))
-        },
+        |relative| matches!(repository.tree_has_directory(commit, relative), Ok(true)),
     )
     .map_err(|error| match error {
         crate::path_policy::RepoRelativeLiteralError::Invalid(message) => {
