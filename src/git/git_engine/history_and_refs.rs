@@ -2,14 +2,38 @@ use super::*;
 
 use sha2::{Digest, Sha256};
 
-fn outgoing_sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+fn digest_to_hex(digest: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(digest.len() * 2);
+    for &byte in digest {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn outgoing_blob_hashes(bytes: &[u8], crlf_buf: &mut Vec<u8>) -> (String, Option<String>) {
+    let sha256 = digest_to_hex(&Sha256::digest(bytes));
+    let crlf_sha256 = if !bytes.contains(&b'\r')
+        && bytes.contains(&b'\n')
+        && std::str::from_utf8(bytes).is_ok()
+    {
+        crlf_buf.clear();
+        crlf_buf.reserve(bytes.len() + (bytes.len() / 32));
+        let mut start = 0;
+        for (index, &byte) in bytes.iter().enumerate() {
+            if byte == b'\n' {
+                crlf_buf.extend_from_slice(&bytes[start..index]);
+                crlf_buf.extend_from_slice(b"\r\n");
+                start = index + 1;
+            }
+        }
+        crlf_buf.extend_from_slice(&bytes[start..]);
+        Some(digest_to_hex(&Sha256::digest(crlf_buf.as_slice())))
+    } else {
+        None
+    };
+    (sha256, crlf_sha256)
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -839,12 +863,25 @@ impl GitRepository {
         base: Option<Oid>,
         tip: Oid,
     ) -> Result<Vec<OutgoingCommitRecord>, GitRepositoryError> {
+        self.list_outgoing_commits_full_history_filtered(base, tip, None, None)
+    }
+
+    pub fn list_outgoing_commits_full_history_filtered(
+        &self,
+        base: Option<Oid>,
+        tip: Oid,
+        max_commits: Option<usize>,
+        path_filter: Option<&dyn Fn(&str) -> bool>,
+    ) -> Result<Vec<OutgoingCommitRecord>, GitRepositoryError> {
         self.commit_start(tip)?;
         if let Some(base) = base {
             self.commit_start(base)?;
             if base == tip {
                 return Ok(Vec::new());
             }
+        }
+        if max_commits == Some(0) {
+            return Ok(Vec::new());
         }
 
         let mut revwalk = self
@@ -864,6 +901,9 @@ impl GitRepository {
         }
 
         let mut records = Vec::new();
+        let mut blob_hash_cache: std::collections::HashMap<Oid, (String, Option<String>)> =
+            std::collections::HashMap::new();
+        let mut crlf_buf = Vec::new();
         for oid_result in revwalk {
             let oid =
                 oid_result.map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
@@ -887,16 +927,26 @@ impl GitRepository {
                 )
             };
             let mut options = DiffOptions::new();
-            options
-                .context_lines(0)
-                .force_text(true)
-                .include_typechange(true);
+            options.context_lines(0).include_typechange(true);
             let mut diff = self
                 ._repository
                 .diff_tree_to_tree(parent_tree.as_ref(), Some(&commit_tree), Some(&mut options))
                 .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-            diff.find_similar(None)
-                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let (mut has_added, mut has_deleted) = (false, false);
+            for delta in diff.deltas() {
+                match delta.status() {
+                    git2::Delta::Added => has_added = true,
+                    git2::Delta::Deleted => has_deleted = true,
+                    _ => {}
+                }
+                if has_added && has_deleted {
+                    break;
+                }
+            }
+            if has_added && has_deleted {
+                diff.find_similar(None)
+                    .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            }
 
             let mut files = Vec::new();
             for delta in diff.deltas() {
@@ -918,6 +968,11 @@ impl GitRepository {
                     .and_then(|path| path.to_str())
                     .map(str::to_owned)
                     .ok_or(GitRepositoryError::NonUtf8Path)?;
+                if let Some(matches) = path_filter {
+                    if !matches(&path) {
+                        continue;
+                    }
+                }
 
                 let (blob_oid, sha256, crlf_sha256) = if status == "deleted" {
                     (None, None, None)
@@ -926,26 +981,16 @@ impl GitRepository {
                     if oid == Oid::ZERO_SHA1 {
                         (None, None, None)
                     } else {
-                        let blob = self
-                            ._repository
-                            .find_blob(oid)
-                            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-                        let bytes = blob.content();
-                        let sha256 = outgoing_sha256_hex(bytes);
-                        let crlf_sha256 = if std::str::from_utf8(bytes).is_ok()
-                            && bytes.contains(&b'\n')
-                            && !bytes.contains(&b'\r')
+                        let (sha256, crlf_sha256) = if let Some(cached) = blob_hash_cache.get(&oid)
                         {
-                            let mut converted = Vec::with_capacity(bytes.len());
-                            for byte in bytes {
-                                if *byte == b'\n' {
-                                    converted.push(b'\r');
-                                }
-                                converted.push(*byte);
-                            }
-                            Some(outgoing_sha256_hex(&converted))
+                            cached.clone()
                         } else {
-                            None
+                            let blob = self._repository.find_blob(oid).map_err(|error| {
+                                GitRepositoryError::Reference(error_details(error))
+                            })?;
+                            let computed = outgoing_blob_hashes(blob.content(), &mut crlf_buf);
+                            blob_hash_cache.insert(oid, computed.clone());
+                            computed
                         };
                         (Some(oid), Some(sha256), crlf_sha256)
                     }
@@ -958,12 +1003,20 @@ impl GitRepository {
                     crlf_sha256,
                 });
             }
+            if path_filter.is_some() && files.is_empty() {
+                continue;
+            }
             records.push(OutgoingCommitRecord {
                 oid,
                 parents: commit.parent_ids().collect(),
                 subject: commit.summary().ok().flatten().unwrap_or("").to_owned(),
                 files,
             });
+            if let Some(limit) = max_commits {
+                if records.len() >= limit {
+                    break;
+                }
+            }
         }
         Ok(records)
     }

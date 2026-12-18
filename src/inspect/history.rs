@@ -472,20 +472,19 @@ fn run_outgoing(args: HistoryArgs, requested_root: &Path) -> Result<Value, Histo
         filters.push(selector);
     }
 
-    let mut commits = repository
-        .list_outgoing_commits_full_history(base, resolved.head)
+    let filter_fn = |path: &str| filters.iter().any(|filter| filter.matches(path));
+    let commits = repository
+        .list_outgoing_commits_full_history_filtered(
+            base,
+            resolved.head,
+            args.maximum,
+            if filters.is_empty() {
+                None
+            } else {
+                Some(&filter_fn)
+            },
+        )
         .map_err(|error| HistoryError::Failed(error.to_string()))?;
-    if !filters.is_empty() {
-        commits.retain_mut(|commit| {
-            commit
-                .files
-                .retain(|file| filters.iter().any(|filter| filter.matches(&file.path)));
-            !commit.files.is_empty()
-        });
-    }
-    if let Some(limit) = args.maximum {
-        commits.truncate(limit);
-    }
 
     let commit_values = commits
         .into_iter()

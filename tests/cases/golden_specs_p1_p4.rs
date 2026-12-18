@@ -2170,6 +2170,18 @@ fn p3_history_outgoing_full_history_includes_file_hashes() -> TestResult {
     assert!(file["blobOid"].is_string());
     assert!(file["sha256"].is_string());
     assert!(file["crlfSha256"].is_string());
+
+    let filtered = fixture.sd_json(&["history", "-o", "-l", "-m", "1", "tracked.txt"])?;
+    let filtered_commits = filtered["commits"]
+        .as_array()
+        .ok_or("filtered history commits array")?;
+    assert_eq!(filtered_commits.len(), 1);
+    assert_eq!(filtered_commits[0]["files"][0]["path"], "tracked.txt");
+    assert_eq!(filtered_commits[0]["files"][0]["sha256"], file["sha256"]);
+    assert_eq!(
+        filtered_commits[0]["files"][0]["crlfSha256"],
+        file["crlfSha256"]
+    );
     Ok(())
 }
 
