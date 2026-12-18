@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use git2::{ObjectType, Oid};
@@ -178,18 +178,20 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
         ));
     }
 
+    let timestamp = current_timestamp()?;
     let repository = GitRepository::discover(requested_root)
         .map_err(|error| FilesError::Failed(error.to_string()))?;
-    let repo_root = repository
-        .info()
-        .worktree
-        .as_deref()
-        .unwrap_or(requested_root);
+    let context =
+        crate::workspace_init::cli_workspace_from_repository(repository, timestamp.clone())
+            .map_err(|error| FilesError::Failed(error.to_string()))?;
+    let repository = &context.repository;
+    let repo_root = context.repo_root.as_path();
     let head = repository
         .head_commit()
         .map_err(|error| FilesError::Failed(error.to_string()))?;
 
     let mut targets: BTreeSet<String> = BTreeSet::new();
+    let mut has_selector = false;
 
     if let Some(source) = parsed.path_source.as_deref() {
         let raw_paths =
@@ -216,10 +218,11 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
 
     for raw_path in &parsed.paths {
         if is_status_selector(raw_path, repo_root, requested_root) {
+            has_selector = true;
             targets.extend(expand_tracked_paths_at(
                 raw_path,
                 head,
-                &repository,
+                repository,
                 requested_root,
             )?);
         } else {
@@ -239,15 +242,6 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
             targets.extend(literal_paths);
         }
     }
-
-    let timestamp = current_timestamp()?;
-    let workspace_repository = GitRepository::discover(requested_root)
-        .map_err(|error| FilesError::Failed(error.to_string()))?;
-    let context = crate::workspace_init::cli_workspace_from_repository(
-        workspace_repository,
-        timestamp.clone(),
-    )
-    .map_err(|error| FilesError::Failed(error.to_string()))?;
 
     let pending_path = context.store.pending_path();
     let (pending, _) = crate::sidecar::read_pending(
@@ -289,90 +283,187 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
             }
         }
     }
-    for entry in repository
-        .raw_worktree_status()
-        .map_err(|error| FilesError::Failed(error.to_string()))?
-    {
-        if !entry.ignored
-            && (entry.conflicted || !entry.staged.is_empty() || !entry.worktree.is_empty())
-        {
-            let key = crate::workspace::normalize_workspace_path(&entry.path);
-            opened_by_path
-                .entry(key)
-                .or_insert_with(|| "default".to_owned());
-        }
-    }
 
-    for raw_path in &parsed.paths {
-        if is_status_selector(raw_path, repo_root, requested_root) {
-            let selector = crate::path_policy::resolve_opened_filter_selector(
-                raw_path,
-                repo_root,
-                requested_root,
-                |relative| {
-                    repository
-                        .tree_has_directory(head, relative)
-                        .unwrap_or(false)
-                },
-            )
-            .map_err(|error| match error {
-                crate::path_policy::RepoRelativeLiteralError::Invalid(message) => {
-                    FilesError::Invalid(message)
-                }
-                crate::path_policy::RepoRelativeLiteralError::Failed(message) => {
-                    FilesError::Failed(message)
-                }
-            })?;
-            for candidate in opened_by_path.keys() {
-                let matches = match &selector {
-                    crate::path_policy::OpenedSelector::Literal(literal) => {
-                        candidate.as_str()
-                            == crate::workspace::normalize_workspace_path(literal).as_str()
+    let native = repository.native_repository();
+    let head_tree = native
+        .find_commit(head)
+        .and_then(|commit| commit.tree())
+        .map_err(|error| FilesError::Failed(format!("could not read HEAD tree: {error}")))?;
+
+    let mut decided_clean: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut ignored_cache: std::collections::HashMap<String, bool> =
+        std::collections::HashMap::new();
+
+    if has_selector {
+        for entry in repository
+            .raw_worktree_status()
+            .map_err(|error| FilesError::Failed(error.to_string()))?
+        {
+            if !entry.ignored
+                && (entry.conflicted || !entry.staged.is_empty() || !entry.worktree.is_empty())
+            {
+                let key = crate::workspace::normalize_workspace_path(&entry.path);
+                opened_by_path
+                    .entry(key)
+                    .or_insert_with(|| "default".to_owned());
+            }
+        }
+
+        for raw_path in &parsed.paths {
+            if is_status_selector(raw_path, repo_root, requested_root) {
+                let selector = crate::path_policy::resolve_opened_filter_selector(
+                    raw_path,
+                    repo_root,
+                    requested_root,
+                    |relative| {
+                        repository
+                            .tree_has_directory(head, relative)
+                            .unwrap_or(false)
+                    },
+                )
+                .map_err(|error| match error {
+                    crate::path_policy::RepoRelativeLiteralError::Invalid(message) => {
+                        FilesError::Invalid(message)
                     }
-                    crate::path_policy::OpenedSelector::Pattern(pattern) => {
-                        glob_match(pattern, candidate)
+                    crate::path_policy::RepoRelativeLiteralError::Failed(message) => {
+                        FilesError::Failed(message)
                     }
-                };
-                if matches {
-                    targets.insert(candidate.clone());
+                })?;
+                for candidate in opened_by_path.keys() {
+                    let matches = match &selector {
+                        crate::path_policy::OpenedSelector::Literal(literal) => {
+                            candidate.as_str()
+                                == crate::workspace::normalize_workspace_path(literal).as_str()
+                        }
+                        crate::path_policy::OpenedSelector::Pattern(pattern) => {
+                            glob_match(pattern, candidate)
+                        }
+                    };
+                    if matches {
+                        targets.insert(candidate.clone());
+                    }
+                }
+            }
+        }
+    } else {
+        // WHY: Literal-only queries know the exact target set up front; probe only targets not
+        // already recorded in pending.json instead of scanning the entire worktree.
+        let mut unchecked_tracked: Vec<&str> = Vec::new();
+        let mut unchecked_untracked: Vec<&str> = Vec::new();
+        for path in &targets {
+            let normalized = crate::workspace::normalize_workspace_path(path);
+            if opened_by_path.contains_key(&normalized) {
+                continue;
+            }
+            if head_tree.get_path(Path::new(path)).is_ok() {
+                unchecked_tracked.push(path.as_str());
+            } else {
+                unchecked_untracked.push(path.as_str());
+            }
+        }
+        let mut probed_tracked = vec![false; unchecked_tracked.len()];
+        if !unchecked_tracked.is_empty() {
+            repository
+                .probe_tracked_regular_worktree_statuses(
+                    head,
+                    &unchecked_tracked,
+                    |position, outcome| {
+                        probed_tracked[position] = true;
+                        let path = unchecked_tracked[position];
+                        let normalized = crate::workspace::normalize_workspace_path(path);
+                        if outcome.is_some() {
+                            opened_by_path
+                                .entry(normalized)
+                                .or_insert_with(|| "default".to_owned());
+                        } else {
+                            decided_clean.insert(normalized);
+                        }
+                    },
+                )
+                .map_err(|error| FilesError::Failed(error.to_string()))?;
+        }
+        let index = native
+            .index()
+            .map_err(|error| FilesError::Failed(format!("could not read Git index: {error}")))?;
+        let active_status = git2::Status::CONFLICTED
+            | git2::Status::INDEX_NEW
+            | git2::Status::INDEX_MODIFIED
+            | git2::Status::INDEX_DELETED
+            | git2::Status::INDEX_RENAMED
+            | git2::Status::INDEX_TYPECHANGE
+            | git2::Status::WT_NEW
+            | git2::Status::WT_MODIFIED
+            | git2::Status::WT_DELETED
+            | git2::Status::WT_RENAMED
+            | git2::Status::WT_TYPECHANGE;
+        for (position, &path) in unchecked_tracked.iter().enumerate() {
+            if probed_tracked[position] {
+                continue;
+            }
+            if let Ok(status) = native.status_file(Path::new(path)) {
+                if !status.contains(git2::Status::IGNORED) && status.intersects(active_status) {
+                    let normalized = crate::workspace::normalize_workspace_path(path);
+                    opened_by_path
+                        .entry(normalized)
+                        .or_insert_with(|| "default".to_owned());
+                }
+            }
+        }
+        for path in unchecked_untracked {
+            let ignored = repository
+                .is_path_ignored(path)
+                .map_err(|error| FilesError::Failed(error.to_string()))?;
+            ignored_cache.insert(path.to_owned(), ignored);
+            if ignored {
+                continue;
+            }
+            let path_ref = Path::new(path);
+            let in_index = index.get_path(path_ref, 0).is_some();
+            if !in_index && std::fs::symlink_metadata(repo_root.join(path_ref)).is_err() {
+                continue;
+            }
+            if let Ok(status) = native.status_file(path_ref) {
+                if !status.contains(git2::Status::IGNORED) && status.intersects(active_status) {
+                    let normalized = crate::workspace::normalize_workspace_path(path);
+                    opened_by_path
+                        .entry(normalized)
+                        .or_insert_with(|| "default".to_owned());
                 }
             }
         }
     }
 
     let remote_comparison = resolve_status_remote_comparison(
-        &repository,
+        repository,
         requested_root,
         parsed.revision.as_deref(),
         parsed.live_upstream,
         parsed.binding.as_deref(),
     )?;
-
-    let mut path_bufs: Vec<PathBuf> = targets.iter().map(PathBuf::from).collect();
-    path_bufs.sort();
-    path_bufs.dedup();
-
-    let head_blobs = repository
-        .read_blobs_at_batch(head, &path_bufs)
-        .map_err(|error| FilesError::Failed(error.to_string()))?;
-    let mut remote_blobs = remote_comparison
+    let remote_tree = remote_comparison
         .as_ref()
         .and_then(|comparison| *comparison)
         .map(|remote_oid| {
-            repository
-                .read_blobs_at_batch(remote_oid, &path_bufs)
-                .map_err(|error| FilesError::Failed(error.to_string()))
+            native
+                .find_commit(remote_oid)
+                .and_then(|commit| commit.tree())
+                .map_err(|error| FilesError::Failed(format!("could not read remote tree: {error}")))
         })
         .transpose()?;
 
     let mut records = Vec::with_capacity(targets.len());
     for path in &targets {
-        let path_buf = PathBuf::from(path);
-        let tracked = head_blobs
-            .get(&path_buf)
-            .is_some_and(|contents| contents.is_some());
+        let path_ref = Path::new(path);
+        let head_blob_oid = head_tree
+            .get_path(path_ref)
+            .ok()
+            .filter(|entry| entry.kind() == Some(git2::ObjectType::Blob))
+            .map(|entry| entry.id());
+        let tracked = head_blob_oid.is_some();
         let ignored = if tracked {
             false
+        } else if let Some(&cached) = ignored_cache.get(path) {
+            cached
         } else {
             repository
                 .is_path_ignored(path)
@@ -383,29 +474,51 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
         let changelist = opened_by_path.get(&normalized).cloned();
         let opened = changelist.is_some();
 
-        let matches_remote_tip = match &remote_comparison {
-            None => None,
-            Some(None) => Some(false),
-            Some(Some(_remote_oid)) => {
-                let remote_matches = remote_blobs
-                    .as_mut()
-                    .and_then(|blobs| blobs.remove(&path_buf))
-                    .flatten();
-                match remote_matches {
+        let matches_remote_tip = match (&remote_comparison, &remote_tree) {
+            (None, _) => None,
+            (Some(None), _) => Some(false),
+            (Some(Some(_remote_oid)), Some(tree)) => {
+                let remote_blob_oid = tree
+                    .get_path(path_ref)
+                    .ok()
+                    .filter(|entry| entry.kind() == Some(git2::ObjectType::Blob))
+                    .map(|entry| entry.id());
+                match remote_blob_oid {
                     None => Some(false),
-                    Some(remote_bytes) => {
-                        let worktree_bytes = std::fs::read(repo_root.join(path)).ok();
-                        match worktree_bytes {
-                            None => Some(false),
-                            Some(worktree_bytes) => Some(
-                                worktree_bytes == remote_bytes
-                                    || crlf_normalized_lf(&worktree_bytes)
-                                        == crlf_normalized_lf(&remote_bytes),
-                            ),
+                    Some(remote_oid) => {
+                        if head_blob_oid == Some(remote_oid) && decided_clean.contains(&normalized)
+                        {
+                            Some(true)
+                        } else {
+                            match std::fs::read(repo_root.join(path_ref)).ok() {
+                                None => Some(false),
+                                Some(worktree_bytes) => {
+                                    let exact_oid_match = git2::Oid::hash_object(
+                                        git2::ObjectType::Blob,
+                                        &worktree_bytes,
+                                    )
+                                    .is_ok_and(|oid| oid == remote_oid);
+                                    if exact_oid_match {
+                                        Some(true)
+                                    } else {
+                                        let remote_blob =
+                                            native.find_blob(remote_oid).map_err(|error| {
+                                                FilesError::Failed(format!(
+                                                    "could not read remote blob: {error}"
+                                                ))
+                                            })?;
+                                        Some(bytes_equal_ignoring_crlf(
+                                            &worktree_bytes,
+                                            remote_blob.content(),
+                                        ))
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
+            (Some(Some(_)), None) => Some(false),
         };
 
         records.push(json!({
@@ -480,19 +593,35 @@ fn resolve_status_remote_comparison(
     }
 }
 
-fn crlf_normalized_lf(bytes: &[u8]) -> Vec<u8> {
-    let mut normalized = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if index + 1 < bytes.len() && bytes[index] == b'\r' && bytes[index + 1] == b'\n' {
-            normalized.push(b'\n');
-            index += 2;
+fn bytes_equal_ignoring_crlf(left: &[u8], right: &[u8]) -> bool {
+    if left == right {
+        return true;
+    }
+    let mut left_index = 0;
+    let mut right_index = 0;
+    while left_index < left.len() && right_index < right.len() {
+        let left_byte = if left[left_index] == b'\r' && left.get(left_index + 1) == Some(&b'\n') {
+            left_index += 2;
+            b'\n'
         } else {
-            normalized.push(bytes[index]);
-            index += 1;
+            let byte = left[left_index];
+            left_index += 1;
+            byte
+        };
+        let right_byte =
+            if right[right_index] == b'\r' && right.get(right_index + 1) == Some(&b'\n') {
+                right_index += 2;
+                b'\n'
+            } else {
+                let byte = right[right_index];
+                right_index += 1;
+                byte
+            };
+        if left_byte != right_byte {
+            return false;
         }
     }
-    normalized
+    left_index == left.len() && right_index == right.len()
 }
 
 pub(crate) fn split_path_revision(argument: &str) -> (&str, Option<&str>) {
