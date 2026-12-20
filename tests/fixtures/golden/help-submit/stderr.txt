@@ -17,9 +17,9 @@ Flags
 - -p: Submit a local commit and push it to the resolved stream binding.
 - -n: With -p -f, preview literal default changes and their bound destination without submitting.
 - -A <token>: With -p -f, require the reviewed approvalToken from submit -n before committing.
-- -e <oid|none>: Require the remote tip to match this lease before submit.
+- -e <oid|none>: Require the remote tip to match this lease before submit. Use none for an absent branch.
 - -b <remote>/<branch>: Require the push binding to match this remote and branch.
-- -s <oid>: Require this exact HEAD before submit with -p.
+- -s <oid|none>: Require this exact HEAD before submit with -p. For a first commit, use -s none -e none with -n or -A.
 - -E <id>: With -p, require the pushEndpointId from live push -n or history -o before submit and push.
 
 Examples
@@ -30,7 +30,10 @@ Critical cases
 - For a scoped case-only move, read caseOnlyMoves for exact parent and committed tree spellings. committedPaths uses workspace path identity.
 - Guarded local publication requires Git on PATH and runs receive hooks. On rejection, retry only the push after checking detail.submit and the destination.
 - Review the scope, worktree and cleaned hashes, and destination before passing -A. Refused or empty scopes have no token.
-- -E checks the Git address after URL rewrites. It blocks HTTP(S) redirects to other hosts, not path or port changes on the same host.
+- For a first commit, pass -s none -e none to both preview and approval. The preview has head: null and headState: unborn. The receipt has parents: [] and the exact committedPaths.
+- alreadyAbsent means the path is missing from HEAD and the worktree, not necessarily the remote. It does not prevent approval of other eligible paths.
+- Publication inspections and refusals use detail.code: unbound, unborn, refused, or inspectionFailed.
+- -E checks the Git address after URL rewrites. By default, it blocks HTTP(S) redirects to other hosts, not path or port changes on the same host. Set soda.noRedirects=true in Git configuration to reject all publication redirects. Inspect again after a policy change.
 - Positional files use opened-file selectors. -f reads literal paths. remainingOpened is limited to committed paths still open in any changelist. With -p -s, require the expected parent, exact selected path set and no remaining opens in scope before publishing the new commit. On post-commit push failure, ok is false and detail.submit is the local receipt. Verify the remote before retrying.
 - With -s or -E, submit -p refuses active merges. Run sd merge continue and review the result before pushing.
 

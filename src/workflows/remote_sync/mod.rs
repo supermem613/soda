@@ -25,13 +25,16 @@ use crate::workspace_paths::WorkspacePaths;
 pub enum RemoteSyncError {
     Invalid(String),
     Failed(String),
+    Publication(&'static str, String),
     SidequestsDisabled,
 }
 
 impl fmt::Display for RemoteSyncError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Invalid(message) | Self::Failed(message) => formatter.write_str(message),
+            Self::Invalid(message) | Self::Failed(message) | Self::Publication(_, message) => {
+                formatter.write_str(message)
+            }
             Self::SidequestsDisabled => {
                 formatter.write_str(crate::config::SIDEQUEST_DISABLED_MESSAGE)
             }
@@ -108,6 +111,59 @@ struct StreamTarget {
     ours: Oid,
     last_pushed_tip: Option<Oid>,
     lease_allowed: bool,
+}
+
+// Unlike a sync target, a publication can be inspected before the first commit.
+struct PublicationTarget {
+    remote: String,
+    branch: String,
+    head: Option<Oid>,
+}
+
+impl From<StreamTarget> for PublicationTarget {
+    fn from(target: StreamTarget) -> Self {
+        Self {
+            remote: target.remote,
+            branch: target.branch,
+            head: Some(target.ours),
+        }
+    }
+}
+
+fn bound_target(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    expected: Option<(&str, &str)>,
+) -> Result<PublicationTarget, RemoteSyncError> {
+    let binding = stream::read_binding(context, timestamp, false)
+        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    let unbound = || RemoteSyncError::Publication("unbound", "no publication binding".to_owned());
+    let remote = binding
+        .remote
+        .filter(|s| !s.is_empty())
+        .ok_or_else(unbound)?;
+    let branch = binding
+        .remote_branch
+        .filter(|s| !s.is_empty())
+        .ok_or_else(unbound)?;
+    validate_branch(&branch)?;
+    if expected.is_some_and(|(r, b)| r != remote || b != branch) {
+        return Err(RemoteSyncError::Publication(
+            "refused",
+            "push binding mismatch".to_owned(),
+        ));
+    }
+    if binding.name == DEFAULT_STREAM && context.repository.info().head_name.is_none() {
+        return Err(RemoteSyncError::Publication(
+            "refused",
+            "remote sync requires a branch checkout".to_owned(),
+        ));
+    }
+    Ok(PublicationTarget {
+        remote,
+        branch,
+        head: context.repository.optional_head_commit()?,
+    })
 }
 
 #[derive(Clone)]

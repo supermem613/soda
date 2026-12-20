@@ -2536,7 +2536,7 @@
             "name": "-e",
             "type": "string",
             "value": "<oid|none>",
-            "summary": "Require the remote tip to match this lease before submit."
+            "summary": "Require the remote tip to match this lease before submit. Use none for an absent branch."
           },
           {
             "name": "-b",
@@ -2547,8 +2547,8 @@
           {
             "name": "-s",
             "type": "string",
-            "value": "<oid>",
-            "summary": "Require this exact HEAD before submit with -p."
+            "value": "<oid|none>",
+            "summary": "Require this exact HEAD before submit with -p. For a first commit, use -s none -e none with -n or -A."
           },
           {
             "name": "-E",
@@ -2560,7 +2560,7 @@
       },
       "output": {
         "documented": true,
-        "schema": "{ submittedChange, commit, subject, parents, committedPaths, caseOnlyMoves?: [{ before: string, after: string }], remainingOpened, push? }[] | { head: oid, tree: oid|null, remote, remoteBranch, destinationExists, remoteTip: oid|null, pushEndpoint, pushEndpointId, ahead, behind, files: [{ path, status, action?, source?, destination?, owners, reason?, mode?, worktreeSha256?, sha256? }], approvalToken: string|null }"
+        "schema": "{ submittedChange, commit, subject, parents, committedPaths, caseOnlyMoves?: [{ before: string, after: string }], remainingOpened, push? }[] | { head: oid|null, headState: 'unborn'|'present', sourceRef: string|null, tree: oid|null, remote, remoteBranch, destinationExists, remoteTip: oid|null, pushEndpoint, pushEndpointId, ahead, behind, files: [{ path, status: 'included'|'unchanged'|'ignored'|'refused'|'alreadyAbsent', action?, source?, destination?, owners, reason?, code?: 'incompleteMoveOrAlias'|'namedOwnership'|'pendingOwnership'|'notSubmitFile', mode?, worktreeExists?: boolean, worktreeSha256?: hex, sha256? }], approvalToken: string|null }"
       },
       "examples": [
         "submit -d 'fix'"
@@ -2579,7 +2579,10 @@
         "For a scoped case-only move, read caseOnlyMoves for exact parent and committed tree spellings. committedPaths uses workspace path identity.",
         "Guarded local publication requires Git on PATH and runs receive hooks. On rejection, retry only the push after checking detail.submit and the destination.",
         "Review the scope, worktree and cleaned hashes, and destination before passing -A. Refused or empty scopes have no token.",
-        "-E checks the Git address after URL rewrites. It blocks HTTP(S) redirects to other hosts, not path or port changes on the same host.",
+        "For a first commit, pass -s none -e none to both preview and approval. The preview has head: null and headState: unborn. The receipt has parents: [] and the exact committedPaths.",
+        "alreadyAbsent means the path is missing from HEAD and the worktree, not necessarily the remote. It does not prevent approval of other eligible paths.",
+        "Publication inspections and refusals use detail.code: unbound, unborn, refused, or inspectionFailed.",
+        "-E checks the Git address after URL rewrites. By default, it blocks HTTP(S) redirects to other hosts, not path or port changes on the same host. Set soda.noRedirects=true in Git configuration to reject all publication redirects. Inspect again after a policy change.",
         "Positional files use opened-file selectors. -f reads literal paths. remainingOpened is limited to committed paths still open in any changelist. With -p -s, require the expected parent, exact selected path set and no remaining opens in scope before publishing the new commit. On post-commit push failure, ok is false and detail.submit is the local receipt. Verify the remote before retrying.",
         "With -s or -E, submit -p refuses active merges. Run sd merge continue and review the result before pushing."
       ],
@@ -3144,7 +3147,7 @@
         "Preview and push report pushEndpoint without credentials. Multiple push destinations are rejected. Inspection reads the push URL, not a different fetch URL.",
         "Pass the 64-digit hex pushEndpointId to -E to detect a changed endpoint even at the same tip. A null ID means no safe endpoint guard is available.",
         "Local paths and file:// destinations with -s, -e, -b, -E or -f require Git on PATH to run receive hooks. Unguarded local pushes use libgit2 without receive hooks.",
-        "-E checks the Git address after URL rewrites. It blocks HTTP(S) redirects to other hosts, not path or port changes on the same host.",
+        "-E checks the Git address after URL rewrites. By default, it blocks HTTP(S) redirects to other hosts, not path or port changes on the same host. Set soda.noRedirects=true in Git configuration to reject all publication redirects. Inspect again after a policy change.",
         "-s requires a full nonzero 40-character hexadecimal source HEAD. Use -e for the remote tip and -E for the push address."
       ],
       "pitfalls": [
@@ -4222,6 +4225,11 @@
             "summary": "With -s -p, compare files only against a stored or tracked binding. Do not infer a destination."
           },
           {
+            "name": "-H",
+            "type": "boolean",
+            "summary": "With -s -p -B, add fullHistory outgoing commits filtered to the requested paths, with sibling ancestry reduction."
+          },
+          {
             "name": "-b",
             "type": "string",
             "value": "<remote>/<branch>",
@@ -4231,7 +4239,7 @@
       },
       "output": {
         "documented": true,
-        "schema": "FileEntry[] | FileStatusEntry[] | { files: (FileStatusEntry & { owners: string[] })[], head: oid, remote: string, remoteBranch: string, remoteTip: oid|null, ahead: integer, behind: integer, pushEndpoint: string|null, pushEndpointId: hex|null }"
+        "schema": "FileEntry[] | FileStatusEntry[] | { files: (FileStatusEntry & { owners: string[] })[], head: oid|null, headState?: 'unborn'|'present', destinationExists?: boolean, remote: string, remoteBranch: string, remoteTip: oid|null, ahead: integer, behind: integer, pushEndpoint: string|null, pushEndpointId: hex|null, fullHistory?: true, commits?: [{ commit: oid, parents: oid[], subject: string, files: [{ path: string, oldPath?: string, status: string, blobOid: oid|null, sha256: hex|null, crlfSha256?: hex }] }] }"
       },
       "examples": [
         "files .",
@@ -4244,7 +4252,8 @@
         "files -s -0 -f paths.txt",
         "files -s -r HEAD~1 src/...",
         "files -s -u -b origin/main README.md",
-        "files -s -p -b origin/main README.md"
+        "files -s -p -b origin/main README.md",
+        "files -s -p -B -H README.md"
       ],
       "arguments": [
         {
@@ -4296,7 +4305,10 @@
         "With -s, require at least one positional path/pattern or -f.",
         "With -s, -0 requires -f; -u and -p are mutually exclusive and neither can be combined with -r.",
         "With -s, remoteExists is null without comparison, false for an absent file or tip, and true for a file at the comparison tip even if local bytes differ or are missing. matchesRemoteTip still compares content.",
-        "With -p, each file lists its changelist memberships in owners. Use head, remote/remoteBranch, remoteTip, and pushEndpointId together for guarded submit -p. If the branch is absent, remoteTip is null, ahead counts all local commits, and behind is zero."
+        "With -p, each file lists its changelist memberships in owners. Use head, remote/remoteBranch, remoteTip, and pushEndpointId together for guarded submit -p. If the branch is absent, remoteTip is null, ahead counts all local commits, and behind is zero.",
+        "With -B, publication binding is required and may not be inferred. With -H, require -B and add fullHistory=true with commits from the same live observation, filtered to requested paths with sibling ancestry reduction.",
+        "Bound files return headState (unborn or present), nullable head, and destinationExists. Check remoteExists for a deletion even when the path is absent locally.",
+        "Publication inspections and refusals use detail.code: unbound, unborn, refused, or inspectionFailed."
       ],
       "pitfalls": [
         "Use `sd help` for command-specific guidance.",
@@ -4687,6 +4699,11 @@
             "summary": "Require the resolved outgoing remote and branch binding."
           },
           {
+            "name": "-B",
+            "type": "boolean",
+            "summary": "Require an actual stored or tracked publication binding. Live only; supports -n or -a, not -r or -l."
+          },
+          {
             "name": "-f",
             "type": "string",
             "value": "<file|->",
@@ -4701,7 +4718,7 @@
       },
       "output": {
         "documented": true,
-        "schema": "{ streams: { name, current, ahead, remote?, remoteBranch?, commits: { sha, subject }[] }[], submitted: { cl, date, user, description }[] } | { head: oid, base: oid|null, destinationExists?: boolean, remote: string, remoteBranch: string, pushEndpoint: string|null, pushEndpointId: hex|null, fullHistory: true, commits: [{ commit: oid, parents: oid[], subject: string, files: [{ path: string, oldPath?: string, status: 'added'|'modified'|'deleted'|'renamed'|'copied'|'typechange', blobOid: oid|null, sha256: hex|null, crlfSha256?: hex }] }] }"
+        "schema": "{ streams: { name, current, ahead, remote?, remoteBranch?, commits: { sha, subject }[] }[], submitted: { cl, date, user, description }[] } | { head: oid|null, headState?: 'unborn'|'present', base: oid|null, destinationExists?: boolean, remote: string, remoteBranch: string, pushEndpoint: string|null, pushEndpointId: hex|null, fullHistory: true, commits: [{ commit: oid, parents: oid[], subject: string, files: [{ path: string, oldPath?: string, status: 'added'|'modified'|'deleted'|'renamed'|'copied'|'typechange', blobOid: oid|null, sha256: hex|null, crlfSha256?: hex }] }] }"
       },
       "examples": [
         "history",
@@ -4712,6 +4729,7 @@
         "history -o -l",
         "history -o -r none",
         "history -o -b origin/main",
+        "history -o -B -a",
         "history -o -f - -0",
         "history -o src/... pkg/*.rs"
       ],
@@ -4734,6 +4752,9 @@
         "-o returns full outgoing history, including merge commits, with per-file blobOid, sha256, and optional crlfSha256.",
         "-o -a reports destinationExists from the same live snapshot as base. Do not combine -a with -n, -r or -l.",
         "-o -n requires an absent destination branch and cannot use -r or -l. Plain -o includes all local history for an absent branch.",
+        "-o -B requires an actual stored or tracked publication binding and uses live observation only. It supports -n or -a, not -r or -l, and never infers a destination.",
+        "Bound history returns headState (unborn or present), nullable head, and destinationExists from the same observation.",
+        "Publication inspections and refusals use detail.code: unbound, unborn, refused, or inspectionFailed.",
         "-r <rev|none> selects the outgoing base; none means no base, while -l disables live fetching.",
         "-l cannot be combined with -r, and -0 requires -f.",
         "-b <remote>/<branch> validates the resolved outgoing binding.",

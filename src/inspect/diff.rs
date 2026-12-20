@@ -736,6 +736,7 @@ fn range_repo_relative_literal(
         match error {
             crate::files::FilesError::Invalid(message) => DiffError::Invalid(message),
             crate::files::FilesError::Failed(message) => DiffError::Failed(message),
+            crate::files::FilesError::Publication(error) => DiffError::Failed(error.to_string()),
         }
     })
 }

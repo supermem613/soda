@@ -978,6 +978,71 @@ fn endpoint_lease_identifies_the_git_address_before_same_host_redirects(
 }
 
 #[test]
+fn strict_http_shared_read_and_guarded_push() -> Result<(), Box<dyn std::error::Error>> {
+    for redirect in [false, true] {
+        let (_temporary, bare, client, root) = push_block_fixture()?;
+        let base = policy_tip(&bare, "refs/heads/main")?;
+        let server = HttpsGitServer::with_auth_behavior(
+            bare.path(),
+            None,
+            HttpsAuthBehavior::PlainHttp { redirect },
+        )
+        .classified("start smart HTTP server");
+        client.remote_set_pushurl("origin", Some(&server.url))?;
+        client.config()?.set_bool("soda.noRedirects", true)?;
+        policy_cli(&root, &["stream", "bind", "origin/main"])?;
+        commit_file(&client, "local.txt", "local\n", "local ahead");
+        let local = policy_tip(&client, "refs/heads/main")?;
+        let view = policy_cli(&root, &["files", "-s", "-p", "-B", "-H", "local.txt"])?;
+        assert_eq!(view["data"]["commits"][0]["commit"], local.to_string());
+        assert_eq!(view["data"]["remoteTip"], base.to_string());
+        assert_eq!(
+            server
+                .counts
+                .lock()
+                .classified("request counts")
+                .upload_advertisement,
+            1
+        );
+        let id = view["data"]["pushEndpointId"].as_str().ok_or("strict ID")?;
+        client.config()?.set_bool("soda.noRedirects", false)?;
+        let mismatch = crate::render_at(&root, ["push", "-n", "-E", id]);
+        assert!(
+            mismatch.stdout.contains("endpoint mismatch"),
+            "{}",
+            mismatch.stdout
+        );
+        client.config()?.set_bool("soda.noRedirects", true)?;
+        let push = crate::render_at(
+            &root,
+            [
+                "push",
+                "-E",
+                id,
+                "-s",
+                &local.to_string(),
+                "-e",
+                &base.to_string(),
+            ],
+        );
+        let counts = server.stop_with_counts().classified("stop smart HTTP");
+        assert_eq!(counts.receive_pack, 1, "{} {counts:?}", push.stdout);
+        if redirect {
+            assert!(
+                push.exit_code == 1 && push.stdout.contains("redirect refused"),
+                "{}",
+                push.stdout
+            );
+            assert_eq!(policy_tip(&bare, "refs/heads/main")?, base);
+        } else {
+            assert_eq!(push.exit_code, 0, "{}", push.stdout);
+            assert_eq!(policy_tip(&bare, "refs/heads/main")?, local);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn endpoint_lease_refuses_offsite_inspection() -> Result<(), Box<dyn std::error::Error>> {
     check_offsite_redirect("service=git-upload-pack")
 }
@@ -1051,6 +1116,9 @@ struct HttpsGitServer {
 #[derive(Clone, Copy)]
 enum HttpsAuthBehavior {
     Accept,
+    PlainHttp {
+        redirect: bool,
+    },
     #[cfg(windows)]
     Reject,
     #[cfg(windows)]
@@ -1089,15 +1157,20 @@ impl HttpsGitServer {
         let server_certificate =
             server_params.signed_by(&server_key_pair, &ca_certificate, &ca_key_pair)?;
         let certificate_der = server_certificate.der().as_ref().to_vec();
-        let server_config = ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![CertificateDer::from(certificate_der.clone())],
-                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server_key_pair.serialize_der())),
-            )?;
+        let server_config = ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from(certificate_der.clone())],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server_key_pair.serialize_der())),
+        )?;
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let address = listener.local_addr()?;
-        let url = format!("https://{address}/remote.git");
+        let plain = matches!(auth_behavior, HttpsAuthBehavior::PlainHttp { .. });
+        let scheme = if plain { "http" } else { "https" };
+        let url = format!("{scheme}://{address}/remote.git");
         let counts = Arc::new(Mutex::new(RequestCounts::default()));
         let worker_bare_path = bare_path.to_owned();
         let worker_counts = Arc::clone(&counts);
@@ -1111,15 +1184,28 @@ impl HttpsGitServer {
                     if worker_stopping.load(Ordering::Acquire) {
                         break;
                     }
-                    let connection = ServerConnection::new(Arc::clone(&server_config))?;
-                    let mut stream = StreamOwned::new(connection, socket);
-                    if let Err(error) = serve_https_git_request(
-                        &mut stream,
-                        &worker_bare_path,
-                        worker_counts.as_ref(),
-                        challenge,
-                        auth_behavior,
-                    ) {
+                    let serve = |mut socket: TcpStream| {
+                        if plain {
+                            return serve_git_request(
+                                &mut socket,
+                                address,
+                                &worker_bare_path,
+                                worker_counts.as_ref(),
+                                challenge,
+                                auth_behavior,
+                            );
+                        }
+                        let connection = ServerConnection::new(Arc::clone(&server_config))?;
+                        serve_git_request(
+                            &mut StreamOwned::new(connection, socket),
+                            address,
+                            &worker_bare_path,
+                            worker_counts.as_ref(),
+                            challenge,
+                            auth_behavior,
+                        )
+                    };
+                    if let Err(error) = serve(socket) {
                         let mut counts = worker_counts.lock().map_err(|error| {
                             std::io::Error::other(format!("record HTTPS server error: {error}"))
                         })?;
@@ -1199,8 +1285,9 @@ impl Drop for HttpsGitServer {
     }
 }
 
-fn serve_https_git_request(
-    stream: &mut StreamOwned<ServerConnection, TcpStream>,
+fn serve_git_request(
+    stream: &mut (impl Read + Write),
+    address: SocketAddr,
     bare_path: &Path,
     counts: &Mutex<RequestCounts>,
     challenge: Option<&str>,
@@ -1311,7 +1398,7 @@ fn serve_https_git_request(
 
     #[cfg(windows)]
     if authenticated && matches!(auth_behavior, HttpsAuthBehavior::Redirect) {
-        let port = stream.sock.local_addr()?.port();
+        let port = address.port();
         write!(
             stream,
             "HTTP/1.1 302 Found\r\nLocation: https://localhost:{port}/remote.git/info/refs\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -1326,8 +1413,16 @@ fn serve_https_git_request(
         return Ok(());
     }
 
+    if matches!(
+        auth_behavior,
+        HttpsAuthBehavior::PlainHttp { redirect: true }
+    ) && path == "/remote.git/git-receive-pack"
+    {
+        write!(stream,"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{address}/other.git/git-receive-pack\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
+        return Ok(());
+    }
     if redirect || (method == "GET" && path == "/moved.git/info/refs") {
-        let mut address = stream.sock.local_addr()?;
+        let mut address = address;
         if redirect {
             address.set_ip([127, 0, 0, 2].into());
         }

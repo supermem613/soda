@@ -12,6 +12,7 @@ sd history -m 1     # latest submitted change (never --limit or -n)
 sd history -m 20    # cap the submitted tail
 sd history -o       # outgoing commits against the live push destination
 sd history -o -a    # choose the range from the live destination branch state
+sd history -o -B -a # same range, but never infer a destination
 sd history -o -n    # absent branch only: omit commits already on other live branches
 sd history -o -b <remote>/<branch>  # live inspection with a binding guard
 sd history -o -r <rev|none> -b <remote>/<branch>
@@ -34,12 +35,17 @@ For an absent branch, `-o` walks all local history. `-o -n` excludes commits
 reachable from any advertised branch at the push destination. `base` stays
 null. Do not combine `-n` with `-r` or `-l`.
 
-Use `-o -a` instead of a preliminary `-o` followed by `-o -n`. Only `-a`
-adds `destinationExists`. If true, inspect `base..head`. If false, `base`
+Use `-o -a` instead of a preliminary `-o` followed by `-o -n`. Both `-a`
+and `-B` add `destinationExists`. With `-a`, if true, inspect `base..head`. If false, `base`
 is null and Soda excludes commits reachable from any advertised branch head.
 Soda uses one snapshot of the push destination. It downloads missing commits
 for all branches without updating tracking refs. Do not combine `-a` with
 `-n`, `-l`, or `-r`. A failed read does not establish absence.
+
+`-B` requires live `-o` and a stored or tracked binding. It permits `-a` or
+`-n`, not `-l` or `-r`. `detail.code: unbound` means no binding, not a
+transport failure. `headState: unborn` means there is no local commit.
+Use `sd files -s -p -B -H -f <file>` for both comparisons and history.
 
 Each commit carries
 `commit`, `parents`, `subject`, and per-file rows

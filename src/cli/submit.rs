@@ -25,7 +25,7 @@ pub(super) fn run_submit(
     let mut file_arguments = Vec::new();
     let usage = || {
         CliCommandError::Invalid(
-            "usage: submit [-c <cl>] [-d <description>] [-f <file|->] [-0] [-o] [-i] [-p] [-n|-A <token>] [-s <oid>] [-e <oid|none>] [-b <remote>/<branch>] [-E <id>] [files...]"
+            "usage: submit [-c <cl>] [-d <description>] [-f <file|->] [-0] [-o] [-i] [-p] [-n|-A <token>] [-s <oid|none>] [-e <oid|none>] [-b <remote>/<branch>] [-E <id>] [files...]"
                 .to_owned(),
         )
     };
@@ -40,10 +40,14 @@ pub(super) fn run_submit(
             "-A" => approval_token = Some(arguments.next().ok_or_else(usage)?.as_str()),
             "-s" => {
                 let value = arguments.next().ok_or_else(usage)?;
-                expected_source = Some(
-                    crate::workflows::remote_sync::parse_expected_source(value)
-                        .map_err(CliCommandError::Invalid)?,
-                );
+                expected_source = Some(if value == "none" {
+                    None
+                } else {
+                    Some(
+                        crate::workflows::remote_sync::parse_expected_source(value)
+                            .map_err(CliCommandError::Invalid)?,
+                    )
+                });
             }
             "-e" => expected_tip = Some(arguments.next().ok_or_else(usage)?.to_owned()),
             "-E" => {
@@ -71,6 +75,11 @@ pub(super) fn run_submit(
         ));
     }
     let strict = preview || approval_token.is_some();
+    if expected_source == Some(None) && (!strict || expected_tip.as_deref() != Some("none")) {
+        return Err(CliCommandError::Invalid(
+            "-s none requires -p -e none and -n or -A".to_owned(),
+        ));
+    }
     if strict
         && (!push
             || path_list_source.is_none()
@@ -163,21 +172,7 @@ pub(super) fn run_submit(
                 }
                 Some(destination)
             }
-            Err(error) => {
-                return Err(match error {
-                    crate::workflows::remote_sync::RemoteSyncError::Invalid(message) => {
-                        CliCommandError::Invalid(message)
-                    }
-                    crate::workflows::remote_sync::RemoteSyncError::Failed(message) => {
-                        CliCommandError::Failed(message)
-                    }
-                    crate::workflows::remote_sync::RemoteSyncError::SidequestsDisabled => {
-                        CliCommandError::Failed(
-                            crate::config::SIDEQUEST_DISABLED_MESSAGE.to_owned(),
-                        )
-                    }
-                });
-            }
+            Err(error) => return Err(publication_error(error)),
         }
     } else {
         None
@@ -288,7 +283,7 @@ pub(super) fn run_submit(
                     }
                     let result = scope.report(
                         &context,
-                        expected_source,
+                        expected_source.flatten(),
                         prefetched_push.as_ref(),
                         expected_endpoint.as_deref(),
                         None,
@@ -735,7 +730,7 @@ pub(super) fn run_submit(
                 .repository
                 .optional_head_commit()
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-            if expected_source.is_some() && head != expected_source {
+            if expected_source.is_some_and(|source| head != source) {
                 return Err(CliCommandError::Failed("source HEAD mismatch after submit preflight".to_owned()));
             }
             let submit_target = crate::stream::submit_target(&context, &timestamp)
@@ -1475,21 +1470,21 @@ fn verified_case_moves(
 
 fn validate_guarded_commit(
     repository: &GitRepository,
-    source: git2::Oid,
+    source: Option<git2::Oid>,
     commit: git2::Oid,
     paths: &[String],
 ) -> Result<(), CliCommandError> {
     let parents = repository
         .commit_parents(commit)
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    if parents != [source] {
+    if parents != source.as_slice() {
         return Err(CliCommandError::Failed(
             "source HEAD mismatch in submit parent".to_owned(),
         ));
     }
     // Git tree paths are case-sensitive even when pending workspace identity is not.
     let changed = repository
-        .diff_commits(source, commit)
+        .diff_commit_from_first_parent(commit)
         .map_err(|error| CliCommandError::Failed(error.to_string()))?
         .into_iter()
         .flat_map(|entry| entry.old_path.into_iter().chain(entry.new_path))

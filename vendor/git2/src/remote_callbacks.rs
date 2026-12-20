@@ -18,6 +18,7 @@ use crate::{
 /// These callbacks are used to manage facilities such as authentication,
 /// transfer progress, etc.
 pub struct RemoteCallbacks<'a> {
+    pub(crate) transport: Option<crate::transport::Factory>,
     push_progress: Option<Box<PushTransferProgress<'a>>>,
     progress: Option<Box<IndexerProgress<'a>>>,
     pack_progress: Option<Box<PackProgress<'a>>>,
@@ -119,6 +120,7 @@ impl<'a> RemoteCallbacks<'a> {
             push_update_reference: None,
             push_progress: None,
             push_negotiation: None,
+            transport: None,
         }
     }
 
@@ -237,6 +239,12 @@ impl<'a> RemoteCallbacks<'a> {
         self
     }
 
+    /// Select a transport for this connection without changing global registrations.
+    pub fn transport(&mut self, factory: crate::transport::Factory) -> &mut Self {
+        self.transport = Some(factory);
+        self
+    }
+
     /// The callback is called once between the negotiation step and the upload.
     ///
     /// The argument to the callback is a slice containing the updates which
@@ -297,6 +305,9 @@ impl<'a> Binding for RemoteCallbacks<'a> {
             }
             if self.push_negotiation.is_some() {
                 callbacks.push_negotiation = Some(push_negotiation_cb);
+            }
+            if self.transport.is_some() {
+                callbacks.transport = Some(crate::transport::connection_factory);
             }
             callbacks.payload = self as *const _ as *mut _;
             callbacks

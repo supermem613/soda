@@ -1204,6 +1204,19 @@ pub(crate) enum PreprocessError {
     InvalidGlobalConfig(String),
 }
 
+fn publication_error(error: crate::remote_sync::RemoteSyncError) -> CliCommandError {
+    use crate::remote_sync::RemoteSyncError;
+    match error {
+        RemoteSyncError::Invalid(message) => CliCommandError::Invalid(message),
+        RemoteSyncError::Publication(code, error) => CliCommandError::FailedWithDetail {
+            error,
+            hint: "Check the publication binding and review the live destination again.",
+            detail: json!({"code":code}).to_string(),
+        },
+        other => CliCommandError::Failed(other.to_string()),
+    }
+}
+
 pub fn extract_global_config_overrides(
     args: &[String],
 ) -> Result<(Vec<String>, crate::config::CliConfigOverrides), String> {

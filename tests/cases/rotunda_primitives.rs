@@ -693,6 +693,28 @@ fn submit_scoped_paths_and_stdin_commits_only_selected_files_without_temp_cl(
 }
 
 #[test]
+fn recovery_missing_bound_remote_is_an_inspection_failure() -> Result<(), Box<dyn std::error::Error>>
+{
+    let fixture = RotundaRemoteFixture::new()?;
+    let client = fixture.client();
+    Repository::open(&client)?.remote_delete("origin")?;
+    for args in [
+        &["history", "-o", "-B"][..],
+        &["files", "-s", "-p", "-B", "a.txt"],
+        &["submit", "-p", "-n", "-f", "-"],
+    ] {
+        let output = run_sd(&client, args, args.contains(&"-f").then_some(b"a.txt\n"))?;
+        let error: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(
+            error["detail"]["code"], "inspectionFailed",
+            "{args:?}: {error}"
+        );
+        assert_eq!(output.status.code(), Some(1));
+    }
+    Ok(())
+}
+
+#[test]
 fn publication_binding_requires_stored_or_tracked_destination(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = RotundaRemoteFixture::new()?;
@@ -706,6 +728,12 @@ fn publication_binding_requires_stored_or_tracked_destination(
     let inspect = || run_sd(&client, &["files", "-s", "-p", "-B", "a.txt"], None);
     let tracked = expect_binary_success(&inspect()?, "branch tracking")?;
     assert_eq!(tracked["remoteTip"], fixture.c0.to_string());
+    let history = expect_binary_success(
+        &run_sd(&client, &["history", "-o", "-B", "-a"], None)?,
+        "tracked history",
+    )?;
+    assert_eq!(history["base"], tracked["remoteTip"]);
+    assert_eq!(history["pushEndpointId"], tracked["pushEndpointId"]);
     assert_eq!(fs::read(&streams)?, before);
 
     let repository = Repository::open(&client)?;
@@ -716,6 +744,11 @@ fn publication_binding_requires_stored_or_tracked_destination(
         None,
     )?;
     assert!(String::from_utf8(mismatch.stdout)?.contains("binding mismatch"));
+    let failed = run_sd(&client, &["history", "-o", "-B"], None)?;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&failed.stdout)?["detail"]["code"],
+        "inspectionFailed"
+    );
     let mut config = repository.config()?;
     config.remove("branch.main.remote")?;
     config.remove("branch.main.merge")?;
@@ -724,11 +757,283 @@ fn publication_binding_requires_stored_or_tracked_destination(
         &["submit", "-p", "-n", "-f", "-"],
         Some(b"a.txt\n"),
     )?;
-    for output in [inspect()?, preview] {
+    let history = run_sd(&client, &["history", "-o", "-B", "-a"], None)?;
+    for output in [history, inspect()?, preview] {
         assert_eq!(output.status.code(), Some(1));
         let message = String::from_utf8(output.stdout)?;
+        assert_eq!(
+            serde_json::from_str::<Value>(&message)?["detail"]["code"],
+            "unbound",
+            "{message}"
+        );
         assert!(message.contains("no publication binding"), "{message}");
     }
+    Ok(())
+}
+
+#[test]
+fn recovery_strict_http() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+    let fixture = RotundaRemoteFixture::new()?;
+    let client = fixture.client();
+    let repo = Repository::open(&client)?;
+    repo.config()?.set_bool("soda.noRedirects", true)?;
+    for change_port in [false, true] {
+        let server = TcpListener::bind("127.0.0.1:0")?;
+        let peer = TcpListener::bind("127.0.0.1:0")?;
+        let address = server.local_addr()?;
+        let moved = if change_port {
+            peer.local_addr()?
+        } else {
+            address
+        };
+        repo.remote_set_url("origin", &format!("http://{address}/original.git"))?;
+        let worker = std::thread::spawn(move || -> io::Result<String> {
+            let (mut socket, _) = server.accept()?;
+            let mut request = BufReader::new(&socket).lines();
+            let first = request
+                .next()
+                .ok_or_else(|| io::Error::other("missing request"))??;
+            for line in request {
+                if line?.is_empty() {
+                    break;
+                }
+            }
+            let path = if change_port {
+                "original.git"
+            } else {
+                "other.git"
+            };
+            write!(socket, "HTTP/1.1 302 Found\r\nLocation: http://{moved}/{path}/info/refs?service=git-upload-pack\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
+            drop(peer);
+            Ok(first)
+        });
+        let output = run_sd(&client, &["push", "-n"], None)?;
+        let value: Value = serde_json::from_slice(&output.stdout)?;
+        assert!(
+            value["error"]
+                .as_str()
+                .is_some_and(|s| s.contains("redirect refused")),
+            "{value}"
+        );
+        assert!(worker
+            .join()
+            .map_err(|_| "HTTP fixture")??
+            .starts_with("GET /original.git/info/refs?service=git-upload-pack "));
+    }
+    Ok(())
+}
+
+#[test]
+fn recovery_first_publish() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = RotundaRemoteFixture::new()?;
+    let client = fixture.client();
+    let repo = Repository::open(&client)?;
+    let remote = Repository::open_bare(&fixture.origin)?;
+    repo.find_reference("refs/heads/main")?.delete()?;
+    remote.find_reference("refs/heads/main")?.delete()?;
+    fs::write(client.join("new.txt"), b"first\n")?;
+    let paths = Some(b"new.txt\0".as_slice());
+    let unguarded = run_sd(&client, &["submit", "-p", "-n", "-f", "-", "-0"], paths)?;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&unguarded.stdout)?["detail"]["code"],
+        "unborn"
+    );
+    let recovery = expect_binary_success(
+        &run_sd(&client, &["files", "-s", "-p", "-B", "-H", "new.txt"], None)?,
+        "unborn recovery",
+    )?;
+    assert_eq!(recovery["headState"], "unborn");
+    assert_eq!(recovery["commits"], serde_json::json!([]));
+    assert_eq!(recovery["files"][0]["tracked"], false);
+    let review = [
+        "submit", "-p", "-n", "-s", "none", "-e", "none", "-f", "-", "-0",
+    ];
+    let view = expect_binary_success(&run_sd(&client, &review, paths)?, "unborn preview")?;
+    assert_eq!(view["headState"], "unborn");
+    assert_eq!(view["head"], Value::Null);
+    assert_eq!(view["destinationExists"], false);
+    let token = view["approvalToken"].as_str().ok_or("first token")?;
+    let publish = || {
+        run_sd(
+            &client,
+            &[
+                "submit", "-p", "-A", token, "-s", "none", "-e", "none", "-f", "-", "-0", "-d",
+                "first",
+            ],
+            paths,
+        )
+    };
+    repo.reference("refs/heads/main", fixture.c0, false, "race")?;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&publish()?.stdout)?["detail"]["code"],
+        "refused"
+    );
+    assert_eq!(repo.head()?.target(), Some(fixture.c0));
+    repo.find_reference("refs/heads/main")?.delete()?;
+    remote.reference("refs/heads/main", fixture.c0, false, "race")?;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&publish()?.stdout)?["detail"]["code"],
+        "refused"
+    );
+    assert_eq!(
+        repo.head().err().ok_or("expected unborn")?.code(),
+        git2::ErrorCode::UnbornBranch
+    );
+    remote.find_reference("refs/heads/main")?.delete()?;
+    let result = expect_binary_success(&publish()?, "first publish")?;
+    let receipt = submit_record(&result)?;
+    let commit = remote.find_commit(remote.refname_to_id("refs/heads/main")?)?;
+    assert_eq!(receipt["commit"], commit.id().to_string());
+    assert_eq!(receipt["parents"], serde_json::json!([]));
+    assert_eq!(receipt["committedPaths"], serde_json::json!(["new.txt"]));
+    assert_eq!(commit.parent_count(), 0);
+    assert_eq!(commit.tree_id().to_string(), view["tree"]);
+    assert_eq!(commit.tree()?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn recovery_mixed_split_retry_keeps_rename_source() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = RotundaRemoteFixture::new()?;
+    let client = fixture.client();
+    let repo = Repository::open(&client)?;
+    let other = fixture.root.join("publish.git");
+    let publish = git2::build::RepoBuilder::new()
+        .bare(true)
+        .clone(fixture.origin.to_str().ok_or("origin path")?, &other)?;
+    repo.remote_set_pushurl("origin", Some(other.to_str().ok_or("publish path")?))?;
+    repo.remote_set_url(
+        "origin",
+        fixture
+            .root
+            .join("missing.git")
+            .to_str()
+            .ok_or("fetch path")?,
+    )?;
+    fs::write(client.join("valid.txt"), b"ready\n")?;
+    expect_binary_success(
+        &run_sd(&client, &["submit", "-d", "pending", "valid.txt"], None)?,
+        "outgoing addition",
+    )?;
+    expect_binary_success(
+        &run_sd(&client, &["move", "a.txt", "renamed.txt"], None)?,
+        "move",
+    )?;
+    expect_binary_success(
+        &run_sd(&client, &["submit", "-d", "rename"], None)?,
+        "outgoing rename",
+    )?;
+    fs::write(client.join("renamed.txt"), b"drift\n")?;
+    let paths = Some(b"a.txt\0valid.txt\0".as_slice());
+    let history = expect_binary_success(
+        &run_sd(
+            &client,
+            &["history", "-o", "-B", "-a", "-0", "-f", "-"],
+            paths,
+        )?,
+        "rename history",
+    )?;
+    let view = expect_binary_success(
+        &run_sd(
+            &client,
+            &["files", "-s", "-p", "-B", "-H", "-0", "-f", "-"],
+            paths,
+        )?,
+        "mixed recovery",
+    )?;
+    assert_eq!(view["commits"], history["commits"]);
+    assert_eq!(view["commits"][0]["files"][0]["oldPath"], "a.txt");
+    assert_eq!(view["commits"][0]["files"][0]["path"], "renamed.txt");
+    assert_eq!(
+        view["commits"][1]["files"][0]["sha256"],
+        sha256_hex(b"ready\n")
+    );
+    assert_eq!(view["files"][0]["remoteExists"], true);
+    assert_eq!(view["files"][0]["matchesRemoteTip"], false);
+    assert_eq!(view["files"][1]["remoteExists"], false);
+    assert_eq!(publish.refname_to_id("refs/heads/main")?, fixture.c0);
+    assert_eq!(repo.refname_to_id("refs/remotes/origin/main")?, fixture.c0);
+    Ok(())
+}
+
+#[test]
+fn recovery_remote_restored_deletion() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = RotundaRemoteFixture::new()?;
+    let client = fixture.client();
+    fs::remove_file(client.join("a.txt"))?;
+    expect_binary_success(
+        &run_sd(&client, &["submit", "-p", "-d", "delete", "a.txt"], None)?,
+        "publish deletion",
+    )?;
+    let remote = Repository::open_bare(&fixture.origin)?;
+    let deleted = remote.find_commit(remote.refname_to_id("refs/heads/main")?)?;
+    let signature = Signature::now("Remote", "remote@example.invalid")?;
+    let restored = remote.commit(
+        Some("refs/heads/main"),
+        &signature,
+        &signature,
+        "restore",
+        &remote.find_commit(fixture.c0)?.tree()?,
+        &[&deleted],
+    )?;
+    let view = expect_binary_success(
+        &run_sd(&client, &["files", "-s", "-p", "-B", "-H", "a.txt"], None)?,
+        "restored path",
+    )?;
+    assert_eq!(view["remoteTip"], restored.to_string());
+    assert_eq!(view["behind"], 1);
+    assert_eq!(view["ahead"], 0);
+    assert_eq!(view["files"][0]["remoteExists"], true);
+    assert_eq!(view["files"][0]["matchesRemoteTip"], false);
+    assert_eq!(view["commits"], serde_json::json!([]));
+    let scope = expect_binary_success(
+        &run_sd(
+            &client,
+            &["submit", "-p", "-n", "-f", "-"],
+            Some(b"a.txt\n"),
+        )?,
+        "local absence",
+    )?;
+    assert_eq!(scope["files"][0]["status"], "alreadyAbsent");
+    assert_eq!(scope["remoteTip"], view["remoteTip"]);
+    assert_eq!(scope["approvalToken"], Value::Null);
+    Ok(())
+}
+
+#[test]
+fn recovery_already_absent() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = RotundaRemoteFixture::new()?;
+    let client = fixture.client();
+    fs::write(client.join("new.txt"), b"new\n")?;
+    let paths = Some(b"absent.txt\0new.txt\0a.txt\0".as_slice());
+    let view = expect_binary_success(
+        &run_sd(&client, &["submit", "-p", "-n", "-0", "-f", "-"], paths)?,
+        "mixed preview",
+    )?;
+    assert_eq!(view["files"][1]["status"], "alreadyAbsent");
+    assert_eq!(view["files"][1]["worktreeExists"], false);
+    assert_eq!(
+        view["files"][0]["worktreeSha256"],
+        sha256_hex(&fs::read(client.join("a.txt"))?)
+    );
+    let token = view["approvalToken"].as_str().ok_or("mixed token")?;
+    let submit = || {
+        run_sd(
+            &client,
+            &["submit", "-p", "-A", token, "-0", "-f", "-", "-d", "mixed"],
+            paths,
+        )
+    };
+    fs::write(client.join("absent.txt"), b"late\n")?;
+    assert!(!submit()?.status.success());
+    fs::remove_file(client.join("absent.txt"))?;
+    let result = expect_binary_success(&submit()?, "mixed approval")?;
+    assert_eq!(
+        submit_record(&result)?["committedPaths"],
+        serde_json::json!(["new.txt"])
+    );
     Ok(())
 }
 
@@ -1394,6 +1699,19 @@ fn relay_publish_endpoint_uses_push_endpoint() -> Result<(), Box<dyn std::error:
 
     let history = render_at(&client, ["history", "-o", "-b", "origin/main"]);
     let history_data = expect_success_json(&history, "push endpoint history")?;
+    let recovery = expect_binary_success(
+        &run_sd(
+            &client,
+            &["files", "-s", "-p", "-B", "-H", "-f", "-", "-0"],
+            Some(b"a.txt\0b.txt\0"),
+        )?,
+        "combined recovery",
+    )?;
+    assert_eq!(recovery["commits"], history_data["commits"]);
+    assert_eq!(recovery["remoteTip"], push_tip.to_string());
+    assert_eq!(recovery["destinationExists"], true);
+    assert_eq!(recovery["files"][0]["matchesRemoteTip"], false);
+    assert_eq!(recovery["pushEndpointId"], history_data["pushEndpointId"]);
     let history_commits = history_data["commits"]
         .as_array()
         .ok_or_else(|| io::Error::other("push endpoint history missing commits"))?;

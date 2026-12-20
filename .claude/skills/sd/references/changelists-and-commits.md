@@ -162,6 +162,13 @@ and cleaned `sha256` values, the tree and the bound destination. Stop if
 Use the same list with `sd submit -p -A <approvalToken> -f <file|-> [-0] -d "<description>"`.
 On a mismatch, review a new preview. Never retry without `-A`.
 
+`alreadyAbsent` skips an unowned path absent from HEAD and disk. It does
+not prevent a token for other edits. Check `worktreeExists` and the raw
+hash on regular no-op files. Read `code` on refused rows.
+For the first commit only, add `-s none -e none` to **both** calls.
+Require `headState: unborn` and `destinationExists: false`. Check that
+the receipt has `parents: []` and only the approved `committedPaths`.
+
 An actual `sd submit` returns `data[]` rows shaped as
 `{ submittedChange, commit, subject, parents, committedPaths, caseOnlyMoves?, remainingOpened, push? }`.
 Positional paths use opened-file selectors. `-f` reads literal paths.

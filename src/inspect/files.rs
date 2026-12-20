@@ -13,12 +13,14 @@ use crate::workspace::DEFAULT_CHANGELIST;
 pub enum FilesError {
     Invalid(String),
     Failed(String),
+    Publication(crate::remote_sync::RemoteSyncError),
 }
 
 impl fmt::Display for FilesError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Invalid(error) | Self::Failed(error) => formatter.write_str(error),
+            Self::Publication(error) => error.fmt(formatter),
         }
     }
 }
@@ -49,7 +51,7 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, FilesError> 
             }
             if matches!(
                 argument.as_str(),
-                "-f" | "-0" | "-r" | "-u" | "-p" | "-b" | "-B"
+                "-f" | "-0" | "-r" | "-u" | "-p" | "-b" | "-B" | "-H"
             ) {
                 return Err(FilesError::Invalid(format!("{argument} requires -s")));
             }
@@ -108,6 +110,7 @@ struct FilesStatusArgs {
     live_upstream: bool,
     live_push: bool,
     bound_only: bool,
+    history: bool,
     binding: Option<String>,
     paths: Vec<String>,
 }
@@ -151,6 +154,7 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
                 "-u" => parsed.live_upstream = true,
                 "-p" => parsed.live_push = true,
                 "-B" => parsed.bound_only = true,
+                "-H" => parsed.history = true,
                 "-b" => {
                     index += 1;
                     let value = args.get(index).ok_or_else(|| {
@@ -174,6 +178,9 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
         index += 1;
     }
 
+    if parsed.history && !parsed.bound_only {
+        return Err(FilesError::Invalid("-H requires -B".to_owned()));
+    }
     if parsed.bound_only && !parsed.live_push {
         return Err(FilesError::Invalid("-B requires -p".to_owned()));
     }
@@ -207,9 +214,12 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
     .map_err(|error| FilesError::Failed(error.to_string()))?;
     let repository = &context.repository;
     let repo_root = context.repo_root.as_path();
-    let head = repository
-        .head_commit()
-        .map_err(|error| FilesError::Failed(error.to_string()))?;
+    let head = if parsed.bound_only {
+        repository.optional_head_commit()
+    } else {
+        repository.head_commit().map(Some)
+    }
+    .map_err(|error| FilesError::Failed(error.to_string()))?;
 
     let mut targets: BTreeSet<String> = BTreeSet::new();
     let mut has_selector = false;
@@ -240,12 +250,14 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
     for raw_path in &parsed.paths {
         if is_status_selector(raw_path, repo_root, requested_root) {
             has_selector = true;
-            targets.extend(expand_tracked_paths_at(
-                raw_path,
-                head,
-                repository,
-                requested_root,
-            )?);
+            if let Some(head) = head {
+                targets.extend(expand_tracked_paths_at(
+                    raw_path,
+                    head,
+                    repository,
+                    requested_root,
+                )?);
+            }
         } else {
             let literal_paths = crate::cli::path_list::resolve_literal_repo_paths(
                 std::slice::from_ref(raw_path),
@@ -292,9 +304,9 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
     }
 
     let native = repository.native_repository();
-    let head_tree = native
-        .find_commit(head)
-        .and_then(|commit| commit.tree())
+    let head_tree = head
+        .map(|oid| native.find_commit(oid).and_then(|commit| commit.tree()))
+        .transpose()
         .map_err(|error| FilesError::Failed(format!("could not read HEAD tree: {error}")))?;
 
     let mut decided_clean: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -323,9 +335,11 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
                     repo_root,
                     requested_root,
                     |relative| {
-                        repository
-                            .tree_has_directory(head, relative)
-                            .unwrap_or(false)
+                        head.is_some_and(|oid| {
+                            repository
+                                .tree_has_directory(oid, relative)
+                                .unwrap_or(false)
+                        })
                     },
                 )
                 .map_err(|error| match error {
@@ -362,14 +376,17 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
             if opened_by_path.contains_key(&normalized) {
                 continue;
             }
-            if head_tree.get_path(Path::new(path)).is_ok() {
+            if head_tree
+                .as_ref()
+                .is_some_and(|tree| tree.get_path(Path::new(path)).is_ok())
+            {
                 unchecked_tracked.push(path.as_str());
             } else {
                 unchecked_untracked.push(path.as_str());
             }
         }
         let mut probed_tracked = vec![false; unchecked_tracked.len()];
-        if !unchecked_tracked.is_empty() {
+        if let Some(head) = head.filter(|_| !unchecked_tracked.is_empty()) {
             repository
                 .probe_tracked_regular_worktree_statuses(
                     head,
@@ -442,11 +459,7 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
 
     let push_status = if parsed.live_push {
         Some(resolve_live_push_status(
-            &context,
-            &timestamp,
-            parsed.binding.as_deref(),
-            head,
-            parsed.bound_only,
+            &context, &timestamp, head, &parsed,
         )?)
     } else {
         None
@@ -476,8 +489,8 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
     for path in &targets {
         let path_ref = Path::new(path);
         let head_blob_oid = head_tree
-            .get_path(path_ref)
-            .ok()
+            .as_ref()
+            .and_then(|tree| tree.get_path(path_ref).ok())
             .filter(|entry| entry.kind() == Some(git2::ObjectType::Blob))
             .map(|entry| entry.id());
         let tracked = head_blob_oid.is_some();
@@ -561,17 +574,36 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
     }
 
     match push_status {
-        Some(status) => Ok(json!({
-            "files": records,
-            "head": head.to_string(),
-            "remote": status.resolved.remote,
-            "remoteBranch": status.resolved.branch,
-            "remoteTip": status.resolved.tip.map(|oid| oid.to_string()),
-            "ahead": status.ahead,
-            "behind": status.behind,
-            "pushEndpoint": status.resolved.push_endpoint,
-            "pushEndpointId": status.resolved.push_endpoint_id,
-        })),
+        Some(status) => {
+            let mut result = json!({
+                "files": records,
+                "head": head.map(|oid| oid.to_string()),
+                "remote": status.resolved.remote,
+                "remoteBranch": status.resolved.branch,
+                "remoteTip": status.resolved.tip.map(|oid| oid.to_string()),
+                "ahead": status.ahead,
+                "behind": status.behind,
+                "pushEndpoint": status.resolved.push_endpoint,
+                "pushEndpointId": status.resolved.push_endpoint_id,
+            });
+            if parsed.bound_only {
+                result["headState"] = json!(if head.is_some() { "present" } else { "unborn" });
+                result["destinationExists"] = json!(status.resolved.tip.is_some());
+            }
+            if parsed.history {
+                let commits = crate::history::outgoing_commits(
+                    repository,
+                    &status.resolved,
+                    status.resolved.tip,
+                    None,
+                    Some(&|path| targets.contains(path)),
+                )
+                .map_err(|error| FilesError::Failed(error.to_string()))?;
+                result["commits"] = Value::Array(commits);
+                result["fullHistory"] = Value::Bool(true);
+            }
+            Ok(result)
+        }
         None => Ok(Value::Array(records)),
     }
 }
@@ -623,6 +655,7 @@ fn resolve_status_remote_comparison(
                     timestamp,
                     Some(binding),
                     crate::remote_sync::TipSource::Explicit,
+                    false,
                 )
                 .map_err(|error| FilesError::Failed(error.to_string()))?;
             }
@@ -637,6 +670,7 @@ fn resolve_status_remote_comparison(
                 timestamp,
                 binding,
                 crate::remote_sync::TipSource::Fetch,
+                false,
             )
             .map_err(|error| FilesError::Failed(error.to_string()))?;
             Ok(Some(resolved.tip))
@@ -654,36 +688,42 @@ struct LivePushStatus {
 fn resolve_live_push_status(
     context: &crate::workspace_init::WorkspaceContext,
     timestamp: &str,
-    binding: Option<&str>,
-    head: Oid,
-    bound_only: bool,
+    head: Option<Oid>,
+    parsed: &FilesStatusArgs,
 ) -> Result<LivePushStatus, FilesError> {
     let resolved = crate::remote_sync::resolve_remote_tip_with_context(
         context,
         timestamp,
-        binding,
-        if bound_only {
-            crate::remote_sync::TipSource::Bound
+        parsed.binding.as_deref(),
+        if parsed.history {
+            crate::remote_sync::TipSource::Automatic
         } else {
             crate::remote_sync::TipSource::Push
         },
+        parsed.bound_only,
     )
-    .map_err(|error| FilesError::Failed(error.to_string()))?;
+    .map_err(FilesError::Publication)?;
     if resolved.head != head {
         return Err(FilesError::Failed(
             "HEAD changed during file inspection; run 'sd files -s -p' again".to_owned(),
         ));
     }
-    let (ahead, behind) = match resolved.tip {
-        Some(tip) => context
+    let (ahead, behind) = match (head, resolved.tip) {
+        (Some(head), Some(tip)) => context
             .repository
-            .ahead_behind(resolved.head, tip)
+            .ahead_behind(head, tip)
             .map_err(|error| FilesError::Failed(error.to_string()))?,
-        None => (
-            crate::remote_sync::commit_count_from_root(context, resolved.head)
+        (Some(head), None) => (
+            crate::remote_sync::commit_count_from_root(context, head)
                 .map_err(|error| FilesError::Failed(error.to_string()))?,
             0,
         ),
+        (None, Some(tip)) => (
+            0,
+            crate::remote_sync::commit_count_from_root(context, tip)
+                .map_err(|e| FilesError::Failed(e.to_string()))?,
+        ),
+        (None, None) => (0, 0),
     };
     Ok(LivePushStatus {
         resolved,
