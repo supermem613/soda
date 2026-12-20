@@ -18,15 +18,19 @@ Flags
 - -e <oid|none>: Require the remote tip to match this lease before submit.
 - -b <remote>/<branch>: Require the push binding to match this remote and branch.
 - -s <oid>: Require this exact HEAD before submit with -p.
+- -E <id>: With -p, require the pushEndpointId from live push -n or history -o before submit and push.
 
 Examples
 - Run: sd submit -d 'fix'
 
 Critical cases
 - Submit a pending changelist as a git commit.
-- -s requires a full nonzero 40-character hexadecimal source HEAD, not a remote lease. Use -e to guard the destination.
+- For a scoped case-only move, read caseOnlyMoves for exact parent and committed tree spellings. committedPaths uses workspace path identity.
+- Guarded local publication requires Git on PATH and runs receive hooks. On rejection, retry only the push after checking detail.submit and the destination.
+- -s requires a full nonzero 40-character hexadecimal source HEAD. Use -e for the remote tip and -E for the push address.
+- -E checks the Git address after URL rewrites. It blocks HTTP(S) redirects to other hosts, not path or port changes on the same host.
 - Positional files use opened-file selectors. -f reads literal paths. remainingOpened is limited to committed paths still open in any changelist. With -p -s, require the expected parent, exact selected path set and no remaining opens in scope before publishing the new commit. On post-commit push failure, ok is false and detail.submit is the local receipt. Verify the remote before retrying.
-- Guarded submit refuses active merges. Run sd merge continue and review the result before pushing.
+- With -s or -E, submit -p refuses active merges. Run sd merge continue and review the result before pushing.
 
 Pitfalls
 - Use `sd help` for command-specific guidance.

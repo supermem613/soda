@@ -126,8 +126,26 @@ sd push -f                              # leased force push (freshly fetched rem
 sd push -e <oid|none>                   # caller-verified expected remote-tip lease
 sd push -s <oid> -e <oid|none>          # pin both local HEAD and remote tip
 sd push -b <remote>/<branch>            # verify the stream binding before fetch/push
-sd submit -p [-s <oid>] [-e <oid|none>] [-b <remote>/<branch>] # commit then leased push
+sd push -E <id>                         # require the inspected push destination
+sd submit -p [-s <oid>] [-e <oid|none>] [-b <remote>/<branch>] [-E <id>]
 ```
+
+To publish only to the destination you reviewed:
+
+1. Inspect `sd push -n` (`data[0]`) or live `sd history -o` (`data`). Check
+   `pushEndpoint` for display. Save `pushEndpointId` from the same result as
+   the source and tip. If the ID is missing or null, stop. Do not substitute
+   the URL or omit the guard. An SSH path relative to a user's home directory
+   has no ID. Use an absolute path supplied by the repository host and inspect
+   it again.
+2. For an existing commit, run
+   `sd push -s <head> -e <tip|none> -b <remote>/<branch> -E <id>`.
+   For pending edits, pass the same guards to `sd submit -p` instead.
+   Preview calls the source `commit` and the tip `remoteTip`. History uses
+   `head` and `base`. Use `-e none` for an absent branch.
+3. On an endpoint mismatch, inspect the destination again and verify the change
+   before using a new ID. If `detail.submit` exists, retry only the push with
+   `-s` set to `detail.submit.commit`.
 
 - `sd push -e <oid|none>` supplies the caller-verified expected remote tip.
   A normal push enforces fast-forward ancestry without `-f`; on drift or a
@@ -135,6 +153,14 @@ sd submit -p [-s <oid>] [-e <oid|none>] [-b <remote>/<branch>] # commit then lea
   for an absent expected remote branch tip.
 - `sd push -b <remote>/<branch>` verifies the stream binding before fetch/push.
   It refuses unless the binding matches the supplied remote and branch.
+- `-E` checks the Git address after URL rewrites, before server redirects.
+  It blocks HTTP(S) redirects to other hosts. A redirect can still change the
+  path or port on the same host. Prefer the final URL.
+- For a local path or `file://` URL, check the resolved directory on a
+  mismatch. A link can point to a different directory without a URL change.
+  Guarded writes (`-s`, `-e`, `-b`, `-E`, or `push -f`) require Git on `PATH`
+  and run the destination's receive hooks. Unguarded local writes use
+  libgit2 and do not run those hooks. Do not drop a guard to retry.
 - `sd push -n` and `sd history -o` inspect the same single push destination.
   They report `pushEndpoint` without credentials and do not update tracking
   refs or `FETCH_HEAD`. Preview omits `remoteTip` for an absent branch.
@@ -144,9 +170,6 @@ sd submit -p [-s <oid>] [-e <oid|none>] [-b <remote>/<branch>] # commit then lea
   For `submit -p`, this is the parent. Soda checks the commit scope and
   remaining opens before it pushes the new commit. If the push fails, read
   `detail.submit` and verify the destination before retrying.
-- `sd submit -p [-s <oid>] [-e <oid|none>] [-b <remote>/<branch>]` makes one combined
-  operation: submit a local commit, then push it to the resolved stream binding.
-  `-e` supplies the remote-tip lease and `-b` validates the binding.
 - `sd push -f` is **not** a blind force push: it checks a freshly fetched
   remote-tip lease and refuses if the remote moved before publication. Push
   policy (`push.blocked`) and hooks still apply.

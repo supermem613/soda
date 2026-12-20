@@ -1524,7 +1524,10 @@ fn execute_named(name: &str) {
                 0
             );
             assert_eq!(repo.run_sd(&["submit", "-d", "local work"]).status, 0);
-            let result = repo.run_sd(&["push", "-n"]);
+            let mut result = repo.run_sd(&["push", "-n"]);
+            // The endpoint ID depends on the temporary directory. Keep SHA-256
+            // content hashes in other scenarios exact.
+            result.stdout = replace_hex_runs(&result.stdout, 64, 64, "<SHA64>");
             assert_scenario(name, &repo, &result);
         }
         "pull-preview" => {

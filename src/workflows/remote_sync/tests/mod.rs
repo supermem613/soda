@@ -945,6 +945,85 @@ fn status(value: &Value) -> &str {
         .classified("remote sync status")
 }
 
+#[test]
+fn endpoint_lease_identifies_the_git_address_before_same_host_redirects(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_temporary, bare, client, root) = push_block_fixture()?;
+    let server = HttpsGitServer::new(bare.path()).classified("start local HTTPS server");
+    let _pin = crate::git_engine::TestHttpsCertificatePinGuard::new(
+        HTTPS_TEST_HOST,
+        &server.certificate_der,
+    );
+    let moved = server.url.replace("/remote.git", "/moved.git");
+    client.remote_set_url("origin", &moved)?;
+    let preview = policy_cli(&root, &["push", "-n"])?;
+    let id = preview["data"][0]["pushEndpointId"]
+        .as_str()
+        .ok_or("HTTPS ID")?;
+    let guarded = policy_cli(&root, &["push", "-n", "-E", id])?;
+    assert_eq!(guarded["data"][0]["pushEndpoint"], moved);
+    assert_eq!(
+        guarded["data"][0]["remoteTip"],
+        policy_tip(&bare, "refs/heads/main")?.to_string()
+    );
+    client.remote_set_url("origin", &server.url)?;
+    let direct = policy_cli(&root, &["push", "-n"])?;
+    assert_ne!(
+        direct["data"][0]["pushEndpointId"]
+            .as_str()
+            .ok_or("direct ID")?,
+        id
+    );
+    Ok(())
+}
+
+#[test]
+fn endpoint_lease_refuses_offsite_inspection() -> Result<(), Box<dyn std::error::Error>> {
+    check_offsite_redirect("service=git-upload-pack")
+}
+
+#[test]
+fn endpoint_lease_refuses_offsite_transfer() -> Result<(), Box<dyn std::error::Error>> {
+    check_offsite_redirect("service=git-receive-pack")
+}
+
+fn check_offsite_redirect(service: &'static str) -> Result<(), Box<dyn std::error::Error>> {
+    let (_temporary, bare, client, root) = push_block_fixture()?;
+    let base = policy_tip(&bare, "refs/heads/main")?;
+    let server = HttpsGitServer::with_auth_behavior(
+        bare.path(),
+        None,
+        HttpsAuthBehavior::RedirectAfterPreview(service),
+    )
+    .classified("start local HTTPS server");
+    let _pin = crate::git_engine::TestHttpsCertificatePinGuard::new(
+        HTTPS_TEST_HOST,
+        &server.certificate_der,
+    );
+    client.remote_set_url("origin", &server.url)?;
+    commit_file(&client, "local.txt", "local\n", "local ahead");
+    let preview = policy_cli(&root, &["push", "-n"])?;
+    let id = preview["data"][0]["pushEndpointId"]
+        .as_str()
+        .ok_or("HTTPS ID")?;
+    let result = crate::render_at(&root, ["push", "-E", id]);
+    let counts = server
+        .stop_with_counts()
+        .classified("stop local HTTPS server");
+    assert!(
+        result.exit_code == 1 && result.stdout.contains("cannot redirect from"),
+        "{} {counts:?}",
+        result.stdout
+    );
+    assert_eq!(counts.upload_advertisement, 2);
+    assert_eq!(
+        counts.receive_advertisement,
+        usize::from(service == "service=git-receive-pack")
+    );
+    assert_eq!(policy_tip(&bare, "refs/heads/main")?, base);
+    Ok(())
+}
+
 #[derive(Clone, Debug, Default)]
 struct RequestCounts {
     accepted_requests: usize,
@@ -976,6 +1055,7 @@ enum HttpsAuthBehavior {
     Reject,
     #[cfg(windows)]
     Redirect,
+    RedirectAfterPreview(&'static str),
     RejectUpdate,
     RotateDetachedHeadOnSecondAdvertisement(Oid),
 }
@@ -1186,7 +1266,7 @@ fn serve_https_git_request(
     drop(reader);
 
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    {
+    let redirect = {
         let mut counts = counts.lock().map_err(|error| {
             std::io::Error::other(format!("lock HTTPS request counts: {error}"))
         })?;
@@ -1206,7 +1286,9 @@ fn serve_https_git_request(
             ("POST", "/remote.git/git-receive-pack", "") => counts.receive_pack += 1,
             _ => {}
         }
-    }
+        matches!(auth_behavior, HttpsAuthBehavior::RedirectAfterPreview(service)
+            if query == service && counts.upload_advertisement > 1)
+    };
 
     #[cfg(windows)]
     let reject_auth = matches!(auth_behavior, HttpsAuthBehavior::Reject);
@@ -1244,6 +1326,18 @@ fn serve_https_git_request(
         return Ok(());
     }
 
+    if redirect || (method == "GET" && path == "/moved.git/info/refs") {
+        let mut address = stream.sock.local_addr()?;
+        if redirect {
+            address.set_ip([127, 0, 0, 2].into());
+        }
+        write!(
+            stream,
+            "HTTP/1.1 302 Found\r\nLocation: https://{address}/remote.git/info/refs?{query}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )?;
+        stream.flush()?;
+        return Ok(());
+    }
     let repository = Repository::open_bare(bare_path)?;
     if let HttpsAuthBehavior::RotateDetachedHeadOnSecondAdvertisement(next_head) = auth_behavior {
         if method == "GET" && path == "/remote.git/info/refs" && query == "service=git-upload-pack"

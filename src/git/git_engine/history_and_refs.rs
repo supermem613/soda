@@ -2,7 +2,7 @@ use super::*;
 
 use sha2::{Digest, Sha256};
 
-fn digest_to_hex(digest: &[u8]) -> String {
+pub(super) fn digest_to_hex(digest: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(digest.len() * 2);
     for &byte in digest {
@@ -869,18 +869,12 @@ impl GitRepository {
 
     pub fn list_outgoing_commits_full_history_filtered(
         &self,
-        base: Option<Oid>,
+        bases: impl IntoIterator<Item = Oid>,
         tip: Oid,
         max_commits: Option<usize>,
         path_filter: Option<&dyn Fn(&str) -> bool>,
     ) -> Result<Vec<OutgoingCommitRecord>, GitRepositoryError> {
         self.commit_start(tip)?;
-        if let Some(base) = base {
-            self.commit_start(base)?;
-            if base == tip {
-                return Ok(Vec::new());
-            }
-        }
         if max_commits == Some(0) {
             return Ok(Vec::new());
         }
@@ -895,7 +889,11 @@ impl GitRepository {
         revwalk
             .push(tip)
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        if let Some(base) = base {
+        for base in bases {
+            self.commit_start(base)?;
+            if base == tip {
+                return Ok(Vec::new());
+            }
             revwalk
                 .hide(base)
                 .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;

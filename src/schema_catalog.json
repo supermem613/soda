@@ -2538,12 +2538,18 @@
             "type": "string",
             "value": "<oid>",
             "summary": "Require this exact HEAD before submit with -p."
+          },
+          {
+            "name": "-E",
+            "type": "string",
+            "value": "<id>",
+            "summary": "With -p, require the pushEndpointId from live push -n or history -o before submit and push."
           }
         ]
       },
       "output": {
         "documented": true,
-        "schema": "{ submittedChange, commit, subject, parents, committedPaths, remainingOpened, push? }[]"
+        "schema": "{ submittedChange, commit, subject, parents, committedPaths, caseOnlyMoves?: [{ before: string, after: string }], remainingOpened, push? }[]"
       },
       "examples": [
         "submit -d 'fix'"
@@ -2559,9 +2565,12 @@
       ],
       "criticalCases": [
         "Submit a pending changelist as a git commit.",
-        "-s requires a full nonzero 40-character hexadecimal source HEAD, not a remote lease. Use -e to guard the destination.",
+        "For a scoped case-only move, read caseOnlyMoves for exact parent and committed tree spellings. committedPaths uses workspace path identity.",
+        "Guarded local publication requires Git on PATH and runs receive hooks. On rejection, retry only the push after checking detail.submit and the destination.",
+        "-s requires a full nonzero 40-character hexadecimal source HEAD. Use -e for the remote tip and -E for the push address.",
+        "-E checks the Git address after URL rewrites. It blocks HTTP(S) redirects to other hosts, not path or port changes on the same host.",
         "Positional files use opened-file selectors. -f reads literal paths. remainingOpened is limited to committed paths still open in any changelist. With -p -s, require the expected parent, exact selected path set and no remaining opens in scope before publishing the new commit. On post-commit push failure, ok is false and detail.submit is the local receipt. Verify the remote before retrying.",
-        "Guarded submit refuses active merges. Run sd merge continue and review the result before pushing."
+        "With -s or -E, submit -p refuses active merges. Run sd merge continue and review the result before pushing."
       ],
       "pitfalls": [
         "Use `sd help` for command-specific guidance."
@@ -3012,7 +3021,7 @@
       "path": [
         "push"
       ],
-      "summary": "Publish the current stream. Use -n for a live remoteTip preview, -s for the expected local HEAD, -e for a caller-verified expected-tip lease, -b for a resolved stream binding guard, and -f only for an explicit history rewrite.",
+      "summary": "Publish the current stream. Use -n for live preview, -s for local HEAD, -e for the remote tip, -b for the binding, -E for the inspected push address, and -f only for an explicit history rewrite.",
       "effect": "network",
       "input": {
         "positionals": [
@@ -3061,6 +3070,12 @@
             "type": "string",
             "value": "<oid>",
             "summary": "Require this exact source HEAD before publication."
+          },
+          {
+            "name": "-E",
+            "type": "string",
+            "value": "<id>",
+            "summary": "Require the Git push address to match the pushEndpointId from live push -n or history -o."
           }
         ]
       },
@@ -3116,7 +3131,10 @@
         "Do not supply `-e` as a force override: `-e` without `-f` refuses a non-fast-forward or diverged remote.",
         "The sidequest rejection of alternate branches or remotes is a pull safeguard before fetch, not a categorical push rejection.",
         "Preview and push report pushEndpoint without credentials. Multiple push destinations are rejected. Inspection reads the push URL, not a different fetch URL.",
-        "-s requires a full nonzero 40-character hexadecimal source HEAD, not a remote lease. Use -e to guard the destination."
+        "Pass the 64-digit hex pushEndpointId to -E to detect a changed endpoint even at the same tip. A null ID means no safe endpoint guard is available.",
+        "Local paths and file:// destinations with -s, -e, -b, -E or -f require Git on PATH to run receive hooks. Unguarded local pushes use libgit2 without receive hooks.",
+        "-E checks the Git address after URL rewrites. It blocks HTTP(S) redirects to other hosts, not path or port changes on the same host.",
+        "-s requires a full nonzero 40-character hexadecimal source HEAD. Use -e for the remote tip and -E for the push address."
       ],
       "pitfalls": [
         "Use `sd push <branch>` when deliberately establishing or changing a sidequest binding; then use argumentless `sd push` to publish from the stored binding.",
@@ -4183,16 +4201,21 @@
             "summary": "Live-fetch and compare against the upstream remote tip."
           },
           {
+            "name": "-p",
+            "type": "boolean",
+            "summary": "With -s and paths or -f, compare against the live push endpoint; include tip, ahead/behind, and endpoint identity."
+          },
+          {
             "name": "-b",
             "type": "string",
             "value": "<remote>/<branch>",
-            "summary": "Validate or select the remote binding used by -r or -u."
+            "summary": "Validate or select the remote binding used by -r, -u, or -p."
           }
         ]
       },
       "output": {
         "documented": true,
-        "schema": "FileEntry[] | FileStatusEntry[]"
+        "schema": "FileEntry[] | FileStatusEntry[] | { files: FileStatusEntry[], remoteTip: oid|null, ahead: integer, behind: integer, pushEndpoint: string|null, pushEndpointId: hex|null }"
       },
       "examples": [
         "files .",
@@ -4200,11 +4223,12 @@
         "files src/*",
         "files README.md",
         "files ...@HEAD~1",
-        "files -s",
+        "files -s README.md",
         "files -s -f -",
         "files -s -0 -f paths.txt",
         "files -s -r HEAD~1 src/...",
-        "files -s -u -b origin/main"
+        "files -s -u -b origin/main README.md",
+        "files -s -p -b origin/main README.md"
       ],
       "arguments": [
         {
@@ -4242,20 +4266,27 @@
         },
         {
           "label": "Live remote status",
-          "command": "files -s -u -b origin/main",
+          "command": "files -s -u -b origin/main README.md",
           "explanation": "Fetch the selected upstream remote and compare each selected path with its live tip."
+        },
+        {
+          "label": "Live push-endpoint status",
+          "command": "files -s -p -b origin/main README.md",
+          "explanation": "Inspect the push endpoint and return file status, its tip, divergence, and endpoint identity without updating tracking refs."
         }
       ],
       "criticalCases": [
         "List tracked files matching pattern(s).",
         "With -s, require at least one positional path/pattern or -f.",
-        "With -s, -0 requires -f and -u cannot be combined with -r.",
-        "With -s, remoteExists is null without comparison, false for an absent file or tip, and true for a file at the comparison tip even if local bytes differ or are missing. matchesRemoteTip still compares content."
+        "With -s, -0 requires -f; -u and -p are mutually exclusive and neither can be combined with -r.",
+        "With -s, remoteExists is null without comparison, false for an absent file or tip, and true for a file at the comparison tip even if local bytes differ or are missing. matchesRemoteTip still compares content.",
+        "With -p, return an object containing files, remoteTip, ahead, behind, pushEndpoint, and pushEndpointId. If the branch is absent, remoteTip is null, ahead counts all local commits, and behind is zero."
       ],
       "pitfalls": [
         "Use `sd help` for command-specific guidance.",
-        "-f, -0, -r, -u, and -b require -s; -0 requires -f.",
-        "Status output is `FileStatusEntry[]`; matchesRemoteTip is null without -r/-u and false for -r none."
+        "-f, -0, -r, -u, -p, and -b require -s; -0 requires -f.",
+        "Without -p, status output remains `FileStatusEntry[]`; matchesRemoteTip is null without -r/-u and false for -r none.",
+        "-u compares with the fetch/upstream tip; -p compares with the live push endpoint and does not update tracking refs."
       ],
       "seeAlso": [
         {
@@ -4613,6 +4644,11 @@
             "summary": "Inspect full-history outgoing commits."
           },
           {
+            "name": "-n",
+            "type": "boolean",
+            "summary": "With live -o and an absent branch, exclude commits reachable from any advertised branch at the push destination."
+          },
+          {
             "name": "-r",
             "type": "string",
             "value": "<rev|none>",
@@ -4644,12 +4680,13 @@
       },
       "output": {
         "documented": true,
-        "schema": "{ streams: { name, current, ahead, remote?, remoteBranch?, commits: { sha, subject }[] }[], submitted: { cl, date, user, description }[] } | { head: oid, base: oid|null, remote: string, remoteBranch: string, pushEndpoint: string|null, fullHistory: true, commits: [{ commit: oid, parents: oid[], subject: string, files: [{ path: string, oldPath?: string, status: 'added'|'modified'|'deleted'|'renamed'|'copied'|'typechange', blobOid: oid|null, sha256: hex|null, crlfSha256?: hex }] }] }"
+        "schema": "{ streams: { name, current, ahead, remote?, remoteBranch?, commits: { sha, subject }[] }[], submitted: { cl, date, user, description }[] } | { head: oid, base: oid|null, remote: string, remoteBranch: string, pushEndpoint: string|null, pushEndpointId: hex|null, fullHistory: true, commits: [{ commit: oid, parents: oid[], subject: string, files: [{ path: string, oldPath?: string, status: 'added'|'modified'|'deleted'|'renamed'|'copied'|'typechange', blobOid: oid|null, sha256: hex|null, crlfSha256?: hex }] }] }"
       },
       "examples": [
         "history",
         "history -m 10",
         "history -o",
+        "history -o -n",
         "history -o -l",
         "history -o -r none",
         "history -o -b origin/main",
@@ -4673,12 +4710,14 @@
       "criticalCases": [
         "Legacy history without -o preserves the streams and bounded submitted-tail output.",
         "-o returns full outgoing history, including merge commits, with per-file blobOid, sha256, and optional crlfSha256.",
+        "-o -n requires an absent destination branch and cannot use -r or -l. Without -n an absent branch includes all local history.",
         "-r <rev|none> selects the outgoing base; none means no base, while -l disables live fetching.",
         "-l cannot be combined with -r, and -0 requires -f.",
         "-b <remote>/<branch> validates the resolved outgoing binding.",
         "-f reads literal repository paths and positional paths support normalized literals and selectors.",
         "-m is applied after outgoing path filtering.",
         "Live -o and -o -b use the single effective pushEndpoint without updating tracking refs. -l rejects split fetch and push URLs. With an explicit -r base, pushEndpoint is null.",
+        "Pass pushEndpointId to push -E or submit -p -E to guard the Git address before server redirects. It is null with -l, with -r, or if the address cannot be identified without credentials.",
         "Renames match either oldPath or path before -m is applied. Hashes describe the destination."
       ],
       "pitfalls": [

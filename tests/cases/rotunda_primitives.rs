@@ -921,6 +921,151 @@ fn push_preview_resolves_live_remote_tip_and_absent_branch(
 }
 
 #[test]
+fn endpoint_lease_rejects_equal_tip_redirect_before_push() -> Result<(), Box<dyn std::error::Error>>
+{
+    check_equal_tip_redirect(false)
+}
+
+#[test]
+fn endpoint_lease_rejects_equal_tip_redirect_before_submit(
+) -> Result<(), Box<dyn std::error::Error>> {
+    check_equal_tip_redirect(true)
+}
+
+fn check_equal_tip_redirect(submit: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = RotundaRemoteFixture::new()?;
+    let client = fixture.client();
+    let other = fixture.root.join("other.git");
+    let redirected = git2::build::RepoBuilder::new()
+        .bare(true)
+        .clone(fixture.origin.to_string_lossy().as_ref(), &other)?;
+    let repository = Repository::open(&client)?;
+    fs::write(client.join("a.txt"), b"selected edit\n")?;
+    if !submit {
+        expect_binary_success(
+            &run_sd(&client, &["submit", "-d", "outgoing", "a.txt"], None)?,
+            "create unpublished commit",
+        )?;
+    }
+    let history = expect_success_json(&render_at(&client, ["history", "-o"]), "inspect A")?;
+    let id = history["pushEndpointId"]
+        .as_str()
+        .ok_or("missing live endpoint ID")?;
+    let preview = expect_success_json(&render_at(&client, ["push", "-n"]), "preview A")?;
+    assert_eq!(preview[0]["pushEndpointId"], id);
+    let head = repository.head()?.peel_to_commit()?.id();
+    let source = head.to_string();
+    let tip = fixture.c0.to_string();
+    let mut args = if submit {
+        vec!["submit", "-p", "-d", "publish", "a.txt"]
+    } else {
+        vec!["push"]
+    };
+    args.extend(["-s", &source, "-e", &tip, "-b", "origin/main", "-E", id]);
+    repository.remote_set_pushurl("origin", Some(&other.to_string_lossy().replace('\\', "/")))?;
+    let output = run_sd(&client, &args, None)?;
+    let response: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(output.status.code(), Some(1), "{response}");
+    assert!(
+        response["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("push endpoint mismatch")),
+        "{response}"
+    );
+    assert!(response["detail"]["submit"].is_null());
+    assert_eq!(repository.refname_to_id("HEAD")?, head);
+    let inspected = Repository::open_bare(&fixture.origin)?;
+    assert_eq!(inspected.refname_to_id("refs/heads/main")?, fixture.c0);
+    assert_eq!(redirected.refname_to_id("refs/heads/main")?, fixture.c0);
+    if submit {
+        let opened = expect_success_json(&render_at(&client, ["opened"]), "pending edit")?;
+        assert_eq!(
+            collect_opened_paths(&opened),
+            BTreeSet::from(["a.txt".to_owned()])
+        );
+    }
+    repository.remote_set_pushurl("origin", None)?;
+    expect_binary_success(&run_sd(&client, &args, None)?, "publish to inspected A")?;
+    let published = inspected.refname_to_id("refs/heads/main")?;
+    assert_ne!(published, fixture.c0);
+    assert_eq!(published, repository.refname_to_id("HEAD")?);
+    assert_eq!(redirected.refname_to_id("refs/heads/main")?, fixture.c0);
+    Ok(())
+}
+
+#[test]
+fn endpoint_lease_rechecks_after_submit_hooks() -> Result<(), Box<dyn std::error::Error>> {
+    for (name, expected_phases) in [
+        ("pre-commit", "pre-commit\n"),
+        ("reference-transaction", "prepared\naborted\n"),
+        ("pre-push", "origin\n"),
+    ] {
+        let fixture = RotundaRemoteFixture::new()?;
+        let client = fixture.client();
+        let repository = Repository::open(&client)?;
+        let redirected = git2::build::RepoBuilder::new().bare(true).clone(
+            fixture.origin.to_string_lossy().as_ref(),
+            &fixture.root.join("other.git"),
+        )?;
+        let preview = expect_success_json(&render_at(&client, ["push", "-n"]), "preview A")?;
+        let id = preview[0]["pushEndpointId"]
+            .as_str()
+            .ok_or("missing endpoint ID")?;
+        fs::write(client.join("a.txt"), b"selected edit\n")?;
+        let hook = repository.path().join("hooks").join(name);
+        fs::write(
+            &hook,
+            br#"#!/bin/sh
+printf '%s\n' "${1:-pre-commit}" >> .git/endpoint-phases
+if [ "$1" != aborted ] && [ "$1" != committed ]; then
+    printf '\n[remote "origin"]\n\tpushurl = ../other.git\n' >> .git/config
+fi
+"#,
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+        }
+        let output = run_sd(
+            &client,
+            &["submit", "-p", "-E", id, "-d", "guard", "a.txt"],
+            None,
+        )?;
+        let response: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(output.status.code(), Some(1), "{name}: {response}");
+        let head = repository.refname_to_id("HEAD")?;
+        let phases = repository.path().join("endpoint-phases");
+        assert_eq!(fs::read_to_string(&phases)?, expected_phases, "{response}");
+        if name != "pre-push" {
+            assert_eq!(head, fixture.c0, "{response}");
+            assert!(
+                response["error"]
+                    .as_str()
+                    .is_some_and(|e| e.contains("push endpoint mismatch")),
+                "{response}"
+            );
+            assert!(response["detail"]["submit"].is_null());
+        } else {
+            assert_ne!(head, fixture.c0);
+            assert_eq!(response["detail"]["submit"]["commit"], head.to_string());
+            assert!(
+                response["error"]
+                    .as_str()
+                    .is_some_and(|e| e.contains("push endpoint changed")),
+                "{response}"
+            );
+        }
+        assert_eq!(
+            Repository::open_bare(&fixture.origin)?.refname_to_id("refs/heads/main")?,
+            fixture.c0
+        );
+        assert_eq!(redirected.refname_to_id("refs/heads/main")?, fixture.c0);
+    }
+    Ok(())
+}
+
+#[test]
 fn relay_publish_endpoint_uses_push_endpoint() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = RotundaRemoteFixture::new()?;
     let client = fixture.client();

@@ -18,10 +18,11 @@ pub(super) fn run_submit(
     let mut expected_tip = None;
     let mut expected_source = None;
     let mut expected_binding = None;
+    let mut expected_endpoint = None;
     let mut file_arguments = Vec::new();
     let usage = || {
         CliCommandError::Invalid(
-            "usage: submit [-c <cl>] [-d <description>] [-f <file|->] [-0] [-o] [-i] [-p] [-s <oid>] [-e <oid|none>] [-b <remote>/<branch>] [files...]"
+            "usage: submit [-c <cl>] [-d <description>] [-f <file|->] [-0] [-o] [-i] [-p] [-s <oid>] [-e <oid|none>] [-b <remote>/<branch>] [-E <id>] [files...]"
                 .to_owned(),
         )
     };
@@ -40,6 +41,13 @@ pub(super) fn run_submit(
                 );
             }
             "-e" => expected_tip = Some(arguments.next().ok_or_else(usage)?.to_owned()),
+            "-E" => {
+                let value = arguments.next().ok_or_else(usage)?;
+                expected_endpoint = Some(
+                    crate::workflows::remote_sync::parse_expected_endpoint(value)
+                        .map_err(CliCommandError::Invalid)?,
+                );
+            }
             "-b" => expected_binding = Some(arguments.next().ok_or_else(usage)?.to_owned()),
             "-0" => nul_delimited = true,
             "-o" => default_only = true,
@@ -65,6 +73,9 @@ pub(super) fn run_submit(
     }
     if expected_binding.is_some() && !push {
         return Err(CliCommandError::Invalid("-b requires -p".to_owned()));
+    }
+    if expected_endpoint.is_some() && !push {
+        return Err(CliCommandError::Invalid("-E requires -p".to_owned()));
     }
 
     let context =
@@ -106,6 +117,7 @@ pub(super) fn run_submit(
             expected_binding.as_deref(),
             expected_tip.as_deref(),
             expected_source,
+            expected_endpoint.as_deref(),
         ) {
             Ok(prefetched) => prefetched,
             Err(error) => {
@@ -152,7 +164,7 @@ pub(super) fn run_submit(
         .merge_transaction_path(&context.worktree)
         .exists()
     {
-        if expected_source.is_some() {
+        if expected_source.is_some() || expected_endpoint.is_some() {
             return Err(CliCommandError::Failed(
                 "guarded submit requires a single parent. Run 'sd merge continue' and review the merge before pushing.".to_owned(),
             ));
@@ -429,6 +441,7 @@ pub(super) fn run_submit(
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
             let mut paths = Vec::with_capacity(targets.len() * 2);
             let mut snapshot_paths = Vec::with_capacity(targets.len() * 2);
+            let mut case_moves = Vec::new();
             for target in &targets {
                 let rel = git_relative_path(repo_root, &target.file.workspace_path);
                 if target.file.action == crate::remove_ops::UNTRACK_ACTION {
@@ -445,10 +458,15 @@ pub(super) fn run_submit(
                     continue;
                 }
                 paths.push(rel.clone());
-                snapshot_paths.push(rel);
+                snapshot_paths.push(rel.clone());
                 if target.file.action == "move" {
                     if let Some(moved_from) = target.file.moved_from.as_deref() {
                         let old_rel = git_relative_path(repo_root, moved_from);
+                        if scoped_submit && old_rel != rel
+                            && crate::workspace::same_workspace_path_for_case_mode(&old_rel, &rel, true)
+                        {
+                            case_moves.push((old_rel.clone(), rel));
+                        }
                         paths.push(old_rel.clone());
                         snapshot_paths.push(old_rel);
                     }
@@ -613,6 +631,14 @@ pub(super) fn run_submit(
                 .repository
                 .require_commit_allowed()
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            let recheck_endpoint = || {
+                crate::workflows::remote_sync::recheck_submit_endpoint(
+                    &context,
+                    &timestamp,
+                    expected_endpoint.as_deref(),
+                )
+                .map_err(|error| error.to_string())
+            };
             let pre_commit = crate::hook_protocol::run_guard_hook_result(
                 repo_root,
                 "pre-commit",
@@ -626,6 +652,7 @@ pub(super) fn run_submit(
                         crate::hook_protocol::format_hook_failure(&result),
                     ));
                 }
+                recheck_endpoint().map_err(CliCommandError::Failed)?;
             }
 
             let head = context
@@ -855,6 +882,7 @@ pub(super) fn run_submit(
             if let Some(source) = expected_source {
                 validate_guarded_commit(&context.repository, source, commit, &paths)?;
             }
+            let case_only_moves = verified_case_moves(&context.repository, commit, &case_moves)?;
             let old_oid = head
                 .map(|oid| oid.to_string())
                 .unwrap_or_else(|| git2::Oid::ZERO_SHA1.to_string());
@@ -866,7 +894,9 @@ pub(super) fn run_submit(
                 &new_oid,
                 reference,
                 hook_journal,
-            ) {
+            )
+            .and_then(|()| recheck_endpoint())
+            {
                 return Err(CliCommandError::Failed(
                     reference_transaction_failure_with_abort(
                         repo_root,
@@ -1237,7 +1267,7 @@ pub(super) fn run_submit(
                 .collect::<Vec<_>>();
 
             let has_remaining = !remaining_opened.is_empty();
-            let receipt = json!({
+            let mut receipt = json!({
                 "submittedChange": commit.to_string(),
                 "commit": commit.to_string(),
                 "subject": subject,
@@ -1245,6 +1275,9 @@ pub(super) fn run_submit(
                 "committedPaths": committed_paths,
                 "remainingOpened": remaining_opened,
             });
+            if !case_only_moves.is_empty() {
+                receipt["caseOnlyMoves"] = Value::Array(case_only_moves);
+            }
             Ok((commit, has_remaining, receipt))
         })
         .map_err(|error| map_submit_lock_error(submitted_commit.as_deref(), error))?;
@@ -1258,6 +1291,9 @@ pub(super) fn run_submit(
         if let Some(tip) = expected_tip {
             push_args.push("-e".to_owned());
             push_args.push(tip);
+        }
+        if let Some(endpoint) = expected_endpoint {
+            push_args.extend(["-E".to_owned(), endpoint]);
         }
         let push_failure = |error: String| CliCommandError::FailedWithDetail {
             error: format!("submitted {commit}, but push failed: {error}"),
@@ -1289,6 +1325,44 @@ pub(super) fn run_submit(
         receipt["push"] = push_value;
     }
     Ok(Value::Array(vec![receipt]))
+}
+
+fn verified_case_moves(
+    repository: &GitRepository,
+    commit: git2::Oid,
+    moves: &[(String, String)],
+) -> Result<Vec<Value>, CliCommandError> {
+    if moves.is_empty() {
+        return Ok(Vec::new());
+    }
+    let parents = repository
+        .commit_parents(commit)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let [parent] = parents.as_slice() else {
+        return Err(CliCommandError::Failed(
+            "a case-only move requires a single parent".to_owned(),
+        ));
+    };
+    let has_blob = |oid, path: &str| {
+        repository
+            .lookup_blob_at(oid, path)
+            .map(|blob| blob.is_some())
+            .map_err(|error| CliCommandError::Failed(error.to_string()))
+    };
+    let mut pairs = Vec::with_capacity(moves.len());
+    for (before, after) in moves {
+        if !has_blob(*parent, before)?
+            || has_blob(*parent, after)?
+            || has_blob(commit, before)?
+            || !has_blob(commit, after)?
+        {
+            return Err(CliCommandError::Failed(format!(
+                "commit tree does not match case-only move '{before}' to '{after}'"
+            )));
+        }
+        pairs.push(json!({ "before": before, "after": after }));
+    }
+    Ok(pairs)
 }
 
 fn validate_guarded_commit(

@@ -5,18 +5,21 @@ pub(crate) struct ResolvedRemoteTip {
     pub remote: String,
     pub branch: String,
     pub tip: Option<Oid>,
+    pub sibling_heads: Vec<Oid>,
     pub head: Oid,
     pub push_endpoint: Option<String>,
+    pub push_endpoint_id: Option<String>,
 }
 
 pub(crate) enum TipSource {
     Fetch,
     Push,
+    NewBranch,
     Tracking,
     Explicit,
 }
 
-fn display_endpoint(endpoint: &str) -> String {
+pub(super) fn display_endpoint(endpoint: &str) -> String {
     if endpoint.contains("://") {
         return crate::transport_trace::redact_url(endpoint);
     }
@@ -33,20 +36,38 @@ fn display_endpoint(endpoint: &str) -> String {
 fn publication_endpoint(
     context: &WorkspaceContext,
     name: &str,
-) -> Result<(String, bool), RemoteSyncError> {
+    expected: Option<&str>,
+) -> Result<PublicationEndpoint, RemoteSyncError> {
     validate_remote(context, name)?;
-    let remote = context.repository.publication_remote(name)?;
-    let split = remote
-        .push_url
-        .as_ref()
-        .is_some_and(|url| url != &remote.fetch_url);
-    Ok((remote.push_url.unwrap_or(remote.fetch_url), split))
+    let endpoint = PublicationEndpoint::resolve(context.repository.publication_remote(name)?)?;
+    match expected {
+        Some(id) => endpoint.require_id(id).ok_or_else(|| {
+            RemoteSyncError::Failed(
+                "push endpoint mismatch: inspect the destination again with 'sd push -n'"
+                    .to_owned(),
+            )
+        }),
+        None => Ok(endpoint),
+    }
+}
+
+pub(crate) fn recheck_submit_endpoint(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    expected: Option<&str>,
+) -> Result<(), RemoteSyncError> {
+    if let Some(id) = expected {
+        // Hooks can change the binding or its URL. Never fetch under the submit lock.
+        let target = resolve_target(context, timestamp, None, None, false, false)?;
+        publication_endpoint(context, &target.remote, Some(id))?;
+    }
+    Ok(())
 }
 
 fn inspect_publication(
     context: &WorkspaceContext,
     target: &StreamTarget,
-    endpoint: &str,
+    endpoint: &PublicationEndpoint,
 ) -> Result<Option<Oid>, RemoteSyncError> {
     crate::progress::phase("Inspecting push destination");
     context
@@ -71,16 +92,38 @@ pub(crate) fn resolve_remote_tip_with_context(
     };
     let target = resolve_push_target(context, timestamp, &options)?;
     let mut push_endpoint = None;
+    let mut push_endpoint_id = None;
+    let mut sibling_heads = Vec::new();
     let tip = match source {
         TipSource::Explicit => None,
         TipSource::Fetch => {
             validate_remote(context, &target.remote)?;
             fetch_branch(&context.repository, &target.remote, &target.branch)?
         }
-        TipSource::Push => {
-            let (endpoint, _) = publication_endpoint(context, &target.remote)?;
-            push_endpoint = Some(display_endpoint(&endpoint));
-            inspect_publication(context, &target, &endpoint)?
+        TipSource::Push | TipSource::NewBranch => {
+            let endpoint = publication_endpoint(context, &target.remote, None)?;
+            let tip = if matches!(source, TipSource::NewBranch) {
+                let heads = context
+                    .repository
+                    .publication_heads(&target.remote, &endpoint)
+                    .map_err(|error| {
+                        RemoteSyncError::Failed(crate::transport_trace::redact_text(
+                            &error.to_string(),
+                        ))
+                    })?;
+                if heads.iter().any(|(branch, _)| branch == &target.branch) {
+                    return Err(RemoteSyncError::Failed(
+                        "history -o -n requires an absent remote branch; use history -o".to_owned(),
+                    ));
+                }
+                sibling_heads = heads.into_iter().map(|(_, oid)| oid).collect();
+                None
+            } else {
+                inspect_publication(context, &target, &endpoint)?
+            };
+            push_endpoint = Some(display_endpoint(&endpoint.url));
+            push_endpoint_id = endpoint.id;
+            tip
         }
         TipSource::Tracking => {
             if context.repository.has_remote(&target.remote)? {
@@ -108,8 +151,10 @@ pub(crate) fn resolve_remote_tip_with_context(
         remote: target.remote,
         branch: target.branch,
         tip,
+        sibling_heads,
         head: target.ours,
         push_endpoint,
+        push_endpoint_id,
     })
 }
 
@@ -700,7 +745,7 @@ pub(super) fn push_core(
     options: &PushOptions,
     prefetched_remote: Option<&PrefetchedRemoteTip>,
     hook_journal: &mut Vec<JournalLifecycleHook>,
-) -> Result<(Outcome, String), RemoteSyncError> {
+) -> Result<(Outcome, PublicationEndpoint), RemoteSyncError> {
     let target = match prefetched_remote.and_then(|entry| entry.binding.clone()) {
         Some(binding) => resolve_target_with_binding(
             context,
@@ -738,12 +783,16 @@ pub(super) fn push_core(
             "'-t' is only valid for a named stream".to_owned(),
         ));
     }
-    let (endpoint, split) = publication_endpoint(context, &target.remote)?;
+    let mut endpoint = publication_endpoint(
+        context,
+        &target.remote,
+        options.expected_endpoint.as_deref(),
+    )?;
     let remote_tip = match prefetched_remote {
         Some(entry)
             if entry.remote == target.remote
                 && entry.branch == target.branch
-                && entry.endpoint == endpoint =>
+                && entry.endpoint == endpoint.url =>
         {
             entry.tip
         }
@@ -754,11 +803,19 @@ pub(super) fn push_core(
         }
         // A real push refreshes the fetch tracking ref even on remote drift,
         // but a separate publication destination must never populate that ref.
-        _ if !options.preview && !split => {
+        _ if !options.preview && !endpoint.split && options.expected_endpoint.is_none() => {
             fetch_branch(&context.repository, &target.remote, &target.branch)?
         }
         _ => inspect_publication(context, &target, &endpoint)?,
     };
+    if options.expected_tip.is_some()
+        || options.expected_source.is_some()
+        || options.expected_binding.is_some()
+        || options.expected_endpoint.is_some()
+        || options.force
+    {
+        endpoint.local_lease = Some(remote_tip.unwrap_or(Oid::ZERO_SHA1));
+    }
     let outcome = push_to(
         context,
         timestamp,
@@ -768,7 +825,7 @@ pub(super) fn push_core(
         remote_tip,
         hook_journal,
     )?;
-    Ok((outcome, display_endpoint(&endpoint)))
+    Ok((outcome, endpoint))
 }
 
 fn push_to(
@@ -776,7 +833,7 @@ fn push_to(
     timestamp: &str,
     options: &PushOptions,
     target: StreamTarget,
-    endpoint: &str,
+    endpoint: &PublicationEndpoint,
     remote_tip: Option<Oid>,
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<Outcome, RemoteSyncError> {
@@ -834,7 +891,7 @@ fn push_to(
                 ),
             });
         }
-        run_pre_push_guard(context, &target, endpoint, None, hook_journal)?;
+        run_pre_push_guard(context, &target, &endpoint.url, None, hook_journal)?;
         let lease = match options.expected_tip {
             Some(expected) => Some(expected.oid()),
             None => options.force.then_some(Oid::ZERO_SHA1),
@@ -950,7 +1007,13 @@ fn push_to(
         )));
     }
     if action != "up-to-date" {
-        run_pre_push_guard(context, &target, endpoint, Some(remote_tip), hook_journal)?;
+        run_pre_push_guard(
+            context,
+            &target,
+            &endpoint.url,
+            Some(remote_tip),
+            hook_journal,
+        )?;
         let force = action == "force-with-lease";
         let lease = if let Some(expected) = options.expected_tip {
             Some(expected.oid())
@@ -1190,14 +1253,14 @@ pub(super) fn push_ref(
 ) -> Result<(), RemoteSyncError> {
     crate::config::require_push_allowed(&context.repository.info().common_git_dir)
         .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
-    let (endpoint, _) = publication_endpoint(context, &target.remote)?;
+    let endpoint = publication_endpoint(context, &target.remote, None)?;
     push_ref_checked(context, target, &endpoint, force, lease)
 }
 
 fn push_ref_checked(
     context: &WorkspaceContext,
     target: &StreamTarget,
-    endpoint: &str,
+    endpoint: &PublicationEndpoint,
     force: bool,
     lease: Option<Oid>,
 ) -> Result<(), RemoteSyncError> {
@@ -1492,7 +1555,7 @@ pub(super) fn merge_remote(
     })
 }
 
-pub(super) fn commit_count_from_root(
+pub(crate) fn commit_count_from_root(
     context: &WorkspaceContext,
     ours: Oid,
 ) -> Result<usize, RemoteSyncError> {
@@ -1590,6 +1653,15 @@ pub(crate) fn parse_expected_source(value: &str) -> Result<Oid, String> {
         .ok_or_else(|| "-s requires a nonzero 40-character hex source HEAD".to_owned())
 }
 
+pub(crate) fn parse_expected_endpoint(value: &str) -> Result<String, String> {
+    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(
+            "-E requires the 64-character hex pushEndpointId from live inspection".to_owned(),
+        );
+    }
+    Ok(value.to_ascii_lowercase())
+}
+
 fn check_source(expected: Option<Oid>, actual: Oid) -> Result<(), RemoteSyncError> {
     if let Some(expected) = expected {
         if expected != actual {
@@ -1646,6 +1718,7 @@ pub(crate) fn validate_push_preconditions(
     expected_binding: Option<&str>,
     expected_tip: Option<&str>,
     expected_source: Option<Oid>,
+    expected_endpoint: Option<&str>,
 ) -> Result<Option<PrefetchedRemoteTip>, RemoteSyncError> {
     let expected_tip = expected_tip.map(parse_expected_tip_value).transpose()?;
     let expected_binding = expected_binding
@@ -1663,7 +1736,7 @@ pub(crate) fn validate_push_preconditions(
             )));
         }
     }
-    let (endpoint, _) = publication_endpoint(context, &target.remote)?;
+    let endpoint = publication_endpoint(context, &target.remote, expected_endpoint)?;
     let remote_tip = inspect_publication(context, &target, &endpoint)?;
     if let Some(expected) = expected_tip {
         match (expected, remote_tip) {
@@ -1694,7 +1767,7 @@ pub(crate) fn validate_push_preconditions(
         tip: remote_tip,
         // Resolve the binding again after submit hooks before reusing the tip.
         binding: None,
-        endpoint,
+        endpoint: endpoint.url,
         publication: true,
     }))
 }
@@ -1746,6 +1819,12 @@ pub(super) fn parse_push(args: &[String]) -> Result<PushOptions, RemoteSyncError
                 index += 1;
                 let value = args.get(index).ok_or_else(|| missing_value("-e"))?.as_str();
                 options.expected_tip = Some(parse_expected_tip_value(value)?);
+            }
+            "-E" => {
+                index += 1;
+                let value = args.get(index).ok_or_else(|| missing_value("-E"))?;
+                options.expected_endpoint =
+                    Some(parse_expected_endpoint(value).map_err(RemoteSyncError::Invalid)?);
             }
             "-s" => {
                 index += 1;

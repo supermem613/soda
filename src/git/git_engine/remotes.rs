@@ -1,4 +1,98 @@
 use super::*;
+use sha2::{Digest, Sha256};
+
+const ALL_HEADS: &str = "refs/heads/*:refs/heads/*";
+
+#[derive(Default)]
+struct FetchedRefs {
+    tip: Option<Oid>,
+    heads: Vec<(String, Oid)>,
+}
+
+pub(crate) struct PublicationEndpoint {
+    pub(crate) url: String,
+    pub(crate) split: bool,
+    pub(crate) id: Option<String>,
+    guarded: bool,
+    pub(crate) local_lease: Option<Oid>,
+}
+
+impl PublicationEndpoint {
+    pub(crate) fn resolve(remote: GitRemote) -> Result<Self, GitRepositoryError> {
+        let split = remote
+            .push_url
+            .as_ref()
+            .is_some_and(|url| url != &remote.fetch_url);
+        let url = remote.push_url.unwrap_or(remote.fetch_url);
+        let id = if is_ssh_remote_url(&url) {
+            // SSH host aliases and SCP-style paths are resolved by the transport.
+            endpoint_id(&ssh_transport::SshTransport::resolve(&url)?.url)
+        } else {
+            endpoint_id(&url)
+        };
+        Ok(Self {
+            url,
+            split,
+            id,
+            guarded: false,
+            local_lease: None,
+        })
+    }
+
+    pub(crate) fn require_id(mut self, expected: &str) -> Option<Self> {
+        if self.id.as_deref() != Some(expected) {
+            return None;
+        }
+        self.guarded = true;
+        Some(self)
+    }
+
+    fn check_transport(&self, address: &str) -> Result<(), GitRepositoryError> {
+        if self.id.is_some() && self.id != endpoint_id(address) {
+            return Err(endpoint_changed());
+        }
+        Ok(())
+    }
+}
+
+fn endpoint_id(address: &str) -> Option<String> {
+    let mut digest = Sha256::new();
+    if let Some((scheme, rest)) = address.split_once("://") {
+        // A query can select a different repository or carry credentials. Never
+        // collapse redacted URLs to the same lease or hash their secrets.
+        if rest.contains(['?', '#', '\\']) {
+            return None;
+        }
+        let parsed = url::Url::parse(address).ok()?;
+        // libgit2 sends /~ paths relative to an SSH account. Removing the
+        // account would make different home repositories share an ID.
+        if parsed.scheme() == "ssh" && parsed.path().starts_with("/~") {
+            return None;
+        }
+        if parsed.scheme() == "file" {
+            let path = local_receive::file_endpoint_path(address)?;
+            return Some(local_receive::path_id(&path, true));
+        } else {
+            parsed.host_str()?;
+            let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+            let host = authority
+                .rsplit_once('@')
+                .map_or(authority, |(_, host)| host);
+            if host.is_empty() {
+                return None;
+            }
+            digest.update(scheme);
+            digest.update(b"://");
+            digest.update(host);
+            digest.update(path);
+        }
+    } else {
+        // Bind relative paths and links to the repository actually inspected.
+        let path = Path::new(address).canonicalize().ok()?;
+        return Some(local_receive::path_id(&path, false));
+    }
+    Some(history_and_refs::digest_to_hex(&digest.finalize()))
+}
 
 impl GitRepository {
     pub fn list_remotes(&self) -> Result<Vec<GitRemote>, GitRepositoryError> {
@@ -104,11 +198,21 @@ impl GitRepository {
     pub(crate) fn publication_tip(
         &self,
         name: &str,
-        endpoint: &str,
+        endpoint: &PublicationEndpoint,
         branch: &str,
     ) -> Result<Option<Oid>, GitRepositoryError> {
         let reference = format!("refs/heads/{branch}");
         self.fetch_remote_internal(name, &[&reference], None, true, Some(endpoint))
+            .map(|refs| refs.tip)
+    }
+
+    pub(crate) fn publication_heads(
+        &self,
+        name: &str,
+        endpoint: &PublicationEndpoint,
+    ) -> Result<Vec<(String, Oid)>, GitRepositoryError> {
+        self.fetch_remote_internal(name, &[ALL_HEADS], None, true, Some(endpoint))
+            .map(|refs| refs.heads)
     }
 
     pub fn fetch_remote(
@@ -117,6 +221,7 @@ impl GitRepository {
         refspecs: &[&str],
     ) -> Result<Option<Oid>, GitRepositoryError> {
         self.fetch_remote_internal(remote_name, refspecs, None, true, None)
+            .map(|refs| refs.tip)
     }
 
     pub fn fetch_remote_authenticated(
@@ -126,6 +231,7 @@ impl GitRepository {
         provider: Option<GitCredentialProvider>,
     ) -> Result<Option<Oid>, GitRepositoryError> {
         self.fetch_remote_internal(remote_name, refspecs, provider, false, None)
+            .map(|refs| refs.tip)
     }
 
     fn fetch_remote_internal(
@@ -134,14 +240,14 @@ impl GitRepository {
         refspecs: &[&str],
         mut provider: Option<GitCredentialProvider>,
         resolve_configured_provider: bool,
-        inspection: Option<&str>,
-    ) -> Result<Option<Oid>, GitRepositoryError> {
+        inspection: Option<&PublicationEndpoint>,
+    ) -> Result<FetchedRefs, GitRepositoryError> {
         if remote_name.is_empty() {
             return Err(empty_remote_name_error());
         }
 
         let mut direct_remote = match inspection {
-            Some(endpoint) => self.pinned_remote(endpoint)?,
+            Some(endpoint) => self.pinned_remote(&endpoint.url)?,
             None => self
                 ._repository
                 .find_remote(remote_name)
@@ -168,6 +274,9 @@ impl GitRepository {
                     ssh
                 }
             };
+            if let Some(endpoint) = inspection {
+                endpoint.check_transport(&ssh.url)?;
+            }
             let scoped = ssh.repository(&self._repository, remote_name, false)?;
             let mut remote = scoped
                 .find_remote(remote_name)
@@ -182,7 +291,7 @@ impl GitRepository {
                 provider,
                 Some(ssh.trust),
                 trace,
-                inspection.is_some(),
+                inspection,
             )?
         } else {
             if resolve_configured_provider && remote_url.is_some_and(is_https_remote_url) {
@@ -192,6 +301,9 @@ impl GitRepository {
                     .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
                 provider = Some(git_config_credential_provider(config));
             }
+            if let Some(endpoint) = inspection {
+                endpoint.check_transport(&endpoint.url)?;
+            }
             fetch_remote_with_provider(
                 &mut direct_remote,
                 remote_name,
@@ -199,7 +311,7 @@ impl GitRepository {
                 provider,
                 None,
                 trace,
-                inspection.is_some(),
+                inspection,
             )?
         };
         if inspection.is_some() {
@@ -211,8 +323,11 @@ impl GitRepository {
             fetched_target = Some(*oid);
             false
         }) {
-            Ok(()) => Ok(fetched_target),
-            Err(error) if error.code() == ErrorCode::NotFound => Ok(None),
+            Ok(()) => Ok(FetchedRefs {
+                tip: fetched_target,
+                ..Default::default()
+            }),
+            Err(error) if error.code() == ErrorCode::NotFound => Ok(FetchedRefs::default()),
             Err(error) => Err(GitRepositoryError::Remote(error_details(error))),
         }
     }
@@ -222,14 +337,7 @@ impl GitRepository {
         remote_name: &str,
         refspecs: &[&str],
     ) -> Result<(), GitRepositoryError> {
-        self.push_remote_internal(
-            remote_name,
-            refspecs,
-            None,
-            true,
-            PushGuards::default(),
-            None,
-        )
+        self.push_remote_internal(remote_name, refspecs, None, true, PushGuards::default())
     }
 
     pub fn push_remote_authenticated(
@@ -261,9 +369,8 @@ impl GitRepository {
             true,
             PushGuards {
                 lease: Some((target_ref.to_owned(), expected)),
-                pinned_dst: None,
+                ..PushGuards::default()
             },
-            None,
         )
     }
 
@@ -285,7 +392,7 @@ impl GitRepository {
         target_ref: &str,
         expected_dst: Oid,
         lease: Option<Oid>,
-        endpoint: Option<&str>,
+        endpoint: Option<&PublicationEndpoint>,
     ) -> Result<(), GitRepositoryError> {
         self.push_remote_internal(
             remote_name,
@@ -295,8 +402,8 @@ impl GitRepository {
             PushGuards {
                 lease: lease.map(|expected| (target_ref.to_owned(), expected)),
                 pinned_dst: Some((target_ref.to_owned(), expected_dst)),
+                endpoint,
             },
-            endpoint,
         )
     }
 
@@ -313,8 +420,11 @@ impl GitRepository {
             refspecs,
             provider,
             false,
-            PushGuards { lease, pinned_dst },
-            None,
+            PushGuards {
+                lease,
+                pinned_dst,
+                endpoint: None,
+            },
         )
     }
 
@@ -324,21 +434,28 @@ impl GitRepository {
         refspecs: &[&str],
         mut provider: Option<GitCredentialProvider>,
         resolve_configured_provider: bool,
-        guards: PushGuards,
-        endpoint: Option<&str>,
+        guards: PushGuards<'_>,
     ) -> Result<(), GitRepositoryError> {
         if remote_name.is_empty() {
             return Err(empty_remote_name_error());
         }
 
+        let endpoint = guards.endpoint;
         let mut direct_remote = self
             ._repository
             .find_remote(remote_name)
             .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
-        if let Some(expected) = endpoint {
+        if let Some(endpoint) = endpoint {
+            let expected = endpoint.url.as_str();
             self.check_push_destination(remote_name)?;
             if remote_effective_url(&direct_remote, Direction::Push)? != Some(expected) {
                 return Err(endpoint_changed());
+            }
+            if let Some(lease) = endpoint.local_lease {
+                if let Some(path) = local_receive::destination(endpoint)? {
+                    let pinned = guards.pinned_dst.as_ref().ok_or_else(endpoint_changed)?;
+                    return self.send_local(&path, refspecs, pinned, lease);
+                }
             }
             // The local transport can open the fetch URL for the write even
             // when it negotiated with pushurl. Give it only one address.
@@ -367,6 +484,9 @@ impl GitRepository {
                     ssh
                 }
             };
+            if let Some(endpoint) = endpoint {
+                endpoint.check_transport(&ssh.url)?;
+            }
             let scoped = ssh.repository(&self._repository, remote_name, true)?;
             let mut remote = scoped
                 .find_remote(remote_name)
@@ -392,6 +512,9 @@ impl GitRepository {
                     .config()
                     .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
                 provider = Some(git_config_credential_provider(config));
+            }
+            if let Some(endpoint) = endpoint {
+                endpoint.check_transport(&endpoint.url)?;
             }
             push_remote_with_provider(
                 &mut direct_remote,
@@ -544,7 +667,7 @@ impl GitRepository {
     }
 }
 
-fn endpoint_changed() -> GitRepositoryError {
+pub(super) fn endpoint_changed() -> GitRepositoryError {
     GitRepositoryError::Remote(GitErrorDetails {
         code: "PushEndpointChanged".to_owned(),
         message: "push endpoint changed after resolution".to_owned(),
@@ -1622,15 +1745,15 @@ where
     map_authentication_result(result, failure, map_remote)
 }
 
-pub(super) fn fetch_remote_with_provider(
+fn fetch_remote_with_provider(
     remote: &mut git2::Remote<'_>,
     remote_name: &str,
     refspecs: &[&str],
     provider: Option<GitCredentialProvider>,
     trust: Option<ssh_transport::SshTrust>,
     trace: Option<std::sync::Arc<crate::transport_trace::TransportTrace>>,
-    download_only: bool,
-) -> Result<Option<Oid>, GitRepositoryError> {
+    inspection: Option<&PublicationEndpoint>,
+) -> Result<FetchedRefs, GitRepositoryError> {
     let remote_url = remote.url().ok().map(str::to_owned);
     if let Some(trace) = &trace {
         trace.operation_start(
@@ -1648,6 +1771,10 @@ pub(super) fn fetch_remote_with_provider(
         authentication_callbacks(provider.clone(), Rc::clone(&failure), trust, trace.clone());
     let mut options = FetchOptions::new();
     options.remote_callbacks(callbacks);
+    // libgit2's None blocks off-host redirects, not changes on the same host.
+    if inspection.is_some_and(|endpoint| endpoint.guarded) {
+        options.follow_redirects(git2::RemoteRedirect::None);
+    }
     let effective_url = remote
         .url()
         .map(str::to_owned)
@@ -1664,7 +1791,7 @@ pub(super) fn fetch_remote_with_provider(
                     .custom_headers(&[header])
                     .follow_redirects(git2::RemoteRedirect::None);
             }
-            if download_only {
+            if inspection.is_some() {
                 options.download_tags(git2::AutotagOption::None);
                 remote.download(refspecs, Some(&mut options))
             } else {
@@ -1696,14 +1823,29 @@ pub(super) fn fetch_remote_with_provider(
             Err(error) => trace.operation_end("fetch", Some(&error.to_string())),
         }
     }
-    if !download_only {
-        return final_result.map(|()| None);
+    if inspection.is_none() {
+        return final_result.map(|()| FetchedRefs::default());
+    }
+    if refspecs == [ALL_HEADS] {
+        // download() obtains the objects and advertisement without updating refs.
+        final_result?;
+        let heads = remote
+            .list()
+            .map_err(map_remote_error)?
+            .iter()
+            .filter_map(|head| {
+                head.name()
+                    .strip_prefix("refs/heads/")
+                    .map(|branch| (branch.to_owned(), head.oid()))
+            })
+            .collect();
+        return Ok(FetchedRefs { tip: None, heads });
     }
     // Only a successful advertisement proves absence. A missing repository
     // can also return NotFound and must not authorize branch creation.
     if let Err(error) = &final_result {
         if !error.is_missing_remote_branch() {
-            return final_result.map(|()| None);
+            return final_result.map(|()| FetchedRefs::default());
         }
     }
     let heads = remote.list().map_err(map_remote_error)?;
@@ -1712,15 +1854,19 @@ pub(super) fn fetch_remote_with_provider(
         .find(|head| Some(&head.name()) == refspecs.first());
     if let Some(head) = advertised {
         final_result?;
-        return Ok(Some(head.oid()));
+        return Ok(FetchedRefs {
+            tip: Some(head.oid()),
+            ..Default::default()
+        });
     }
-    Ok(None)
+    Ok(FetchedRefs::default())
 }
 
 #[derive(Default)]
-pub(super) struct PushGuards {
+pub(super) struct PushGuards<'a> {
     lease: Option<(String, Oid)>,
     pinned_dst: Option<(String, Oid)>,
+    endpoint: Option<&'a PublicationEndpoint>,
 }
 
 pub(super) fn push_remote_with_provider(
@@ -1728,11 +1874,15 @@ pub(super) fn push_remote_with_provider(
     remote_name: &str,
     refspecs: &[&str],
     provider: Option<GitCredentialProvider>,
-    guards: PushGuards,
+    guards: PushGuards<'_>,
     trust: Option<ssh_transport::SshTrust>,
     trace: Option<std::sync::Arc<crate::transport_trace::TransportTrace>>,
 ) -> Result<(), GitRepositoryError> {
-    let PushGuards { lease, pinned_dst } = guards;
+    let PushGuards {
+        lease,
+        pinned_dst,
+        endpoint,
+    } = guards;
     let remote_url = remote
         .pushurl()
         .ok()
@@ -1806,6 +1956,9 @@ pub(super) fn push_remote_with_provider(
     // WHY: libgit2 defaults pb_parallelism to 1 (single-threaded); 0 auto-detects CPU threads to match git push pack.threads.
     options.packbuilder_parallelism(0);
     options.remote_callbacks(callbacks);
+    if endpoint.is_some_and(|endpoint| endpoint.guarded) {
+        options.follow_redirects(git2::RemoteRedirect::None);
+    }
     let effective_url = remote
         .pushurl()
         .and_then(|push_url| match push_url {

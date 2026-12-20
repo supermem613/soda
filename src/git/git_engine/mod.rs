@@ -1723,12 +1723,14 @@ mod checkout_fast;
 mod helpers;
 mod history_and_refs;
 mod index_and_commit;
+mod local_receive;
 mod remotes;
 mod trees_and_blobs;
 mod worktrees_and_status;
 
 use helpers::*;
 pub use history_and_refs::{OutgoingCommitFile, OutgoingCommitRecord};
+pub(crate) use remotes::PublicationEndpoint;
 use remotes::*;
 pub(crate) use trees_and_blobs::{CheckoutIndexFormReader, CheckoutWorktreeFormSession};
 

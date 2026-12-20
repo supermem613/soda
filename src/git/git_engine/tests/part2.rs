@@ -669,6 +669,51 @@ fn configured_https_provider_uses_git_helper_and_rejects_http_credentials() {
 }
 
 #[test]
+fn endpoint_lease_excludes_credentials_but_distinguishes_repository_addresses() {
+    let resolve = |url: &str| {
+        PublicationEndpoint::resolve(GitRemote {
+            name: "origin".to_owned(),
+            fetch_url: "https://fetch.example.invalid/repo".to_owned(),
+            push_url: Some(url.to_owned()),
+        })
+        .required("resolve publication endpoint")
+        .id
+    };
+    let id = resolve("https://example.invalid/team/repo").required("HTTPS endpoint ID");
+    assert_eq!(
+        resolve("https://user:pass%40word@example.invalid/team/repo").as_deref(),
+        Some(id.as_str())
+    );
+    for other in [
+        "https://example.invalid/team/Repo",
+        "https://example.invalid:8443/team/repo",
+        "https://other.invalid/team/repo",
+        "http://example.invalid/team/repo",
+    ] {
+        assert_ne!(resolve(other).required("distinct address"), id);
+    }
+    assert_eq!(resolve("https://example.invalid/team/repo?key=value"), None);
+    assert_eq!(resolve("https://example.invalid/team/repo#fragment"), None);
+
+    let home = TestRepository::new("endpoint-ssh-home");
+    let _home = crate::config::TestHomeDirGuard::new(home.path().to_owned());
+    let ssh = home.path().join(".ssh");
+    fs::create_dir(&ssh).required("create SSH test directory");
+    fs::write(
+        ssh.join("config"),
+        "Host alias\n HostName example.invalid\n Port 2201\n",
+    )
+    .required("configure SSH alias");
+    assert_eq!(resolve("alice@alias:repo.git"), None);
+    assert_eq!(resolve("ssh://bob@alias/~/repo.git"), None);
+    let absolute = resolve("alice@alias:/srv/repo.git").required("absolute SSH path");
+    assert_eq!(
+        resolve("ssh://bob@example.invalid:2201/srv/repo.git"),
+        Some(absolute)
+    );
+}
+
+#[test]
 fn configured_credential_provider_uses_https_fetch_and_push_urls() {
     let test_repository = TestRepository::new("credential-helper-remote-urls");
     let repository =

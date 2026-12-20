@@ -7,7 +7,9 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::conflicts::{self, SideRef};
-use crate::git_engine::{ChangeKind, GitFileMode, GitRepository, GitRepositoryError};
+use crate::git_engine::{
+    ChangeKind, GitFileMode, GitRepository, GitRepositoryError, PublicationEndpoint,
+};
 use crate::journal::JournalLifecycleHook;
 use crate::merge::{self, MergeTransaction};
 use crate::sidecar;
@@ -86,6 +88,7 @@ struct PushOptions {
     expected_tip: Option<ExpectedTip>,
     expected_source: Option<Oid>,
     expected_binding: Option<(String, String)>,
+    expected_endpoint: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -478,7 +481,8 @@ fn run_push(
         } else {
             outcome.push_value()
         };
-        result[0]["pushEndpoint"] = json!(endpoint);
+        result[0]["pushEndpoint"] = json!(display_endpoint(&endpoint.url));
+        result[0]["pushEndpointId"] = json!(endpoint.id);
         result
     })
 }
@@ -705,12 +709,7 @@ fn run_sync(
     let push_options = PushOptions {
         remote: options.remote,
         preview: options.preview,
-        force: false,
-        branch: None,
-        target: None,
-        expected_tip: None,
-        expected_source: None,
-        expected_binding: None,
+        ..Default::default()
     };
     let (pushed, _) = push_core(
         context,
@@ -1272,9 +1271,12 @@ mod transport;
 pub(crate) use transport::fetch_branch;
 use transport::*;
 pub(crate) use transport::{
-    parse_expected_source, run_push_with_context, validate_push_preconditions,
+    commit_count_from_root, resolve_remote_tip_with_context, ResolvedRemoteTip, TipSource,
 };
-pub(crate) use transport::{resolve_remote_tip_with_context, ResolvedRemoteTip, TipSource};
+pub(crate) use transport::{
+    parse_expected_endpoint, parse_expected_source, recheck_submit_endpoint, run_push_with_context,
+    validate_push_preconditions,
+};
 
 #[cfg(test)]
 mod tests;

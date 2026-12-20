@@ -10,6 +10,7 @@ Arguments
 Flags
 - -m <count>: Max submitted changes, applied after outgoing path filtering.
 - -o: Inspect full-history outgoing commits.
+- -n: With live -o and an absent branch, exclude commits reachable from any advertised branch at the push destination.
 - -r <rev|none>: Explicit outgoing base revision; none has no base.
 - -l: Disable live remote fetch and use the local remote-tracking ref.
 - -b <remote>/<branch>: Require the resolved outgoing remote and branch binding.
@@ -20,6 +21,7 @@ Examples
 - Run: sd history
 - Example 2: sd history -m 10
 - sd history -o
+- sd history -o -n
 - sd history -o -l
 - sd history -o -r none
 - sd history -o -b origin/main
@@ -29,12 +31,14 @@ Examples
 Critical cases
 - Legacy history without -o preserves the streams and bounded submitted-tail output.
 - -o returns full outgoing history, including merge commits, with per-file blobOid, sha256, and optional crlfSha256.
+- -o -n requires an absent destination branch and cannot use -r or -l. Without -n an absent branch includes all local history.
 - -r <rev|none> selects the outgoing base; none means no base, while -l disables live fetching.
 - -l cannot be combined with -r, and -0 requires -f.
 - -b <remote>/<branch> validates the resolved outgoing binding.
 - -f reads literal repository paths and positional paths support normalized literals and selectors.
 - -m is applied after outgoing path filtering.
 - Live -o and -o -b use the single effective pushEndpoint without updating tracking refs. -l rejects split fetch and push URLs. With an explicit -r base, pushEndpoint is null.
+- Pass pushEndpointId to push -E or submit -p -E to guard the Git address before server redirects. It is null with -l, with -r, or if the address cannot be identified without credentials.
 - Renames match either oldPath or path before -m is applied. Hashes describe the destination.
 
 Pitfalls

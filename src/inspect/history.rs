@@ -315,6 +315,7 @@ fn parse_oid(name: &str, field: &str, value: &str) -> Result<Oid, HistoryError> 
 #[derive(Debug, Default)]
 struct HistoryArgs {
     outgoing: bool,
+    new_branch: bool,
     maximum: Option<usize>,
     revision: Option<String>,
     local_only: bool,
@@ -342,6 +343,7 @@ fn parse_history_args(args: &[String]) -> Result<HistoryArgs, HistoryError> {
                 }
             }
             "-o" => parsed.outgoing = true,
+            "-n" => parsed.new_branch = true,
             "-r" => {
                 index += 1;
                 let value = args
@@ -394,6 +396,11 @@ fn parse_history_args(args: &[String]) -> Result<HistoryArgs, HistoryError> {
 }
 
 fn run_outgoing(args: HistoryArgs, requested_root: &Path) -> Result<Value, HistoryError> {
+    if args.new_branch && (args.local_only || args.revision.is_some()) {
+        return Err(HistoryError::Invalid(
+            "-n requires live outgoing history; omit -l and -r".to_owned(),
+        ));
+    }
     if args.local_only && args.revision.is_some() {
         return Err(HistoryError::Invalid(
             "-l cannot be used with -r".to_owned(),
@@ -418,6 +425,8 @@ fn run_outgoing(args: HistoryArgs, requested_root: &Path) -> Result<Value, Histo
         TipSource::Explicit
     } else if args.local_only {
         TipSource::Tracking
+    } else if args.new_branch {
+        TipSource::NewBranch
     } else {
         TipSource::Push
     };
@@ -490,7 +499,7 @@ fn run_outgoing(args: HistoryArgs, requested_root: &Path) -> Result<Value, Histo
     let filter_fn = |path: &str| filters.iter().any(|filter| filter.matches(path));
     let commits = repository
         .list_outgoing_commits_full_history_filtered(
-            base,
+            base.into_iter().chain(resolved.sibling_heads),
             resolved.head,
             args.maximum,
             if filters.is_empty() {
@@ -538,6 +547,7 @@ fn run_outgoing(args: HistoryArgs, requested_root: &Path) -> Result<Value, Histo
         "remote": resolved.remote,
         "remoteBranch": resolved.branch,
         "pushEndpoint": resolved.push_endpoint,
+        "pushEndpointId": resolved.push_endpoint_id,
         "fullHistory": true,
         "commits": commit_values,
     }))

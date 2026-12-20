@@ -80,7 +80,7 @@ pub(crate) fn canonical_existing_path(path: &Path) -> PathBuf {
     try_canonical_existing_path(path).unwrap_or_else(|_| normalize_path(path))
 }
 
-fn strip_windows_verbatim(path: &Path) -> PathBuf {
+pub(crate) fn strip_windows_verbatim(path: &Path) -> PathBuf {
     if cfg!(windows) {
         let text = path.to_string_lossy();
         if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {

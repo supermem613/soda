@@ -46,7 +46,7 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, FilesError> 
             if separator {
                 continue;
             }
-            if matches!(argument.as_str(), "-f" | "-0" | "-r" | "-u" | "-b") {
+            if matches!(argument.as_str(), "-f" | "-0" | "-r" | "-u" | "-p" | "-b") {
                 return Err(FilesError::Invalid(format!("{argument} requires -s")));
             }
         }
@@ -102,6 +102,7 @@ struct FilesStatusArgs {
     nul_delimited: bool,
     revision: Option<String>,
     live_upstream: bool,
+    live_push: bool,
     binding: Option<String>,
     paths: Vec<String>,
 }
@@ -143,6 +144,7 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
                     }
                 }
                 "-u" => parsed.live_upstream = true,
+                "-p" => parsed.live_push = true,
                 "-b" => {
                     index += 1;
                     let value = args.get(index).ok_or_else(|| {
@@ -156,7 +158,7 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
                 }
                 value if value.starts_with('-') => {
                     return Err(FilesError::Invalid(
-                        "usage: files -s [-f <file|->] [-0] [-r <rev|none>] [-u] [-b <remote>/<branch>] [--] [pattern...]"
+                        "usage: files -s [-f <file|->] [-0] [-r <rev|none>] [-u|-p] [-b <remote>/<branch>] [--] [pattern...]"
                             .to_owned(),
                     ));
                 }
@@ -169,8 +171,15 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
     if parsed.nul_delimited && parsed.path_source.is_none() {
         return Err(FilesError::Invalid("-0 requires -f <file|->".to_owned()));
     }
-    if parsed.live_upstream && parsed.revision.is_some() {
-        return Err(FilesError::Invalid("-u cannot be used with -r".to_owned()));
+    if (parsed.live_upstream || parsed.live_push) && parsed.revision.is_some() {
+        return Err(FilesError::Invalid(
+            "-u and -p cannot be used with -r".to_owned(),
+        ));
+    }
+    if parsed.live_upstream && parsed.live_push {
+        return Err(FilesError::Invalid(
+            "-u and -p cannot be used together".to_owned(),
+        ));
     }
     if parsed.paths.is_empty() && parsed.path_source.is_none() {
         return Err(FilesError::Invalid(
@@ -433,13 +442,25 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
         }
     }
 
-    let remote_comparison = resolve_status_remote_comparison(
-        &context,
-        &timestamp,
-        parsed.revision.as_deref(),
-        parsed.live_upstream,
-        parsed.binding.as_deref(),
-    )?;
+    let push_status = if parsed.live_push {
+        Some(resolve_live_push_status(
+            &context,
+            &timestamp,
+            parsed.binding.as_deref(),
+        )?)
+    } else {
+        None
+    };
+    let remote_comparison = match push_status.as_ref() {
+        Some(status) => Some(status.remote_tip),
+        None => resolve_status_remote_comparison(
+            &context,
+            &timestamp,
+            parsed.revision.as_deref(),
+            parsed.live_upstream,
+            parsed.binding.as_deref(),
+        )?,
+    };
     let remote_tree = remote_comparison
         .as_ref()
         .and_then(|comparison| *comparison)
@@ -527,7 +548,17 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
         }));
     }
 
-    Ok(Value::Array(records))
+    match push_status {
+        Some(status) => Ok(json!({
+            "files": records,
+            "remoteTip": status.remote_tip.map(|oid| oid.to_string()),
+            "ahead": status.ahead,
+            "behind": status.behind,
+            "pushEndpoint": status.push_endpoint,
+            "pushEndpointId": status.push_endpoint_id,
+        })),
+        None => Ok(Value::Array(records)),
+    }
 }
 
 fn is_status_selector(raw_path: &str, repo_root: &Path, requested_root: &Path) -> bool {
@@ -597,6 +628,46 @@ fn resolve_status_remote_comparison(
         }
         None => Ok(None),
     }
+}
+
+struct LivePushStatus {
+    remote_tip: Option<Oid>,
+    ahead: usize,
+    behind: usize,
+    push_endpoint: Option<String>,
+    push_endpoint_id: Option<String>,
+}
+
+fn resolve_live_push_status(
+    context: &crate::workspace_init::WorkspaceContext,
+    timestamp: &str,
+    binding: Option<&str>,
+) -> Result<LivePushStatus, FilesError> {
+    let resolved = crate::remote_sync::resolve_remote_tip_with_context(
+        context,
+        timestamp,
+        binding,
+        crate::remote_sync::TipSource::Push,
+    )
+    .map_err(|error| FilesError::Failed(error.to_string()))?;
+    let (ahead, behind) = match resolved.tip {
+        Some(tip) => context
+            .repository
+            .ahead_behind(resolved.head, tip)
+            .map_err(|error| FilesError::Failed(error.to_string()))?,
+        None => (
+            crate::remote_sync::commit_count_from_root(context, resolved.head)
+                .map_err(|error| FilesError::Failed(error.to_string()))?,
+            0,
+        ),
+    };
+    Ok(LivePushStatus {
+        remote_tip: resolved.tip,
+        ahead,
+        behind,
+        push_endpoint: resolved.push_endpoint,
+        push_endpoint_id: resolved.push_endpoint_id,
+    })
 }
 
 fn bytes_equal_ignoring_crlf(left: &[u8], right: &[u8]) -> bool {

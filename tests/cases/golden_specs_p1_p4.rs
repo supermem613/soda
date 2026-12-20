@@ -2197,6 +2197,7 @@ fn p3_history_outgoing_full_history_includes_file_hashes() -> TestResult {
     let result = fixture.sd_json(&["history", "-o", "-l", "-m", "10"])?;
     assert_eq!(result["fullHistory"], true);
     assert_eq!(result.get("pushEndpoint"), Some(&serde_json::Value::Null));
+    assert_eq!(result.get("pushEndpointId"), Some(&serde_json::Value::Null));
     assert_eq!(result["base"], serde_json::Value::Null);
     let commits = result["commits"]
         .as_array()

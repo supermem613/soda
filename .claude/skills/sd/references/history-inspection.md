@@ -10,23 +10,28 @@ diff <sha>` never. Output is JSON-only; parse `data`.
 sd history          # streams with { sha, subject } per commit + submitted tail
 sd history -m 1     # latest submitted change (never --limit or -n)
 sd history -m 20    # cap the submitted tail
-sd history -o       # full outgoing commits against live/local remote
+sd history -o       # outgoing commits against the live push destination
+sd history -o -n    # absent branch only: omit commits already on other live branches
+sd history -o -b <remote>/<branch>  # live inspection with a binding guard
 sd history -o -r <rev|none> -b <remote>/<branch>
                     # base override and binding guard
 sd history -o -l    # local-only outgoing resolution
 sd history -o -f <file|-> [-0] [paths...] # literal/batched plus positional path filters
 ```
 
-Replaces `git log` / `git log --oneline`. `sd history` accepts only `-m <count>`
-(Matrix v5 rejects `--limit`, `--max-count`, `--oneline`, and `-n`). It groups
-by stream and adds a bounded submitted tail rather than a single flat list,
-carrying the `sha` + `subject` (and `submitted[].description`) you need to pick
-a commit to inspect.
+Without `-o`, `sd history` groups commits by stream and adds a submitted tail.
+Use `-m <count>` to limit that tail. Use `sha`, `subject`, and
+`submitted[].description` to select a commit to inspect.
 
 With `-o`, the result is the full outgoing history object:
-`{ head, base, remote, remoteBranch, pushEndpoint, fullHistory, commits[] }`.
-Live history reads the push destination, even with `-b`. `-l` refuses a tracking
-ref from a different fetch URL. `-r` works offline and returns a null endpoint.
+`{ head, base, remote, remoteBranch, pushEndpoint, pushEndpointId, fullHistory, commits[] }`.
+Live history reads the push destination, even with `-b`. Save `data.pushEndpointId`
+for [guarded publication](streams-and-sync.md#publishing-sd-push). `pushEndpoint`
+is for display only. Both offline forms return a null ID. `-l` refuses a tracking
+ref from a different fetch URL. `-r` also returns a null display endpoint.
+For an absent branch, `-o` walks all local history. `-o -n` excludes commits
+reachable from any advertised branch at the push destination. `base` stays
+null. Do not combine `-n` with `-r` or `-l`.
 Each commit carries
 `commit`, `parents`, `subject`, and per-file rows
 `{ path, oldPath?, status, blobOid, sha256, crlfSha256? }`. For a rename, either
@@ -52,10 +57,11 @@ sha, read `data[].commit` from `sd describe <ref>`.
 
 ```text
 sd files <pattern...>                   # list tracked files: dir/... (recursive), dir/* (direct children), ., *, ?
-sd files -s                             # batch status for repo-relative paths
+sd files -s <paths...>                  # batch status for repo-relative paths
 sd files -s -f <file|-> [-0]             # literal path list; -0 for NUL separators
-sd files -s -r <rev|none> [paths...]     # compare against explicit revision/absent remote
-sd files -s -u [-b <remote>/<branch>]    # live-fetch upstream and optionally guard binding
+sd files -s -r <rev|none> <paths...>     # compare against explicit revision/absent remote
+sd files -s -u [-b <remote>/<branch>] <paths...> # compare with live upstream
+sd files -s -p [-b <remote>/<branch>] <paths...> # or -f <file|->; returns files, tip, divergence, and endpoint ID
 sd print "<path>@<sha>"                 # file bytes at a past commit (e.g. sd print "src/foo.ts@550e17c", "src/*@HEAD~1")
 sd print "<path>@HEAD~1"                # relative revs, branches, and tags work too
 sd materialize <path>                   # inspect base/post bytes for an opened file (or -c <cl>)
@@ -71,8 +77,12 @@ Quote `"<path>@<rev>"` so the shell does not treat `@` specially. `sd files`,
 `{ path, tracked, ignored, opened, changelist, remoteExists, matchesRemoteTip }`.
 Check `remoteExists` to distinguish a remote file from a deletion. A missing
 local file never matches remote content. Both fields are null without
-`-r`/`-u` and false for `-r none`; `-u` uses
+`-r`/`-u`/`-p` and false for `-r none`; `-u` uses
 a live upstream fetch and `-b` can validate or select the remote binding.
+`-u` stays fetch-oriented. `-p` is a separate live push-endpoint comparison and
+returns `{ files, remoteTip, ahead, behind, pushEndpoint, pushEndpointId }`
+instead of the array. It does not update tracking refs. For an absent branch,
+`remoteTip` is null, `ahead` counts all local commits, and `behind` is zero.
 
 ## One commit: message, files, stat, and diff
 

@@ -149,25 +149,31 @@ sd submit -d "<description>"            # submit default CL as a Git commit
 sd submit -c <cl> -d "<description>"    # submit one named CL without touching other CLs
 sd submit [files...] [-c <cl>] [-d "<description>"] [-f <file|->] [-0] [-o] [-i]
                                         # scope the commit by paths; -f batch input, -0 NUL input
-sd submit -p [-s <oid>] [-e <oid|none>] [-b <remote>/<branch>] # commit, then push the resolved binding
+sd submit -p [-s <oid>] [-e <oid|none>] [-b <remote>/<branch>] [-E <id>] # commit, then push
 sd reword -c <cl> -d "<description>"    # update a pending CL description
 sd reword -d "<description>"            # rewrite current HEAD commit message
 sd reword -d "<description>" <rev>      # rewrite commit message (current HEAD)
 ```
 
 `sd submit` returns `data[]` rows shaped as
-`{ submittedChange, commit, subject, parents, committedPaths, remainingOpened, push? }`.
+`{ submittedChange, commit, subject, parents, committedPaths, caseOnlyMoves?, remainingOpened, push? }`.
 Positional paths use opened-file selectors. `-f` reads literal paths.
+For scoped case-only moves, read `caseOnlyMoves[].before` and `.after` for
+exact parent and committed tree names. Do not infer case from `committedPaths`
+on Windows. The same receipt is available in `detail.submit` if push fails.
 `remainingOpened` includes only paths in `committedPaths` still open in any
 changelist. Unrelated work does not block publication.
 
 With `-p`, use `-s <oid>` for the exact pre-submit HEAD, `-e <oid|none>` for
-the remote tip, and `-b <remote>/<branch>` for the binding. `-s` checks the
+the remote tip, `-b <remote>/<branch>` for the binding, and `-E <id>` for the
+[inspected push destination](streams-and-sync.md#publishing-sd-push).
+`-E` requires `-p`. A mismatch at preflight leaves the edit pending. `-s` checks the
 single parent and selected paths and stops publication if any committed path remains
 open. Complete active merges separately with `sd merge continue` and review the result.
 On success `push` reports the result. On a post-commit push failure,
-read `detail.submit` from the error. Check `sd push -n` before retrying the
-push. Do not repeat the submit.
+read `detail.submit` from the error. Verify the destination and tip with
+`sd push -n`. Retry only the push with `-s <detail.submit.commit>` and the
+reviewed destination guards. Do not repeat the submit.
 
 `sd submit` and `sd reword` honor `commit.blocked` (see
 [Config and diagnostics](config-and-diagnostics.md)).

@@ -46,12 +46,26 @@ worktree. `sd stream switch default` returns to the base stream.
   `-f`, push enforces fast-forward ancestry and fails closed on lease drift.
 - `sd push -b <remote>/<branch>` verifies that the stream binding matches the
   supplied remote and branch before fetch/push.
-- `sd push -n` performs a live remote fetch and returns `remoteTip` only when
-  the resolved remote branch exists; it omits `remoteTip` when that branch is
-  absent. `-n` previews remote state and does not publish.
-- `sd submit -p [-e <oid|none>] [-b <remote>/<branch>]` combines one scoped
-  local commit with publication to the resolved stream binding. `-e` supplies
-  the remote-tip lease and `-b` validates the binding in the same operation.
+- `sd push -n` and live `sd history -o` inspect the effective push address
+  after Git URL rewrites. They return `pushEndpoint` for display and
+  `pushEndpointId` for `-E`. Neither updates tracking refs or `FETCH_HEAD`.
+  For an absent branch, preview omits `remoteTip` and history returns `base: null`.
+- `sd push -E <id>` requires the same Git address, even if another destination
+  has the same branch and tip. It does not check server identity, credentials,
+  binding, or commit. Without `-E`, the earlier inspection does not constrain
+  the address.
+- For HTTP and HTTPS, `-E` blocks redirects to another host during inspection
+  and transfer. The ID covers the address before server redirects. A redirect
+  can still change the path or port on the same host. Use the final URL when
+  possible. For SSH, use an absolute repository path. A path relative to the
+  account's home directory has no ID.
+- For local paths and `file://` URLs, the ID uses the resolved filesystem path.
+  Soda decodes a file URL before resolving links and `..`. If a link points
+  to a different directory, `-E` rejects the old ID.
+- `sd submit -p` checks `-E` before making the local commit and again before
+  transfer. An initial mismatch leaves the edits pending. If the push fails
+  after the commit, `detail.submit` identifies the local commit. Verify the
+  destination and tip again. Retry only the push.
 - `sd clone -b <branch> <remote> [path]` starts on the selected branch and binds
   the default stream to it. Without `-b`, clone records the checked-out branch
   and its Git upstream as the default stream's baseline and remote binding.
@@ -373,8 +387,10 @@ foo on a named stream; the current stream is the implicit context for push/pull.
 | --- | --- |
 | `sd push <branch> [-t <target>]` | publish the current stream to `<branch>` — create it if new, fast-forward if your tip is ahead, else **refuse** and point you to `sd pull <branch>` (push never reconciles). Records `<branch>` as the binding and records explicit or repository-default target provenance. A *different* branch later **retargets**. |
 | `sd push` | publish to the already-bound branch. Binding **unchanged**. Refuses (with guidance) if the stream is unbound. |
-| `sd push -n` | live-fetch the resolved remote branch for preview and return `remoteTip` when it exists; omit `remoteTip` when the branch is absent. |
-| `sd push -e <oid|none>` | verify a caller-supplied expected remote tip; normal publication requires fast-forward ancestry and fails closed on drift. |
+| `sd push -n` | inspect the live destination and return `pushEndpointId`. Return `remoteTip` only if the branch exists. |
+| `sd files -s -p <paths...>` | compare selected file contents with the live push endpoint; return its tip, ahead/behind counts, and endpoint identity without updating tracking refs. |
+| `sd push -E <id>` | require the destination from live preview or outgoing history. |
+| `sd push -e <oid\|none>` | verify a caller-supplied expected remote tip; normal publication requires fast-forward ancestry and fails closed on drift. |
 | `sd push -b <remote>/<branch>` | verify the stream binding before fetch/push. |
 | `sd push -f` | publish a deliberate history rewrite with a fresh remote-tip lease. Refuse if the remote changes during publication. |
 | `sd pull <branch>` | on a named stream: integrate `<branch>` into the **current** stream, and bind/retarget to it. On `default`: refuse and point at `sd stream bind`. |
@@ -394,6 +410,37 @@ sd push
 
 A missing remote branch is allowed at bind time so the first `sd push` can
 create it. Stale-remote refusal stays on the existing fast-forward push path.
+
+### Publish to the inspected destination
+
+For a new branch, `sd history -o` shows all local history. Use
+`sd history -o -n` to exclude commits reachable from any branch advertised
+by the push destination. This downloads missing branch history without
+updating tracking refs. It does not use tags. `base` remains null. The
+command fails if the destination branch exists or you use `-l` or `-r`.
+
+Run `sd history -o -b origin/main`. Check the destination and outgoing commits
+in `data`. Use `head`, `base`, and `pushEndpointId` from that same result:
+
+```text
+sd push -b origin/main -s <head> -e <base> -E <pushEndpointId>
+```
+
+Use `-e none` if `base` is null. To submit pending edits instead, pass these
+guards to `sd submit -p`. A null or missing ID cannot guard the address.
+Inspect live without `-l` or `-r`. If there is still no ID, stop rather than
+dropping `-E`. On a mismatch, review the new destination before you retry.
+After a post-commit push failure, `sd files -s -p <paths...>` can check the selected
+paths and branch divergence against the live publication destination in one
+read. Its `-p` mode is distinct from fetch-oriented `-u`.
+
+For a local path or `file://` destination, `sd push` and `sd submit -p`
+with `-s`, `-e`, `-b`, or `-E`, and `sd push -f`, require Git on `PATH`.
+Soda uses Git's receive process with the selected commit and inspected tip.
+If a receive hook rejects the update or Git cannot run, Soda reports failure.
+It does not retry through the unguarded local transport. That transport
+uses libgit2 and does not run Git receive hooks. If `detail.submit` contains
+a commit, inspect the destination and retry only the push.
 
 ### Adopting an existing remote branch, and merging lines of work
 
