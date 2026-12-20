@@ -14,6 +14,7 @@ pub(crate) struct ResolvedRemoteTip {
 pub(crate) enum TipSource {
     Fetch,
     Push,
+    Bound,
     NewBranch,
     Automatic,
     Tracking,
@@ -56,10 +57,15 @@ pub(crate) fn recheck_submit_endpoint(
     context: &WorkspaceContext,
     timestamp: &str,
     expected: Option<&str>,
+    approved: Option<&PrefetchedRemoteTip>,
 ) -> Result<(), RemoteSyncError> {
     if let Some(id) = expected {
         // Hooks can change the binding or its URL. Never fetch under the submit lock.
-        let target = resolve_target(context, timestamp, None, None, false, false)?;
+        let target = if let Some(prior) = approved {
+            bound_target(context, timestamp, Some((&prior.remote, &prior.branch)))?
+        } else {
+            resolve_target(context, timestamp, None, None, false, false)?
+        };
         publication_endpoint(context, &target.remote, Some(id))?;
     }
     Ok(())
@@ -91,7 +97,18 @@ pub(crate) fn resolve_remote_tip_with_context(
             .transpose()?,
         ..Default::default()
     };
-    let target = resolve_push_target(context, timestamp, &options)?;
+    let target = if matches!(source, TipSource::Bound) {
+        bound_target(
+            context,
+            timestamp,
+            options
+                .expected_binding
+                .as_ref()
+                .map(|(r, b)| (r.as_str(), b.as_str())),
+        )?
+    } else {
+        resolve_push_target(context, timestamp, &options)?
+    };
     let mut push_endpoint = None;
     let mut push_endpoint_id = None;
     let mut sibling_heads = Vec::new();
@@ -101,9 +118,9 @@ pub(crate) fn resolve_remote_tip_with_context(
             validate_remote(context, &target.remote)?;
             fetch_branch(&context.repository, &target.remote, &target.branch)?
         }
-        TipSource::Push | TipSource::NewBranch | TipSource::Automatic => {
+        TipSource::Push | TipSource::Bound | TipSource::NewBranch | TipSource::Automatic => {
             let endpoint = publication_endpoint(context, &target.remote, None)?;
-            let tip = if matches!(source, TipSource::Push) {
+            let tip = if matches!(source, TipSource::Push | TipSource::Bound) {
                 inspect_publication(context, &target, &endpoint)?
             } else {
                 let heads = context
@@ -725,12 +742,37 @@ pub(super) fn file_mode_name(mode: GitFileMode) -> Option<String> {
 }
 
 pub(crate) struct PrefetchedRemoteTip {
-    pub(super) remote: String,
-    pub(super) branch: String,
-    pub(super) tip: Option<Oid>,
+    pub(crate) remote: String,
+    pub(crate) branch: String,
+    pub(crate) tip: Option<Oid>,
     pub(super) binding: Option<stream::StreamBinding>,
     pub(super) endpoint: String,
     pub(super) publication: bool,
+}
+
+fn bound_target(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    expected: Option<(&str, &str)>,
+) -> Result<StreamTarget, RemoteSyncError> {
+    let binding = stream::read_binding(context, timestamp, false)
+        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    if binding.remote.as_deref().is_none_or(str::is_empty)
+        || binding.remote_branch.as_deref().is_none_or(str::is_empty)
+    {
+        return Err(RemoteSyncError::Failed("no publication binding".to_owned()));
+    }
+    let target = resolve_target_with_binding(context, binding, None, None, false, false)?;
+    if expected.is_some_and(|(remote, branch)| remote != target.remote || branch != target.branch) {
+        return Err(RemoteSyncError::Failed("push binding mismatch".to_owned()));
+    }
+    Ok(target)
+}
+
+impl PrefetchedRemoteTip {
+    pub(crate) fn display_url(&self) -> String {
+        display_endpoint(&self.endpoint)
+    }
 }
 
 pub(crate) fn run_push_with_context(
@@ -1726,14 +1768,17 @@ pub(crate) fn validate_push_preconditions(
     expected_tip: Option<&str>,
     expected_source: Option<Oid>,
     expected_endpoint: Option<&str>,
-) -> Result<Option<PrefetchedRemoteTip>, RemoteSyncError> {
+    bound_only: bool,
+) -> Result<(PrefetchedRemoteTip, Oid, Option<String>), RemoteSyncError> {
     let expected_tip = expected_tip.map(parse_expected_tip_value).transpose()?;
     let expected_binding = expected_binding
         .map(parse_expected_binding_value)
         .transpose()?;
-    let binding = stream::current_binding(context, timestamp)
-        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
-    let target = resolve_target_with_binding(context, binding, None, None, false, false)?;
+    let target = if bound_only {
+        bound_target(context, timestamp, None)?
+    } else {
+        resolve_target(context, timestamp, None, None, false, false)?
+    };
     check_source(expected_source, target.ours)?;
     if let Some((expected_remote, expected_branch)) = expected_binding {
         if target.remote != expected_remote || target.branch != expected_branch {
@@ -1768,15 +1813,19 @@ pub(crate) fn validate_push_preconditions(
             _ => {}
         }
     }
-    Ok(Some(PrefetchedRemoteTip {
-        remote: target.remote,
-        branch: target.branch,
-        tip: remote_tip,
-        // Resolve the binding again after submit hooks before reusing the tip.
-        binding: None,
-        endpoint: endpoint.url,
-        publication: true,
-    }))
+    Ok((
+        PrefetchedRemoteTip {
+            remote: target.remote,
+            branch: target.branch,
+            tip: remote_tip,
+            // Resolve the binding again after submit hooks before reusing the tip.
+            binding: None,
+            endpoint: endpoint.url,
+            publication: true,
+        },
+        target.ours,
+        endpoint.id,
+    ))
 }
 
 pub(super) fn parse_pull(args: &[String]) -> Result<PullOptions, RemoteSyncError> {

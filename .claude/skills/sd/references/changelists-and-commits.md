@@ -155,7 +155,14 @@ sd reword -d "<description>"            # rewrite current HEAD commit message
 sd reword -d "<description>" <rev>      # rewrite commit message (current HEAD)
 ```
 
-`sd submit` returns `data[]` rows shaped as
+For reviewed default edits, run `sd submit -p -n -f <file|-> [-0]`. List both
+names of a move with exact case. Check `data.files`, the raw `worktreeSha256`
+and cleaned `sha256` values, the tree and the bound destination. Stop if
+`approvalToken` is null. Named owners and incomplete moves prevent approval.
+Use the same list with `sd submit -p -A <approvalToken> -f <file|-> [-0] -d "<description>"`.
+On a mismatch, review a new preview. Never retry without `-A`.
+
+An actual `sd submit` returns `data[]` rows shaped as
 `{ submittedChange, commit, subject, parents, committedPaths, caseOnlyMoves?, remainingOpened, push? }`.
 Positional paths use opened-file selectors. `-f` reads literal paths.
 For scoped case-only moves, read `caseOnlyMoves[].before` and `.after` for

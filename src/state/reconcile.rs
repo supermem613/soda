@@ -131,9 +131,8 @@ fn reconcile_inner(
             phantom_paths: Vec::new(),
         }
     };
-    let (missing_workspace_opened, _) =
-        workspace_repair::reconcile_state(pending, repository, timestamp)?;
-    let consumed_opened = retire_consumed_opened(pending, repository, after.as_deref(), timestamp)?;
+    let (missing_workspace_opened, consumed_opened) =
+        reconcile_pending(repository, pending, timestamp)?;
 
     Ok(ReconcileReport {
         drift,
@@ -147,6 +146,21 @@ fn reconcile_inner(
         consumed_opened,
         stale_checkout_refreshed,
     })
+}
+
+pub(crate) fn reconcile_pending(
+    repository: &GitRepository,
+    pending: &mut PendingState,
+    timestamp: &str,
+) -> Result<(MissingWorkspaceOpenedRepairResult, Vec<String>), ReconcileError> {
+    let (missing, _) = workspace_repair::reconcile_state(pending, repository, timestamp)?;
+    let consumed = retire_consumed_opened(
+        pending,
+        repository,
+        repository.info().head.as_deref(),
+        timestamp,
+    )?;
+    Ok((missing, consumed))
 }
 
 pub fn phantom_dirty_paths(repository: &GitRepository) -> Result<Vec<String>, ReconcileError> {

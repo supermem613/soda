@@ -882,6 +882,30 @@ impl GitRepository {
         committer: &GitSignature,
     ) -> Result<Oid, GitRepositoryError> {
         let parent = self.optional_head_commit()?;
+        let tree = self.candidate_tree(parent, files, false)?;
+        let parent_oids = parent.into_iter().collect::<Vec<_>>();
+        self.commit_object(tree, &parent_oids, message, author, committer)
+    }
+
+    pub(crate) fn candidate_tree(
+        &self,
+        parent: Option<Oid>,
+        files: &[GitCommitFile],
+        preview: bool,
+    ) -> Result<Oid, GitRepositoryError> {
+        // Isolate preview writes from both the repository and the real submit handle.
+        let scratch;
+        let repository = if preview {
+            scratch = open_native_repository(&self.info.git_dir)
+                .map_err(|error| GitRepositoryError::Discover(error_details(error)))?;
+            scratch
+                .odb()
+                .and_then(|odb| odb.add_new_mempack_backend(3).map(|_| ()))
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            &scratch
+        } else {
+            &self._repository
+        };
         let mut index =
             git2::Index::new().map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         if let Some(parent) = parent {
@@ -906,8 +930,7 @@ impl GitRepository {
                 } => {
                     validate_repository_relative_path(path)?;
                     let path_text = path.to_str().ok_or(GitRepositoryError::NonUtf8Path)?;
-                    let oid = self
-                        ._repository
+                    let oid = repository
                         .blob(contents)
                         .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
                     let prior_entry = index.get_path(path, 0);
@@ -943,11 +966,9 @@ impl GitRepository {
             }
         }
 
-        let tree = index
-            .write_tree_to(&self._repository)
-            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-        let parent_oids = parent.into_iter().collect::<Vec<_>>();
-        self.commit_object(tree, &parent_oids, message, author, committer)
+        index
+            .write_tree_to(repository)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))
     }
 
     pub(crate) fn fetch_branch_tracking(

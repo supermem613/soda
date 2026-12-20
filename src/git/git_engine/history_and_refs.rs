@@ -2,7 +2,7 @@ use super::*;
 
 use sha2::{Digest, Sha256};
 
-pub(super) fn digest_to_hex(digest: &[u8]) -> String {
+pub(crate) fn digest_to_hex(digest: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(digest.len() * 2);
     for &byte in digest {

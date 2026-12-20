@@ -377,9 +377,17 @@ pub fn current_binding(
     context: &WorkspaceContext,
     timestamp: &str,
 ) -> Result<StreamBinding, StreamError> {
+    read_binding(context, timestamp, true)
+}
+
+pub(crate) fn read_binding(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    persist: bool,
+) -> Result<StreamBinding, StreamError> {
     let paths = WorkspacePaths::new(context.store.workspace_root());
     let loaded = load_state(&paths, context, timestamp)?;
-    if loaded.changed {
+    if persist && loaded.changed {
         write_state(&loaded)?;
     }
     let name = current_stream(&loaded.state, &context.worktree)?.to_owned();
@@ -393,28 +401,15 @@ pub fn current_binding(
         .get("lastPushedTip")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let (target_ref, target_source) = entry
-        .extra
-        .get("pr")
-        .and_then(Value::as_object)
-        .map(|pr| {
-            (
-                pr.get("targetRef")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                pr.get("targetSource")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-            )
-        })
-        .unwrap_or((None, None));
+    let pr = entry.extra.get("pr");
+    let target = |key: &str| pr?.get(key)?.as_str().map(str::to_owned);
     Ok(StreamBinding {
         name,
         remote: entry.remote.clone(),
         remote_branch: entry.remote_branch.clone(),
         last_pushed_tip,
-        target_ref,
-        target_source,
+        target_ref: target("targetRef"),
+        target_source: target("targetSource"),
         default_branch: loaded.state.default_branch.clone(),
     })
 }

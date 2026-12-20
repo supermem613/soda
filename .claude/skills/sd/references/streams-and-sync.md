@@ -135,7 +135,9 @@ status and push preview calls. Review `files[].owners` and use `sd chunks`
 for shared files. Pass the same literal list to `sd submit -p` with
 `-s <head> -b <remote>/<remoteBranch> -e <remoteTip> -E <pushEndpointId>`.
 Use `-e none` for a null tip. Stop if the ID is null. The guards do not
-lock file contents or ownership.
+lock file contents or ownership. Add `-B` to `files -s -p` to require a stored
+binding or configured branch tracking instead of inferring `origin`. To guard
+the edits themselves, use the [submit preview and approval token](changelists-and-commits.md).
 
 To publish only to the destination you reviewed:
 

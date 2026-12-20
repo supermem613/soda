@@ -15,6 +15,8 @@ Flags
 - -o: Only submit files owned by the default or selected changelist.
 - -i: Ignore unopened files and unmatched selectors.
 - -p: Submit a local commit and push it to the resolved stream binding.
+- -n: With -p -f, preview literal default changes and their bound destination without submitting.
+- -A <token>: With -p -f, require the reviewed approvalToken from submit -n before committing.
 - -e <oid|none>: Require the remote tip to match this lease before submit.
 - -b <remote>/<branch>: Require the push binding to match this remote and branch.
 - -s <oid>: Require this exact HEAD before submit with -p.
@@ -27,7 +29,7 @@ Critical cases
 - Submit a pending changelist as a git commit.
 - For a scoped case-only move, read caseOnlyMoves for exact parent and committed tree spellings. committedPaths uses workspace path identity.
 - Guarded local publication requires Git on PATH and runs receive hooks. On rejection, retry only the push after checking detail.submit and the destination.
-- -s requires a full nonzero 40-character hexadecimal source HEAD. Use -e for the remote tip and -E for the push address.
+- Review the scope, worktree and cleaned hashes, and destination before passing -A. Refused or empty scopes have no token.
 - -E checks the Git address after URL rewrites. It blocks HTTP(S) redirects to other hosts, not path or port changes on the same host.
 - Positional files use opened-file selectors. -f reads literal paths. remainingOpened is limited to committed paths still open in any changelist. With -p -s, require the expected parent, exact selected path set and no remaining opens in scope before publishing the new commit. On post-commit push failure, ok is false and detail.submit is the local receipt. Verify the remote before retrying.
 - With -s or -E, submit -p refuses active merges. Run sd merge continue and review the result before pushing.
