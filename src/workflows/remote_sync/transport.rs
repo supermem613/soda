@@ -15,6 +15,7 @@ pub(crate) enum TipSource {
     Fetch,
     Push,
     NewBranch,
+    Automatic,
     Tracking,
     Explicit,
 }
@@ -100,9 +101,11 @@ pub(crate) fn resolve_remote_tip_with_context(
             validate_remote(context, &target.remote)?;
             fetch_branch(&context.repository, &target.remote, &target.branch)?
         }
-        TipSource::Push | TipSource::NewBranch => {
+        TipSource::Push | TipSource::NewBranch | TipSource::Automatic => {
             let endpoint = publication_endpoint(context, &target.remote, None)?;
-            let tip = if matches!(source, TipSource::NewBranch) {
+            let tip = if matches!(source, TipSource::Push) {
+                inspect_publication(context, &target, &endpoint)?
+            } else {
                 let heads = context
                     .repository
                     .publication_heads(&target.remote, &endpoint)
@@ -111,15 +114,19 @@ pub(crate) fn resolve_remote_tip_with_context(
                             &error.to_string(),
                         ))
                     })?;
-                if heads.iter().any(|(branch, _)| branch == &target.branch) {
-                    return Err(RemoteSyncError::Failed(
-                        "history -o -n requires an absent remote branch; use history -o".to_owned(),
-                    ));
+                match heads.iter().find(|(branch, _)| branch == &target.branch) {
+                    Some(_) if matches!(source, TipSource::NewBranch) => {
+                        return Err(RemoteSyncError::Failed(
+                            "history -o -n requires an absent remote branch; use history -o"
+                                .to_owned(),
+                        ));
+                    }
+                    Some((_, oid)) => Some(*oid),
+                    None => {
+                        sibling_heads = heads.into_iter().map(|(_, oid)| oid).collect();
+                        None
+                    }
                 }
-                sibling_heads = heads.into_iter().map(|(_, oid)| oid).collect();
-                None
-            } else {
-                inspect_publication(context, &target, &endpoint)?
             };
             push_endpoint = Some(display_endpoint(&endpoint.url));
             push_endpoint_id = endpoint.id;

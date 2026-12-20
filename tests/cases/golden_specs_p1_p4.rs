@@ -1666,6 +1666,29 @@ fn p3_shared_tdiff_and_vdiff_projection_produces_identical_text_files() -> TestR
 }
 
 #[test]
+fn p3_files_push_preview_preserves_split_owners() -> TestResult {
+    let fixture = GoldenFixture::new(&[("tracked.txt", "one\ntwo\nthree\n")])?;
+    let origin = fixture.base.join("origin.git");
+    Repository::init_bare(&origin)?;
+    Repository::open(&fixture.root)?.remote("origin", origin.to_str().ok_or("origin path")?)?;
+    fixture.sd_json(&["init"])?;
+    fixture.write("tracked.txt", "first\ntwo\nlast\n")?;
+    fixture.sd_json(&["status"])?;
+    fixture.sd_json(&["change", "named"])?;
+    fixture.sd_json(&["chunk", "-c", "named", "tracked.txt:3-3"])?;
+
+    let before = P3Snapshot::capture(&fixture)?;
+    let preview = fixture.sd_json(&["files", "-s", "-p", "tracked.txt"])?;
+    let row = &preview["files"][0];
+    assert_eq!(row["owners"], serde_json::json!(["default", "named"]));
+    assert_eq!(row["changelist"], "named");
+    assert_eq!(preview["head"], fixture.head_id()?);
+    assert_eq!(preview.get("remoteTip"), Some(&Value::Null));
+    before.check_unchanged(&P3Snapshot::capture(&fixture)?, &fixture)?;
+    Ok(())
+}
+
+#[test]
 fn p3_files_status_distinguishes_remote_presence_after_deletion() -> TestResult {
     let fixture = GoldenFixture::new(&[("gone.txt", "seed\n")])?;
     fixture.sd_json(&["init"])?;
@@ -2185,6 +2208,26 @@ impl OracleDriver for P4OracleDriver {
         }
         Ok(())
     }
+}
+
+#[test]
+fn p3_history_auto_requires_live_outgoing_only() -> TestResult {
+    let fixture = GoldenFixture::new(&[("tracked.txt", "seed\n")])?;
+    fixture.sd_json(&["init"])?;
+    for args in [
+        &["history", "-a"][..],
+        &["history", "-o", "-a", "-l"],
+        &["history", "-o", "-a", "-r", "none"],
+        &["history", "-o", "-n", "-a"],
+    ] {
+        let (code, out, err) = fixture.sd_raw(args);
+        assert_eq!(code, 1, "{args:?}: {out} {err}");
+        assert!(
+            out.contains("-a requires live -o without -n, -l or -r"),
+            "{out}"
+        );
+    }
+    Ok(())
 }
 
 #[test]

@@ -4203,7 +4203,7 @@
           {
             "name": "-p",
             "type": "boolean",
-            "summary": "With -s and paths or -f, compare against the live push endpoint; include tip, ahead/behind, and endpoint identity."
+            "summary": "With -s and paths or -f, return file owners, HEAD, binding, tip, divergence, and endpoint identity in one live push inspection."
           },
           {
             "name": "-b",
@@ -4215,7 +4215,7 @@
       },
       "output": {
         "documented": true,
-        "schema": "FileEntry[] | FileStatusEntry[] | { files: FileStatusEntry[], remoteTip: oid|null, ahead: integer, behind: integer, pushEndpoint: string|null, pushEndpointId: hex|null }"
+        "schema": "FileEntry[] | FileStatusEntry[] | { files: (FileStatusEntry & { owners: string[] })[], head: oid, remote: string, remoteBranch: string, remoteTip: oid|null, ahead: integer, behind: integer, pushEndpoint: string|null, pushEndpointId: hex|null }"
       },
       "examples": [
         "files .",
@@ -4272,7 +4272,7 @@
         {
           "label": "Live push-endpoint status",
           "command": "files -s -p -b origin/main README.md",
-          "explanation": "Inspect the push endpoint and return file status, its tip, divergence, and endpoint identity without updating tracking refs."
+          "explanation": "Read file owners and publication guards without updating tracking refs."
         }
       ],
       "criticalCases": [
@@ -4280,7 +4280,7 @@
         "With -s, require at least one positional path/pattern or -f.",
         "With -s, -0 requires -f; -u and -p are mutually exclusive and neither can be combined with -r.",
         "With -s, remoteExists is null without comparison, false for an absent file or tip, and true for a file at the comparison tip even if local bytes differ or are missing. matchesRemoteTip still compares content.",
-        "With -p, return an object containing files, remoteTip, ahead, behind, pushEndpoint, and pushEndpointId. If the branch is absent, remoteTip is null, ahead counts all local commits, and behind is zero."
+        "With -p, each file lists its changelist memberships in owners. Use head, remote/remoteBranch, remoteTip, and pushEndpointId together for guarded submit -p. If the branch is absent, remoteTip is null, ahead counts all local commits, and behind is zero."
       ],
       "pitfalls": [
         "Use `sd help` for command-specific guidance.",
@@ -4644,6 +4644,11 @@
             "summary": "Inspect full-history outgoing commits."
           },
           {
+            "name": "-a",
+            "type": "boolean",
+            "summary": "With live -o, use the destination tip if present. Otherwise exclude commits reachable from any advertised branch."
+          },
+          {
             "name": "-n",
             "type": "boolean",
             "summary": "With live -o and an absent branch, exclude commits reachable from any advertised branch at the push destination."
@@ -4680,12 +4685,13 @@
       },
       "output": {
         "documented": true,
-        "schema": "{ streams: { name, current, ahead, remote?, remoteBranch?, commits: { sha, subject }[] }[], submitted: { cl, date, user, description }[] } | { head: oid, base: oid|null, remote: string, remoteBranch: string, pushEndpoint: string|null, pushEndpointId: hex|null, fullHistory: true, commits: [{ commit: oid, parents: oid[], subject: string, files: [{ path: string, oldPath?: string, status: 'added'|'modified'|'deleted'|'renamed'|'copied'|'typechange', blobOid: oid|null, sha256: hex|null, crlfSha256?: hex }] }] }"
+        "schema": "{ streams: { name, current, ahead, remote?, remoteBranch?, commits: { sha, subject }[] }[], submitted: { cl, date, user, description }[] } | { head: oid, base: oid|null, destinationExists?: boolean, remote: string, remoteBranch: string, pushEndpoint: string|null, pushEndpointId: hex|null, fullHistory: true, commits: [{ commit: oid, parents: oid[], subject: string, files: [{ path: string, oldPath?: string, status: 'added'|'modified'|'deleted'|'renamed'|'copied'|'typechange', blobOid: oid|null, sha256: hex|null, crlfSha256?: hex }] }] }"
       },
       "examples": [
         "history",
         "history -m 10",
         "history -o",
+        "history -o -a",
         "history -o -n",
         "history -o -l",
         "history -o -r none",
@@ -4710,7 +4716,8 @@
       "criticalCases": [
         "Legacy history without -o preserves the streams and bounded submitted-tail output.",
         "-o returns full outgoing history, including merge commits, with per-file blobOid, sha256, and optional crlfSha256.",
-        "-o -n requires an absent destination branch and cannot use -r or -l. Without -n an absent branch includes all local history.",
+        "-o -a reports destinationExists from the same live snapshot as base. Do not combine -a with -n, -r or -l.",
+        "-o -n requires an absent destination branch and cannot use -r or -l. Plain -o includes all local history for an absent branch.",
         "-r <rev|none> selects the outgoing base; none means no base, while -l disables live fetching.",
         "-l cannot be combined with -r, and -0 requires -f.",
         "-b <remote>/<branch> validates the resolved outgoing binding.",

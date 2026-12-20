@@ -693,6 +693,66 @@ fn submit_scoped_paths_and_stdin_commits_only_selected_files_without_temp_cl(
 }
 
 #[test]
+fn files_push_preview_supplies_scoped_submit_leases() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = RotundaRemoteFixture::new()?;
+    let client = fixture.client();
+    fs::write(client.join("[v1].txt"), b"publish\n")?;
+    fs::write(client.join("v.txt"), b"leave pending\n")?;
+    let paths = b"[v1].txt\0";
+    let preview = expect_binary_success(
+        &run_sd(
+            &client,
+            &["files", "-s", "-p", "-f", "-", "-0"],
+            Some(paths),
+        )?,
+        "literal publication preview",
+    )?;
+    assert_eq!(preview["head"], fixture.c0.to_string());
+    assert_eq!(preview["remoteTip"], fixture.c0.to_string());
+    assert_eq!(preview["files"].as_array().ok_or("files")?.len(), 1);
+    assert_eq!(preview["files"][0]["path"], "[v1].txt");
+    assert_eq!(
+        preview["files"][0]["owners"],
+        serde_json::json!(["default"])
+    );
+    let binding = format!(
+        "{}/{}",
+        preview["remote"].as_str().ok_or("remote")?,
+        preview["remoteBranch"].as_str().ok_or("branch")?
+    );
+    let submitted = run_sd(
+        &client,
+        &[
+            "submit",
+            "-d",
+            "publish literal",
+            "-p",
+            "-f",
+            "-",
+            "-0",
+            "-s",
+            preview["head"].as_str().ok_or("head")?,
+            "-e",
+            preview["remoteTip"].as_str().ok_or("tip")?,
+            "-b",
+            &binding,
+            "-E",
+            preview["pushEndpointId"].as_str().ok_or("endpoint")?,
+        ],
+        Some(paths),
+    )?;
+    let data = expect_binary_success(&submitted, "guarded literal publication")?;
+    let record = submit_record(&data)?;
+    assert_eq!(record["committedPaths"], serde_json::json!(["[v1].txt"]));
+    let origin = Repository::open_bare(&fixture.origin)?;
+    assert_eq!(
+        record["commit"],
+        origin.refname_to_id("refs/heads/main")?.to_string()
+    );
+    Ok(())
+}
+
+#[test]
 fn submit_with_leased_push_pushes_and_attaches_push_payload(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = RotundaRemoteFixture::new()?;

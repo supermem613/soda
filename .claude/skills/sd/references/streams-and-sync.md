@@ -130,6 +130,13 @@ sd push -E <id>                         # require the inspected push destination
 sd submit -p [-s <oid>] [-e <oid|none>] [-b <remote>/<branch>] [-E <id>]
 ```
 
+For a scoped submit, `sd files -s -p -f <file|-> [-0]` can replace separate
+status and push preview calls. Review `files[].owners` and use `sd chunks`
+for shared files. Pass the same literal list to `sd submit -p` with
+`-s <head> -b <remote>/<remoteBranch> -e <remoteTip> -E <pushEndpointId>`.
+Use `-e none` for a null tip. Stop if the ID is null. The guards do not
+lock file contents or ownership.
+
 To publish only to the destination you reviewed:
 
 1. Inspect `sd push -n` (`data[0]`) or live `sd history -o` (`data`). Check
@@ -142,7 +149,9 @@ To publish only to the destination you reviewed:
    `sd push -s <head> -e <tip|none> -b <remote>/<branch> -E <id>`.
    For pending edits, pass the same guards to `sd submit -p` instead.
    Preview calls the source `commit` and the tip `remoteTip`. History uses
-   `head` and `base`. Use `-e none` for an absent branch.
+   `head` and `base`. Use `sd history -o -a -b <remote>/<branch>` to inspect
+   either branch state in one call. If `destinationExists` is true, use
+   `-e <base>`. If false, use `-e none`.
 3. On an endpoint mismatch, inspect the destination again and verify the change
    before using a new ID. If `detail.submit` exists, retry only the push with
    `-s` set to `detail.submit.commit`.

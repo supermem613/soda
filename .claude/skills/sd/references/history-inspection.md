@@ -11,6 +11,7 @@ sd history          # streams with { sha, subject } per commit + submitted tail
 sd history -m 1     # latest submitted change (never --limit or -n)
 sd history -m 20    # cap the submitted tail
 sd history -o       # outgoing commits against the live push destination
+sd history -o -a    # choose the range from the live destination branch state
 sd history -o -n    # absent branch only: omit commits already on other live branches
 sd history -o -b <remote>/<branch>  # live inspection with a binding guard
 sd history -o -r <rev|none> -b <remote>/<branch>
@@ -32,6 +33,14 @@ ref from a different fetch URL. `-r` also returns a null display endpoint.
 For an absent branch, `-o` walks all local history. `-o -n` excludes commits
 reachable from any advertised branch at the push destination. `base` stays
 null. Do not combine `-n` with `-r` or `-l`.
+
+Use `-o -a` instead of a preliminary `-o` followed by `-o -n`. Only `-a`
+adds `destinationExists`. If true, inspect `base..head`. If false, `base`
+is null and Soda excludes commits reachable from any advertised branch head.
+Soda uses one snapshot of the push destination. It downloads missing commits
+for all branches without updating tracking refs. Do not combine `-a` with
+`-n`, `-l`, or `-r`. A failed read does not establish absence.
+
 Each commit carries
 `commit`, `parents`, `subject`, and per-file rows
 `{ path, oldPath?, status, blobOid, sha256, crlfSha256? }`. For a rename, either
@@ -61,7 +70,7 @@ sd files -s <paths...>                  # batch status for repo-relative paths
 sd files -s -f <file|-> [-0]             # literal path list; -0 for NUL separators
 sd files -s -r <rev|none> <paths...>     # compare against explicit revision/absent remote
 sd files -s -u [-b <remote>/<branch>] <paths...> # compare with live upstream
-sd files -s -p [-b <remote>/<branch>] <paths...> # or -f <file|->; returns files, tip, divergence, and endpoint ID
+sd files -s -p [-b <remote>/<branch>] <paths...> # or -f <file|->; returns owners, guards, and divergence
 sd print "<path>@<sha>"                 # file bytes at a past commit (e.g. sd print "src/foo.ts@550e17c", "src/*@HEAD~1")
 sd print "<path>@HEAD~1"                # relative revs, branches, and tags work too
 sd materialize <path>                   # inspect base/post bytes for an opened file (or -c <cl>)
@@ -80,8 +89,11 @@ local file never matches remote content. Both fields are null without
 `-r`/`-u`/`-p` and false for `-r none`; `-u` uses
 a live upstream fetch and `-b` can validate or select the remote binding.
 `-u` stays fetch-oriented. `-p` is a separate live push-endpoint comparison and
-returns `{ files, remoteTip, ahead, behind, pushEndpoint, pushEndpointId }`
-instead of the array. It does not update tracking refs. For an absent branch,
+returns `{ files, head, remote, remoteBranch, remoteTip, ahead, behind, pushEndpoint, pushEndpointId }`
+instead of the array. Each row in `files` adds `owners`, the pending changelist
+memberships for that path. Use `owners` instead of the single `changelist`
+to detect shared files. An unopened file has no owners. An implicit edit has
+`["default"]`. This read does not update tracking refs. For an absent branch,
 `remoteTip` is null, `ahead` counts all local commits, and `behind` is zero.
 
 ## One commit: message, files, stat, and diff

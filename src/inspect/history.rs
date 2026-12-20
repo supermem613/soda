@@ -315,6 +315,7 @@ fn parse_oid(name: &str, field: &str, value: &str) -> Result<Oid, HistoryError> 
 #[derive(Debug, Default)]
 struct HistoryArgs {
     outgoing: bool,
+    automatic: bool,
     new_branch: bool,
     maximum: Option<usize>,
     revision: Option<String>,
@@ -343,6 +344,7 @@ fn parse_history_args(args: &[String]) -> Result<HistoryArgs, HistoryError> {
                 }
             }
             "-o" => parsed.outgoing = true,
+            "-a" => parsed.automatic = true,
             "-n" => parsed.new_branch = true,
             "-r" => {
                 index += 1;
@@ -392,6 +394,13 @@ fn parse_history_args(args: &[String]) -> Result<HistoryArgs, HistoryError> {
         }
         index += 1;
     }
+    if parsed.automatic
+        && (!parsed.outgoing || parsed.new_branch || parsed.local_only || parsed.revision.is_some())
+    {
+        return Err(HistoryError::Invalid(
+            "-a requires live -o without -n, -l or -r".to_owned(),
+        ));
+    }
     Ok(parsed)
 }
 
@@ -427,6 +436,8 @@ fn run_outgoing(args: HistoryArgs, requested_root: &Path) -> Result<Value, Histo
         TipSource::Tracking
     } else if args.new_branch {
         TipSource::NewBranch
+    } else if args.automatic {
+        TipSource::Automatic
     } else {
         TipSource::Push
     };
@@ -541,7 +552,7 @@ fn run_outgoing(args: HistoryArgs, requested_root: &Path) -> Result<Value, Histo
         })
         .collect::<Vec<_>>();
 
-    Ok(json!({
+    let mut result = json!({
         "head": resolved.head.to_string(),
         "base": base.map(|oid| oid.to_string()),
         "remote": resolved.remote,
@@ -550,7 +561,11 @@ fn run_outgoing(args: HistoryArgs, requested_root: &Path) -> Result<Value, Histo
         "pushEndpointId": resolved.push_endpoint_id,
         "fullHistory": true,
         "commits": commit_values,
-    }))
+    });
+    if args.automatic {
+        result["destinationExists"] = json!(resolved.tip.is_some());
+    }
+    Ok(result)
 }
 
 fn parse_args(args: &[String]) -> Result<Option<usize>, HistoryError> {

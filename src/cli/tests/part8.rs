@@ -747,7 +747,7 @@ fn public_flag_error_includes_command_usage_from_schema_catalog() {
         serde_json::from_str(&history_err.stdout).required("parse history flag error");
     assert_eq!(
         history_json["hint"],
-        "Matrix v5: no --name and no multi-character -word public flags. Usage: sd history [-m <count>] [-o] [-n] [-r <rev|none>] [-l] [-b <remote>/<branch>] [-f <file|->] [-0] [paths]."
+        "Matrix v5: no --name and no multi-character -word public flags. Usage: sd history [-m <count>] [-o] [-a] [-n] [-r <rev|none>] [-l] [-b <remote>/<branch>] [-f <file|->] [-0] [paths]."
     );
     assert_eq!(history_json["schema"], "sd schema history");
 

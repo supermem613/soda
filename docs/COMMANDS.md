@@ -45,10 +45,10 @@ Read-only commands never mutate workspace state.
 | `sd diff [paths...]` | Emit a structured, lossless change bundle for opened files, revision ranges (`-i` / `-t`), or a stream (`-s <name>`). |
 | `sd tdiff` | Review a diff synchronously in the terminal. |
 | `sd vdiff` | Open the working diff and history in the native Windows visual diff viewer. |
-| `sd history [options] [paths...]` | Show stream history and bounded submitted commits. `-o` inspects the live push destination, even with `-b`, and returns `pushEndpointId` for `-E`. For an absent branch, `-o -n` excludes commits reachable from other live branches. Offline `-r` and `-l` return a null ID. `-l` refuses a tracking ref from a different fetch URL. `-f/-0` read literal filters. Renames match either name before `-m` limits the result. |
+| `sd history [options] [paths...]` | Show stream history and bounded submitted commits. `-o` inspects the live push destination, even with `-b`, and returns `pushEndpointId` for `-E`. `-o -a` reports `destinationExists` and uses the destination tip if present. Otherwise it excludes commits reachable from all advertised branch heads. `-o -n` requires an absent branch. Offline `-r` and `-l` return a null ID. `-l` refuses a tracking ref from a different fetch URL. `-f/-0` read literal filters. Renames match either name before `-m` limits the result. |
 | `sd describe <rev...>` | Describe one or more submitted commits. |
 | `sd annotate <path[@rev]>` | Attribute each line of a file to the commit that last changed it. |
-| `sd files [options] [patterns...]` | List tracked files. `-s` requires a path, selector, or `-f` list. Use `-0` for NUL delimiters, `-r` for a revision, `-u` for a live upstream fetch, or `-p` to inspect the live push endpoint. `-p` returns the inspected tip, ahead/behind counts, endpoint identity, and file records. |
+| `sd files [options] [patterns...]` | List tracked files. `-s` requires a path, selector, or `-f` list. Use `-0` for NUL delimiters, `-r` for a revision, `-u` for a live upstream fetch, or `-p` to inspect the live push endpoint. `-p` returns file owners, local HEAD, remote binding, tip, ahead/behind counts, and endpoint identity. |
 | `sd print <path[@rev]>` | Print file contents at a specific revision. |
 | `sd filelog <selectors...>` | Show revision history for matching tracked files. |
 | `sd materialize <path>` | Return base (`HEAD`) and changelist-owned post-image bytes for one file or selected DPK archive. |

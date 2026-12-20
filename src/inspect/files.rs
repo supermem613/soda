@@ -7,6 +7,7 @@ use git2::{ObjectType, Oid};
 use serde_json::{json, Value};
 
 use crate::git_engine::GitRepository;
+use crate::workspace::DEFAULT_CHANGELIST;
 
 #[derive(Debug)]
 pub enum FilesError {
@@ -259,35 +260,17 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
     )
     .map_err(|error| FilesError::Failed(error.to_string()))?;
 
-    let mut opened_by_path: BTreeMap<String, String> = BTreeMap::new();
+    let mut opened_by_path: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for (name, value) in &pending.changelists {
         for opened_file in &value.files {
-            if let Some(candidate) =
-                pending_opened_repo_relative(repo_root, opened_file.workspace_path.as_str())
+            for path in std::iter::once(opened_file.workspace_path.as_str())
+                .chain(opened_file.moved_from.as_deref())
             {
-                let key = crate::workspace::normalize_workspace_path(&candidate);
-                opened_by_path
-                    .entry(key)
-                    .and_modify(|existing| {
-                        if existing == "default" && name != "default" {
-                            *existing = name.to_owned();
-                        }
-                    })
-                    .or_insert_with(|| name.to_owned());
-            }
-            if opened_file.moved_from.is_some() {
-                if let Some(candidate) =
-                    pending_opened_repo_relative(repo_root, opened_file.head_workspace_path())
-                {
-                    let key = crate::workspace::normalize_workspace_path(&candidate);
-                    opened_by_path
-                        .entry(key)
-                        .and_modify(|existing| {
-                            if existing == "default" && name != "default" {
-                                *existing = name.to_owned();
-                            }
-                        })
-                        .or_insert_with(|| name.to_owned());
+                if let Some(key) = pending_opened_repo_relative(repo_root, path) {
+                    let owners = opened_by_path.entry(key).or_default();
+                    if owners.last().copied() != Some(name.as_str()) {
+                        owners.push(name);
+                    }
                 }
             }
         }
@@ -314,7 +297,7 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
                 let key = crate::workspace::normalize_workspace_path(&entry.path);
                 opened_by_path
                     .entry(key)
-                    .or_insert_with(|| "default".to_owned());
+                    .or_insert_with(|| vec![DEFAULT_CHANGELIST]);
             }
         }
 
@@ -383,7 +366,7 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
                         if outcome.is_some() {
                             opened_by_path
                                 .entry(normalized)
-                                .or_insert_with(|| "default".to_owned());
+                                .or_insert_with(|| vec![DEFAULT_CHANGELIST]);
                         } else {
                             decided_clean.insert(normalized);
                         }
@@ -414,7 +397,7 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
                     let normalized = crate::workspace::normalize_workspace_path(path);
                     opened_by_path
                         .entry(normalized)
-                        .or_insert_with(|| "default".to_owned());
+                        .or_insert_with(|| vec![DEFAULT_CHANGELIST]);
                 }
             }
         }
@@ -436,7 +419,7 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
                     let normalized = crate::workspace::normalize_workspace_path(path);
                     opened_by_path
                         .entry(normalized)
-                        .or_insert_with(|| "default".to_owned());
+                        .or_insert_with(|| vec![DEFAULT_CHANGELIST]);
                 }
             }
         }
@@ -447,12 +430,13 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
             &context,
             &timestamp,
             parsed.binding.as_deref(),
+            head,
         )?)
     } else {
         None
     };
     let remote_comparison = match push_status.as_ref() {
-        Some(status) => Some(status.remote_tip),
+        Some(status) => Some(status.resolved.tip),
         None => resolve_status_remote_comparison(
             &context,
             &timestamp,
@@ -492,7 +476,15 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
         };
 
         let normalized = crate::workspace::normalize_workspace_path(path);
-        let changelist = opened_by_path.get(&normalized).cloned();
+        let owners = opened_by_path
+            .get(&normalized)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let changelist = owners
+            .iter()
+            .copied()
+            .find(|name| *name != DEFAULT_CHANGELIST)
+            .or_else(|| owners.first().copied());
         let opened = changelist.is_some();
 
         let remote_blob_oid = match remote_tree.as_ref().map(|tree| tree.get_path(path_ref)) {
@@ -537,7 +529,7 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
             }
         };
 
-        records.push(json!({
+        let mut record = json!({
             "path": path,
             "tracked": tracked,
             "ignored": ignored,
@@ -545,17 +537,24 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
             "changelist": changelist,
             "remoteExists": remote_exists,
             "matchesRemoteTip": matches_remote_tip,
-        }));
+        });
+        if parsed.live_push {
+            record["owners"] = json!(owners);
+        }
+        records.push(record);
     }
 
     match push_status {
         Some(status) => Ok(json!({
             "files": records,
-            "remoteTip": status.remote_tip.map(|oid| oid.to_string()),
+            "head": head.to_string(),
+            "remote": status.resolved.remote,
+            "remoteBranch": status.resolved.branch,
+            "remoteTip": status.resolved.tip.map(|oid| oid.to_string()),
             "ahead": status.ahead,
             "behind": status.behind,
-            "pushEndpoint": status.push_endpoint,
-            "pushEndpointId": status.push_endpoint_id,
+            "pushEndpoint": status.resolved.push_endpoint,
+            "pushEndpointId": status.resolved.push_endpoint_id,
         })),
         None => Ok(Value::Array(records)),
     }
@@ -631,17 +630,16 @@ fn resolve_status_remote_comparison(
 }
 
 struct LivePushStatus {
-    remote_tip: Option<Oid>,
+    resolved: crate::remote_sync::ResolvedRemoteTip,
     ahead: usize,
     behind: usize,
-    push_endpoint: Option<String>,
-    push_endpoint_id: Option<String>,
 }
 
 fn resolve_live_push_status(
     context: &crate::workspace_init::WorkspaceContext,
     timestamp: &str,
     binding: Option<&str>,
+    head: Oid,
 ) -> Result<LivePushStatus, FilesError> {
     let resolved = crate::remote_sync::resolve_remote_tip_with_context(
         context,
@@ -650,6 +648,11 @@ fn resolve_live_push_status(
         crate::remote_sync::TipSource::Push,
     )
     .map_err(|error| FilesError::Failed(error.to_string()))?;
+    if resolved.head != head {
+        return Err(FilesError::Failed(
+            "HEAD changed during file inspection; run 'sd files -s -p' again".to_owned(),
+        ));
+    }
     let (ahead, behind) = match resolved.tip {
         Some(tip) => context
             .repository
@@ -662,11 +665,9 @@ fn resolve_live_push_status(
         ),
     };
     Ok(LivePushStatus {
-        remote_tip: resolved.tip,
+        resolved,
         ahead,
         behind,
-        push_endpoint: resolved.push_endpoint,
-        push_endpoint_id: resolved.push_endpoint_id,
     })
 }
 

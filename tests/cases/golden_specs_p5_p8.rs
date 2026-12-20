@@ -770,7 +770,7 @@ mod p5 {
             .clone(fixture.root.to_str().ok_or("fixture path")?, &publish_path)?;
         let parent = publish.find_commit(publish.refname_to_id("refs/heads/main")?)?;
         let signature = Signature::now("Soda Oracle", "oracle@example.invalid")?;
-        publish.commit(
+        let unrelated = publish.commit(
             Some("refs/heads/first"),
             &signature,
             &signature,
@@ -793,6 +793,16 @@ mod p5 {
         assert_eq!(code, 0, "{out} {err}");
         let head = local.refname_to_id("HEAD")?;
         assert!(local.find_commit(sibling).is_err());
+        let auto = ["history", "-o", "-a", "-b", "origin/main"];
+        let (code, out, err) = fixture.raw(&auto);
+        assert_eq!(code, 0, "{out} {err}");
+        let absent: Value = serde_json::from_str(&out)?;
+        let absent = &absent["data"];
+        assert_eq!(absent["destinationExists"], false);
+        assert_eq!(absent["head"], head.to_string());
+        assert!(absent["pushEndpointId"].is_string());
+        assert_eq!(absent.get("base"), Some(&Value::Null));
+        assert!(local.find_reference("refs/remotes/origin/sibling").is_err());
         let (code, out, err) = fixture.raw(&["history", "-o", "-n"]);
         assert_eq!(code, 0, "{out} {err}");
         let result: Value = serde_json::from_str(&out)?;
@@ -800,6 +810,8 @@ mod p5 {
         assert_eq!(data["base"], Value::Null);
         assert_eq!(data["commits"].as_array().ok_or("commits")?.len(), 1);
         assert_eq!(data["commits"][0]["commit"], head.to_string());
+        assert_eq!(absent["commits"], data["commits"]);
+        assert_eq!(absent["pushEndpointId"], data["pushEndpointId"]);
         assert!(local.find_reference("refs/remotes/origin/sibling").is_err());
         for (args, count) in [
             (vec!["history", "-o", "-n", "tracked.txt"], 0),
@@ -814,7 +826,26 @@ mod p5 {
                 count
             );
         }
-        publish.reference("refs/heads/main", sibling, false, "branch created")?;
+        // A sibling contains the local parent, but the new destination does not.
+        publish.reference("refs/heads/main", unrelated, false, "branch created")?;
+        let (code, out, err) = fixture.raw(&auto);
+        assert_eq!(code, 0, "{out} {err}");
+        let present: Value = serde_json::from_str(&out)?;
+        let present = &present["data"];
+        assert_eq!(present["destinationExists"], true);
+        assert_eq!(present["base"], unrelated.to_string());
+        assert_eq!(present["head"], head.to_string());
+        assert_eq!(present["pushEndpointId"], absent["pushEndpointId"]);
+        let (code, out, err) = fixture.raw(&["history", "-o"]);
+        assert_eq!(code, 0, "{out} {err}");
+        let plain: Value = serde_json::from_str(&out)?;
+        assert!(plain["data"].get("destinationExists").is_none());
+        assert_eq!(present["commits"], plain["data"]["commits"]);
+        assert!(present["commits"]
+            .as_array()
+            .ok_or("commits")?
+            .iter()
+            .any(|row| row["commit"] == parent.id().to_string()));
         let (code, out, err) = fixture.raw(&["history", "-o", "-n"]);
         assert_eq!(code, 1, "{out} {err}");
         assert!(out.contains("requires an absent remote branch"), "{out}");
@@ -869,6 +900,8 @@ mod p5 {
             fixture.raw(&["files", "-s", "-p", "-b", "origin/main", "tracked.txt"]);
         assert_eq!(code, 0, "push-endpoint file status failed: {out} {err}");
         let status: Value = serde_json::from_str(&out)?;
+        assert_eq!(status["data"]["head"], parent.id().to_string());
+        assert_eq!(status["data"]["files"][0]["owners"], serde_json::json!([]));
         assert_eq!(status["data"]["remoteTip"], publish_tip.to_string());
         assert_eq!(status["data"]["ahead"], 0);
         assert_eq!(status["data"]["behind"], 1);

@@ -388,7 +388,7 @@ foo on a named stream; the current stream is the implicit context for push/pull.
 | `sd push <branch> [-t <target>]` | publish the current stream to `<branch>` — create it if new, fast-forward if your tip is ahead, else **refuse** and point you to `sd pull <branch>` (push never reconciles). Records `<branch>` as the binding and records explicit or repository-default target provenance. A *different* branch later **retargets**. |
 | `sd push` | publish to the already-bound branch. Binding **unchanged**. Refuses (with guidance) if the stream is unbound. |
 | `sd push -n` | inspect the live destination and return `pushEndpointId`. Return `remoteTip` only if the branch exists. |
-| `sd files -s -p <paths...>` | compare selected file contents with the live push endpoint; return its tip, ahead/behind counts, and endpoint identity without updating tracking refs. |
+| `sd files -s -p <paths...>` | compare selected files with the live push endpoint and return owners, HEAD, binding, tip, divergence, and endpoint identity without updating tracking refs. |
 | `sd push -E <id>` | require the destination from live preview or outgoing history. |
 | `sd push -e <oid\|none>` | verify a caller-supplied expected remote tip; normal publication requires fast-forward ancestry and fails closed on drift. |
 | `sd push -b <remote>/<branch>` | verify the stream binding before fetch/push. |
@@ -419,8 +419,14 @@ by the push destination. This downloads missing branch history without
 updating tracking refs. It does not use tags. `base` remains null. The
 command fails if the destination branch exists or you use `-l` or `-r`.
 
-Run `sd history -o -b origin/main`. Check the destination and outgoing commits
-in `data`. Use `head`, `base`, and `pushEndpointId` from that same result:
+If you do not know whether the branch exists, run `sd history -o -a -b origin/main`.
+Soda reads the advertised branches once and downloads missing history for all
+of them. If `destinationExists` is true, only the destination tip limits the
+range (`base..head`). Otherwise Soda uses the same range as `-o -n`.
+Do not combine `-a` with `-n`, `-l`, or `-r`.
+
+Check the destination and outgoing commits in `data`. Use `head`, `base`,
+and `pushEndpointId` from that same result:
 
 ```text
 sd push -b origin/main -s <head> -e <base> -E <pushEndpointId>
@@ -430,6 +436,19 @@ Use `-e none` if `base` is null. To submit pending edits instead, pass these
 guards to `sd submit -p`. A null or missing ID cannot guard the address.
 Inspect live without `-l` or `-r`. If there is still no ID, stop rather than
 dropping `-E`. On a mismatch, review the new destination before you retry.
+
+For pending edits, inspect the literal paths and publication guards together:
+
+```text
+sd files -s -p -f paths.txt -b origin/main
+sd submit -p -f paths.txt -d "Publish selected edits" -s <head> -b <remote>/<remoteBranch> -e <remoteTip> -E <pushEndpointId>
+```
+
+Review `files[].owners` before the submit. These are file memberships, not a
+lock on the edits. Check `sd chunks` for shared files. Pass the same path list
+and use `-c <cl>` for a named changelist. Use `-e none` for a null `remoteTip`.
+If `pushEndpointId` is null, stop. Add `-0` to both calls for a NUL-delimited list.
+
 After a post-commit push failure, `sd files -s -p <paths...>` can check the selected
 paths and branch divergence against the live publication destination in one
 read. Its `-p` mode is distinct from fetch-oriented `-u`.
