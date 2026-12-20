@@ -1169,6 +1169,54 @@ fn approved_submit_binds_deletion_to_parent_tip_and_endpoint(
 }
 
 #[test]
+fn guarded_batch_persists_only_the_approved_tree() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = RotundaRemoteFixture::new()?;
+    let client = fixture.client();
+    fs::create_dir_all(client.join("nested/sub"))?;
+    fs::write(client.join("nested/sub/new.txt"), b"reviewed")?;
+    fs::remove_file(client.join("a.txt"))?;
+    let paths = Some(b"a.txt\0nested/sub/new.txt".as_slice());
+    let preview = expect_binary_success(
+        &run_sd(&client, &["submit", "-p", "-n", "-f", "-", "-0"], paths)?,
+        "preview batch",
+    )?;
+    let token = preview["approvalToken"].as_str().ok_or("batch approval")?;
+    let publish = || {
+        run_sd(
+            &client,
+            &["submit", "-p", "-A", token, "-f", "-", "-0", "-d", "batch"],
+            paths,
+        )
+    };
+    let rejected = b"unreviewed";
+    fs::write(client.join("nested/sub/new.txt"), rejected)?;
+    let refusal = publish()?;
+    assert_eq!(refusal.status.code(), Some(1));
+    assert!(String::from_utf8(refusal.stdout)?.contains("approval mismatch"));
+    let blob = Oid::hash_object(git2::ObjectType::Blob, rejected)?;
+    assert!(!Repository::open(&client)?.odb()?.exists(blob));
+
+    fs::write(client.join("nested/sub/new.txt"), b"reviewed")?;
+    let receipt = expect_binary_success(&publish()?, "publish reviewed batch")?;
+    let tip = Oid::from_str(
+        submit_record(&receipt)?["commit"]
+            .as_str()
+            .ok_or("commit")?,
+    )?;
+    for repo in [
+        Repository::open(&client)?,
+        Repository::open_bare(&fixture.origin)?,
+    ] {
+        let tree = repo.find_commit(tip)?.tree()?;
+        assert_eq!(tree.id().to_string(), preview["tree"]);
+        let entry = tree.get_path(Path::new("nested/sub/new.txt"))?;
+        assert_eq!(repo.find_blob(entry.id())?.content(), b"reviewed");
+        assert!(tree.get_name("a.txt").is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn approved_submit_rejects_same_path_rewrite() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = RotundaRemoteFixture::new()?;
     let client = fixture.client();
