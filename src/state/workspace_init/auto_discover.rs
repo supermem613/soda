@@ -8,6 +8,90 @@ use git2::{Status, StatusOptions};
 use std::collections::BTreeSet;
 use std::path::Path;
 
+struct ScopedStatusPlan {
+    changes: Vec<(String, git2::Status)>,
+    fallback: Vec<String>,
+}
+
+fn scoped_status_scan_plan(
+    repository: &crate::git_engine::GitRepository,
+    specs: &[String],
+) -> Result<ScopedStatusPlan, CliCommandError> {
+    let mut unique_specs = Vec::<&str>::new();
+    let mut seen_specs = BTreeSet::<String>::new();
+    for spec in specs {
+        if seen_specs.insert(spec.clone()) {
+            unique_specs.push(spec);
+        }
+    }
+    // WHY: Resolving HEAD before the one-path status scan added 14 ms to preview.
+    // One path must use that scan without the read. The read also fails submit when HEAD is not a commit.
+    // Two or more paths still resolve HEAD and use the direct probe.
+    if unique_specs.len() < 2 {
+        return Ok(ScopedStatusPlan {
+            changes: Vec::new(),
+            fallback: unique_specs.into_iter().map(str::to_owned).collect(),
+        });
+    }
+
+    let Some(head) = repository
+        .optional_head_commit()
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?
+    else {
+        return Ok(ScopedStatusPlan {
+            changes: Vec::new(),
+            fallback: unique_specs.into_iter().map(str::to_owned).collect(),
+        });
+    };
+
+    let index = repository
+        .native_repository()
+        .index()
+        .map_err(|error| CliCommandError::Failed(format!("could not read Git index: {error}")))?;
+    let mut probe_specs = Vec::<&str>::new();
+    let mut probe_positions = Vec::<usize>::new();
+    let mut skip_worktree = vec![false; unique_specs.len()];
+    for (position, spec) in unique_specs.iter().enumerate() {
+        if index.get_path(Path::new(spec), 0).is_some_and(|entry| {
+            entry.flags_extended & git2::IndexEntryExtendedFlag::SKIP_WORKTREE.bits() != 0
+        }) {
+            skip_worktree[position] = true;
+        } else {
+            probe_specs.push(spec);
+            probe_positions.push(position);
+        }
+    }
+
+    let mut decisions = vec![None; unique_specs.len()];
+    if !probe_specs.is_empty() {
+        repository
+            .probe_tracked_regular_worktree_statuses(head, &probe_specs, |position, outcome| {
+                let unique_position = probe_positions[position];
+                decisions[unique_position] = match outcome {
+                    Some((_, Some(_))) => Some(Status::WT_MODIFIED),
+                    Some((_, None)) => Some(Status::WT_DELETED),
+                    None => Some(Status::empty()),
+                };
+            })
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    }
+
+    let mut changes = Vec::new();
+    let mut fallback = Vec::new();
+    for (position, spec) in unique_specs.iter().enumerate() {
+        if skip_worktree[position] {
+            fallback.push((*spec).to_owned());
+        } else {
+            match decisions[position] {
+                Some(status) if status.is_empty() => {}
+                Some(status) => changes.push(((*spec).to_owned(), status)),
+                None => fallback.push((*spec).to_owned()),
+            }
+        }
+    }
+    Ok(ScopedStatusPlan { changes, fallback })
+}
+
 pub(crate) fn reconcile_auto_discovered_submit_files(
     context: &WorkspaceContext,
     state: &mut PendingState,
@@ -42,11 +126,14 @@ pub(crate) fn reconcile_auto_discovered_submit_files_scoped(
     let repository = context.repository.native_repository();
     let scoped = pathspecs
         .filter(|specs| !specs.is_empty() && specs.iter().all(|spec| !spec.contains('\0')));
+    let plan = scoped
+        .map(|specs| scoped_status_scan_plan(&context.repository, specs))
+        .transpose()?;
     let mut options = StatusOptions::new();
     options.include_untracked(true).recurse_untracked_dirs(true);
-    if let Some(specs) = scoped {
+    if let Some(plan) = plan.as_ref() {
         options.disable_pathspec_match(true);
-        for spec in specs {
+        for spec in &plan.fallback {
             options.pathspec(spec);
         }
     }
@@ -64,11 +151,18 @@ pub(crate) fn reconcile_auto_discovered_submit_files_scoped(
         options.no_refresh(true);
     }
     let status_repository = fast_repo.as_ref().unwrap_or(repository);
-    let statuses = status_repository
-        .statuses(Some(&mut options))
-        .map_err(|error| {
-            CliCommandError::Failed(format!("could not read worktree status: {error}"))
-        })?;
+    let statuses = if scoped.is_some() && plan.as_ref().is_some_and(|plan| plan.fallback.is_empty())
+    {
+        None
+    } else {
+        Some(
+            status_repository
+                .statuses(Some(&mut options))
+                .map_err(|error| {
+                    CliCommandError::Failed(format!("could not read worktree status: {error}"))
+                })?,
+        )
+    };
     let head_tree = repository.head().and_then(|head| head.peel_to_tree()).ok();
     let mut moved_from_paths = BTreeSet::new();
     let mut untrack_paths = BTreeSet::new();
@@ -90,23 +184,45 @@ pub(crate) fn reconcile_auto_discovered_submit_files_scoped(
     let mut discovered = Vec::new();
     let mut has_staged_or_conflicted = false;
     let mut normalizer = context.repository.worktree_status_normalizer();
-
-    for entry in statuses.iter() {
-        let raw_status = entry.status();
-        if raw_status.intersects(
-            Status::INDEX_NEW
-                | Status::INDEX_MODIFIED
-                | Status::INDEX_DELETED
-                | Status::INDEX_RENAMED
-                | Status::INDEX_TYPECHANGE
-                | Status::CONFLICTED,
-        ) {
-            has_staged_or_conflicted = true;
+    let mut status_entries = Vec::<(String, Status, bool)>::new();
+    let mut direct_paths = BTreeSet::<String>::new();
+    if let Some(plan) = plan.as_ref() {
+        for (path, status) in &plan.changes {
+            let workspace_path = path.replace('\\', "/");
+            let normalized_path = normalize_workspace_path(&workspace_path);
+            if direct_paths.insert(normalized_path) {
+                status_entries.push((workspace_path, *status, false));
+            }
         }
-        let raw_path = entry.path().map_err(|error| {
-            CliCommandError::Failed(format!("could not read Git worktree path: {error}"))
-        })?;
-        let workspace_path = raw_path.replace('\\', "/");
+    }
+    if let Some(statuses) = statuses.as_ref() {
+        for entry in statuses.iter() {
+            let raw_status = entry.status();
+            if raw_status.intersects(
+                Status::INDEX_NEW
+                    | Status::INDEX_MODIFIED
+                    | Status::INDEX_DELETED
+                    | Status::INDEX_RENAMED
+                    | Status::INDEX_TYPECHANGE
+                    | Status::CONFLICTED,
+            ) {
+                has_staged_or_conflicted = true;
+            }
+            let raw_path = entry.path().map_err(|error| {
+                CliCommandError::Failed(format!("could not read Git worktree path: {error}"))
+            })?;
+            let workspace_path = raw_path.replace('\\', "/");
+            let normalized_path = normalize_workspace_path(&workspace_path);
+            if !direct_paths.contains(&normalized_path) {
+                status_entries.push((workspace_path, raw_status, true));
+            }
+        }
+    }
+    if !direct_paths.is_empty() {
+        status_entries.sort_by(|left, right| left.0.cmp(&right.0));
+    }
+
+    for (workspace_path, raw_status, from_git) in status_entries {
         let normalized_path = normalize_workspace_path(&workspace_path);
         if normalized_path == ".sd" || normalized_path.starts_with(".sd/") {
             continue;
@@ -118,7 +234,7 @@ pub(crate) fn reconcile_auto_discovered_submit_files_scoped(
             continue;
         }
         let status = if forced_paths.contains(&normalized_path) {
-            let mut forced = entry.status();
+            let mut forced = raw_status;
             if !forced.intersects(
                 Status::WT_MODIFIED
                     | Status::WT_NEW
@@ -130,9 +246,13 @@ pub(crate) fn reconcile_auto_discovered_submit_files_scoped(
             }
             forced
         } else {
-            normalizer
-                .normalize(Path::new(&workspace_path), entry.status())
-                .map_err(|error| CliCommandError::Failed(error.to_string()))?
+            if from_git {
+                normalizer
+                    .normalize(Path::new(&workspace_path), raw_status)
+                    .map_err(|error| CliCommandError::Failed(error.to_string()))?
+            } else {
+                raw_status
+            }
         };
         if !status.intersects(
             Status::WT_NEW
@@ -307,3 +427,7 @@ pub(crate) fn reconcile_auto_discovered_files_with_forced_lock(
             })
     })
 }
+
+#[cfg(test)]
+#[path = "auto_discover_tests.rs"]
+mod tests;
