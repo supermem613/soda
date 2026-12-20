@@ -15,6 +15,7 @@ Flags
 - -r <rev|none>: Explicit outgoing base revision; none has no base.
 - -l: Disable live remote fetch and use the local remote-tracking ref.
 - -b <remote>/<branch>: Require the resolved outgoing remote and branch binding.
+- -B: Require an actual stored or tracked publication binding. Live only; supports -n or -a, not -r or -l.
 - -f <file|->: Read literal repository path filters from a file or stdin.
 - -0: Read -f input as NUL-delimited paths.
 
@@ -27,6 +28,7 @@ Examples
 - sd history -o -l
 - sd history -o -r none
 - sd history -o -b origin/main
+- sd history -o -B -a
 - sd history -o -f - -0
 - sd history -o src/... pkg/*.rs
 
@@ -35,6 +37,9 @@ Critical cases
 - -o returns full outgoing history, including merge commits, with per-file blobOid, sha256, and optional crlfSha256.
 - -o -a reports destinationExists from the same live snapshot as base. Do not combine -a with -n, -r or -l.
 - -o -n requires an absent destination branch and cannot use -r or -l. Plain -o includes all local history for an absent branch.
+- -o -B requires an actual stored or tracked publication binding and uses live observation only. It supports -n or -a, not -r or -l, and never infers a destination.
+- Bound history returns headState (unborn or present), nullable head, and destinationExists from the same observation.
+- Publication inspections and refusals use detail.code: unbound, unborn, refused, or inspectionFailed.
 - -r <rev|none> selects the outgoing base; none means no base, while -l disables live fetching.
 - -l cannot be combined with -r, and -0 requires -f.
 - -b <remote>/<branch> validates the resolved outgoing binding.

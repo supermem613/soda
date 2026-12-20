@@ -1,6 +1,6 @@
 [package]
 name = "soda-rs"
-version = "1.24.0"
+version = "1.25.0"
 edition = "2021"
 license = "MIT"
 autotests = false
@@ -63,13 +63,14 @@ sys-locale = "=0.3.2"
 sysinfo = { version = "0.39.6", default-features = false, features = ["system"] }
 uuid = { version = "1", features = ["v4"] }
 unicode-normalization = "0.1"
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls"] }
 url = "=2.5.8"
 whoami = "=2.1.3"
 zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
-rcgen = "0.13"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rcgen = { version = "0.13", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 soda-test-support = { path = "tests/support" }
 
 [target.'cfg(windows)'.dependencies]

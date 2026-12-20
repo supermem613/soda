@@ -763,6 +763,8 @@ mod p5 {
     #[test]
     fn p5_new_ref_history_excludes_live_sibling_ancestry() -> TestResult {
         let fixture = OracleFixture::new("p5-new-ref-history")?;
+        let (code, out, err) = fixture.raw(&["stream", "bind", "origin/main"]);
+        assert_eq!(code, 0, "{out} {err}");
         let local = Repository::open(&fixture.root)?;
         let publish_path = fixture.base.join("publish.git");
         let publish = git2::build::RepoBuilder::new()
@@ -812,6 +814,13 @@ mod p5 {
         assert_eq!(data["commits"][0]["commit"], head.to_string());
         assert_eq!(absent["commits"], data["commits"]);
         assert_eq!(absent["pushEndpointId"], data["pushEndpointId"]);
+        let (code, out, err) =
+            fixture.raw(&["files", "-s", "-p", "-B", "-H", "tracked.txt", "new.txt"]);
+        assert_eq!(code, 0, "{out} {err}");
+        let shared: Value = serde_json::from_str(&out)?;
+        assert_eq!(shared["data"]["commits"], absent["commits"]);
+        assert_eq!(shared["data"]["pushEndpointId"], absent["pushEndpointId"]);
+        assert_eq!(shared["data"]["destinationExists"], false);
         assert!(local.find_reference("refs/remotes/origin/sibling").is_err());
         for (args, count) in [
             (vec!["history", "-o", "-n", "tracked.txt"], 0),
@@ -913,7 +922,10 @@ mod p5 {
         assert_eq!(code, 0, "{out} {err}");
         let (code, out, err) = fixture.raw(&["files", "-s", "-p", "-B", "tracked.txt"]);
         assert_eq!(code, 0, "{out} {err}");
-        assert_eq!(serde_json::from_str::<Value>(&out)?["data"], status["data"]);
+        let mut bound = status["data"].clone();
+        bound["headState"] = serde_json::json!("present");
+        bound["destinationExists"] = serde_json::json!(true);
+        assert_eq!(serde_json::from_str::<Value>(&out)?["data"], bound);
 
         let tracking_tip = local.refname_to_id("refs/remotes/origin/main")?;
         assert_eq!(tracking_tip, parent.id());

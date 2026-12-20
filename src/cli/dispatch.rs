@@ -675,6 +675,7 @@ pub(super) fn run_workspace_command(
         "history" => crate::history::run(args, repo_root).map_err(|error| match error {
             crate::history::HistoryError::Invalid(message) => CliCommandError::Invalid(message),
             crate::history::HistoryError::Failed(message) => CliCommandError::Failed(message),
+            crate::history::HistoryError::Publication(error) => publication_error(error),
         }),
         "hooks" => crate::hooks::run_hooks(args, repo_root).map_err(|error| match error {
             crate::hooks::HooksCommandError::Invalid(message) => CliCommandError::Invalid(message),
@@ -721,6 +722,7 @@ pub(super) fn run_workspace_command(
         "files" => crate::files::run(args, repo_root).map_err(|error| match error {
             crate::files::FilesError::Invalid(message) => CliCommandError::Invalid(message),
             crate::files::FilesError::Failed(message) => CliCommandError::Failed(message),
+            crate::files::FilesError::Publication(error) => publication_error(error),
         }),
         "labels" => crate::labels::run(args, repo_root).map_err(|error| match error {
             crate::labels::LabelsError::Invalid(message) => CliCommandError::Invalid(message),
@@ -757,6 +759,9 @@ pub(super) fn run_workspace_command(
             }
             crate::remote_sync::RemoteSyncError::Failed(message) => {
                 CliCommandError::Failed(message)
+            }
+            error @ crate::remote_sync::RemoteSyncError::Publication(..) => {
+                publication_error(error)
             }
             crate::remote_sync::RemoteSyncError::SidequestsDisabled => {
                 CliCommandError::FailedWithDetail {

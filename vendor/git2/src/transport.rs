@@ -75,6 +75,9 @@ impl<T: Read + Write + Send + 'static> SmartSubtransportStream for T {}
 
 type TransportFactory = dyn Fn(&Remote<'_>) -> Result<Transport, Error> + Send + Sync + 'static;
 
+/// A connection-scoped transport constructor.
+pub type Factory = fn(&Remote<'_>) -> Result<Transport, Error>;
+
 /// Boxed data payload used for registering new transports.
 ///
 /// Currently only contains a field which knows how to create transports.
@@ -202,6 +205,30 @@ extern "C" fn transport_factory(
     owner: *mut raw::git_remote,
     param: *mut c_void,
 ) -> c_int {
+    create_transport(out, owner, |remote| {
+        let data = unsafe { &*(param as *const TransportData) };
+        (data.factory)(remote)
+    })
+}
+
+pub(crate) extern "C" fn connection_factory(
+    out: *mut *mut raw::git_transport,
+    owner: *mut raw::git_remote,
+    param: *mut c_void,
+) -> c_int {
+    // The payload belongs to RemoteCallbacks for the lifetime of the connection.
+    let callbacks = unsafe { &*(param as *const crate::RemoteCallbacks<'_>) };
+    match callbacks.transport {
+        Some(factory) => create_transport(out, owner, factory),
+        None => -1,
+    }
+}
+
+fn create_transport(
+    out: *mut *mut raw::git_transport,
+    owner: *mut raw::git_remote,
+    factory: impl FnOnce(&Remote<'_>) -> Result<Transport, Error> + std::panic::UnwindSafe,
+) -> c_int {
     struct Bomb<'a> {
         remote: Option<Remote<'a>>,
     }
@@ -216,8 +243,7 @@ extern "C" fn transport_factory(
         let remote = Bomb {
             remote: Some(Binding::from_raw(owner)),
         };
-        let data = &mut *(param as *mut TransportData);
-        match (data.factory)(remote.remote.as_ref().unwrap()) {
+        match factory(remote.remote.as_ref().unwrap()) {
             Ok(mut transport) => {
                 *out = transport.raw;
                 transport.owned = false;

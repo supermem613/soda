@@ -425,6 +425,18 @@ of them. If `destinationExists` is true, only the destination tip limits the
 range (`base..head`). Otherwise Soda uses the same range as `-o -n`.
 Do not combine `-a` with `-n`, `-l`, or `-r`.
 
+Use `sd history -o -B -a` to require a stored stream binding or branch
+tracking. `-B` also works with live `-o` or `-o -n`, not `-l` or `-r`.
+An unbound read stops before network access (`detail.code: unbound`).
+A failed remote read (`inspectionFailed`) does not prove branch absence.
+
+For recovery, use `sd files -s -p -B -H -f paths.txt`. This returns `files`
+and full-history `commits` for the same paths from one observation of the
+push destination. Either name of a rename matches. A new branch excludes
+ancestry on sibling branches. Soda does not update tracking refs. Omit `-H`
+for file comparisons only. If a deletion is absent locally, check `remoteExists`
+before you clear it. A remote commit can restore the file.
+
 Check the destination and outgoing commits in `data`. Use `head`, `base`,
 and `pushEndpointId` from that same result:
 
@@ -446,7 +458,9 @@ sd submit -p -A <approvalToken> -f paths.txt -d "Publish reviewed edits"
 
 Review `data.files`, `tree`, and the destination before you use `data.approvalToken`.
 List both names of each move with exact case. Use `-0` on both commands for
-NUL-separated paths. Soda skips `unchanged` and `ignored` paths. A `refused`
+NUL-separated paths. Soda skips `unchanged`, `ignored`, and `alreadyAbsent`
+paths. `alreadyAbsent` means no owner and no file in HEAD or the worktree.
+Check `worktreeExists` and, for regular no-op files, `worktreeSha256`. A `refused`
 path, including a partial move or a file with a named owner, prevents approval
 of the entire list. If nothing is included, the token is also null.
 
@@ -460,6 +474,27 @@ If the push fails after commit, check `detail.submit` and retry only the push.
 Both commands require a stored stream binding or configured branch tracking.
 Use `sd files -s -p -B -f paths.txt` for the same rule without preparing a
 commit. An `origin` remote alone is not a binding.
+
+For a bound branch with no local commit (`headState: unborn`, `head: null`)
+and no destination branch (`destinationExists: false`), use both guards:
+
+```text
+sd submit -p -n -s none -e none -f paths.txt
+sd submit -p -A <approvalToken> -s none -e none -f paths.txt -d "First commit"
+```
+
+If either branch appears before approval, review again. The first commit has
+`parents: []` and only the approved `committedPaths`. For a local commit that
+already exists and a new remote branch, use `-s <oid> -e none` instead.
+
+For strict HTTP(S) publication, set `noRedirects = true` in the `[soda]`
+section of Git configuration before inspection. This rejects all redirects,
+including port and path changes on the same host, for publication reads and
+writes. The endpoint ID binds this setting. Inspect again if you change it.
+Strict mode uses direct smart HTTP with rustls and public trust roots. It
+does not use native credential callbacks or retry through the default client.
+Use the final URL. This checks the request destination, not repository identity.
+The default transport and pull/clone behavior do not change.
 
 For a named changelist or a check that does not guard file contents:
 

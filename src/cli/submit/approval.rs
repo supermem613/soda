@@ -7,7 +7,10 @@ pub(super) fn failed(error: impl std::fmt::Display) -> CliCommandError {
 }
 
 pub(super) fn mismatch() -> CliCommandError {
-    failed("submit approval mismatch; review 'sd submit -p -n -f <file|->' again")
+    publication_error(crate::remote_sync::RemoteSyncError::Publication(
+        "refused",
+        "submit approval mismatch; review 'sd submit -p -n -f <file|->' again".to_owned(),
+    ))
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -60,9 +63,13 @@ pub(super) fn scope(
         .filter(|(file, path, _)| file.action == "edit" && requested.contains(path))
         .map(|(_, path, _)| path.as_str())
         .collect::<Vec<_>>();
-    let unchanged =
+    let head = context.repository.optional_head_commit().map_err(failed)?;
+    let unchanged = if head.is_some() {
         crate::reconcile::phantom_dirty_paths_for_candidates(&context.repository, &edits)
-            .map_err(failed)?;
+            .map_err(failed)?
+    } else {
+        Default::default()
+    };
     for path in paths {
         let key = normalize_workspace_path(path);
         let mut names = owners.get(&key).cloned().unwrap_or_default();
@@ -81,9 +88,11 @@ pub(super) fn scope(
             }
             if !complete || (path != after && Some(path) != before.as_ref()) {
                 row["reason"] = json!("incomplete move or non-exact path");
+                row["code"] = json!("incompleteMoveOrAlias");
                 "refused"
             } else if names.iter().any(|name| *name != DEFAULT_CHANGELIST) {
                 row["reason"] = json!("named changelist ownership");
+                row["code"] = json!("namedOwnership");
                 "refused"
             } else if unchanged.contains(path) {
                 "unchanged"
@@ -92,20 +101,46 @@ pub(super) fn scope(
                 "included"
             }
         } else if !names.is_empty() {
+            row["code"] = json!("pendingOwnership");
             "refused"
         } else if context.repository.is_path_ignored(path).map_err(failed)? {
             "ignored"
-        } else if context
-            .repository
-            .read_head_file_mode(path)
+        } else if head
+            .map(|oid| context.repository.read_file_mode_at(oid, path))
+            .transpose()
             .map_err(failed)?
-            != crate::git_engine::GitFileMode::Missing
+            .is_some_and(|mode| mode != crate::git_engine::GitFileMode::Missing)
         {
             "unchanged"
+        } else if context
+            .repository
+            .read_worktree_file_mode(path)
+            .map_err(failed)?
+            == crate::git_engine::GitFileMode::Missing
+        {
+            row["worktreeExists"] = json!(false);
+            "alreadyAbsent"
         } else {
             row["reason"] = json!("not a submit file");
+            row["code"] = json!("notSubmitFile");
             "refused"
         };
+        if matches!(status, "unchanged" | "ignored") {
+            use crate::git_engine::GitFileMode;
+            let mode = context
+                .repository
+                .read_worktree_file_mode(path)
+                .map_err(failed)?;
+            row["worktreeExists"] = json!(mode != GitFileMode::Missing);
+            if matches!(mode, GitFileMode::Regular | GitFileMode::Executable) {
+                let raw = context
+                    .repository
+                    .read_worktree_bytes(path)
+                    .map_err(failed)?
+                    .ok_or_else(mismatch)?;
+                row["worktreeSha256"] = json!(digest(&raw));
+            }
+        }
         scope.refused |= status == "refused";
         row["status"] = json!(status);
         row["owners"] = json!(names);
@@ -149,12 +184,13 @@ impl Scope {
         tree: Option<Oid>,
     ) -> Result<Value, CliCommandError> {
         let remote = destination.ok_or_else(mismatch)?;
-        let head = head.ok_or_else(mismatch)?;
-        if context.repository.optional_head_commit().map_err(failed)? != Some(head) {
+        if context.repository.optional_head_commit().map_err(failed)? != head {
             return Err(failed("source HEAD mismatch during approval"));
         }
         let mut result = json!({
-            "head": head.to_string(),
+            "head": head.map(|oid|oid.to_string()),
+            "headState": if head.is_some() {"present"} else {"unborn"},
+            "sourceRef": context.repository.info().head_name,
             "tree": tree.map(|oid| oid.to_string()),
             "remote": remote.remote,
             "remoteBranch": remote.branch,
@@ -166,12 +202,16 @@ impl Scope {
         let token = tree.map(|_| digest(result.to_string().as_bytes()));
         result["approvalToken"] = json!(token);
         result["pushEndpoint"] = json!(remote.display_url());
-        let (ahead, behind) = match remote.tip {
-            Some(tip) => context.repository.ahead_behind(head, tip).map_err(failed)?,
-            None => (
+        let (ahead, behind) = match (head, remote.tip) {
+            (Some(head), Some(tip)) => {
+                context.repository.ahead_behind(head, tip).map_err(failed)?
+            }
+            (Some(head), None) => (
                 crate::remote_sync::commit_count_from_root(context, head).map_err(failed)?,
                 0,
             ),
+            (None, None) => (0, 0),
+            (None, Some(_)) => return Err(mismatch()),
         };
         result["ahead"] = json!(ahead);
         result["behind"] = json!(behind);

@@ -14,6 +14,7 @@ pub(crate) struct PublicationEndpoint {
     pub(crate) split: bool,
     pub(crate) id: Option<String>,
     guarded: bool,
+    pub(crate) no_redirects: bool,
     pub(crate) local_lease: Option<Oid>,
 }
 
@@ -35,6 +36,7 @@ impl PublicationEndpoint {
             split,
             id,
             guarded: false,
+            no_redirects: false,
             local_lease: None,
         })
     }
@@ -48,14 +50,14 @@ impl PublicationEndpoint {
     }
 
     fn check_transport(&self, address: &str) -> Result<(), GitRepositoryError> {
-        if self.id.is_some() && self.id != endpoint_id(address) {
+        if self.id.is_some() && self.id != self.transport_id(address) {
             return Err(endpoint_changed());
         }
         Ok(())
     }
 }
 
-fn endpoint_id(address: &str) -> Option<String> {
+pub(super) fn endpoint_id(address: &str) -> Option<String> {
     let mut digest = Sha256::new();
     if let Some((scheme, rest)) = address.split_once("://") {
         // A query can select a different repository or carry credentials. Never
@@ -1767,8 +1769,9 @@ fn fetch_remote_with_provider(
     }
     let failure = Rc::new(RefCell::new(None));
     let provider = provider.map(|provider| Rc::new(RefCell::new(provider)));
-    let callbacks =
+    let mut callbacks =
         authentication_callbacks(provider.clone(), Rc::clone(&failure), trust, trace.clone());
+    strict_http::configure(inspection, &mut callbacks);
     let mut options = FetchOptions::new();
     options.remote_callbacks(callbacks);
     // libgit2's None blocks off-host redirects, not changes on the same host.
@@ -1903,6 +1906,7 @@ pub(super) fn push_remote_with_provider(
     let provider = provider.map(|provider| Rc::new(RefCell::new(provider)));
     let mut callbacks =
         authentication_callbacks(provider.clone(), Rc::clone(&failure), trust, trace.clone());
+    strict_http::configure(endpoint, &mut callbacks);
     let ref_trace = trace.clone();
     callbacks.push_update_reference(move |reference, status| {
         if let Some(trace) = &ref_trace {

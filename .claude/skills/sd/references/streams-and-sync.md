@@ -139,6 +139,12 @@ lock file contents or ownership. Add `-B` to `files -s -p` to require a stored
 binding or configured branch tracking instead of inferring `origin`. To guard
 the edits themselves, use the [submit preview and approval token](changelists-and-commits.md).
 
+For a mixed retry, run `sd files -s -p -B -H -f <file|-> [-0]`. Compare
+`files` and filtered `commits` from one live read. Do not clear a deletion
+if `remoteExists` is true, even if preview reports `alreadyAbsent`. Omit
+`-H` if you do not need history. `unbound` and `inspectionFailed` in
+`detail.code` are failures, not evidence of an absent destination.
+
 To publish only to the destination you reviewed:
 
 1. Inspect `sd push -n` (`data[0]`) or live `sd history -o` (`data`). Check
@@ -166,7 +172,10 @@ To publish only to the destination you reviewed:
   It refuses unless the binding matches the supplied remote and branch.
 - `-E` checks the Git address after URL rewrites, before server redirects.
   It blocks HTTP(S) redirects to other hosts. A redirect can still change the
-  path or port on the same host. Prefer the final URL.
+  path or port on the same host by default. Set `soda.noRedirects=true`
+  in Git configuration before inspection to reject all HTTP(S) redirects
+  for publication. This mode uses direct smart HTTP without native credential
+  callbacks. Inspect again if the policy changes. Prefer the final URL.
 - For a local path or `file://` URL, check the resolved directory on a
   mismatch. A link can point to a different directory without a URL change.
   Guarded writes (`-s`, `-e`, `-b`, `-E`, or `push -f`) require Git on `PATH`

@@ -42,12 +42,14 @@ struct StreamState {
 pub enum HistoryError {
     Invalid(String),
     Failed(String),
+    Publication(crate::remote_sync::RemoteSyncError),
 }
 
 impl fmt::Display for HistoryError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Invalid(error) | Self::Failed(error) => formatter.write_str(error),
+            Self::Publication(error) => error.fmt(formatter),
         }
     }
 }
@@ -315,6 +317,7 @@ fn parse_oid(name: &str, field: &str, value: &str) -> Result<Oid, HistoryError> 
 #[derive(Debug, Default)]
 struct HistoryArgs {
     outgoing: bool,
+    bound_only: bool,
     automatic: bool,
     new_branch: bool,
     maximum: Option<usize>,
@@ -344,6 +347,7 @@ fn parse_history_args(args: &[String]) -> Result<HistoryArgs, HistoryError> {
                 }
             }
             "-o" => parsed.outgoing = true,
+            "-B" => parsed.bound_only = true,
             "-a" => parsed.automatic = true,
             "-n" => parsed.new_branch = true,
             "-r" => {
@@ -394,6 +398,11 @@ fn parse_history_args(args: &[String]) -> Result<HistoryArgs, HistoryError> {
         }
         index += 1;
     }
+    if parsed.bound_only && (!parsed.outgoing || parsed.local_only || parsed.revision.is_some()) {
+        return Err(HistoryError::Invalid(
+            "-B requires live -o without -l or -r".to_owned(),
+        ));
+    }
     if parsed.automatic
         && (!parsed.outgoing || parsed.new_branch || parsed.local_only || parsed.revision.is_some())
     {
@@ -419,16 +428,19 @@ fn run_outgoing(args: HistoryArgs, requested_root: &Path) -> Result<Value, Histo
         return Err(HistoryError::Invalid("-0 requires -f <file|->".to_owned()));
     }
 
-    let repository = GitRepository::discover(requested_root)
-        .map_err(|error| HistoryError::Failed(error.to_string()))?;
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| HistoryError::Failed("system clock is before Unix epoch".to_owned()))?
         .as_millis()
         .to_string();
-    let context =
-        crate::workspace_init::cli_workspace_from_repository(repository, timestamp.clone())
+    let context = if args.bound_only {
+        crate::workspace_init::readonly_workspace(requested_root)
+    } else {
+        let repository = GitRepository::discover(requested_root)
             .map_err(|error| HistoryError::Failed(error.to_string()))?;
+        crate::workspace_init::cli_workspace_from_repository(repository, timestamp.clone())
+    }
+    .map_err(|error| HistoryError::Failed(error.to_string()))?;
     let repository = &context.repository;
     let source = if args.revision.is_some() {
         TipSource::Explicit
@@ -441,9 +453,14 @@ fn run_outgoing(args: HistoryArgs, requested_root: &Path) -> Result<Value, Histo
     } else {
         TipSource::Push
     };
-    let resolved: ResolvedRemoteTip =
-        resolve_remote_tip_with_context(&context, &timestamp, args.binding.as_deref(), source)
-            .map_err(|error| HistoryError::Failed(error.to_string()))?;
+    let resolved: ResolvedRemoteTip = resolve_remote_tip_with_context(
+        &context,
+        &timestamp,
+        args.binding.as_deref(),
+        source,
+        args.bound_only,
+    )
+    .map_err(HistoryError::Publication)?;
 
     let base = match args.revision.as_deref() {
         None => resolved.tip,
@@ -508,18 +525,58 @@ fn run_outgoing(args: HistoryArgs, requested_root: &Path) -> Result<Value, Histo
     }
 
     let filter_fn = |path: &str| filters.iter().any(|filter| filter.matches(path));
-    let commits = repository
-        .list_outgoing_commits_full_history_filtered(
-            base.into_iter().chain(resolved.sibling_heads),
-            resolved.head,
-            args.maximum,
-            if filters.is_empty() {
-                None
-            } else {
-                Some(&filter_fn)
-            },
-        )
-        .map_err(|error| HistoryError::Failed(error.to_string()))?;
+    let commits = outgoing_commits(
+        repository,
+        &resolved,
+        base,
+        args.maximum,
+        if filters.is_empty() {
+            None
+        } else {
+            Some(&filter_fn)
+        },
+    )
+    .map_err(|error| HistoryError::Failed(error.to_string()))?;
+    let mut result = json!({
+        "head": resolved.head.map(|oid| oid.to_string()),
+        "base": base.map(|oid| oid.to_string()),
+        "remote": resolved.remote,
+        "remoteBranch": resolved.branch,
+        "pushEndpoint": resolved.push_endpoint,
+        "pushEndpointId": resolved.push_endpoint_id,
+        "fullHistory": true,
+        "commits": commits,
+    });
+    if args.automatic || args.bound_only {
+        result["destinationExists"] = json!(resolved.tip.is_some());
+    }
+    if args.bound_only {
+        result["headState"] = json!(if resolved.head.is_some() {
+            "present"
+        } else {
+            "unborn"
+        });
+    }
+    Ok(result)
+}
+
+pub(crate) fn outgoing_commits(
+    repository: &GitRepository,
+    resolved: &ResolvedRemoteTip,
+    base: Option<Oid>,
+    maximum: Option<usize>,
+    filter: Option<&dyn Fn(&str) -> bool>,
+) -> Result<Vec<Value>, GitRepositoryError> {
+    let Some(head) = resolved.head else {
+        return Ok(Vec::new());
+    };
+    let commits = repository.list_outgoing_commits_full_history_filtered(
+        base.into_iter()
+            .chain(resolved.sibling_heads.iter().copied()),
+        head,
+        maximum,
+        filter,
+    )?;
 
     let commit_values = commits
         .into_iter()
@@ -552,20 +609,7 @@ fn run_outgoing(args: HistoryArgs, requested_root: &Path) -> Result<Value, Histo
         })
         .collect::<Vec<_>>();
 
-    let mut result = json!({
-        "head": resolved.head.to_string(),
-        "base": base.map(|oid| oid.to_string()),
-        "remote": resolved.remote,
-        "remoteBranch": resolved.branch,
-        "pushEndpoint": resolved.push_endpoint,
-        "pushEndpointId": resolved.push_endpoint_id,
-        "fullHistory": true,
-        "commits": commit_values,
-    });
-    if args.automatic {
-        result["destinationExists"] = json!(resolved.tip.is_some());
-    }
-    Ok(result)
+    Ok(commit_values)
 }
 
 fn parse_args(args: &[String]) -> Result<Option<usize>, HistoryError> {

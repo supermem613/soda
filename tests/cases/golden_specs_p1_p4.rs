@@ -1685,6 +1685,7 @@ fn p3_files_push_preview_preserves_split_owners() -> TestResult {
     let before = P3Snapshot::capture(&fixture)?;
     let scope = fixture.sd_json(&["submit", "-p", "-n", "-f", "paths.txt"])?;
     assert_eq!(scope["files"][0]["status"], "refused");
+    assert_eq!(scope["files"][0]["code"], "namedOwnership");
     assert_eq!(
         scope["files"][0]["owners"],
         serde_json::json!(["default", "named"])
@@ -1697,6 +1698,11 @@ fn p3_files_push_preview_preserves_split_owners() -> TestResult {
     assert_eq!(row["changelist"], "named");
     assert_eq!(preview["head"], fixture.head_id()?);
     assert_eq!(preview.get("remoteTip"), Some(&Value::Null));
+    assert_eq!(preview["destinationExists"], false);
+    assert!(preview.get("commits").is_none());
+    let bound = fixture.sd_json(&["history", "-o", "-B", "-a"])?;
+    assert_eq!(bound["head"], preview["head"]);
+    assert_eq!(bound["pushEndpointId"], preview["pushEndpointId"]);
     before.check_unchanged(&P3Snapshot::capture(&fixture)?, &fixture)?;
     Ok(())
 }
@@ -2232,11 +2238,17 @@ fn p3_history_auto_requires_live_outgoing_only() -> TestResult {
         &["history", "-o", "-a", "-l"],
         &["history", "-o", "-a", "-r", "none"],
         &["history", "-o", "-n", "-a"],
+        &["history", "-o", "-B", "-l"],
+        &["history", "-o", "-B", "-r", "none"],
     ] {
         let (code, out, err) = fixture.sd_raw(args);
         assert_eq!(code, 1, "{args:?}: {out} {err}");
         assert!(
-            out.contains("-a requires live -o without -n, -l or -r"),
+            out.contains(if args.contains(&"-B") {
+                "-B requires live -o without -l or -r"
+            } else {
+                "-a requires live -o without -n, -l or -r"
+            }),
             "{out}"
         );
     }

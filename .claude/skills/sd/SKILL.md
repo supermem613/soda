@@ -85,8 +85,8 @@ VCS). Guard tests: `node --test scripts/vcs-mode.test.mjs` and
 | `git fetch` / `pull` / `push` / sync | `sd pull -e` / `sd pull` / `sd push [-n] [-s <oid>] [-e <oid\|none>] [-b <remote>/<branch>] [-E <id>]` / `sd sync`. Pass the `pushEndpointId` from `sd push -n` or live `sd history -o` to `-E` to require the inspected destination. |
 | `git merge <branch>` | `sd merge <stream>` / `sd merge ancestry -d "..." <remote>/<branch>` |
 | `git stash` / `stash pop` | `sd shelf save [cl]` / `sd shelf restore [id]` |
-| `git log` / `show` / `diff` / `blame` | `sd history [-m <count>]` or `sd history -o [-r/-l/-b/-f/-0] [paths...]` for outgoing history. Use `sd history -o -a` to inspect either branch state in one call. `sd history -o -n` requires a new branch. / `sd describe` / `sd diff [-v stat\|patch\|full]` / `sd filelog` / `sd annotate` / `sd print` |
-| `git ls-files <pattern>` | `sd files [patterns...]` or `sd files -s <paths...>` (or `-f <file>`) for batch status. Compare with `-u` for fetch. Use `sd files -s -p -f <file>` for literal paths, owners, and publication guards. Add `-B` to require a binding. |
+| `git log` / `show` / `diff` / `blame` | `sd history [-m <count>]` or `sd history -o [-r/-l/-b/-f/-0] [paths...]` for outgoing history. Use `sd history -o -B -a` for either branch state without destination inference. `sd history -o -n` requires a new branch. / `sd describe` / `sd diff [-v stat\|patch\|full]` / `sd filelog` / `sd annotate` / `sd print` |
+| `git ls-files <pattern>` | `sd files [patterns...]` or `sd files -s <paths...>` (or `-f <file>`) for batch status. Compare with `-u` for fetch. Use `sd files -s -p -B -f <file>` for bound publication checks. Add `-H` for outgoing commits from the same read. |
 | `git tag` | `sd label [-d "<msg>"] <name>` / `sd labels` |
 | `git rev-parse` | `sd status` (`head`, `branch`, `repoRoot`) / `sd describe <ref>` |
 
