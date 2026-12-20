@@ -1847,25 +1847,6 @@ mod tests {
     }
 
     #[test]
-    fn windows_install_wrapper_targets_existing_build_install_script() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("xtask has a repository parent");
-        for script in ["build.cmd", "test.cmd", "build-install.cmd", "install.cmd"] {
-            assert!(
-                root.join(script).is_file(),
-                "expected root Windows script {script} to exist"
-            );
-        }
-        let install_cmd =
-            fs::read_to_string(root.join("install.cmd")).expect("read root install.cmd");
-        assert!(
-            install_cmd.contains("build-install.cmd"),
-            "install.cmd must delegate to build-install.cmd, got: {install_cmd}"
-        );
-    }
-
-    #[test]
     fn clean_cargo_command_strips_inherited_cargo_run_package_env_vars() {
         let cmd = super::clean_cargo_command();
         let removed: Vec<&std::ffi::OsStr> = cmd

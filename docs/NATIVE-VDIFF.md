@@ -3,8 +3,8 @@
 ## Local Windows package
 
 This is a local development artifact, not a release, full-parity result or
-full-CI result. Build from the repository root with `build.cmd`, which runs
-`cargo build --release --locked`. The executable is
+full-CI result. Run `cargo build --release --locked` from the repository root.
+The executable is
 `target\release\sd.exe`. A local package contains `sd.exe`, `LICENSE`
 and this document as `NATIVE-VDIFF.md`. Keep the package receipt with the
 artifact. It identifies the exact executable, archive contents and checks.

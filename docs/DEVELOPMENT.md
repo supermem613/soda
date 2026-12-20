@@ -17,7 +17,7 @@ For a new Build Tools installation, you can use winget:
 winget install --id Microsoft.VisualStudio.2022.BuildTools -e --source winget --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
 ```
 
-For an ARM64 Rust target, also select the ARM64 MSVC build tools in Visual Studio Installer. After installation, open a new terminal and rerun `build-install.cmd`. A `link.exe not found` error indicates that the MSVC linker is missing or not discoverable.
+For an ARM64 Rust target, also select the ARM64 MSVC build tools in Visual Studio Installer. After installation, open a new terminal and rerun `cargo install --path . --locked --bin sd --force`. A `link.exe not found` error indicates that the MSVC linker is missing or not discoverable.
 
 ## Build, test, and install
 
@@ -44,13 +44,13 @@ if ! cargo fmt --all -- --check; then
 fi
 ```
 
-### Windows helper scripts
+### Install from source
 
-On Windows, batch helpers wrap the common Cargo commands from the repository root (or by full path from another directory):
+From the repository root:
 
-- `build.cmd` builds the release binary at `target\release\sd.exe`.
-- `test.cmd` runs `cargo xtask ci` and forwards extra `xtask ci` arguments.
-- `build-install.cmd` (or `install.cmd`, which delegates to it) installs `sd.exe` for the current account via `cargo install --path . --locked --bin sd --force`.
+```bash
+cargo install --path . --locked --bin sd --force
+```
 
 Cargo installs `sd.exe` into `%USERPROFILE%\.cargo\bin` (or the configured Cargo install root's `bin` directory). Ensure that directory is on `PATH`.
 
