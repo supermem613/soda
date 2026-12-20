@@ -291,6 +291,9 @@ fn review_submits_the_selected_changelist_through_native_commit() {
             .content(),
         b"after\n"
     );
+    // The repository can keep the submitted pack mapped until it is dropped.
+    drop(head);
+    drop(repository);
     fs::remove_dir_all(root).expect("remove review fixture");
 }
 

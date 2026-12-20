@@ -32,6 +32,8 @@ cargo xtask ci
 
 `cargo xtask lint` runs the fast static CI prefix (`check-test-targets`, `check-catalogs`, `rustfmt`, Clippy `-D warnings`, and all `tools/soda-lints` profiles) without executing the full test suite. Run it before every `sd submit`. `cargo xtask ci` is the authoritative native gate that adds the full workspace test suite on top of `cargo xtask lint`.
 
+After the final submit and before pushing to `main`, run `sd pull -e` from the stream bound to `origin/main`, then run `cargo ci-main`. It checks protected files and spec drift from `origin/main` to `HEAD` before it runs `cargo xtask ci`. A worktree-only check cannot see already-submitted changes. To replay a previous push at its tip, pass the old tip as `cargo ci-main <base>`.
+
 ### Local pre-commit hook guard
 
 `sd submit` executes `.git/hooks/pre-commit` when present. To block unformatted Rust changes automatically before every commit, write an executable `.git/hooks/pre-commit` script:

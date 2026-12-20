@@ -7,7 +7,7 @@ Follow this path for every change in Soda. Machine-enforced rules live in code (
 1. **VCS discipline**: Use `sd` for all version control (`sd status`, `sd assign -c <cl> <files...>`, `sd chunk -c <cl> <file>:<start>-<end>`). Never run raw `git` or add `Co-authored-by`.
 2. **Golden proofs green**: Any change touching a golden path passes its formal oracle spec, seeded E2E test, and boundary fuzz suite. Any change touching `core_paths` passes the full suite.
 3. **Drift lock clean**: Any edit to a path's `drift_watch_files` must update its corresponding spec module in the same change set so `check-golden-paths` passes.
-4. **Gates green**: `cargo xtask lint` passes before `sd submit`; `cargo xtask ci` passes before pushing `main`. When `extensions/` changes, also run its suites (`extensions/obsidian`, `extensions/vscode`, `extensions/copilot-cli`).
+4. **Gates green**: `cargo xtask lint` passes before `sd submit`; `cargo ci-main` passes before pushing `main`. When `extensions/` changes, also run its suites (`extensions/obsidian`, `extensions/vscode`, `extensions/copilot-cli`).
 
 ## Path To Follow (Commands)
 
@@ -32,8 +32,9 @@ cargo test --test integration golden_e2e_and_fuzz::p1_
 cargo fmt --all
 cargo xtask lint
 
-# 6. Full local CI gate (run once before push; covers all static gates + unit + integration tests)
-cargo xtask ci
+# 6. Main pre-push gate (after the final submit; checks outgoing commits, then runs full local CI)
+sd pull -e
+cargo ci-main
 ```
 
 Windows lock note: if `rust-analyzer` holds `target/` (`LNK1104`), set a temporary `CARGO_TARGET_DIR` outside the repo and delete it afterward.

@@ -1,5 +1,6 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+ci-main = "run --quiet --package xtask --bin ci-main --"
 
 [build]
 target-dir = "target"

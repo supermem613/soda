@@ -12,7 +12,7 @@ Targeted `cargo test --lib <filter>` does not run `rustfmt`, Clippy `-D warnings
 1. **Before every `sd submit` touching Rust code:** run `cargo xtask lint` and `cargo xtask check-golden-paths --protect-guards`.
    - Enforces the exact static CI prefix: `check-test-targets`, `check-catalogs`, `cargo fmt --all -- --check`, workspace Clippy (`-D warnings`), `soda-lints` (`check-ci`, `check-structure`, `check-policy`), and the golden-path drift lock.
    - Run `cargo fmt --all` when formatting fails.
-2. **Before pushing to `main`:** run `cargo xtask ci` and `cargo xtask check-golden-paths --protect-guards --base origin/main`.
+2. **Before pushing to `main`:** after the final `sd submit`, fetch `origin/main` with `sd pull -e` and run `cargo ci-main`. This checks the committed outgoing range before running `cargo xtask ci`.
    - Also run extension suites when `extensions/` changes (`extensions/obsidian`, `extensions/vscode`, `extensions/copilot-cli`).
 3. **Windows `target/` lock workaround (`LNK1104`):** if `rust-analyzer` holds `target/`, run Cargo commands with a temporary `CARGO_TARGET_DIR` outside the repo and delete it before finishing.
 
