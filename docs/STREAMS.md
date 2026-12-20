@@ -437,7 +437,31 @@ guards to `sd submit -p`. A null or missing ID cannot guard the address.
 Inspect live without `-l` or `-r`. If there is still no ID, stop rather than
 dropping `-E`. On a mismatch, review the new destination before you retry.
 
-For pending edits, inspect the literal paths and publication guards together:
+To publish only the edits you reviewed in the default changelist:
+
+```text
+sd submit -p -n -f paths.txt
+sd submit -p -A <approvalToken> -f paths.txt -d "Publish reviewed edits"
+```
+
+Review `data.files`, `tree`, and the destination before you use `data.approvalToken`.
+List both names of each move with exact case. Use `-0` on both commands for
+NUL-separated paths. Soda skips `unchanged` and `ignored` paths. A `refused`
+path, including a partial move or a file with a named owner, prevents approval
+of the entire list. If nothing is included, the token is also null.
+
+`worktreeSha256` covers the input bytes. `sha256` covers the bytes after
+Git clean filters, encoding and line-ending conversion. Even a CRLF-to-LF
+edit that leaves the stored bytes unchanged requires a new review. The token
+also covers deletions, ownership, HEAD, the destination binding, endpoint ID
+and remote tip. A mismatch stops the submit before the local commit.
+If the push fails after commit, check `detail.submit` and retry only the push.
+
+Both commands require a stored stream binding or configured branch tracking.
+Use `sd files -s -p -B -f paths.txt` for the same rule without preparing a
+commit. An `origin` remote alone is not a binding.
+
+For a named changelist or a check that does not guard file contents:
 
 ```text
 sd files -s -p -f paths.txt -b origin/main
@@ -454,7 +478,7 @@ paths and branch divergence against the live publication destination in one
 read. Its `-p` mode is distinct from fetch-oriented `-u`.
 
 For a local path or `file://` destination, `sd push` and `sd submit -p`
-with `-s`, `-e`, `-b`, or `-E`, and `sd push -f`, require Git on `PATH`.
+with `-s`, `-e`, `-b`, `-E`, or `-A`, and `sd push -f`, require Git on `PATH`.
 Soda uses Git's receive process with the selected commit and inspected tip.
 If a receive hook rejects the update or Git cannot run, Soda reports failure.
 It does not retry through the unguarded local transport. That transport

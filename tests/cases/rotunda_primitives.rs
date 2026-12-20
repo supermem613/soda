@@ -693,6 +693,226 @@ fn submit_scoped_paths_and_stdin_commits_only_selected_files_without_temp_cl(
 }
 
 #[test]
+fn publication_binding_requires_stored_or_tracked_destination(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = RotundaRemoteFixture::new()?;
+    let client = fixture.client();
+    let streams = client.join(".sd").join("streams.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&streams)?)?;
+    state["streams"]["default"]["remote"] = Value::Null;
+    state["streams"]["default"]["remoteBranch"] = Value::Null;
+    let before = serde_json::to_vec(&state)?;
+    fs::write(&streams, &before)?;
+    let inspect = || run_sd(&client, &["files", "-s", "-p", "-B", "a.txt"], None);
+    let tracked = expect_binary_success(&inspect()?, "branch tracking")?;
+    assert_eq!(tracked["remoteTip"], fixture.c0.to_string());
+    assert_eq!(fs::read(&streams)?, before);
+
+    let repository = Repository::open(&client)?;
+    repository.remote_set_url("origin", &client.join("missing.git").to_string_lossy())?;
+    let mismatch = run_sd(
+        &client,
+        &["files", "-s", "-p", "-B", "-b", "origin/other", "a.txt"],
+        None,
+    )?;
+    assert!(String::from_utf8(mismatch.stdout)?.contains("binding mismatch"));
+    let mut config = repository.config()?;
+    config.remove("branch.main.remote")?;
+    config.remove("branch.main.merge")?;
+    let preview = run_sd(
+        &client,
+        &["submit", "-p", "-n", "-f", "-"],
+        Some(b"a.txt\n"),
+    )?;
+    for output in [inspect()?, preview] {
+        assert_eq!(output.status.code(), Some(1));
+        let message = String::from_utf8(output.stdout)?;
+        assert!(message.contains("no publication binding"), "{message}");
+    }
+    Ok(())
+}
+
+#[test]
+fn approved_submit_requires_both_move_names_and_default_ownership(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = RotundaRemoteFixture::new()?;
+    let client = fixture.client();
+    let preview = |paths: &[u8]| {
+        expect_binary_success(
+            &run_sd(
+                &client,
+                &["submit", "-p", "-n", "-f", "-", "-0"],
+                Some(paths),
+            )?,
+            "move preview",
+        )
+    };
+    expect_success_json(&render_at(&client, ["move", "a.txt", "moved.txt"]), "move")?;
+    let partial = preview(b"moved.txt\0")?;
+    assert_eq!(partial["files"][0]["source"], "a.txt");
+    assert_eq!(partial["files"][0]["status"], "refused");
+    let paths = b"a.txt\0moved.txt\0";
+    let complete = preview(paths)?;
+    let token = complete["approvalToken"].as_str().ok_or("move token")?;
+    assert_eq!(complete["files"][0]["destination"], "moved.txt");
+    expect_success_json(&render_at(&client, ["change", "other"]), "change")?;
+    expect_success_json(
+        &render_at(&client, ["assign", "-c", "other", "moved.txt"]),
+        "assign",
+    )?;
+    let rejected = run_sd(
+        &client,
+        &["submit", "-p", "-A", token, "-f", "-", "-0", "-d", "move"],
+        Some(paths),
+    )?;
+    assert!(String::from_utf8(rejected.stdout)?.contains("approval mismatch"));
+    assert_eq!(
+        Repository::open(&client)?.head()?.target(),
+        Some(fixture.c0)
+    );
+    assert_eq!(
+        Repository::open_bare(&fixture.origin)?.refname_to_id("refs/heads/main")?,
+        fixture.c0
+    );
+    Ok(())
+}
+
+#[test]
+fn approved_submit_binds_deletion_to_parent_tip_and_endpoint(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = RotundaRemoteFixture::new()?;
+    let client = fixture.client();
+    let local = Repository::open(&client)?;
+    let origin = Repository::open_bare(&fixture.origin)?;
+    let other = fixture.root.join("other.git");
+    let alternate = git2::build::RepoBuilder::new()
+        .bare(true)
+        .clone(fixture.origin.to_string_lossy().as_ref(), &other)?;
+    fs::remove_file(client.join("a.txt"))?;
+    expect_success_json(&render_at(&client, ["status"]), "discover deletion")?;
+    let paths = Some(b"a.txt\n".as_slice());
+    let preview = expect_binary_success(
+        &run_sd(&client, &["submit", "-p", "-n", "-f", "-"], paths)?,
+        "review deletion",
+    )?;
+    assert_eq!(preview["files"][0]["action"], "delete");
+    let token = preview["approvalToken"].as_str().ok_or("deletion token")?;
+    let reject = |head, remote| -> Result<(), Box<dyn std::error::Error>> {
+        let result = run_sd(
+            &client,
+            &["submit", "-p", "-A", token, "-f", "-", "-d", "delete"],
+            paths,
+        )?;
+        let error = String::from_utf8(result.stdout)?;
+        assert_eq!(result.status.code(), Some(1), "{error}");
+        assert!(error.contains("approval mismatch"), "{error}");
+        assert_eq!(local.refname_to_id("HEAD")?, head);
+        assert_eq!(origin.refname_to_id("refs/heads/main").ok(), remote);
+        assert_eq!(alternate.refname_to_id("refs/heads/main")?, fixture.c0);
+        Ok(())
+    };
+    fs::write(client.join("a.txt"), b"restored after approval\n")?;
+    reject(fixture.c0, Some(fixture.c0))?;
+    assert_eq!(
+        fs::read(client.join("a.txt"))?,
+        b"restored after approval\n"
+    );
+    fs::remove_file(client.join("a.txt"))?;
+    local.remote_set_pushurl("origin", Some(&other.to_string_lossy().replace('\\', "/")))?;
+    reject(fixture.c0, Some(fixture.c0))?;
+    local.remote_set_pushurl("origin", None)?;
+    origin.find_reference("refs/heads/main")?.delete()?;
+    reject(fixture.c0, None)?;
+    origin.reference("refs/heads/main", fixture.c0, false, "restore tip")?;
+    fs::write(client.join("other.txt"), "new parent\n")?;
+    expect_binary_success(
+        &run_sd(&client, &["submit", "-d", "other", "other.txt"], None)?,
+        "advance HEAD",
+    )?;
+    let new_head = local.refname_to_id("HEAD")?;
+    assert_ne!(new_head, fixture.c0);
+    reject(new_head, Some(fixture.c0))
+}
+
+#[test]
+fn approved_submit_rejects_same_path_rewrite() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = RotundaRemoteFixture::new()?;
+    let client = fixture.client();
+    let path = client.join("[v1].txt");
+    fs::write(client.join("a.txt"), b"temporary edit\n")?;
+    expect_success_json(
+        &render_at(&client, ["assign", "-c", "default", "a.txt"]),
+        "open edit",
+    )?;
+    fs::write(client.join("a.txt"), b"base\n")?;
+    let large_list = b"[v1].txt\0a.txt\0ignored.log\0./[v1].txt\0".repeat(1024);
+    let paths = large_list.as_slice();
+    fs::write(client.join(".gitignore"), b"*.log\n")?;
+    fs::write(client.join("ignored.log"), b"skip\n")?;
+    fs::write(client.join("v.txt"), b"unrelated\n")?;
+    fs::write(client.join(".gitattributes"), b"*.txt text eol=lf\n")?;
+    fs::write(&path, b"reviewed\r\n")?;
+    let index = client.join(".git").join("index");
+    let before = fs::read(&index)?;
+    let preview = expect_binary_success(
+        &run_sd(
+            &client,
+            &["submit", "-p", "-n", "-f", "-", "-0"],
+            Some(paths),
+        )?,
+        "literal submit preflight",
+    )?;
+    let token = preview["approvalToken"].as_str().ok_or("approval token")?;
+    let tree = Oid::from_str(preview["tree"].as_str().ok_or("tree")?)?;
+    assert!(!Repository::open(&client)?.odb()?.exists(tree));
+    assert_eq!(fs::read(&index)?, before);
+    let rows = preview["files"].as_array().ok_or("files")?;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["worktreeSha256"], sha256_hex(b"reviewed\r\n"));
+    assert_eq!(rows[0]["sha256"], sha256_hex(b"reviewed\n"));
+    assert_eq!(rows[1]["status"], "unchanged");
+    assert_eq!(rows[2]["status"], "ignored");
+    let publish = || {
+        run_sd(
+            &client,
+            &[
+                "submit", "-p", "-A", token, "-f", "-", "-0", "-d", "reviewed",
+            ],
+            Some(paths),
+        )
+    };
+    fs::write(client.join(".gitattributes"), b"*.txt -text\n")?;
+    let error = String::from_utf8(publish()?.stdout)?;
+    assert!(error.contains("approval mismatch"), "{error}");
+    fs::write(client.join(".gitattributes"), b"*.txt text eol=lf\n")?;
+    for replacement in ["replaced\n", "reviewed\n"] {
+        fs::write(&path, replacement)?;
+        let rejected = publish()?;
+        let error = String::from_utf8(rejected.stdout)?;
+        assert!(error.contains("approval mismatch"), "{error}");
+    }
+    let origin = Repository::open_bare(&fixture.origin)?;
+    assert_eq!(
+        Repository::open(&client)?.head()?.target(),
+        Some(fixture.c0)
+    );
+    assert_eq!(origin.refname_to_id("refs/heads/main")?, fixture.c0);
+    fs::write(&path, b"reviewed\r\n")?;
+    let data = expect_binary_success(&publish()?, "approved submit")?;
+    let tip = origin.refname_to_id("refs/heads/main")?;
+    assert_eq!(submit_record(&data)?["commit"], tip.to_string());
+    assert_eq!(
+        submit_record(&data)?["committedPaths"],
+        serde_json::json!(["[v1].txt"])
+    );
+    assert_eq!(
+        origin.find_commit(tip)?.tree_id().to_string(),
+        preview["tree"]
+    );
+    Ok(())
+}
+
+#[test]
 fn files_push_preview_supplies_scoped_submit_leases() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = RotundaRemoteFixture::new()?;
     let client = fixture.client();

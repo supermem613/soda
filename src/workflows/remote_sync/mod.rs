@@ -1275,7 +1275,7 @@ pub(crate) use transport::{
 };
 pub(crate) use transport::{
     parse_expected_endpoint, parse_expected_source, recheck_submit_endpoint, run_push_with_context,
-    validate_push_preconditions,
+    validate_push_preconditions, PrefetchedRemoteTip,
 };
 
 #[cfg(test)]

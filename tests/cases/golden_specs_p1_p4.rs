@@ -1677,8 +1677,21 @@ fn p3_files_push_preview_preserves_split_owners() -> TestResult {
     fixture.sd_json(&["change", "named"])?;
     fixture.sd_json(&["chunk", "-c", "named", "tracked.txt:3-3"])?;
 
+    fixture.sd_json(&["stream", "bind", "origin/main"])?;
+    fixture.write("paths.txt", "tracked.txt\n")?;
+    fixture.write("unrelated.txt", "pending\n")?;
+    fixture.sd_json(&["assign", "-c", "named", "unrelated.txt"])?;
+    fs::remove_file(fixture.root.join("unrelated.txt"))?;
     let before = P3Snapshot::capture(&fixture)?;
-    let preview = fixture.sd_json(&["files", "-s", "-p", "tracked.txt"])?;
+    let scope = fixture.sd_json(&["submit", "-p", "-n", "-f", "paths.txt"])?;
+    assert_eq!(scope["files"][0]["status"], "refused");
+    assert_eq!(
+        scope["files"][0]["owners"],
+        serde_json::json!(["default", "named"])
+    );
+    assert_eq!(scope.get("approvalToken"), Some(&Value::Null));
+    before.check_unchanged(&P3Snapshot::capture(&fixture)?, &fixture)?;
+    let preview = fixture.sd_json(&["files", "-s", "-p", "-B", "tracked.txt"])?;
     let row = &preview["files"][0];
     assert_eq!(row["owners"], serde_json::json!(["default", "named"]));
     assert_eq!(row["changelist"], "named");

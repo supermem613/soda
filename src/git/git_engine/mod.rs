@@ -1729,6 +1729,7 @@ mod trees_and_blobs;
 mod worktrees_and_status;
 
 use helpers::*;
+pub(crate) use history_and_refs::digest_to_hex;
 pub use history_and_refs::{OutgoingCommitFile, OutgoingCommitRecord};
 pub(crate) use remotes::PublicationEndpoint;
 use remotes::*;

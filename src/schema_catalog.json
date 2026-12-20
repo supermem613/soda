@@ -2522,6 +2522,17 @@
             "summary": "Submit a local commit and push it to the resolved stream binding."
           },
           {
+            "name": "-n",
+            "type": "boolean",
+            "summary": "With -p -f, preview literal default changes and their bound destination without submitting."
+          },
+          {
+            "name": "-A",
+            "type": "string",
+            "value": "<token>",
+            "summary": "With -p -f, require the reviewed approvalToken from submit -n before committing."
+          },
+          {
             "name": "-e",
             "type": "string",
             "value": "<oid|none>",
@@ -2549,7 +2560,7 @@
       },
       "output": {
         "documented": true,
-        "schema": "{ submittedChange, commit, subject, parents, committedPaths, caseOnlyMoves?: [{ before: string, after: string }], remainingOpened, push? }[]"
+        "schema": "{ submittedChange, commit, subject, parents, committedPaths, caseOnlyMoves?: [{ before: string, after: string }], remainingOpened, push? }[] | { head: oid, tree: oid|null, remote, remoteBranch, destinationExists, remoteTip: oid|null, pushEndpoint, pushEndpointId, ahead, behind, files: [{ path, status, action?, source?, destination?, owners, reason?, mode?, worktreeSha256?, sha256? }], approvalToken: string|null }"
       },
       "examples": [
         "submit -d 'fix'"
@@ -2567,7 +2578,7 @@
         "Submit a pending changelist as a git commit.",
         "For a scoped case-only move, read caseOnlyMoves for exact parent and committed tree spellings. committedPaths uses workspace path identity.",
         "Guarded local publication requires Git on PATH and runs receive hooks. On rejection, retry only the push after checking detail.submit and the destination.",
-        "-s requires a full nonzero 40-character hexadecimal source HEAD. Use -e for the remote tip and -E for the push address.",
+        "Review the scope, worktree and cleaned hashes, and destination before passing -A. Refused or empty scopes have no token.",
         "-E checks the Git address after URL rewrites. It blocks HTTP(S) redirects to other hosts, not path or port changes on the same host.",
         "Positional files use opened-file selectors. -f reads literal paths. remainingOpened is limited to committed paths still open in any changelist. With -p -s, require the expected parent, exact selected path set and no remaining opens in scope before publishing the new commit. On post-commit push failure, ok is false and detail.submit is the local receipt. Verify the remote before retrying.",
         "With -s or -E, submit -p refuses active merges. Run sd merge continue and review the result before pushing."
@@ -4204,6 +4215,11 @@
             "name": "-p",
             "type": "boolean",
             "summary": "With -s and paths or -f, return file owners, HEAD, binding, tip, divergence, and endpoint identity in one live push inspection."
+          },
+          {
+            "name": "-B",
+            "type": "boolean",
+            "summary": "With -s -p, compare files only against a stored or tracked binding. Do not infer a destination."
           },
           {
             "name": "-b",

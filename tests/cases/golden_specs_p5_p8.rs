@@ -909,6 +909,12 @@ mod p5 {
         assert_eq!(status["data"]["files"][0]["remoteExists"], false);
         assert_eq!(status["data"]["files"][0]["matchesRemoteTip"], false);
 
+        let (code, out, err) = fixture.raw(&["stream", "bind", "origin/main"]);
+        assert_eq!(code, 0, "{out} {err}");
+        let (code, out, err) = fixture.raw(&["files", "-s", "-p", "-B", "tracked.txt"]);
+        assert_eq!(code, 0, "{out} {err}");
+        assert_eq!(serde_json::from_str::<Value>(&out)?["data"], status["data"]);
+
         let tracking_tip = local.refname_to_id("refs/remotes/origin/main")?;
         assert_eq!(tracking_tip, parent.id());
 
@@ -1222,10 +1228,34 @@ mod p5 {
     #[test]
     fn p5_guarded_case_move_matches_published_tree() -> TestResult {
         let fixture = OracleFixture::new("p5-case-move")?;
+        let (code, out, err) = fixture.raw(&["stream", "bind", "origin/main"]);
+        assert_eq!(code, 0, "{out} {err}");
         let origin = Repository::open(&fixture.origin)?;
         let tip = origin.refname_to_id("refs/heads/main")?;
         let (code, out, err) = fixture.raw(&["move", "tracked.txt", "TRACKED.txt"]);
         assert_eq!(code, 0, "{out} {err}");
+        let list = fixture.root.join("paths.txt");
+        fs::write(&list, "TRACKED.txt\n")?;
+        let (code, out, err) = fixture.raw(&["submit", "-p", "-n", "-f", "paths.txt"]);
+        assert_eq!(code, 0, "{out} {err}");
+        let partial: Value = serde_json::from_str(&out)?;
+        assert_eq!(partial["data"]["files"][0]["status"], "refused");
+        assert_eq!(partial["data"]["files"][0]["source"], "tracked.txt");
+        fs::write(&list, "tracked.txt\nTRACKED.txt\n")?;
+        let (code, out, err) = fixture.raw(&["submit", "-p", "-n", "-f", "paths.txt"]);
+        assert_eq!(code, 0, "{out} {err}");
+        let complete: Value = serde_json::from_str(&out)?;
+        assert_eq!(complete["data"]["files"][0]["destination"], "TRACKED.txt");
+        assert_eq!(
+            complete["data"]["files"]
+                .as_array()
+                .ok_or("move members")?
+                .len(),
+            2
+        );
+        let token = complete["data"]["approvalToken"]
+            .as_str()
+            .ok_or("approval")?;
         let (code, out, err) = fixture.raw(&[
             "submit",
             "-d",
@@ -1235,7 +1265,10 @@ mod p5 {
             &tip.to_string(),
             "-e",
             &tip.to_string(),
-            "TRACKED.txt",
+            "-f",
+            "paths.txt",
+            "-A",
+            token,
         ]);
         assert_eq!(code, 0, "{out} {err}");
         let result: Value = serde_json::from_str(&out)?;

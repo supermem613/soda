@@ -47,7 +47,10 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, FilesError> 
             if separator {
                 continue;
             }
-            if matches!(argument.as_str(), "-f" | "-0" | "-r" | "-u" | "-p" | "-b") {
+            if matches!(
+                argument.as_str(),
+                "-f" | "-0" | "-r" | "-u" | "-p" | "-b" | "-B"
+            ) {
                 return Err(FilesError::Invalid(format!("{argument} requires -s")));
             }
         }
@@ -104,6 +107,7 @@ struct FilesStatusArgs {
     revision: Option<String>,
     live_upstream: bool,
     live_push: bool,
+    bound_only: bool,
     binding: Option<String>,
     paths: Vec<String>,
 }
@@ -146,6 +150,7 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
                 }
                 "-u" => parsed.live_upstream = true,
                 "-p" => parsed.live_push = true,
+                "-B" => parsed.bound_only = true,
                 "-b" => {
                     index += 1;
                     let value = args.get(index).ok_or_else(|| {
@@ -169,6 +174,9 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
         index += 1;
     }
 
+    if parsed.bound_only && !parsed.live_push {
+        return Err(FilesError::Invalid("-B requires -p".to_owned()));
+    }
     if parsed.nul_delimited && parsed.path_source.is_none() {
         return Err(FilesError::Invalid("-0 requires -f <file|->".to_owned()));
     }
@@ -189,11 +197,14 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
     }
 
     let timestamp = current_timestamp()?;
-    let repository = GitRepository::discover(requested_root)
-        .map_err(|error| FilesError::Failed(error.to_string()))?;
-    let context =
-        crate::workspace_init::cli_workspace_from_repository(repository, timestamp.clone())
+    let context = if parsed.bound_only {
+        crate::workspace_init::readonly_workspace(requested_root)
+    } else {
+        let repository = GitRepository::discover(requested_root)
             .map_err(|error| FilesError::Failed(error.to_string()))?;
+        crate::workspace_init::cli_workspace_from_repository(repository, timestamp.clone())
+    }
+    .map_err(|error| FilesError::Failed(error.to_string()))?;
     let repository = &context.repository;
     let repo_root = context.repo_root.as_path();
     let head = repository
@@ -254,11 +265,15 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
     }
 
     let pending_path = context.store.pending_path();
-    let (pending, _) = crate::sidecar::read_pending(
+    let (mut pending, _) = crate::sidecar::read_pending(
         &pending_path,
         crate::workspace::default_pending_state(timestamp.clone()),
     )
     .map_err(|error| FilesError::Failed(error.to_string()))?;
+    if parsed.bound_only {
+        crate::reconcile::reconcile_pending(repository, &mut pending, &timestamp)
+            .map_err(|error| FilesError::Failed(error.to_string()))?;
+    }
 
     let mut opened_by_path: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for (name, value) in &pending.changelists {
@@ -431,6 +446,7 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
             &timestamp,
             parsed.binding.as_deref(),
             head,
+            parsed.bound_only,
         )?)
     } else {
         None
@@ -640,12 +656,17 @@ fn resolve_live_push_status(
     timestamp: &str,
     binding: Option<&str>,
     head: Oid,
+    bound_only: bool,
 ) -> Result<LivePushStatus, FilesError> {
     let resolved = crate::remote_sync::resolve_remote_tip_with_context(
         context,
         timestamp,
         binding,
-        crate::remote_sync::TipSource::Push,
+        if bound_only {
+            crate::remote_sync::TipSource::Bound
+        } else {
+            crate::remote_sync::TipSource::Push
+        },
     )
     .map_err(|error| FilesError::Failed(error.to_string()))?;
     if resolved.head != head {

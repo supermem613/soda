@@ -1,4 +1,5 @@
 use super::*;
+mod approval;
 
 pub(super) fn run_submit(
     args: &[String],
@@ -15,6 +16,8 @@ pub(super) fn run_submit(
     let mut default_only = false;
     let mut ignore_unopened = false;
     let mut push = false;
+    let mut preview = false;
+    let mut approval_token = None;
     let mut expected_tip = None;
     let mut expected_source = None;
     let mut expected_binding = None;
@@ -22,7 +25,7 @@ pub(super) fn run_submit(
     let mut file_arguments = Vec::new();
     let usage = || {
         CliCommandError::Invalid(
-            "usage: submit [-c <cl>] [-d <description>] [-f <file|->] [-0] [-o] [-i] [-p] [-s <oid>] [-e <oid|none>] [-b <remote>/<branch>] [-E <id>] [files...]"
+            "usage: submit [-c <cl>] [-d <description>] [-f <file|->] [-0] [-o] [-i] [-p] [-n|-A <token>] [-s <oid>] [-e <oid|none>] [-b <remote>/<branch>] [-E <id>] [files...]"
                 .to_owned(),
         )
     };
@@ -33,6 +36,8 @@ pub(super) fn run_submit(
             "-d" => description = Some(arguments.next().ok_or_else(usage)?.as_str()),
             "-f" => path_list_source = Some(arguments.next().ok_or_else(usage)?.as_str()),
             "-p" => push = true,
+            "-n" => preview = true,
+            "-A" => approval_token = Some(arguments.next().ok_or_else(usage)?.as_str()),
             "-s" => {
                 let value = arguments.next().ok_or_else(usage)?;
                 expected_source = Some(
@@ -65,6 +70,16 @@ pub(super) fn run_submit(
             "-0 requires -f <file|->".to_owned(),
         ));
     }
+    let strict = preview || approval_token.is_some();
+    if strict
+        && (!push
+            || path_list_source.is_none()
+            || !file_arguments.is_empty()
+            || changelist != DEFAULT_CHANGELIST
+            || (preview && approval_token.is_some()))
+    {
+        return Err(CliCommandError::Invalid("use submit -p -f <file|-> with either -n or -A <token> and no positional paths or named changelist".to_owned()));
+    }
     if expected_source.is_some() && !push {
         return Err(CliCommandError::Invalid("-s requires -p".to_owned()));
     }
@@ -78,9 +93,12 @@ pub(super) fn run_submit(
         return Err(CliCommandError::Invalid("-E requires -p".to_owned()));
     }
 
-    let context =
+    let context = if preview {
+        crate::workspace_init::readonly_workspace(repo_root)
+    } else {
         crate::workspace_init::cli_workspace_for_transaction_recovery(repo_root, timestamp_now()?)
-            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    }
+    .map_err(approval::failed)?;
     let repo_root = context.repo_root.as_path();
     let mut literal_paths = Vec::new();
     if let Some(source) = path_list_source {
@@ -110,6 +128,15 @@ pub(super) fn run_submit(
         })?;
     }
     let timestamp = timestamp_now()?;
+    if strict {
+        if literal_paths.is_empty() {
+            return Err(CliCommandError::Invalid(
+                "approval requires a non-empty literal path list".to_owned(),
+            ));
+        }
+        literal_paths.sort();
+        literal_paths.dedup();
+    }
     let prefetched_push = if push {
         match crate::workflows::remote_sync::validate_push_preconditions(
             &context,
@@ -118,8 +145,24 @@ pub(super) fn run_submit(
             expected_tip.as_deref(),
             expected_source,
             expected_endpoint.as_deref(),
+            strict,
         ) {
-            Ok(prefetched) => prefetched,
+            Ok((destination, head, id)) => {
+                if strict {
+                    expected_source = Some(head);
+                    expected_binding =
+                        Some(format!("{}/{}", destination.remote, destination.branch));
+                    expected_tip = Some(
+                        destination
+                            .tip
+                            .map_or_else(|| "none".to_owned(), |oid| oid.to_string()),
+                    );
+                    expected_endpoint = Some(id.ok_or_else(|| {
+                        approval::failed("publication requires a stable push endpoint ID")
+                    })?);
+                }
+                Some(destination)
+            }
             Err(error) => {
                 return Err(match error {
                     crate::workflows::remote_sync::RemoteSyncError::Invalid(message) => {
@@ -220,6 +263,10 @@ pub(super) fn run_submit(
         .store
         .with_submit_lock(&timestamp, |state, submit| {
             reject_native_typed_ownership(state, true)?;
+            if preview {
+                crate::reconcile::reconcile_pending(&context.repository, state, &timestamp)
+                    .map_err(approval::failed)?;
+            }
             let check_staged_index = if changelist == DEFAULT_CHANGELIST {
                 // WHY: Auto-discovery already scanned HEAD-to-index status; skip the redundant
                 // diff_tree_to_index scan when no staged or conflicted entries were observed.
@@ -233,9 +280,32 @@ pub(super) fn run_submit(
                 true
             };
             canonicalize_submit_paths(&context, state, changelist)?;
+            let mut scope = if strict {
+                let scope = approval::scope(&context, state, &literal_paths)?;
+                if !scope.ready() {
+                    if !preview {
+                        return Err(approval::mismatch());
+                    }
+                    let result = scope.report(
+                        &context,
+                        expected_source,
+                        prefetched_push.as_ref(),
+                        expected_endpoint.as_deref(),
+                        None,
+                    )?;
+                    return Ok((None, false, result));
+                }
+                Some(scope)
+            } else {
+                None
+            };
             let mut targets = crate::workspace_ops::select_submit_targets(state, changelist)
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-            if scoped_submit {
+            if let Some(scope) = &scope {
+                targets.retain(|target| {
+                    scope.includes(&git_relative_path(repo_root, &target.file.workspace_path))
+                });
+            } else if scoped_submit {
                 let mut requested_paths = BTreeSet::new();
                 for path in &literal_paths {
                     requested_paths.insert(normalize_workspace_path(path));
@@ -365,6 +435,7 @@ pub(super) fn run_submit(
                 }
             }
             let message = match description {
+                _ if preview => String::new(),
                 Some(value)
                     if !value.trim().is_empty()
                         && !value.eq_ignore_ascii_case(DEFAULT_CHANGELIST) =>
@@ -539,7 +610,7 @@ pub(super) fn run_submit(
                 .optional_head_commit()
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?
                 .is_some();
-            let mut already_at_head = has_committed_head;
+            let mut already_at_head = has_committed_head && !strict;
             if already_at_head {
                 for target in &targets {
                     let target_rel = git_relative_path(repo_root, &target.file.workspace_path);
@@ -636,15 +707,20 @@ pub(super) fn run_submit(
                     &context,
                     &timestamp,
                     expected_endpoint.as_deref(),
+                    if strict { prefetched_push.as_ref() } else { None },
                 )
                 .map_err(|error| error.to_string())
             };
-            let pre_commit = crate::hook_protocol::run_guard_hook_result(
-                repo_root,
-                "pre-commit",
-                std::iter::empty::<String>(),
-                Vec::new(),
-            );
+            let pre_commit = if preview {
+                None
+            } else {
+                crate::hook_protocol::run_guard_hook_result(
+                    repo_root,
+                    "pre-commit",
+                    std::iter::empty::<String>(),
+                    Vec::new(),
+                )
+            };
             if let Some(result) = pre_commit {
                 hook_journal.push(result.journal_entry());
                 if !result.guard_succeeded() {
@@ -670,19 +746,6 @@ pub(super) fn run_submit(
                 ));
             }
             let reference = submit_target.reference.as_str();
-            let (name, email) = resolve_submit_identity(repo_root, &context.repository)?;
-            let seconds = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|_| {
-                    CliCommandError::Failed("system clock is before Unix epoch".to_owned())
-                })?
-                .as_secs() as i64;
-            let signature = GitSignature {
-                name,
-                email,
-                timestamp_seconds: seconds,
-                offset_minutes: 0,
-            };
             let mut changes = Vec::new();
             let mut deleted_paths = Vec::new();
             let mut submitted_worktree_stats = std::collections::HashMap::new();
@@ -849,18 +912,55 @@ pub(super) fn run_submit(
                         )));
                     }
                 };
-                let contents = clean_session
+                let cleaned = clean_session
                     .clean_worktree_form(&path, &contents)
                     .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                if let Some(scope) = &mut scope {
+                    scope.record(&path, mode, &contents, &cleaned)?;
+                }
                 changes.push(crate::git_engine::GitCommitFile::Upsert {
                     path,
-                    contents,
+                    contents: cleaned,
                     mode,
                 });
             }
             clean_session
                 .finish()
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            let approved_tree = if let Some(scope) = scope {
+                recheck_endpoint().map_err(CliCommandError::Failed)?;
+                let tree = context.repository.candidate_tree(head, &changes, preview)
+                    .map_err(approval::failed)?;
+                let report = scope.report(
+                    &context,
+                    head,
+                    prefetched_push.as_ref(),
+                    expected_endpoint.as_deref(),
+                    Some(tree),
+                )?;
+                if preview {
+                    return Ok((None, false, report));
+                }
+                if report["approvalToken"].as_str() != approval_token {
+                    return Err(approval::mismatch());
+                }
+                Some(tree)
+            } else {
+                None
+            };
+            let (name, email) = resolve_submit_identity(repo_root, &context.repository)?;
+            let seconds = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| {
+                    CliCommandError::Failed("system clock is before Unix epoch".to_owned())
+                })?
+                .as_secs() as i64;
+            let signature = GitSignature {
+                name,
+                email,
+                timestamp_seconds: seconds,
+                offset_minutes: 0,
+            };
             let before_snapshot_path = snapshot_path(
                 context.store.workspace_root(),
                 &event_id,
@@ -875,10 +975,15 @@ pub(super) fn run_submit(
                 Some(snapshot_paths.as_slice()),
             )
             .map_err(CliCommandError::Failed)?;
-            let commit = context
-                .repository
-                .commit_files(&changes, &message, &signature, &signature)
-                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            let commit = match approved_tree {
+                Some(tree) => context.repository.commit_object(
+                    tree, head.as_slice(), &message, &signature, &signature,
+                ),
+                None => context.repository.commit_files(
+                    &changes, &message, &signature, &signature,
+                ),
+            }
+            .map_err(approval::failed)?;
             if let Some(source) = expected_source {
                 validate_guarded_commit(&context.repository, source, commit, &paths)?;
             }
@@ -1243,7 +1348,7 @@ pub(super) fn run_submit(
                 .collect::<Vec<_>>();
             let committed_paths = paths
                 .iter()
-                .map(|path| normalize_workspace_path(path))
+                .map(|path| if strict { path.clone() } else { normalize_workspace_path(path) })
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .collect::<Vec<_>>();
@@ -1278,10 +1383,13 @@ pub(super) fn run_submit(
             if !case_only_moves.is_empty() {
                 receipt["caseOnlyMoves"] = Value::Array(case_only_moves);
             }
-            Ok((commit, has_remaining, receipt))
+            Ok((Some(commit), has_remaining, receipt))
         })
         .map_err(|error| map_submit_lock_error(submitted_commit.as_deref(), error))?;
     let (commit, has_remaining, mut receipt) = submit_result?;
+    let Some(commit) = commit else {
+        return Ok(receipt);
+    };
     if push {
         let mut push_args = Vec::new();
         if let Some(binding) = expected_binding {
