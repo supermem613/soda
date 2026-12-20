@@ -1,5 +1,59 @@
 use super::*;
 
+pub(crate) struct CandidateTree<'a> {
+    pub(crate) id: Oid,
+    scratch: Option<Repository>,
+    destination: &'a Repository,
+    files: &'a [GitCommitFile],
+}
+
+impl CandidateTree<'_> {
+    pub(crate) fn persist(self) -> Result<Oid, git2::Error> {
+        let Some(scratch) = self.scratch else {
+            return Ok(self.id);
+        };
+        let odb = self.destination.odb()?;
+        let tree = scratch.find_tree(self.id)?;
+        let mut pack = scratch.packbuilder()?;
+        let mut paths = BTreeSet::new();
+        for file in self.files {
+            let path = match file {
+                GitCommitFile::Upsert { path, .. } | GitCommitFile::Delete { path } => path,
+            };
+            // Only the selected entries and their ancestors can be new. A deletion
+            // can also remove the last file in one or more parent directories.
+            for path in path.ancestors() {
+                if !paths.insert(path) {
+                    break;
+                }
+                let id = if path.as_os_str().is_empty() {
+                    self.id
+                } else {
+                    match tree.get_path(path) {
+                        Ok(entry) => entry.id(),
+                        Err(error)
+                            if error.code() == ErrorCode::NotFound
+                                && matches!(file, GitCommitFile::Delete { .. }) =>
+                        {
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                };
+                if !odb.exists_ext(id, git2::OdbLookupFlags::NO_REFRESH) {
+                    pack.insert_object(id, None)?;
+                }
+            }
+        }
+        if pack.object_count() != 0 {
+            let mut writer = odb.packwriter()?;
+            pack.foreach(|bytes| writer.write_all(bytes).is_ok())?;
+            writer.commit()?;
+        }
+        Ok(self.id)
+    }
+}
+
 impl GitRepository {
     /// Probes regular tracked worktree files against `commit` and the index without running
     /// full `libgit2` status. For each path that can be decided directly, `on_result` receives:
@@ -882,30 +936,46 @@ impl GitRepository {
         committer: &GitSignature,
     ) -> Result<Oid, GitRepositoryError> {
         let parent = self.optional_head_commit()?;
-        let tree = self.candidate_tree(parent, files, false)?;
+        let tree = self.write_candidate_tree(parent, files, &self._repository)?;
         let parent_oids = parent.into_iter().collect::<Vec<_>>();
         self.commit_object(tree, &parent_oids, message, author, committer)
     }
 
-    pub(crate) fn candidate_tree(
-        &self,
+    pub(crate) fn candidate_tree<'a>(
+        &'a self,
         parent: Option<Oid>,
-        files: &[GitCommitFile],
+        files: &'a [GitCommitFile],
         preview: bool,
-    ) -> Result<Oid, GitRepositoryError> {
-        // Isolate preview writes from both the repository and the real submit handle.
-        let scratch;
-        let repository = if preview {
-            scratch = open_native_repository(&self.info.git_dir)
+    ) -> Result<CandidateTree<'a>, GitRepositoryError> {
+        // Build batches like previews so approval can persist one pack instead
+        // of creating a loose object for each blob and changed directory.
+        let scratch = if preview || files.len() > 1 {
+            let scratch = open_native_repository(&self.info.git_dir)
                 .map_err(|error| GitRepositoryError::Discover(error_details(error)))?;
             scratch
                 .odb()
                 .and_then(|odb| odb.add_new_mempack_backend(3).map(|_| ()))
                 .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-            &scratch
+            Some(scratch)
         } else {
-            &self._repository
+            None
         };
+        let repository = scratch.as_ref().unwrap_or(&self._repository);
+        let id = self.write_candidate_tree(parent, files, repository)?;
+        Ok(CandidateTree {
+            id,
+            scratch,
+            destination: &self._repository,
+            files,
+        })
+    }
+
+    fn write_candidate_tree(
+        &self,
+        parent: Option<Oid>,
+        files: &[GitCommitFile],
+        repository: &Repository,
+    ) -> Result<Oid, GitRepositoryError> {
         let mut index =
             git2::Index::new().map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         if let Some(parent) = parent {

@@ -931,7 +931,7 @@ pub(super) fn run_submit(
                     head,
                     prefetched_push.as_ref(),
                     expected_endpoint.as_deref(),
-                    Some(tree),
+                    Some(tree.id),
                 )?;
                 if preview {
                     return Ok((None, false, report));
@@ -939,7 +939,7 @@ pub(super) fn run_submit(
                 if report["approvalToken"].as_str() != approval_token {
                     return Err(approval::mismatch());
                 }
-                Some(tree)
+                Some(tree.persist().map_err(approval::failed)?)
             } else {
                 None
             };
