@@ -936,7 +936,10 @@ impl GitRepository {
         committer: &GitSignature,
     ) -> Result<Oid, GitRepositoryError> {
         let parent = self.optional_head_commit()?;
-        let tree = self.write_candidate_tree(parent, files, &self._repository)?;
+        let tree = self
+            .candidate_tree(parent, files, false)?
+            .persist()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
         let parent_oids = parent.into_iter().collect::<Vec<_>>();
         self.commit_object(tree, &parent_oids, message, author, committer)
     }
@@ -947,9 +950,8 @@ impl GitRepository {
         files: &'a [GitCommitFile],
         preview: bool,
     ) -> Result<CandidateTree<'a>, GitRepositoryError> {
-        // Build batches like previews so approval can persist one pack instead
-        // of creating a loose object for each blob and changed directory.
-        let scratch = if preview || files.len() > 1 {
+        // Collect changed objects in one pack instead of writing each loose object.
+        let scratch = if preview || !files.is_empty() {
             let scratch = open_native_repository(&self.info.git_dir)
                 .map_err(|error| GitRepositoryError::Discover(error_details(error)))?;
             scratch
@@ -976,16 +978,52 @@ impl GitRepository {
         files: &[GitCommitFile],
         repository: &Repository,
     ) -> Result<Oid, GitRepositoryError> {
+        let parent_tree = if let Some(parent) = parent {
+            Some(
+                repository
+                    .find_commit(parent)
+                    .map_err(|error| GitRepositoryError::Reference(error_details(error)))?
+                    .tree()
+                    .map_err(|error| GitRepositoryError::Reference(error_details(error)))?,
+            )
+        } else {
+            None
+        };
+        if let (
+            Some(tree),
+            [GitCommitFile::Upsert {
+                path,
+                contents,
+                mode,
+            }],
+        ) = (parent_tree.as_ref(), files)
+        {
+            if matches!(*mode, 0o100644 | 0o100755 | 0o120000) {
+                validate_repository_relative_path(path)?;
+                let path_text = path.to_str().ok_or(GitRepositoryError::NonUtf8Path)?;
+                let entry = match tree.get_path(path) {
+                    Ok(entry) => Some(entry),
+                    Err(error) if error.code() == ErrorCode::NotFound => None,
+                    Err(error) => {
+                        return Err(GitRepositoryError::Reference(error_details(error)));
+                    }
+                };
+                if entry.is_some_and(|entry| entry.kind() == Some(git2::ObjectType::Blob)) {
+                    // An existing single file only needs its ancestor trees, not the full index.
+                    let oid = repository
+                        .blob(contents)
+                        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+                    return patch_tree_with_entries(
+                        repository,
+                        Some(tree),
+                        &[(path_text, Some((oid, *mode as u32)))],
+                    );
+                }
+            }
+        }
         let mut index =
             git2::Index::new().map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-        if let Some(parent) = parent {
-            let parent_commit = self
-                ._repository
-                .find_commit(parent)
-                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-            let parent_tree = parent_commit
-                .tree()
-                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        if let Some(parent_tree) = parent_tree {
             index
                 .read_tree(&parent_tree)
                 .map_err(|error| GitRepositoryError::Index(error_details(error)))?;

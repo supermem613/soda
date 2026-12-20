@@ -1210,6 +1210,121 @@ fn blame_returns_committed_line_metadata_and_ignores_worktree_changes() {
     drop(repository);
 }
 
+fn assert_commit_files_packs_changed_objects(label: &str, paths: &[&str]) {
+    let (test_repository, repository) = committed_test_repository(label);
+    fs::create_dir(test_repository.path().join("nested")).required("create nested test directory");
+    for path in ["one.txt", "two.txt", "keep.txt", "nested/one.txt"] {
+        commit_file(&repository, path, "original\n");
+    }
+    let discovered = GitRepository::discover(test_repository.path()).required("discover");
+    let signature = GitSignature {
+        name: "Soda Test".to_owned(),
+        email: "soda-test@example.invalid".to_owned(),
+        timestamp_seconds: 1_700_000_000,
+        offset_minutes: 0,
+    };
+    let contents = |path: &str| format!("changed {path}\n").into_bytes();
+    let changes = paths
+        .iter()
+        .map(|path| GitCommitFile::Upsert {
+            path: PathBuf::from(path),
+            contents: contents(path),
+            mode: 0o100644,
+        })
+        .collect::<Vec<_>>();
+    let parent = discovered
+        .optional_head_commit()
+        .required("read parent")
+        .required("parent exists");
+    let commit = discovered
+        .commit_files(&changes, "pack changed objects", &signature, &signature)
+        .required("commit changed objects");
+
+    let fresh = Repository::open(test_repository.path()).required("reopen Git object database");
+    let tree = fresh
+        .find_commit(commit)
+        .required("read new commit")
+        .tree()
+        .required("read new tree");
+    assert_eq!(
+        fresh
+            .find_commit(commit)
+            .required("read new parent")
+            .parent_id(0)
+            .required("parent ID"),
+        parent
+    );
+    let object_dir = repository.path().join("objects");
+    let pack_dir = object_dir.join("pack");
+    let packs = fs::read_dir(&pack_dir)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "pack"))
+                .count()
+        })
+        .unwrap_or(0);
+    assert_eq!(packs, 1, "changed blobs and tree must share one pack");
+    for path in paths {
+        let oid = tree
+            .get_path(Path::new(path))
+            .required("find changed blob")
+            .id();
+        assert_eq!(
+            oid,
+            Oid::hash_object(git2::ObjectType::Blob, &contents(path))
+                .required("hash expected blob")
+        );
+        let hex = oid.to_string();
+        assert!(
+            !object_dir.join(&hex[..2]).join(&hex[2..]).exists(),
+            "{path} must not be written as a loose object"
+        );
+        assert_eq!(
+            fresh.find_blob(oid).required("read packed blob").content(),
+            contents(path)
+        );
+    }
+    let root = tree.id().to_string();
+    assert!(
+        !object_dir.join(&root[..2]).join(&root[2..]).exists(),
+        "changed root tree must not be written as a loose object"
+    );
+    assert_eq!(
+        tree.get_path(Path::new("keep.txt"))
+            .required("find unchanged blob")
+            .id(),
+        fresh
+            .find_commit(parent)
+            .required("read parent")
+            .tree()
+            .required("read parent tree")
+            .get_path(Path::new("keep.txt"))
+            .required("find unchanged parent blob")
+            .id()
+    );
+}
+
+#[test]
+fn commit_files_packs_single_changed_object() {
+    assert_commit_files_packs_changed_objects("commit-pack-single", &["one.txt"]);
+}
+
+#[test]
+fn commit_files_packs_single_changed_nested_object() {
+    assert_commit_files_packs_changed_objects("commit-pack-single-nested", &["nested/one.txt"]);
+}
+
+#[test]
+fn commit_files_packs_single_added_object() {
+    assert_commit_files_packs_changed_objects("commit-pack-single-added", &["new.txt"]);
+}
+
+#[test]
+fn commit_files_packs_multiple_changed_objects() {
+    assert_commit_files_packs_changed_objects("commit-pack-multiple", &["one.txt", "two.txt"]);
+}
+
 mod part10;
 mod part2;
 mod part3;
