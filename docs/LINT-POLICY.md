@@ -18,6 +18,11 @@ cargo run --quiet --package soda-lints -- check-policy src tests windows ui-cont
 cargo run --quiet --package soda-lints -- check-structure src windows/src ui-contract/src xtask/src tools/soda-lints/src
 ```
 
+For clone fixtures that require LF bytes, set `core.autocrlf=false` in
+`RepoBuilder::remote_create` before checkout. Check the initial file bytes
+directly. A clean status can reflect cached file metadata. The recovery suite
+runs a mixed submit with an isolated `core.autocrlf=true` global configuration.
+
 ## Lawgiver laws vs `soda-lints`
 
 Declarative repository contracts, single-owner write boundaries, golden-registry and CI integrity guards, and cross-file structural contracts live in `.lawgiver/laws/` and are enforced by `lawgiver enforce -U` with zero baseline entries:

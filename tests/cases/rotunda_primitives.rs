@@ -485,10 +485,19 @@ impl RotundaRemoteFixture {
         }
         drop(origin_repository);
 
-        git2::build::RepoBuilder::new()
-            .clone(origin.to_string_lossy().as_ref(), &client)
+        let fixture = Self {
+            root,
+            origin,
+            c0,
+            cleanup_complete: false,
+        };
+        let client_repository = git2::build::RepoBuilder::new()
+            .remote_create(|repository, name, url| {
+                repository.config()?.set_bool("core.autocrlf", false)?;
+                repository.remote(name, url)
+            })
+            .clone(fixture.origin.to_string_lossy().as_ref(), &client)
             .map_err(io::Error::other)?;
-        let client_repository = Repository::open(&client).map_err(io::Error::other)?;
         {
             let mut config = client_repository.config().map_err(io::Error::other)?;
             config
@@ -497,12 +506,14 @@ impl RotundaRemoteFixture {
             config
                 .set_str("user.email", "rotunda-remote@example.invalid")
                 .map_err(io::Error::other)?;
-            config
-                .set_bool("core.autocrlf", false)
-                .map_err(io::Error::other)?;
         }
         drop(client_repository);
 
+        assert_eq!(
+            fs::read(client.join("a.txt"))?,
+            b"base\n",
+            "initial checkout must preserve the LF blob before Soda opens the fixture"
+        );
         let initialized = render_at(&client, ["init"]);
         let _ = expect_success_json(&initialized, "init remote fixture")?;
         let _ = expect_success_json(
@@ -514,12 +525,7 @@ impl RotundaRemoteFixture {
             "bind remote fixture",
         )?;
 
-        Ok(Self {
-            root,
-            origin,
-            c0,
-            cleanup_complete: false,
-        })
+        Ok(fixture)
     }
 
     fn client(&self) -> PathBuf {
@@ -999,6 +1005,29 @@ fn recovery_remote_restored_deletion() -> Result<(), Box<dyn std::error::Error>>
     assert_eq!(scope["files"][0]["status"], "alreadyAbsent");
     assert_eq!(scope["remoteTip"], view["remoteTip"]);
     assert_eq!(scope["approvalToken"], Value::Null);
+    Ok(())
+}
+
+#[test]
+fn recovery_with_inherited_autocrlf() -> io::Result<()> {
+    // Windows CI checked out a.txt as CRLF before the fixture set its LF policy.
+    // Isolate libgit2's global config from the other tests in this process.
+    let home = crate::disposable_fixture::OwnedDir::new("soda-rotunda-crlf");
+    let config = home.path().join(".gitconfig");
+    fs::write(&config, "[core]\n\tautocrlf = true\n")?;
+    let case = "rotunda_primitives::recovery_already_absent";
+    let output = Command::new(std::env::current_exe()?)
+        .args(["--exact", case])
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("GIT_CONFIG_GLOBAL", config)
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains(case),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     Ok(())
 }
 
