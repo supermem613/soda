@@ -197,6 +197,10 @@ impl EmptySidequestDirectory {
     }
 }
 
+pub(crate) fn remove_empty_sidequest_directory(path: &Path) -> std::io::Result<()> {
+    EmptySidequestDirectory::open(path)?.remove()
+}
+
 fn abandon(
     args: &[String],
     repo_root: Option<&Path>,
@@ -232,12 +236,12 @@ fn abandon(
             }
             let path = Path::new(&entry.path);
             // Native pruning can remove registration before Windows permits root removal.
-            EmptySidequestDirectory::open(path)
-                .and_then(EmptySidequestDirectory::remove)
-                .map_err(|error| SidequestLifecycleError::Io {
+            remove_empty_sidequest_directory(path).map_err(|error| {
+                SidequestLifecycleError::Io {
                     path: path.to_path_buf(),
                     detail: error.to_string(),
-                })?;
+                }
+            })?;
         }
     }
 
