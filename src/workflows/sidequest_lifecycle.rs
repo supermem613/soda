@@ -109,6 +109,94 @@ pub(crate) fn run_with_context(
     }
 }
 
+struct EmptySidequestDirectory {
+    #[cfg(windows)]
+    directory: soda_windows::file_id::ReferenceLockHandle,
+    #[cfg(unix)]
+    parent_fd: std::os::fd::OwnedFd,
+    #[cfg(unix)]
+    leaf_name: std::ffi::OsString,
+}
+
+impl EmptySidequestDirectory {
+    fn open(path: &Path) -> std::io::Result<Self> {
+        let invalid = || {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "sidequest cleanup path must name a directory below its filesystem root",
+            )
+        };
+        let absolute = std::path::absolute(path)?;
+        let root = absolute.ancestors().last().ok_or_else(invalid)?;
+        let relative = absolute.strip_prefix(root).map_err(|_| invalid())?;
+        #[cfg(windows)]
+        {
+            let directory = soda_windows::file_id::open_reference_lock_no_follow(root, relative)?;
+            if !directory.file().metadata()?.is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "sidequest cleanup path is not a directory",
+                ));
+            }
+            let identity = soda_windows::file_id::file_identity_from_file(directory.file())?;
+            drop(directory);
+            let directory = soda_windows::file_id::open_exclusive_if_identity_matches(
+                root, relative, &identity,
+            )?
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "sidequest cleanup directory changed or is still in use",
+                )
+            })?;
+            Ok(Self { directory })
+        }
+        #[cfg(unix)]
+        {
+            use rustix::fs::{Mode, OFlags};
+
+            let leaf_name = relative.file_name().ok_or_else(invalid)?.to_os_string();
+            let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let mut parent_fd = rustix::fs::open(root, flags, Mode::empty())?;
+            for component in relative.parent().ok_or_else(invalid)?.components() {
+                let std::path::Component::Normal(name) = component else {
+                    return Err(invalid());
+                };
+                parent_fd = rustix::fs::openat(&parent_fd, name, flags, Mode::empty())?;
+            }
+            let _directory = rustix::fs::openat(&parent_fd, &leaf_name, flags, Mode::empty())?;
+            Ok(Self {
+                parent_fd,
+                leaf_name,
+            })
+        }
+    }
+
+    fn remove(self) -> std::io::Result<()> {
+        // Keep the validated parent bound until nonrecursive removal completes.
+        #[cfg(windows)]
+        {
+            if soda_windows::file_id::delete_open_file(self.directory.file())? {
+                Ok(())
+            } else {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "sidequest cleanup directory could not be removed while in use",
+                ))
+            }
+        }
+        #[cfg(unix)]
+        {
+            rustix::fs::unlinkat(
+                &self.parent_fd,
+                &self.leaf_name,
+                rustix::fs::AtFlags::REMOVEDIR,
+            )
+            .map_err(std::io::Error::from)
+        }
+    }
+}
+
 fn abandon(
     args: &[String],
     repo_root: Option<&Path>,
@@ -138,7 +226,19 @@ fn abandon(
 
     if path_exists(Path::new(&entry.path))? {
         let repository = GitRepository::discover(&entry.repo_root)?;
-        repository.worktree_remove_force(&entry.path)?;
+        if let Err(error) = repository.worktree_remove_force(&entry.path) {
+            if !error.is_missing_reference() {
+                return Err(error.into());
+            }
+            let path = Path::new(&entry.path);
+            // Native pruning can remove registration before Windows permits root removal.
+            EmptySidequestDirectory::open(path)
+                .and_then(EmptySidequestDirectory::remove)
+                .map_err(|error| SidequestLifecycleError::Io {
+                    path: path.to_path_buf(),
+                    detail: error.to_string(),
+                })?;
+        }
     }
 
     remove_entry_if_same(home_dir, &entry)?;
@@ -867,6 +967,7 @@ mod tests {
     use crate::sidequest_registry::{
         mutate_global_sidequests, read_global_sidequests, SidequestEntry,
     };
+    use crate::test_support::RequiredErr;
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -917,6 +1018,131 @@ mod tests {
         values.iter().map(|value| (*value).to_owned()).collect()
     }
 
+    fn directory_link(target: &Path, link: &Path) -> std::io::Result<()> {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link)?;
+        #[cfg(windows)]
+        {
+            let created = std::process::Command::new("cmd.exe")
+                .args(["/d", "/c", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()?;
+            if !created.status.success() {
+                return Err(std::io::Error::other(format!(
+                    "could not create directory junction: {created:?}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn remove_directory_link(link: &Path) -> std::io::Result<()> {
+        #[cfg(unix)]
+        fs::remove_file(link)?;
+        #[cfg(windows)]
+        fs::remove_dir(link)?;
+        Ok(())
+    }
+
+    #[test]
+    fn empty_sidequest_cleanup_does_not_follow_a_replaced_parent(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let home = temp_home("abandon-parent-swap")?;
+        let parent = home.join("parent");
+        let worktree = parent.join("worktree");
+        let outside = home.join("outside");
+        let outside_worktree = outside.join("worktree");
+        fs::create_dir_all(&worktree)?;
+        fs::create_dir_all(&outside_worktree)?;
+        let directory = EmptySidequestDirectory::open(&worktree)?;
+        let moved = home.join("moved");
+        let replaced = match fs::rename(&parent, &moved) {
+            Ok(()) => {
+                directory_link(&outside, &parent)?;
+                true
+            }
+            Err(error) if cfg!(windows) && error.raw_os_error() == Some(32) => false,
+            Err(error) => return Err(error.into()),
+        };
+
+        directory.remove()?;
+
+        assert!(
+            outside_worktree.is_dir(),
+            "cleanup must preserve the redirected target"
+        );
+        assert!(!if replaced {
+            moved.join("worktree")
+        } else {
+            worktree
+        }
+        .exists());
+        if replaced {
+            remove_directory_link(&parent)?;
+        }
+        fs::remove_dir_all(&home)?;
+        Ok(())
+    }
+
+    #[test]
+    fn empty_sidequest_cleanup_preserves_a_substituted_leaf(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let home = temp_home("abandon-leaf-swap")?;
+        let worktree = home.join("worktree");
+        let outside = home.join("outside");
+        fs::create_dir(&worktree)?;
+        fs::create_dir(&outside)?;
+        let directory = EmptySidequestDirectory::open(&worktree)?;
+        let moved = home.join("moved");
+        let replaced = match fs::rename(&worktree, &moved) {
+            Ok(()) => {
+                directory_link(&outside, &worktree)?;
+                true
+            }
+            Err(error) if cfg!(windows) && error.raw_os_error() == Some(32) => false,
+            Err(error) => return Err(error.into()),
+        };
+
+        let removed = directory.remove();
+
+        if replaced {
+            removed.required_err("preserve a substituted sidequest leaf");
+            assert!(fs::symlink_metadata(&worktree)?.file_type().is_symlink());
+            remove_directory_link(&worktree)?;
+        } else {
+            removed?;
+        }
+        assert!(outside.is_dir());
+        fs::remove_dir_all(&home)?;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn empty_sidequest_cleanup_pins_leaf_against_metadata_writers(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        let home = temp_home("abandon-leaf-writer")?;
+        let worktree = home.join("worktree");
+        fs::create_dir(&worktree)?;
+        let directory = EmptySidequestDirectory::open(&worktree)?;
+        let writer = fs::OpenOptions::new()
+            .write(true)
+            .share_mode(7)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&worktree);
+
+        let error = writer.required_err("deny concurrent reparse-point writers during cleanup");
+        assert_eq!(error.raw_os_error(), Some(32));
+        directory.remove()?;
+        fs::remove_dir_all(&home)?;
+        Ok(())
+    }
+
     #[test]
     fn abandon_removes_entry_when_worktree_is_missing() -> Result<(), Box<dyn std::error::Error>> {
         let home = temp_home("abandon")?;
@@ -927,6 +1153,84 @@ mod tests {
 
         assert_eq!(result["status"], "abandoned");
         assert!(read_global_sidequests(&home)?.sidequests.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn abandon_resumes_when_only_an_empty_unregistered_directory_remains(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let home = temp_home("abandon-empty-root")?;
+        let repo_root = home.join("repo");
+        git2::Repository::init(&repo_root)?;
+        let worktree = home.join("worktree");
+        fs::create_dir(&worktree)?;
+        let mut sidequest = entry("alpha", &worktree, "active");
+        sidequest.repo_root = repo_root.to_string_lossy().into_owned();
+        seed(&home, vec![sidequest])?;
+
+        let result = run(&args(&["abandon", "alpha"]), Some(&repo_root), &home)?;
+
+        assert_eq!(result, json!({ "name": "alpha", "status": "abandoned" }));
+        assert!(!worktree.exists());
+        assert!(read_global_sidequests(&home)?.sidequests.is_empty());
+        fs::remove_dir_all(&home)?;
+        Ok(())
+    }
+
+    #[test]
+    fn abandon_preserves_unregistered_directories_with_remaining_work(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let home = temp_home("abandon-nonempty-root")?;
+        let repo_root = home.join("repo");
+        git2::Repository::init(&repo_root)?;
+        let worktree = home.join("worktree");
+        fs::create_dir(&worktree)?;
+        fs::write(worktree.join("pending.txt"), "preserve pending work")?;
+        let mut sidequest = entry("alpha", &worktree, "active");
+        sidequest.repo_root = repo_root.to_string_lossy().into_owned();
+        seed(&home, vec![sidequest])?;
+        let before = read_global_sidequests(&home)?.sidequests["alpha"].clone();
+
+        run(&args(&["abandon", "alpha", "-f"]), Some(&repo_root), &home)
+            .required_err("retain an unregistered directory with pending work");
+
+        assert_eq!(
+            fs::read_to_string(worktree.join("pending.txt"))?,
+            "preserve pending work"
+        );
+        assert_eq!(read_global_sidequests(&home)?.sidequests["alpha"], before);
+        fs::remove_dir_all(&home)?;
+        Ok(())
+    }
+
+    #[test]
+    fn abandon_preserves_redirected_unregistered_directories(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let home = temp_home("abandon-redirected-root")?;
+        let repo_root = home.join("repo");
+        git2::Repository::init(&repo_root)?;
+        let outside = home.join("outside");
+        fs::create_dir(&outside)?;
+        let link = home.join("linked");
+        directory_link(&outside, &link)?;
+
+        for path in [link.clone(), link.join("worktree")] {
+            if path != link {
+                fs::create_dir(&path)?;
+            }
+            let mut sidequest = entry("alpha", &path, "active");
+            sidequest.repo_root = repo_root.to_string_lossy().into_owned();
+            seed(&home, vec![sidequest])?;
+            let before = read_global_sidequests(&home)?.sidequests["alpha"].clone();
+
+            run(&args(&["abandon", "alpha", "-f"]), Some(&repo_root), &home)
+                .required_err("retain a redirected unregistered sidequest path");
+
+            assert!(path.is_dir());
+            assert_eq!(read_global_sidequests(&home)?.sidequests["alpha"], before);
+        }
+        remove_directory_link(&link)?;
+        fs::remove_dir_all(&home)?;
         Ok(())
     }
 

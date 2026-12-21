@@ -317,3 +317,50 @@ fn doctor_fix_retains_prunable_worktree_owned_by_active_sidequest() {
         "doctor fix must retain the active sidequest worktree admin directory"
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn sidequest_abandon_resumes_after_worktree_directory_handle_is_released() {
+    let fixture = StaleWorktreeFixture::new();
+    let started = require_ok(fixture.run_sd(
+        &fixture.main,
+        &["sidequest", "start", "held-root", "-s", "off"],
+    ));
+    let sidequest_path = PathBuf::from(
+        started["data"][0]["path"]
+            .as_str()
+            .expect("started sidequest path"),
+    );
+    let held_root = soda_windows::cow::open_directory_locked(&sidequest_path)
+        .expect("hold the sidequest root against deletion");
+
+    let first =
+        envelope(fixture.run_sd(&fixture.main, &["sidequest", "abandon", "held-root", "-f"]));
+    let remaining_entries = fs::read_dir(&sidequest_path)
+        .expect("inspect the retained sidequest directory")
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<Result<Vec<_>, _>>()
+        .expect("enumerate retained sidequest entries");
+    let remaining_worktrees = worktree_names(&fixture.main);
+    let while_held = fixture.run_sd(&fixture.main, &["sidequest", "abandon", "held-root", "-f"]);
+    let retained = soda_rs::sidequest_registry::read_global_sidequests(&fixture.home)
+        .expect("read retained sidequest registration");
+    drop(held_root);
+
+    let retried = fixture.run_sd(&fixture.main, &["sidequest", "abandon", "held-root", "-f"]);
+    let retried_status = retried.status.code();
+    let retried_envelope = envelope(retried);
+    assert_eq!(
+        (retried_status, &retried_envelope["data"]["status"]),
+        (Some(0), &serde_json::json!("abandoned")),
+        "abandon must resume after release; first={first}; remaining entries={remaining_entries:?}; remaining worktrees={remaining_worktrees:?}; retry={retried_envelope}"
+    );
+    assert_eq!(
+        (
+            while_held.status.code(),
+            retained.sidequests["held-root"].state.as_str()
+        ),
+        (Some(1), "active"),
+        "a still-held root must remain an active sidequest"
+    );
+}
