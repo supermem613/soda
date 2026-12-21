@@ -34,6 +34,10 @@ What `sd doctor` checks and `sd doctor fix` repairs:
   `sd hooks rebind -o <backup>` after copying a checkout.
 - **Orphaned sidequest worktrees**: reclaims directories left behind after
   inside-sidequest finish.
+- **Interrupted sidequest abandon**: clears the stale registry entry when its
+  unregistered profile directory is empty or already gone. The stream and
+  pending ledger are kept. Directories with files or native registrations remain
+  for inspection.
 - **Stale `.git/index.lock`**: flagged/removed only when older than
   `doctor.indexLockStaleHours` (default 24h).
 - **Reference locks**: reports private `HEAD.lock` and the current branch or

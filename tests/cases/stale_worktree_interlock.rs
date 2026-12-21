@@ -316,6 +316,204 @@ fn doctor_fix_retains_prunable_worktree_owned_by_active_sidequest() {
         sidequest_admin.is_dir(),
         "doctor fix must retain the active sidequest worktree admin directory"
     );
+    assert!(records(&repaired).iter().any(|record| {
+        record["name"] == "sidequest-integrity"
+            && record["issueKind"] == "broken-worktree"
+            && record["fixStatus"] == "retained"
+            && record["ok"] == false
+    }));
+}
+
+#[cfg(windows)]
+#[test]
+fn doctor_fix_completes_interrupted_sidequest_abandon() {
+    let fixture = StaleWorktreeFixture::new();
+    let started = require_ok(fixture.run_sd(
+        &fixture.main,
+        &["sidequest", "start", "held-root", "-s", "off"],
+    ));
+    let sidequest_path = PathBuf::from(
+        started["data"][0]["path"]
+            .as_str()
+            .expect("started sidequest path"),
+    );
+    fs::write(sidequest_path.join("pending.txt"), "pending fixture\n")
+        .expect("write sidequest pending file");
+    require_ok(fixture.run_sd(&sidequest_path, &["change", "pending-work"]));
+    require_ok(fixture.run_sd(
+        &sidequest_path,
+        &["assign", "-c", "pending-work", "pending.txt"],
+    ));
+    let pending_path = fixture
+        .main
+        .join(".sd")
+        .join("worktrees")
+        .join("held-root")
+        .join("pending.json");
+    let streams_path = fixture.main.join(".sd").join("streams.json");
+    let pending = fs::read(&pending_path).expect("snapshot pending ledger");
+    let streams = fs::read(&streams_path).expect("snapshot stream bindings");
+    let held_root = soda_windows::cow::open_directory_locked(&sidequest_path)
+        .expect("hold the sidequest root against deletion");
+    let interrupted = fixture.run_sd(&fixture.main, &["sidequest", "abandon", "held-root", "-f"]);
+    assert_eq!(
+        interrupted.status.code(),
+        Some(1),
+        "abandon must be interrupted"
+    );
+    assert!(worktree_names(&fixture.main).is_empty());
+    assert!(fs::read_dir(&sidequest_path)
+        .expect("inspect the retained root")
+        .next()
+        .is_none());
+    let held = envelope(fixture.run_sd(&fixture.main, &["doctor", "fix"]));
+    assert!(
+        records(&held).iter().any(|record| {
+            record["name"] == "sidequest-integrity"
+                && record["fixStatus"] == "retained"
+                && record["ok"] == false
+        }),
+        "doctor fix must retain an occupied root: {held}"
+    );
+    drop(held_root);
+
+    let diagnosis = envelope(fixture.run_sd(&fixture.main, &["doctor"]));
+    assert!(
+        records(&diagnosis).iter().any(|record| {
+            record["name"] == "sidequest-integrity" && record["issueKind"] == "broken-worktree"
+        }),
+        "plain doctor must report the interrupted abandon: {diagnosis}"
+    );
+    assert!(sidequest_path.is_dir(), "plain doctor must retain the root");
+
+    let remaining_work = sidequest_path.join("remaining.txt");
+    fs::write(&remaining_work, b"remaining work").expect("write file in the empty root");
+    let nonempty = envelope(fixture.run_sd(&fixture.main, &["doctor", "fix"]));
+    assert!(
+        records(&nonempty).iter().any(|record| {
+            record["name"] == "sidequest-integrity"
+                && record["fixStatus"] == "retained"
+                && record["ok"] == false
+        }),
+        "doctor fix must retain a nonempty root: {nonempty}"
+    );
+    assert_eq!(
+        fs::read(&remaining_work).expect("preserved file"),
+        b"remaining work"
+    );
+    fs::remove_file(remaining_work).expect("remove the test file before retry");
+
+    let output = fixture.run_sd(&fixture.main, &["doctor", "fix"]);
+    let status = output.status.code();
+    let repaired = envelope(output);
+    assert!(
+        status == Some(0)
+            && records(&repaired).iter().any(|record| {
+                record["recordType"] == "fix"
+                    && record["name"] == "sidequest-integrity"
+                    && record["issueKind"] == "broken-worktree"
+                    && record["fixStatus"] == "removed"
+                    && record["ok"] == true
+                    && record["path"].as_str().map(PathBuf::from).as_ref() == Some(&sidequest_path)
+            }),
+        "doctor fix must repair the interrupted abandon: status={status:?}, {repaired}"
+    );
+    let registry = soda_rs::sidequest_registry::read_global_sidequests(&fixture.home)
+        .expect("read repaired sidequest registry");
+    assert!(!registry.sidequests.contains_key("held-root") && !sidequest_path.exists());
+    assert_eq!(
+        fs::read(&pending_path).expect("retained pending ledger"),
+        pending
+    );
+    assert_eq!(
+        fs::read(&streams_path).expect("retained stream bindings"),
+        streams
+    );
+    let follow_up = require_ok(fixture.run_sd(&fixture.main, &["doctor"]));
+    assert!(!records(&follow_up)
+        .iter()
+        .any(|record| record["name"] == "sidequest-integrity"));
+}
+
+#[cfg(windows)]
+#[test]
+fn doctor_fix_retains_a_sidequest_registered_outside_its_profile() {
+    let fixture = StaleWorktreeFixture::new();
+    let outside = fixture.root.join("outside");
+    let started = require_ok(fixture.run_sd(
+        &fixture.main,
+        &[
+            "sidequest",
+            "start",
+            "aliased-root",
+            "-s",
+            "off",
+            "-r",
+            outside.to_str().expect("external root path"),
+        ],
+    ));
+    let external = PathBuf::from(started["data"][0]["path"].as_str().expect("sidequest path"));
+    let held = soda_windows::cow::open_directory_locked(&external).expect("hold external root");
+    let interrupted = fixture.run_sd(
+        &fixture.main,
+        &["sidequest", "abandon", "aliased-root", "-f"],
+    );
+    assert_eq!(interrupted.status.code(), Some(1));
+    drop(held);
+    assert!(worktree_names(&fixture.main).is_empty());
+
+    let profile_root = fixture.home.join(".sd").join("sidequests");
+    fs::create_dir_all(&profile_root).expect("create profile sidequest root");
+    let alias = profile_root.join("aliased-root");
+    let link = std::process::Command::new("cmd.exe")
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(&alias)
+        .arg(&external)
+        .output()
+        .expect("create test junction");
+    assert!(link.status.success(), "junction creation failed: {link:?}");
+
+    let result = envelope(fixture.run_sd(&fixture.main, &["doctor", "fix"]));
+    let registry = soda_rs::sidequest_registry::read_global_sidequests(&fixture.home)
+        .expect("inspect retained registry");
+    assert!(
+        external.is_dir()
+            && registry.sidequests.contains_key("aliased-root")
+            && records(&result).iter().any(|record| {
+                record["name"] == "sidequest-integrity" && record["fixStatus"] == "retained"
+            }),
+        "doctor fix must not remove an external directory aliased by a profile junction: {result}"
+    );
+}
+
+#[test]
+fn doctor_fix_retries_when_only_the_sidequest_registry_entry_remains() {
+    let fixture = StaleWorktreeFixture::new();
+    let started = require_ok(fixture.run_sd(
+        &fixture.main,
+        &["sidequest", "start", "removed-root", "-s", "off"],
+    ));
+    let path = PathBuf::from(started["data"][0]["path"].as_str().expect("sidequest path"));
+    // Reproduce a stop after native cleanup but before the registry write.
+    GitRepository::discover(&fixture.main)
+        .expect("discover origin")
+        .worktree_remove_force(&path)
+        .expect("remove the native worktree only");
+    assert!(!path.exists() && worktree_names(&fixture.main).is_empty());
+
+    let output = fixture.run_sd(&fixture.main, &["doctor", "fix"]);
+    let status = output.status.code();
+    let repaired = envelope(output);
+    let registry = soda_rs::sidequest_registry::read_global_sidequests(&fixture.home)
+        .expect("inspect repaired registry");
+    assert!(
+        status == Some(0)
+            && !registry.sidequests.contains_key("removed-root")
+            && records(&repaired).iter().any(|record| {
+                record["name"] == "sidequest-integrity" && record["fixStatus"] == "removed"
+            }),
+        "doctor fix must clear the registry after the directory is already removed: {repaired}"
+    );
 }
 
 #[cfg(windows)]
