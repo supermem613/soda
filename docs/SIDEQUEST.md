@@ -411,6 +411,61 @@ What you **never** typed: `git worktree add`, `git worktree remove`,
 
 ---
 
+## Recover a partial finish with tracked Soda metadata
+
+Older versions could advance the origin to a fold commit and then refuse to
+check out tracked `.sd` metadata. A normal finish now refuses that metadata
+before it advances the origin. Do not submit the apparent checkout changes,
+reset the origin, or delete live `.sd` files to repair an earlier partial finish.
+
+Run the recovery from the recorded origin worktree. Use the exact fold commit
+from the failed finish:
+
+```text
+sd sidequest finish feature-x -t <existing-fold> -n
+sd sidequest finish feature-x -t <existing-fold>
+sd sidequest inspect feature-x
+```
+
+The preview validates the recorded fold graph, sidequest tip, origin and affected
+files. It reports `reservedPaths`, `checkoutPaths`, `preserveLiveMetadata`, and
+`alreadyCleaned` without changing the commit, index, checkout or registry.
+
+Recovery creates one cleanup commit with the existing fold as its first parent.
+If the sidequest has advanced, its tip must descend from the folded sidequest
+parent. Recovery includes the later changes and records the tip as a second
+parent. It refuses a later change if the fold has a different change to the same
+path. It removes reserved Soda paths from the commit tree and index, not from
+disk. It reconciles the checkout, then prunes the sidequest.
+
+The origin must still point to the fold or its recognized cleanup commit.
+Ambiguous user edits, a conflicting or sparse index, special index flags,
+unsafe file types, file-to-directory changes, staged paths that overlap an
+affected file, or read-only affected files cause refusal. Unrelated staged
+and untracked files stay unchanged. A live
+sidequest must be clean and pass its configured finish check. Recovery cannot
+bypass that check with `-f`. The origin must have a healthy managed Git
+interlock. If requested by the error, run `sd hooks rebind` before recovery.
+
+Before changing the checkout, recovery writes and syncs
+`sidequest-finish-recovery-<uuid>.json` in the origin worktree's Git directory.
+It contains the previous index bytes, affected file bytes and permissions,
+missing parent directories, and before/after commit IDs. A publication failure
+restores the checkout and index and reports the backup path. This file is
+recovery evidence, not an automatic crash-replay command.
+
+The result includes `recoveredFold` and `recoveryBackup` with the normal finish
+receipt. A finished registry entry remains for inspection and repeat invocation.
+It keeps the sidequest name reserved until explicit removal. Repeating the
+command while the origin remains at the cleanup child returns the same commit.
+If cleanup stopped after publishing the commit or removing the stream, the same
+command resumes lifecycle cleanup without rewriting the checkout. It refuses
+to rewind an origin that moved later or prune a stream that advanced after
+publication. A retry has `recoveryBackup: null`; keep the first backup path.
+Recovery does not push or change a remote.
+
+---
+
 ## Where it forks from
 
 A sidequest always forks off your **current state** — specifically the current

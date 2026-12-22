@@ -1,6 +1,6 @@
 use super::*;
 use crate::sidequest_registry::SidequestEntry;
-use crate::test_support::Required;
+use crate::test_support::{Required, RequiredErr};
 use git2::{IndexAddOption, Repository, Signature};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1159,5 +1159,629 @@ fn finish_runs_a_successful_configured_check_before_folding(
     assert_finish_receipt_keys(&result[0])?;
     assert_eq!(result[0]["status"], "finished");
     assert_eq!(result[0]["finishCheck"], json!({"bypassed": false}));
+    Ok(())
+}
+
+fn tracked_metadata_fixture(label: &str) -> Result<Fixture, Box<dyn std::error::Error>> {
+    let mut fixture = Fixture::new(label)?;
+    let repository = Repository::open(&fixture.repo)?;
+    let metadata_paths = [
+        ".sd/.lock",
+        ".sd/repo-id",
+        ".sd/meta.json",
+        ".sd/git-hooks/pre-commit",
+        ".sd/git-hooks/pre-push",
+        ".sd/git-hooks/prepare-commit-msg",
+    ];
+    fs::create_dir_all(fixture.repo.join(".sd/git-hooks"))?;
+    for path in metadata_paths {
+        if !fixture.repo.join(path).exists() {
+            fs::write(fixture.repo.join(path), "legacy metadata\n")?;
+        }
+    }
+    let mut index = repository.index()?;
+    for path in metadata_paths {
+        index.add_path(Path::new(path))?;
+    }
+    let tree_id = index.write_tree()?;
+    let tree = repository.find_tree(tree_id)?;
+    let parent = repository.find_commit(fixture.base)?;
+    let signature = Signature::now("Soda Test", "soda-test@example.invalid")?;
+    let base = repository.commit(
+        None,
+        &signature,
+        &signature,
+        "legacy metadata",
+        &tree,
+        &[&parent],
+    )?;
+    for name in [
+        "refs/heads/main",
+        "refs/heads/local",
+        "refs/sd/streams/alpha",
+    ] {
+        repository.reference(name, base, true, "seed legacy tracked metadata")?;
+    }
+    index.write()?;
+    fixture.base = base;
+    fixture.set_base_sha(base);
+    let incoming = child_commit(&fixture.repo, base, "incoming.txt", "sidequest work\n");
+    let tip = child_commit(&fixture.repo, incoming, ".gitattributes", "* text=auto\n");
+    fixture.set_stream_tip(tip);
+    let sidequest = Repository::open(&fixture.sidequest)?;
+    let commit = sidequest.find_commit(tip)?;
+    sidequest.checkout_tree(
+        commit.as_object(),
+        Some(git2::build::CheckoutBuilder::new().force()),
+    )?;
+    sidequest.set_head_detached(tip)?;
+    Ok(fixture)
+}
+
+#[test]
+fn finish_reserved_metadata_failure_keeps_origin_ref() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = tracked_metadata_fixture("reserved-metadata")?;
+    let result = run(
+        &args("finish", &fixture.name),
+        Some(&fixture.repo),
+        &fixture.home,
+    );
+    let error = result.required_err("reserved metadata must refuse checkout");
+    assert!(error.to_string().contains("reserved Soda metadata path"));
+    let repository = Repository::open(&fixture.repo)?;
+    assert_eq!(
+        repository.find_reference("refs/heads/main")?.target(),
+        Some(fixture.base),
+        "reserved metadata must be rejected before advancing the origin: {error}"
+    );
+    Ok(())
+}
+
+#[test]
+fn finish_reserved_metadata_deletion_keeps_origin_ref() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = tracked_metadata_fixture("reserved-metadata-delete")?;
+    let wrapper = GitRepository::discover(&fixture.repo)?;
+    let stream_tip = reference_target(&wrapper, "refs/sd/streams/alpha")?;
+    let tree = wrapper.tree_without_reserved_soda_metadata(stream_tip)?;
+    let signature = current_signature(&fixture.home, &fixture.repo, &fixture.repo)?;
+    let tip = wrapper.commit_object(
+        tree,
+        &[stream_tip],
+        "untrack legacy metadata",
+        &signature,
+        &signature,
+    )?;
+    wrapper.update_reference_cas("refs/sd/streams/alpha", tip, Some(stream_tip))?;
+    let child = Repository::open(&fixture.sidequest)?;
+    child.checkout_tree(
+        child.find_tree(tree)?.as_object(),
+        Some(git2::build::CheckoutBuilder::new().force()),
+    )?;
+    child.set_head_detached(tip)?;
+    let result = run(
+        &args("finish", &fixture.name),
+        Some(&fixture.repo),
+        &fixture.home,
+    );
+    let error = result.required_err("metadata checkout scopes must refuse");
+    assert!(
+        error.to_string().contains("reserved Soda metadata path"),
+        "{error}"
+    );
+    assert_eq!(
+        reference_target(&wrapper, "refs/heads/main")?,
+        fixture.base,
+        "origin must not advance before reserved metadata deletion refuses: {error}"
+    );
+    Ok(())
+}
+
+fn partial_finish_fixture(label: &str) -> Result<(Fixture, Oid), Box<dyn std::error::Error>> {
+    let fixture = tracked_metadata_fixture(label)?;
+    let repository = Repository::open(&fixture.repo)?;
+    let base = repository.find_commit(fixture.base)?;
+    let tip = repository
+        .find_reference("refs/sd/streams/alpha")?
+        .peel_to_commit()?;
+    let signature = Signature::now("Soda Test", "soda-test@example.invalid")?;
+    let fold = repository.commit(
+        None,
+        &signature,
+        &signature,
+        "Fold sidequest alpha",
+        &tip.tree()?,
+        &[&base, &tip],
+    )?;
+    repository.reference(
+        "refs/heads/main",
+        fold,
+        true,
+        "simulate failed legacy checkout",
+    )?;
+    repository.set_head("refs/heads/main")?;
+    crate::interlock::install_git_interlock(&fixture.repo)?;
+    let identity = crate::workspace_init::ensure_repo_identity(&fixture.repo)?.into_inner();
+    mutate_global_sidequests(&fixture.home, |registry| {
+        let entry = registry.sidequests.get_mut(&fixture.name).required("entry");
+        entry.origin_wt_name = "main".to_owned();
+        entry.repo_identity = Some(identity);
+    })?;
+    Ok((fixture, fold))
+}
+
+fn advance_partial_finish_sidequest(
+    fixture: &Fixture,
+) -> Result<(Oid, Oid), Box<dyn std::error::Error>> {
+    let repository = GitRepository::discover(&fixture.repo)?;
+    let stream = stream_reference(&fixture.name);
+    let previous = reference_target(&repository, &stream)?;
+    let tip = child_commit(&fixture.repo, previous, "incoming.txt", "later work\n");
+    let tip = child_commit(&fixture.repo, tip, "later.txt", "another fix\n");
+    repository.update_reference_cas(&stream, tip, Some(previous))?;
+    let child = Repository::open(&fixture.sidequest)?;
+    let tree = child.find_commit(tip)?.tree()?;
+    child.checkout_tree(
+        tree.as_object(),
+        Some(git2::build::CheckoutBuilder::new().force()),
+    )?;
+    child.set_head_detached(tip)?;
+    drop(tree);
+    drop(child);
+    Ok((previous, tip))
+}
+
+#[test]
+fn finish_recovery_preserves_a_later_submitted_tip() -> Result<(), Box<dyn std::error::Error>> {
+    let (fixture, fold) = partial_finish_fixture("recover-descendant")?;
+    let repository = GitRepository::discover(&fixture.repo)?;
+    let (_, tip) = advance_partial_finish_sidequest(&fixture)?;
+    let metadata = fs::read(fixture.repo.join(".sd/meta.json"))?;
+    let mut command = vec![
+        "finish".to_owned(),
+        fixture.name.clone(),
+        "-t".to_owned(),
+        fold.to_string(),
+        "-n".to_owned(),
+    ];
+    let preview = run(&command, Some(&fixture.repo), &fixture.home)?;
+    assert_eq!(preview[0]["status"], "planned");
+    assert_eq!(
+        preview[0]["checkoutPaths"],
+        json!([".gitattributes", "incoming.txt", "later.txt"])
+    );
+    assert_eq!(repository.head_commit()?, fold);
+    command.pop();
+    let result = run(&command, Some(&fixture.repo), &fixture.home)?;
+    assert_eq!(result[0]["status"], "finished");
+    assert_eq!(result[0]["cleanup"], "pruned");
+    let cleanup = Oid::from_str(result[0]["commit"].as_str().required("cleanup commit"))?;
+    assert_eq!(repository.commit_parents(cleanup)?, vec![fold, tip]);
+    assert_eq!(repository.head_commit()?, cleanup);
+    for (path, expected) in [
+        ("incoming.txt", b"later work\n".as_slice()),
+        ("later.txt", b"another fix\n"),
+    ] {
+        assert_eq!(
+            repository.clean_worktree_form(Path::new(path), &fs::read(fixture.repo.join(path))?)?,
+            expected
+        );
+    }
+    assert_eq!(fs::read(fixture.repo.join(".sd/meta.json"))?, metadata);
+    assert!(repository.reserved_soda_paths_at(cleanup)?.is_empty());
+    assert_eq!(
+        run(&command, Some(&fixture.repo), &fixture.home)?[0]["commit"],
+        result[0]["commit"]
+    );
+    Ok(())
+}
+
+#[test]
+fn finish_recovery_resumes_later_tip_pruning_without_rewriting_user_edits(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (fixture, fold) = partial_finish_fixture("recover-descendant-retry")?;
+    let (previous, tip) = advance_partial_finish_sidequest(&fixture)?;
+    let repository = GitRepository::discover(&fixture.repo)?;
+    let plan = repository.plan_partial_finish_checkout(fixture.base, fold, previous, tip)?;
+    let tree = repository.finish_recovery_tree(&plan)?;
+    let signature = current_signature(&fixture.home, &fixture.repo, &fixture.repo)?;
+    let cleanup = repository.commit_object(
+        tree,
+        &[fold, tip],
+        &format!("Recover sidequest alpha after fold {fold}"),
+        &signature,
+        &signature,
+    )?;
+    let stream = stream_reference(&fixture.name);
+    repository.recover_partial_finish_checkout(
+        "refs/heads/main",
+        fold,
+        cleanup,
+        &plan,
+        Some(&stream),
+    )?;
+    repository.delete_reference(&stream, Some(tip))?;
+    fs::write(fixture.repo.join("later.txt"), "new user edit\n")?;
+    let command = ["finish", &fixture.name, "-t", &fold.to_string()].map(str::to_owned);
+    let native = Repository::open(&fixture.repo)?;
+    let mut busy = native.transaction()?;
+    busy.lock_ref("refs/heads/main")?;
+    let error = run(&command, Some(&fixture.repo), &fixture.home)
+        .required_err("recovery cannot prune before acquiring the origin lock");
+    assert!(error.to_string().contains("lock"), "{error}");
+    assert!(fixture.sidequest.exists());
+    assert_eq!(
+        read_global_sidequests(&fixture.home)?.sidequests[&fixture.name].state,
+        "active"
+    );
+    drop(busy);
+    let result = run(&command, Some(&fixture.repo), &fixture.home)?;
+    assert_eq!(result[0]["status"], "finished");
+    assert_eq!(result[0]["cleanup"], "pruned");
+    assert_eq!(result[0]["commit"], cleanup.to_string());
+    assert_eq!(
+        fs::read(fixture.repo.join("later.txt"))?,
+        b"new user edit\n"
+    );
+    assert!(!fixture.sidequest.exists());
+    Ok(())
+}
+
+#[test]
+fn finish_recovery_refuses_later_changes_that_would_replace_origin_work(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (fixture, old_fold) = partial_finish_fixture("recover-descendant-conflict")?;
+    let (previous, tip) = advance_partial_finish_sidequest(&fixture)?;
+    let native = Repository::open(&fixture.repo)?;
+    let with_origin_work = child_commit(&fixture.repo, old_fold, "later.txt", "origin work\n");
+    let tree = native.find_commit(with_origin_work)?.tree()?;
+    let signature = Signature::now("Soda Test", "soda-test@example.invalid")?;
+    let fold = native.commit(
+        None,
+        &signature,
+        &signature,
+        "Fold sidequest alpha",
+        &tree,
+        &[
+            &native.find_commit(fixture.base)?,
+            &native.find_commit(previous)?,
+        ],
+    )?;
+    let repository = GitRepository::discover(&fixture.repo)?;
+    repository.update_reference_cas("refs/heads/main", fold, Some(old_fold))?;
+    let command = ["finish", &fixture.name, "-t", &fold.to_string()].map(str::to_owned);
+    let error = run(&command, Some(&fixture.repo), &fixture.home)
+        .required_err("recovery must preserve the origin's incompatible change");
+    assert!(error
+        .to_string()
+        .contains("later sidequest change conflicts with the existing fold: later.txt"));
+    assert_eq!(repository.head_commit()?, fold);
+    assert_eq!(
+        reference_target(&repository, &stream_reference(&fixture.name))?,
+        tip
+    );
+    Ok(())
+}
+
+#[test]
+fn finish_recovery_preserves_live_metadata_and_existing_fold(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (fixture, fold) = partial_finish_fixture("recover-reserved")?;
+    fs::write(fixture.repo.join("unrelated.txt"), "user work\n")?;
+    let metadata = [
+        ".sd/.lock",
+        ".sd/repo-id",
+        ".sd/meta.json",
+        ".sd/git-hooks/pre-commit",
+        ".sd/git-hooks/pre-push",
+        ".sd/git-hooks/prepare-commit-msg",
+    ]
+    .into_iter()
+    .map(|path| Ok((path, fs::read(fixture.repo.join(path))?)))
+    .collect::<Result<Vec<_>, std::io::Error>>()?;
+    let command = vec![
+        "finish".to_owned(),
+        fixture.name.clone(),
+        "-t".to_owned(),
+        fold.to_string(),
+    ];
+    let result = run(&command, Some(&fixture.repo), &fixture.home)?;
+    assert_eq!(result[0]["status"], "finished");
+    assert_eq!(result[0]["recoveredFold"], fold.to_string());
+    let cleanup = Oid::from_str(result[0]["commit"].as_str().required("cleanup commit"))?;
+    let repository = Repository::open(&fixture.repo)?;
+    let commit = repository.find_commit(cleanup)?;
+    assert_eq!(commit.parent_ids().collect::<Vec<_>>(), vec![fold]);
+    assert!(commit.tree()?.get_name(".sd").is_none());
+    let wrapper = GitRepository::discover(&fixture.repo)?;
+    assert_eq!(
+        wrapper.clean_worktree_form(
+            Path::new("incoming.txt"),
+            &fs::read(fixture.repo.join("incoming.txt"))?
+        )?,
+        b"sidequest work\n"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.repo.join("unrelated.txt"))?,
+        "user work\n"
+    );
+    for (path, bytes) in metadata {
+        assert_eq!(fs::read(fixture.repo.join(path))?, bytes, "live {path}");
+    }
+    assert_eq!(
+        read_global_sidequests(&fixture.home)?.sidequests[&fixture.name].state,
+        "finished"
+    );
+    let repeated = run(&command, Some(&fixture.repo), &fixture.home)?;
+    assert_eq!(repeated[0]["commit"], result[0]["commit"]);
+    assert_eq!(repository.head()?.target(), Some(cleanup));
+    Ok(())
+}
+
+#[test]
+fn finish_recovery_preview_and_user_edit_refusal_are_read_only(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (fixture, fold) = partial_finish_fixture("recover-preview")?;
+    let index = fs::read(fixture.repo.join(".git/index"))?;
+    let metadata = fs::read(fixture.repo.join(".sd/meta.json"))?;
+    let mut command = vec![
+        "finish".to_owned(),
+        fixture.name.clone(),
+        "-t".to_owned(),
+        fold.to_string(),
+        "-n".to_owned(),
+    ];
+    let preview = run(&command, Some(&fixture.repo), &fixture.home)?;
+    assert_eq!(preview[0]["status"], "planned");
+    assert_eq!(
+        preview[0]["reservedPaths"]
+            .as_array()
+            .required("reserved paths")
+            .len(),
+        6
+    );
+    assert_eq!(fs::read(fixture.repo.join(".git/index"))?, index);
+    assert_eq!(fs::read(fixture.repo.join(".sd/meta.json"))?, metadata);
+    assert_eq!(
+        Repository::open(&fixture.repo)?.head()?.target(),
+        Some(fold)
+    );
+    command.pop();
+    fs::write(fixture.repo.join("incoming.txt"), "new user edit\n")?;
+    let error =
+        run(&command, Some(&fixture.repo), &fixture.home).required_err("preserve user edit");
+    assert!(error
+        .to_string()
+        .contains("would overwrite user changes: incoming.txt"));
+    assert_eq!(
+        fs::read_to_string(fixture.repo.join("incoming.txt"))?,
+        "new user edit\n"
+    );
+    assert_eq!(fs::read(fixture.repo.join(".git/index"))?, index);
+    assert_eq!(
+        Repository::open(&fixture.repo)?.head()?.target(),
+        Some(fold)
+    );
+    assert_eq!(
+        read_global_sidequests(&fixture.home)?.sidequests[&fixture.name].state,
+        "active"
+    );
+    Ok(())
+}
+
+#[test]
+fn finish_recovery_refuses_a_wrong_fold_and_staged_user_work(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (fixture, fold) = partial_finish_fixture("recover-staged")?;
+    let mut command = vec![
+        "finish".to_owned(),
+        fixture.name.clone(),
+        "-t".to_owned(),
+        fixture.base.to_string(),
+    ];
+    let error = run(&command, Some(&fixture.repo), &fixture.home).required_err("wrong fold");
+    assert!(error
+        .to_string()
+        .contains("not the recorded sidequest's existing fold"));
+    command[3] = fold.to_string();
+    fs::write(fixture.repo.join("incoming.txt"), "staged user edit\n")?;
+    let native = Repository::open(&fixture.repo)?;
+    let mut index = native.index()?;
+    index.add_path(Path::new("incoming.txt"))?;
+    index.write()?;
+    let before = fs::read(fixture.repo.join(".git/index"))?;
+    let error = run(&command, Some(&fixture.repo), &fixture.home).required_err("staged user work");
+    assert!(error
+        .to_string()
+        .contains("would overwrite staged user changes: incoming.txt"));
+    assert_eq!(fs::read(fixture.repo.join(".git/index"))?, before);
+    assert_eq!(
+        fs::read_to_string(fixture.repo.join("incoming.txt"))?,
+        "staged user edit\n"
+    );
+    assert_eq!(native.head()?.target(), Some(fold));
+    Ok(())
+}
+
+#[test]
+fn finish_recovery_handles_reported_395_file_workload() -> Result<(), Box<dyn std::error::Error>> {
+    let (fixture, _) = partial_finish_fixture("recover-large")?;
+    let native = Repository::open(&fixture.repo)?;
+    let base = native.find_commit(fixture.base)?;
+    let prior = native
+        .find_reference("refs/sd/streams/alpha")?
+        .peel_to_commit()?;
+    let mut builder = native.treebuilder(Some(&prior.tree()?))?;
+    let blob = native.blob(b"submitted sidequest work\n")?;
+    // The relay reports 395 submitted files. Exercise that workload without a checkout-size shortcut.
+    for number in 0..395 {
+        builder.insert(format!("submitted-{number}.txt"), blob, 0o100644)?;
+    }
+    let tree = native.find_tree(builder.write()?)?;
+    let signature = Signature::now("Soda Test", "soda-test@example.invalid")?;
+    let tip = native.commit(
+        None,
+        &signature,
+        &signature,
+        "submitted files",
+        &tree,
+        &[&prior],
+    )?;
+    let incoming = native.find_commit(tip)?;
+    let fold = native.commit(
+        None,
+        &signature,
+        &signature,
+        "Fold sidequest alpha",
+        &tree,
+        &[&base, &incoming],
+    )?;
+    native.reference("refs/sd/streams/alpha", tip, true, "seed submitted work")?;
+    native.reference("refs/heads/main", fold, true, "seed partial finish")?;
+    let sidequest = Repository::open(&fixture.sidequest)?;
+    let tip_commit = sidequest.find_commit(tip)?;
+    sidequest.checkout_tree(
+        tip_commit.as_object(),
+        Some(git2::build::CheckoutBuilder::new().force()),
+    )?;
+    sidequest.set_head_detached(tip)?;
+    fs::write(
+        fixture.repo.join("submitted-0.txt"),
+        "submitted sidequest work\n",
+    )?;
+    let mut index = native.index()?;
+    index.add_path(Path::new("submitted-0.txt"))?;
+    fs::write(
+        fixture.repo.join("outside.txt"),
+        "staged outside footprint\n",
+    )?;
+    index.add_path(Path::new("outside.txt"))?;
+    let outside = index
+        .get_path(Path::new("outside.txt"), 0)
+        .required("staged outside")
+        .id;
+    index.write()?;
+    let result = run(
+        &[
+            "finish".to_owned(),
+            fixture.name.clone(),
+            "-t".to_owned(),
+            fold.to_string(),
+        ],
+        Some(&fixture.repo),
+        &fixture.home,
+    )?;
+    assert_eq!(result[0]["status"], "finished");
+    let wrapper = GitRepository::discover(&fixture.repo)?;
+    for number in 0..395 {
+        let path = format!("submitted-{number}.txt");
+        assert_eq!(
+            wrapper.clean_worktree_form(Path::new(&path), &fs::read(fixture.repo.join(&path))?)?,
+            b"submitted sidequest work\n"
+        );
+    }
+    let index = Repository::open(&fixture.repo)?.index()?;
+    assert_eq!(
+        index
+            .get_path(Path::new("outside.txt"), 0)
+            .required("preserved stage")
+            .id,
+        outside
+    );
+    assert!(index.get_path(Path::new(".sd/meta.json"), 0).is_none());
+    assert_eq!(
+        fs::read_to_string(fixture.repo.join("outside.txt"))?,
+        "staged outside footprint\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn finish_recovery_public_cli_records_terminal_receipt() -> Result<(), Box<dyn std::error::Error>> {
+    let (fixture, fold) = partial_finish_fixture("recover-cli")?;
+    let profile = format!("profile.home={}", fixture.home.display());
+    let fold = fold.to_string();
+    let invoke = |command: &[&str]| {
+        crate::render_at(
+            &fixture.repo,
+            ["-g", profile.as_str()]
+                .into_iter()
+                .chain(command.iter().copied()),
+        )
+    };
+    let preview = invoke(&["sidequest", "finish", &fixture.name, "-t", &fold, "-n"]);
+    assert_eq!(preview.exit_code, 0, "{}", preview.stdout);
+    let preview: Value = serde_json::from_str(&preview.stdout)?;
+    assert_eq!(preview["data"][0]["status"], "planned");
+    let result = invoke(&["sidequest", "finish", &fixture.name, "-t", &fold]);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    let result: Value = serde_json::from_str(&result.stdout)?;
+    assert_eq!(result["data"][0]["status"], "finished");
+    let inspect = invoke(&["sidequest", "inspect", &fixture.name]);
+    assert_eq!(inspect.exit_code, 0, "{}", inspect.stdout);
+    let inspected: Value = serde_json::from_str(&inspect.stdout)?;
+    assert_eq!(
+        inspected["data"]["mergeCommit"],
+        result["data"][0]["commit"]
+    );
+    let journal = invoke(&["journal", "-c", "sidequest", "-m", "5"]);
+    assert_eq!(journal.exit_code, 0, "{}", journal.stdout);
+    let journal: Value = serde_json::from_str(&journal.stdout)?;
+    assert!(journal["data"]["operations"]
+        .as_array()
+        .required("journal events")
+        .iter()
+        .any(|entry| {
+            entry["argv"] == json!(["sidequest", "finish", fixture.name, "-t", fold])
+                && entry["status"] == "ok"
+                && entry["exitCode"] == 0
+        }));
+    Ok(())
+}
+
+#[test]
+fn finish_recovery_resumes_after_checkout_and_stream_pruning(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (fixture, fold) = partial_finish_fixture("recover-pruning")?;
+    let repository = GitRepository::discover(&fixture.repo)?;
+    let tree = repository.tree_without_reserved_soda_metadata(fold)?;
+    let signature = current_signature(&fixture.home, &fixture.repo, &fixture.repo)?;
+    let cleanup = repository.commit_object(
+        tree,
+        &[fold],
+        &format!("Recover sidequest alpha after fold {fold}"),
+        &signature,
+        &signature,
+    )?;
+    let tip = reference_target(&repository, "refs/sd/streams/alpha")?;
+    let plan = repository.plan_partial_finish_checkout(fixture.base, fold, tip, tip)?;
+    repository.recover_partial_finish_checkout(
+        "refs/heads/main",
+        fold,
+        cleanup,
+        &plan,
+        Some("refs/sd/streams/alpha"),
+    )?;
+    repository.delete_reference("refs/sd/streams/alpha", Some(tip))?;
+    let result = run(
+        &[
+            "finish".to_owned(),
+            fixture.name.clone(),
+            "-t".to_owned(),
+            fold.to_string(),
+        ],
+        Some(&fixture.repo),
+        &fixture.home,
+    )?;
+    assert_eq!(result[0]["commit"], cleanup.to_string());
+    assert_eq!(result[0]["cleanup"], "pruned");
+    assert_eq!(repository.head_commit()?, cleanup);
+    let registry = read_global_sidequests(&fixture.home)?;
+    let entry = registry
+        .sidequests
+        .get(&fixture.name)
+        .required("terminal receipt");
+    assert_eq!(entry.state, "finished");
+    assert_eq!(entry.merged_commit, Some(cleanup.to_string()));
+    assert!(!fixture.sidequest.exists());
     Ok(())
 }

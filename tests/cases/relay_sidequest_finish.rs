@@ -11,6 +11,117 @@ use soda_rs::sidequest_registry::{mutate_global_sidequests, SidequestEntry};
 use soda_rs::workspace_init;
 use uuid::Uuid;
 
+#[test]
+fn reserved_metadata_finish_recovery_public_cli_receipt_and_journal(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new();
+    let invoke = |args: &[&str]| {
+        let (code, stdout, stderr) =
+            crate::support::native_cli::run_in_process_cli(&fixture.main, &fixture.home, args);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        serde_json::from_str::<Value>(&stdout).expect("CLI envelope")
+    };
+    assert_eq!(invoke(&["init"])["ok"], true);
+    let native = Repository::open(&fixture.main)?;
+    let mut index = native.index()?;
+    index.read_tree(&native.find_commit(fixture.photon_oid)?.tree()?)?;
+    for path in [
+        ".sd/.lock",
+        ".sd/repo-id",
+        ".sd/meta.json",
+        ".sd/git-hooks/pre-commit",
+        ".sd/git-hooks/pre-push",
+        ".sd/git-hooks/prepare-commit-msg",
+    ] {
+        if !fixture.main.join(path).exists() {
+            fs::write(fixture.main.join(path), b"legacy metadata\n")?;
+        }
+        index.add_path(Path::new(path))?;
+    }
+    let tree = native.find_tree(index.write_tree()?)?;
+    index.read(true)?;
+    let signature = Signature::now("Soda Test", "soda-test@example.invalid")?;
+    let tip = native.commit(
+        None,
+        &signature,
+        &signature,
+        "legacy tracked metadata",
+        &tree,
+        &[&native.find_commit(fixture.photon_oid)?],
+    )?;
+    native.reference("refs/sd/streams/photon", tip, true, "legacy sidequest tip")?;
+    let child = Repository::open(&fixture.photon)?;
+    let child_tree = child.find_tree(tree.id())?;
+    child.checkout_tree(
+        child_tree.as_object(),
+        Some(git2::build::CheckoutBuilder::new().force()),
+    )?;
+    child.set_head_detached(tip)?;
+    let fold = native
+        .commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "Fold sidequest photon",
+            &tree,
+            &[
+                &native.find_commit(fixture.root_oid)?,
+                &native.find_commit(tip)?,
+            ],
+        )?
+        .to_string();
+    let live_metadata = fs::read(fixture.main.join(".sd/meta.json"))?;
+    let preview = invoke(&["sidequest", "finish", "photon", "-t", &fold, "-n"]);
+    assert_eq!(preview["data"][0]["status"], "planned");
+    assert_eq!(
+        preview["data"][0]["reservedPaths"]
+            .as_array()
+            .expect("reserved paths")
+            .len(),
+        6
+    );
+    let result = invoke(&["sidequest", "finish", "photon", "-t", &fold]);
+    assert_eq!(result["data"][0]["status"], "finished");
+    assert_eq!(result["data"][0]["cleanup"], "pruned");
+    let cleanup = Oid::from_str(result["data"][0]["commit"].as_str().expect("cleanup"))?;
+    let commit = native.find_commit(cleanup)?;
+    assert_eq!(
+        commit.parent_ids().collect::<Vec<_>>(),
+        vec![Oid::from_str(&fold)?]
+    );
+    assert!(commit.tree()?.get_name(".sd").is_none());
+    assert_eq!(fs::read(fixture.main.join("photon.txt"))?, b"photon\n");
+    assert_eq!(fs::read(fixture.main.join(".sd/meta.json"))?, live_metadata);
+    assert!(Path::new(
+        result["data"][0]["recoveryBackup"]
+            .as_str()
+            .expect("backup path")
+    )
+    .is_file());
+    let inspected = invoke(&["sidequest", "inspect", "photon"]);
+    assert_eq!(inspected["data"]["mergeCommit"], cleanup.to_string());
+    let repeated = invoke(&["sidequest", "finish", "photon", "-t", &fold]);
+    assert_eq!(repeated["data"][0]["commit"], cleanup.to_string());
+    let journal = invoke(&["journal", "-c", "sidequest", "-m", "5"]);
+    assert!(journal["data"]["operations"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .any(|entry| {
+            entry["argv"] == json!(["sidequest", "finish", "photon", "-t", fold])
+                && entry["status"] == "ok"
+                && entry["exitCode"] == 0
+        }));
+    let help = crate::support::native_cli::run_in_process_cli(
+        &fixture.main,
+        &fixture.home,
+        ["help", "sidequest"],
+    );
+    assert_eq!(help.0, 0);
+    assert!(help.2.contains("finish feature-x -t <existing-fold> -n"));
+    Ok(())
+}
+
 struct OwnedFixtureRoot {
     path: PathBuf,
     cleaned: bool,
