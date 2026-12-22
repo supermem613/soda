@@ -14,6 +14,20 @@ struct SavedFile {
     missing_parents: Vec<PathBuf>,
 }
 
+pub(crate) struct PartialFinishCheckout {
+    base: Oid,
+    fold: Oid,
+    tip: Oid,
+    overlay: BTreeMap<String, Option<GitTreeEntry>>,
+    paths: Vec<String>,
+}
+
+impl PartialFinishCheckout {
+    pub(crate) fn paths(&self) -> &[String] {
+        &self.paths
+    }
+}
+
 fn unix_permissions_mode(permissions: &fs::Permissions) -> Option<u32> {
     #[cfg(unix)]
     {
@@ -61,28 +75,114 @@ impl GitRepository {
             .map_err(|error| GitRepositoryError::Index(error_details(error)))
     }
 
-    pub(crate) fn partial_finish_paths(
+    pub(crate) fn plan_partial_finish_checkout(
         &self,
         base: Oid,
         fold: Oid,
-    ) -> Result<Vec<String>, GitRepositoryError> {
-        let paths = self
-            .diff_commits(base, fold)?
-            .into_iter()
-            .flat_map(|entry| entry.old_path.into_iter().chain(entry.new_path))
-            .filter(|path| !reserved_soda_path(path))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        self.capture_partial_finish_files(base, fold, &paths)?;
-        Ok(paths)
+        folded_tip: Oid,
+        tip: Oid,
+    ) -> Result<PartialFinishCheckout, GitRepositoryError> {
+        let changed = |old, new| -> Result<BTreeSet<String>, GitRepositoryError> {
+            Ok(self
+                .diff_commits(old, new)?
+                .into_iter()
+                .flat_map(|entry| entry.old_path.into_iter().chain(entry.new_path))
+                .filter(|path| !reserved_soda_path(path))
+                .collect())
+        };
+        let mut paths = changed(base, fold)?;
+        let mut overlay = BTreeMap::new();
+        if tip != folded_tip {
+            for path in changed(folded_tip, tip)? {
+                let before = self.tree_path(folded_tip, &path)?;
+                let after = self.tree_path(tip, &path)?;
+                let folded = self.tree_path(fold, &path)?;
+                if folded != before && folded != after {
+                    return Err(index_input_error(&format!(
+                        "later sidequest change conflicts with the existing fold: {path}"
+                    )));
+                }
+                if folded != after {
+                    paths.insert(path.clone());
+                    overlay.insert(path, after);
+                }
+            }
+        }
+        Ok(PartialFinishCheckout {
+            base,
+            fold,
+            tip,
+            overlay,
+            paths: paths.into_iter().collect(),
+        })
+    }
+
+    pub(crate) fn validate_partial_finish_checkout(
+        &self,
+        plan: &PartialFinishCheckout,
+    ) -> Result<(), GitRepositoryError> {
+        self.capture_partial_finish_files(plan).map(|_| ())
+    }
+
+    pub(crate) fn finish_recovery_tree(
+        &self,
+        plan: &PartialFinishCheckout,
+    ) -> Result<Oid, GitRepositoryError> {
+        let stripped = self.tree_without_reserved_soda_metadata(plan.fold)?;
+        if plan.overlay.is_empty() {
+            return Ok(stripped);
+        }
+        let tree = self
+            ._repository
+            .find_tree(stripped)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut builder = git2::build::TreeUpdateBuilder::new();
+        for (path, entry) in &plan.overlay {
+            match entry.as_ref().map(|entry| (entry.oid, entry.mode)) {
+                Some((oid, 0o100644)) => builder.upsert(path.as_str(), oid, git2::FileMode::Blob),
+                Some((oid, 0o100755)) => {
+                    builder.upsert(path.as_str(), oid, git2::FileMode::BlobExecutable)
+                }
+                None => builder.remove(path.as_str()),
+                _ => {
+                    return Err(index_input_error(&format!(
+                        "unsafe recovery tree entry: {path}"
+                    )))
+                }
+            };
+        }
+        builder
+            .create_updated(&self._repository, &tree)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))
+    }
+
+    pub(crate) fn is_finish_recovery_tree(
+        &self,
+        current: Oid,
+        plan: &PartialFinishCheckout,
+    ) -> Result<bool, GitRepositoryError> {
+        if !self.reserved_soda_paths_at(current)?.is_empty() {
+            return Ok(false);
+        }
+        for change in self.diff_commits(plan.fold, current)? {
+            let Some(path) = change.new_path.or(change.old_path) else {
+                return Ok(false);
+            };
+            if !reserved_soda_path(&path) && !plan.overlay.contains_key(&path) {
+                return Ok(false);
+            }
+        }
+        for (path, expected) in &plan.overlay {
+            if self.tree_path(current, path)?.as_ref() != expected.as_ref() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn capture_partial_finish_files(
         &self,
-        base: Oid,
-        fold: Oid,
-        paths: &[String],
+        plan: &PartialFinishCheckout,
     ) -> Result<Vec<SavedFile>, GitRepositoryError> {
         let root = self
             .info
@@ -93,21 +193,28 @@ impl GitRepository {
             ._repository
             .index()
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-        if index.has_conflicts() || self.sparse_reset_selection(fold)?.is_some() {
+        if index.has_conflicts() || self.sparse_reset_selection(plan.fold)?.is_some() {
             return Err(index_input_error(
                 "finish recovery requires a non-conflicted, non-sparse index",
             ));
         }
+        reject_recovery_path_overlaps(&plan.paths, index.iter().map(|entry| entry.path))?;
         let filemode_enabled = self.core_filemode_enabled()?;
+        let mut path_guard = crate::workspace_paths::SymlinkAncestorGuard::new(root);
         let mut saved = Vec::new();
-        for path in paths {
+        for path in &plan.paths {
             let relative = Path::new(path);
             validate_repository_relative_path(relative)?;
-            let before = self.tree_path(base, relative)?;
-            let after = self.tree_path(fold, relative)?;
-            if before
-                .iter()
-                .chain(after.iter())
+            path_guard
+                .check(path)
+                .map_err(|error| index_input_error(&error))?;
+            let before = self.tree_path(plan.base, relative)?;
+            let folded = self.tree_path(plan.fold, relative)?;
+            let after = plan.overlay.get(path).unwrap_or(&folded);
+            let allowed = [&before, &folded, after];
+            if allowed
+                .into_iter()
+                .flatten()
                 .any(|entry| !matches!(entry.mode, 0o100644 | 0o100755))
             {
                 return Err(index_input_error(&format!(
@@ -126,7 +233,7 @@ impl GitRepository {
                 staged.as_ref().map(|value| (value.id, value.mode))
                     == entry.as_ref().map(|value| (value.oid, value.mode as u32))
             };
-            if !matches_index(&before) && !matches_index(&after) {
+            if !allowed.into_iter().any(matches_index) {
                 return Err(index_input_error(&format!(
                     "finish recovery would overwrite staged user changes: {path}"
                 )));
@@ -187,7 +294,7 @@ impl GitRepository {
                     _ => false,
                 })
             };
-            if !matches_disk(&before)? && !matches_disk(&after)? {
+            if !matches_disk(&before)? && !matches_disk(&folded)? && !matches_disk(after)? {
                 return Err(index_input_error(&format!(
                     "finish recovery would overwrite user changes: {path}"
                 )));
@@ -207,18 +314,17 @@ impl GitRepository {
         reference: &str,
         expected: Oid,
         target: Oid,
-        base: Oid,
-        fold: Oid,
+        plan: &PartialFinishCheckout,
+        stream: Option<&str>,
     ) -> Result<PathBuf, GitRepositoryError> {
-        let mut transaction = OwnedReferenceTransaction::new(self)?;
-        transaction.lock_ref("HEAD", GitRepositoryError::Head)?;
-        transaction.lock_ref(reference, GitRepositoryError::Reference)?;
-        if self.resolve_reference(reference)?.target != Some(expected)
-            || self.head_commit()? != expected
-        {
-            return Err(index_input_error(
-                "HEAD or origin changed before finish recovery",
-            ));
+        let (mut transaction, detached) = self.lock_finish_recovery_origin(reference, expected)?;
+        if let Some(stream) = stream {
+            transaction.lock_ref(stream, GitRepositoryError::Reference)?;
+            if self.resolve_reference(stream)?.target != Some(plan.tip) {
+                return Err(index_input_error(
+                    "sidequest stream changed before finish recovery",
+                ));
+            }
         }
         transaction.set_target(
             reference,
@@ -227,7 +333,7 @@ impl GitRepository {
             "recover partial sidequest finish",
             GitRepositoryError::Reference,
         )?;
-        if self.info.detached {
+        if detached {
             transaction.set_target(
                 "HEAD",
                 target,
@@ -235,12 +341,7 @@ impl GitRepository {
                 "recover partial sidequest finish",
                 GitRepositoryError::Head,
             )?;
-        } else if self.info.head_name.as_deref() != Some(reference) {
-            return Err(index_input_error(
-                "finish recovery must run on the recorded origin ref",
-            ));
         }
-        let paths = self.partial_finish_paths(base, fold)?;
         let root = self
             .info
             .worktree
@@ -254,7 +355,7 @@ impl GitRepository {
         let mut original_index = Vec::new();
         let mut checkout_started = false;
         let edited = self.with_index_transaction(|| {
-            saved = self.capture_partial_finish_files(base, fold, &paths)?;
+            saved = self.capture_partial_finish_files(plan)?;
             original_index = fs::read(self._repository.path().join("index"))
                 .map_err(|error| index_input_error(&format!("read original recovery index: {error}")))?;
             let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&backup)
@@ -271,7 +372,7 @@ impl GitRepository {
             serde_json::to_writer(&mut file, &record).map_err(|error| index_input_error(&format!("write recovery backup: {error}")))?;
             file.sync_all().map_err(|error| index_input_error(&format!("sync recovery backup: {error}")))?;
             checkout_started = true;
-            let scopes = paths.iter().map(Path::new).collect::<Vec<_>>();
+            let scopes = plan.paths.iter().map(Path::new).collect::<Vec<_>>();
             if !scopes.is_empty() {
                 self.materialize_checkout_locked_scopes(target, &scopes, Some(target), None, false)?;
             }
@@ -318,6 +419,91 @@ impl GitRepository {
         }
         Ok(backup)
     }
+
+    pub(crate) fn with_finish_recovery_origin<T, E: From<GitRepositoryError>>(
+        &self,
+        reference: &str,
+        expected: Oid,
+        prune: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let _guard = self.lock_finish_recovery_origin(reference, expected)?;
+        prune()
+    }
+
+    fn lock_finish_recovery_origin(
+        &self,
+        reference: &str,
+        expected: Oid,
+    ) -> Result<(OwnedReferenceTransaction<'_>, bool), GitRepositoryError> {
+        let mut transaction = OwnedReferenceTransaction::new(self)?;
+        transaction.lock_ref("HEAD", GitRepositoryError::Head)?;
+        transaction.lock_ref(reference, GitRepositoryError::Reference)?;
+        let head = self
+            ._repository
+            .find_reference("HEAD")
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        let binding = head
+            .symbolic_target()
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        let detached = binding.is_none();
+        if self.resolve_reference(reference)?.target != Some(expected)
+            || detached != self.info.detached
+            || (detached && head.target() != Some(expected))
+            || (!detached && binding != Some(reference))
+        {
+            return Err(index_input_error(
+                "HEAD or origin changed before finish recovery",
+            ));
+        }
+        Ok((transaction, detached))
+    }
+}
+
+fn reject_recovery_path_overlaps(
+    paths: &[String],
+    staged_paths: impl Iterator<Item = Vec<u8>>,
+) -> Result<(), GitRepositoryError> {
+    let path_key = |path: &str| {
+        if cfg!(windows) {
+            crate::workspace_paths::fold_workspace_path_for_case_comparison(path)
+        } else {
+            path.to_owned()
+        }
+    };
+    let mut planned = BTreeMap::new();
+    let mut ancestors = BTreeSet::new();
+    for path in paths {
+        let key = path_key(path);
+        if planned.insert(key.clone(), path.as_str()).is_some() {
+            return Err(recovery_path_overlap(path));
+        }
+        ancestors.extend(
+            key.match_indices('/')
+                .map(|(index, _)| key[..index].to_owned()),
+        );
+    }
+    if let Some(key) = planned.keys().find(|key| ancestors.contains(*key)) {
+        return Err(recovery_path_overlap(key));
+    }
+    for path in staged_paths {
+        let path = std::str::from_utf8(&path).map_err(|_| GitRepositoryError::NonUtf8Path)?;
+        let key = path_key(path);
+        if planned
+            .get(&key)
+            .is_some_and(|&planned_path| planned_path != path)
+            || ancestors.contains(&key)
+            || key
+                .match_indices('/')
+                .any(|(index, _)| planned.contains_key(&key[..index]))
+        {
+            return Err(recovery_path_overlap(path));
+        }
+    }
+    Ok(())
+}
+
+fn recovery_path_overlap(path: &str) -> GitRepositoryError {
+    index_input_error(&format!("path overlaps an affected recovery path: {path}"))
 }
 
 fn remove_reserved_index_entries(index: &mut git2::Index) -> Result<(), GitRepositoryError> {

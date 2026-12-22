@@ -1,5 +1,4 @@
 use super::*;
-use crate::git_engine::reserved_soda_path;
 
 pub(super) fn finish(
     repository: &GitRepository,
@@ -25,10 +24,35 @@ pub(super) fn finish(
         ));
     }
     let current = reference_target(repository, &entry.origin_ref)?;
-    let already_cleaned = is_cleanup_commit(repository, current, fold, &entry.name)?;
-    if current != fold && !already_cleaned {
+    if repository.head_commit()? != current {
+        return Err(invalid("HEAD does not match the recorded origin ref"));
+    }
+    let folded_tip = parents[1];
+    let stream_ref = stream_reference(&entry.stream);
+    let stream_tip = match reference_target(repository, &stream_ref) {
+        Ok(tip) => Some(tip),
+        Err(SidequestFoldError::Git(error)) if error.is_missing_reference() => None,
+        Err(error) => return Err(error),
+    };
+    let already_cleaned = current != fold;
+    let recovered_tip = if already_cleaned {
+        let current_parents = repository.commit_parents(current)?;
+        match current_parents.as_slice() {
+            [parent] if *parent == fold => folded_tip,
+            [parent, tip] if *parent == fold && *tip != folded_tip => *tip,
+            _ => return Err(invalid(not_cleanup_commit())),
+        }
+    } else {
+        stream_tip.ok_or_else(|| invalid("sidequest stream is missing before finish recovery"))?
+    };
+    if !repository.is_ancestor(folded_tip, recovered_tip)? {
         return Err(invalid(
-            "origin no longer points to the supplied fold or its metadata cleanup commit",
+            "sidequest tip does not descend from the existing fold's sidequest parent",
+        ));
+    }
+    if stream_tip.is_some_and(|tip| tip != recovered_tip) {
+        return Err(invalid(
+            "sidequest stream changed after publishing finish recovery",
         ));
     }
     let reserved = repository.reserved_soda_paths_at(fold)?;
@@ -37,6 +61,19 @@ pub(super) fn finish(
             "the supplied fold does not track reserved Soda metadata",
         ));
     }
+    let plan =
+        repository.plan_partial_finish_checkout(parents[0], fold, folded_tip, recovered_tip)?;
+    if already_cleaned
+        && (repository.commit_subject(current)? != cleanup_message(&entry.name, fold)
+            || !repository.is_finish_recovery_tree(current, &plan)?)
+    {
+        return Err(invalid(not_cleanup_commit()));
+    }
+    let cleanup_parents = if recovered_tip == folded_tip {
+        vec![fold]
+    } else {
+        vec![fold, recovered_tip]
+    };
     if entry.state == "finished" {
         if entry.merged_commit.as_deref() != Some(current.to_string().as_str()) || !already_cleaned
         {
@@ -44,32 +81,34 @@ pub(super) fn finish(
                 "stored finish receipt does not match the origin cleanup commit",
             ));
         }
-        return receipt(entry, fold, current, "pruned", None);
-    }
-    let stream_ref = stream_reference(&entry.stream);
-    match reference_target(repository, &stream_ref) {
-        Ok(tip) if tip == parents[1] => {}
-        Err(SidequestFoldError::Git(error)) if already_cleaned && error.is_missing_reference() => {}
-        _ => {
-            return Err(invalid(
-                "sidequest stream no longer matches the existing fold",
-            ))
-        }
+        return receipt(entry, fold, current, &cleanup_parents, "pruned", None);
     }
     let sidequest_path = Path::new(&entry.path);
     let sidequest_exists = path_exists(sidequest_path)?;
-    if sidequest_exists {
-        ensure_clean(&GitRepository::discover(sidequest_path)?, &entry.name)?;
+    let check_sidequest = || -> Result<(), SidequestFoldError> {
+        if sidequest_exists {
+            let child = GitRepository::discover(sidequest_path)?;
+            if child.head_commit()? != recovered_tip {
+                return Err(invalid(
+                    "sidequest checkout does not match the recovery tip",
+                ));
+            }
+            ensure_clean(&child, &entry.name)?;
+        }
+        Ok(())
+    };
+    check_sidequest()?;
+    if !already_cleaned {
+        repository.validate_partial_finish_checkout(&plan)?;
     }
-    let paths = repository.partial_finish_paths(parents[0], fold)?;
     if options.dry_run {
         return Ok(json!({
             "status": "planned", "name": entry.name, "recoveredFold": fold.to_string(),
-            "reservedPaths": reserved, "checkoutPaths": paths, "preserveLiveMetadata": true,
+            "reservedPaths": reserved, "checkoutPaths": plan.paths(), "preserveLiveMetadata": true,
             "current": current.to_string(), "alreadyCleaned": already_cleaned,
         }));
     }
-    if sidequest_exists {
+    if sidequest_exists && !already_cleaned {
         finish_check_boundary(
             Path::new(&entry.repo_root),
             home_dir,
@@ -78,6 +117,7 @@ pub(super) fn finish(
             &entry.stream,
             false,
         )?;
+        check_sidequest()?;
     }
     let inspection = crate::interlock::inspect_git_interlock_for_repository(repository)
         .map_err(|error| invalid(&format!("could not verify origin interlock: {error}")))?;
@@ -86,63 +126,60 @@ pub(super) fn finish(
             "repair the origin Git interlock with sd hooks rebind before finish recovery",
         ));
     }
-    let cleanup = if already_cleaned {
-        current
+    let (cleanup, backup) = if already_cleaned {
+        (current, None)
     } else {
-        let tree = repository.tree_without_reserved_soda_metadata(fold)?;
+        repository.require_commit_allowed()?;
+        let tree = repository.finish_recovery_tree(&plan)?;
         let signature = current_signature(
             home_dir,
             Path::new(&entry.repo_root),
             Path::new(&entry.repo_root),
         )?;
-        repository.commit_object(
+        let cleanup = repository.commit_object(
             tree,
-            &[fold],
+            &cleanup_parents,
             &cleanup_message(&entry.name, fold),
             &signature,
             &signature,
-        )?
+        )?;
+        let backup = repository.recover_partial_finish_checkout(
+            &entry.origin_ref,
+            current,
+            cleanup,
+            &plan,
+            Some(&stream_ref),
+        )?;
+        (cleanup, Some(backup))
     };
-    let backup = repository.recover_partial_finish_checkout(
-        &entry.origin_ref,
-        current,
-        cleanup,
-        parents[0],
-        fold,
-    )?;
-    let cleanup_status = prune_sidequest(PruneSidequestInput {
-        repository,
-        stream_ref: &stream_ref,
-        stream_tip: parents[1],
-        sidequest_exists,
-        sidequest_path,
-        home_dir,
+    let cleanup_status =
+        repository.with_finish_recovery_origin(&entry.origin_ref, cleanup, || {
+            check_sidequest()?;
+            prune_sidequest(PruneSidequestInput {
+                repository,
+                stream_ref: &stream_ref,
+                stream_tip: recovered_tip,
+                sidequest_exists,
+                sidequest_path,
+                home_dir,
+                entry,
+                merged_commit: cleanup.to_string(),
+                from_inside: false,
+                retain_receipt: true,
+            })
+        })?;
+    receipt(
         entry,
-        merged_commit: cleanup.to_string(),
-        from_inside: false,
-        retain_receipt: true,
-    })?;
-    receipt(entry, fold, cleanup, cleanup_status, Some(&backup))
+        fold,
+        cleanup,
+        &cleanup_parents,
+        cleanup_status,
+        backup.as_deref(),
+    )
 }
 
-fn is_cleanup_commit(
-    repository: &GitRepository,
-    current: Oid,
-    fold: Oid,
-    name: &str,
-) -> Result<bool, SidequestFoldError> {
-    if repository.commit_parents(current)? != [fold]
-        || repository.commit_subject(current)? != cleanup_message(name, fold)
-    {
-        return Ok(false);
-    }
-    let changes = repository.diff_commits(fold, current)?;
-    Ok(!changes.is_empty()
-        && changes.iter().all(|change| {
-            change.status == git2::Delta::Deleted
-                && change.old_path.as_deref().is_some_and(reserved_soda_path)
-        })
-        && repository.reserved_soda_paths_at(current)?.is_empty())
+fn not_cleanup_commit() -> &'static str {
+    "origin no longer points to the supplied fold or its metadata cleanup commit"
 }
 
 fn cleanup_message(name: &str, fold: Oid) -> String {
@@ -153,10 +190,11 @@ fn receipt(
     entry: &SidequestEntry,
     fold: Oid,
     cleanup: Oid,
+    parents: &[Oid],
     status: &str,
     backup: Option<&Path>,
 ) -> Result<Value, SidequestFoldError> {
-    let mut result = finish_receipt(&entry.name, cleanup, &[fold], status, None);
+    let mut result = finish_receipt(&entry.name, cleanup, parents, status, None);
     result["recoveredFold"] = json!(fold.to_string());
     result["recoveryBackup"] = json!(backup.map(|path| path.to_string_lossy()));
     Ok(result)
