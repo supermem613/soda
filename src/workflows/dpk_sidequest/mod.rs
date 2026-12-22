@@ -23,6 +23,7 @@ use crate::workspace::{normalize_workspace_path, normalize_workspace_path_preser
 use crate::workspace_init::{
     readonly_workspace, repo_identity_for_repository, same_repo_identity, WorkspaceContext,
 };
+use crate::workspace_paths::WorkspacePaths;
 
 type Result<T> = std::result::Result<T, DpkOpsError>;
 type RefsMap = BTreeMap<String, String>;
@@ -48,6 +49,7 @@ struct Capture {
 
 struct CaptureVerifyState {
     tree_index_candidates: BTreeSet<String>,
+    deleted_paths: BTreeSet<String>,
     candidates: BTreeSet<String>,
     checked_parents: BTreeSet<String>,
     executable_paths: BTreeSet<String>,
@@ -151,6 +153,81 @@ pub(crate) fn run(caller_root: &Path, selector: &str, output: &Path) -> Result<V
     run_with_check(caller_root, selector, output, || Ok(()))
 }
 
+enum Source<'a> {
+    Sidequest(&'a SidequestEntry),
+    Branch {
+        reference: String,
+        head: Oid,
+        comparison: String,
+        tip: Oid,
+    },
+}
+
+pub(crate) fn run_unpushed(
+    context: &WorkspaceContext,
+    caller_root: &Path,
+    revision: Option<&str>,
+    output: &Path,
+    timestamp: &str,
+) -> Result<Value> {
+    use crate::remote_sync::{resolve_remote_tip_with_context, TipSource};
+
+    let output = output_path(caller_root, output, context)?;
+    let streams = WorkspacePaths::new(context.store.workspace_root()).streams_path();
+    let stream_state = read_optional(&streams)?;
+    let config = read_config_snapshot(context.repository.native_repository())?;
+    let reference = crate::stream::submit_target(context, timestamp)
+        .map_err(failed)?
+        .reference;
+    let head = context.repository.head_commit().map_err(failed)?;
+    // Inspect once before taking the source lock. Never fetch under the submit lock.
+    let (comparison, tip) = if let Some(revision) = revision {
+        (
+            revision.to_owned(),
+            context
+                .repository
+                .resolve_commitish(revision)
+                .map_err(failed)?,
+        )
+    } else {
+        let destination =
+            resolve_remote_tip_with_context(context, timestamp, None, TipSource::Push, true)
+                .map_err(|error| {
+                    invalid(format!(
+                        "pack -u: {error}; specify a local comparison with -r <rev>"
+                    ))
+                })?;
+        let tip = destination.tip.ok_or_else(|| {
+            invalid("pack -u: destination branch does not exist; use -r <rev> to compare locally")
+        })?;
+        (
+            format!("{}/{}", destination.remote, destination.branch),
+            tip,
+        )
+    };
+    let source = Source::Branch {
+        reference,
+        head,
+        comparison,
+        tip,
+    };
+    export(context, caller_root, &output, &source, &streams, || {
+        // Reopen to avoid using cached HEAD and binding data from before the network read.
+        let current = readonly_workspace(&context.repo_root).map_err(failed)?;
+        if current.repository.info().head_name != context.repository.info().head_name
+            || read_optional(&streams)? != stream_state
+            || read_config_snapshot(current.repository.native_repository())? != config
+            || revision
+                .is_some_and(|rev| current.repository.resolve_commitish(rev).ok() != Some(tip))
+        {
+            return Err(invalid(
+                "pack -u source changed during capture; rerun the command",
+            ));
+        }
+        Ok(())
+    })
+}
+
 fn resolve_profile(
     caller: &WorkspaceContext,
     default_profile: impl FnOnce() -> Result<PathBuf>,
@@ -221,6 +298,32 @@ fn run_with_check(
         ));
     }
     let output = output_path(caller_root, output, context)?;
+    export(
+        context,
+        caller_root,
+        &output,
+        &Source::Sidequest(&entry),
+        &profile.join("sidequests.json"),
+        || {
+            before_publish()?;
+            if selected_entry(&caller, selector, &profile)? != entry {
+                return Err(invalid(
+                    "sidequest changed during capture; no backup was published",
+                ));
+            }
+            Ok(())
+        },
+    )
+}
+
+fn export(
+    context: &WorkspaceContext,
+    caller_root: &Path,
+    output: &Path,
+    source: &Source<'_>,
+    control_path: &Path,
+    before_publish: impl FnOnce() -> Result<()>,
+) -> Result<Value> {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(failed)?
@@ -228,52 +331,96 @@ fn run_with_check(
     let datime = i64::try_from(seconds).map_err(failed)?;
     context
         .store
-        .with_submit_lock(&seconds.to_string(), |_, _| {
-            let (first, verify_state) = capture_with_verify_state(context, &entry, &profile)?;
-            let records = records(&first)?;
+        .with_submit_lock(&seconds.to_string(), |pending, _| {
+            if matches!(source, Source::Branch { .. }) {
+                if pending
+                    .changelists
+                    .values()
+                    .flat_map(|cl| &cl.files)
+                    .any(|opened| opened.action == crate::workspace::UNTRACK_ACTION)
+                {
+                    return Err(invalid(
+                        "pack -u cannot represent keep-local removals; submit or revert them first",
+                    ));
+                }
+                let paths = WorkspacePaths::new(context.store.workspace_root());
+                let conflicts = crate::conflicts::read_carried_conflicts(
+                    &paths.conflicts_path(&context.worktree),
+                )
+                .map_err(failed)?;
+                if !conflicts.is_empty() {
+                    return Err(invalid(
+                        "pack -u cannot export unresolved carried conflicts",
+                    ));
+                }
+            }
+            let (first, verify_state) = capture_with_verify_state(context, source, control_path)?;
+            let source_kind = match source {
+                Source::Sidequest(_) => "sidequest",
+                Source::Branch { .. } => "branch",
+            };
+            let records = records(&first, source_kind)?;
             let paths: Vec<_> = records
                 .iter()
                 .map(|record| record.mapped_path.clone())
                 .collect();
+            let (description, reference, comparison, root) = match source {
+                Source::Sidequest(entry) => (
+                    format!("Net changes of sidequest {}", entry.name),
+                    format!("refs/sd/streams/{}", entry.stream),
+                    &entry.origin_ref,
+                    entry.path.clone(),
+                ),
+                Source::Branch {
+                    reference,
+                    comparison,
+                    ..
+                } => (
+                    format!("Net changes of {reference} relative to {comparison}"),
+                    reference.clone(),
+                    comparison,
+                    context.repo_root.to_string_lossy().into_owned(),
+                ),
+            };
             let mut manifest = DpkManifest::new(
                 "soda-native",
                 "soda",
                 "native",
                 datime,
-                vec![format!("Net changes of sidequest {}", entry.name)],
+                vec![description],
                 records,
             );
             manifest.provenance = BTreeMap::from([
-                ("sourceSidequest".to_owned(), entry.name.clone()),
-                ("sourceRepoRoot".to_owned(), entry.path.clone()),
-                ("sourceWorktree".to_owned(), entry.wt_name.clone()),
+                ("sourceRepoRoot".to_owned(), root),
+                ("sourceWorktree".to_owned(), context.worktree.clone()),
                 ("sourceHead".to_owned(), first.head.to_string()),
-                (
-                    "sourceRef".to_owned(),
-                    format!("refs/sd/streams/{}", entry.stream),
-                ),
+                ("sourceRef".to_owned(), reference),
                 ("sourceBase".to_owned(), first.base.to_string()),
-                ("sourceOriginRef".to_owned(), entry.origin_ref.clone()),
+                ("sourceOriginRef".to_owned(), comparison.clone()),
                 ("sourceOriginHead".to_owned(), first.origin.to_string()),
-                ("sourceRecordedBase".to_owned(), entry.base_sha.clone()),
             ]);
-            publish(&output, &manifest, || {
+            if let Source::Sidequest(entry) = source {
+                manifest
+                    .provenance
+                    .insert("sourceSidequest".to_owned(), entry.name.clone());
+                manifest
+                    .provenance
+                    .insert("sourceRecordedBase".to_owned(), entry.base_sha.clone());
+            }
+            publish(output, &manifest, || {
                 before_publish()?;
-                let current = selected_entry(&caller, selector, &profile)?;
-                if current != entry
-                    || !verify_capture_unchanged(context, &entry, &profile, &first, &verify_state)?
+                if !verify_capture_unchanged(context, source, control_path, &first, &verify_state)?
                 {
                     return Err(invalid(
-                        "sidequest changed during capture; no backup was published",
+                        "source changed during capture; no backup was published",
                     ));
                 }
-                if output_path(caller_root, &output, context)? != output {
+                if output_path(caller_root, output, context)? != output {
                     return Err(invalid("backup output directory changed during capture"));
                 }
                 Ok(())
             })?;
-            Ok(json!([{
-                "sidequest": entry.name,
+            let mut result = json!({
                 "file": output.to_string_lossy(),
                 "fileCount": manifest.records.len(),
                 "paths": paths,
@@ -281,7 +428,12 @@ fn run_with_check(
                 "head": first.head.to_string(),
                 "readOnly": true,
                 "provenance": manifest.provenance
-            }]))
+            });
+            match source {
+                Source::Sidequest(entry) => result["sidequest"] = json!(entry.name),
+                Source::Branch { .. } => result["kind"] = json!("unpushed"),
+            }
+            Ok(Value::Array(vec![result]))
         })
         .map_err(failed)?
 }
@@ -311,7 +463,7 @@ fn output_path(caller: &Path, output: &Path, context: &WorkspaceContext) -> Resu
         if parent_key == root || parent_key.starts_with(&format!("{}/", root.trim_end_matches('/')))
         {
             return Err(invalid(
-                "sidequest backup output must be outside all source worktrees and Git metadata",
+                "backup output must be outside all source worktrees and Git metadata",
             ));
         }
     }
@@ -344,7 +496,7 @@ fn collect_diff_paths(
         {
             let path = raw_path
                 .to_str()
-                .ok_or_else(|| invalid("non-UTF8 sidequest path"))?;
+                .ok_or_else(|| invalid("non-UTF8 backup path"))?;
             if is_gitattributes_path(path) {
                 *attributes_changed = true;
             }
@@ -425,7 +577,7 @@ fn safe_path_cached(root: &Path, path: &str, checked_parents: &mut BTreeSet<Stri
             component.eq_ignore_ascii_case(".git") || component.eq_ignore_ascii_case(".sd")
         })
     {
-        return Err(invalid(format!("unsafe sidequest path {path}")));
+        return Err(invalid(format!("unsafe backup path {path}")));
     }
     let mut parent = root.to_path_buf();
     let mut prefix = String::new();
@@ -449,16 +601,35 @@ fn safe_path_cached(root: &Path, path: &str, checked_parents: &mut BTreeSet<Stri
     Ok(())
 }
 
-fn resolve_sidequest_commits(
-    context: &WorkspaceContext,
-    entry: &SidequestEntry,
-) -> Result<(Oid, Oid, Oid)> {
+fn resolve_commits(context: &WorkspaceContext, source: &Source<'_>) -> Result<(Oid, Oid, Oid)> {
     let engine = &context.repository;
     let repo = engine.native_repository();
     if repo.state() != git2::RepositoryState::Clean {
-        return Err(invalid("sidequest has an unfinished Git operation"));
+        return Err(invalid("source has an unfinished Git operation"));
     }
     let head = engine.head_commit().map_err(failed)?;
+    let entry = match source {
+        Source::Sidequest(entry) => entry,
+        Source::Branch {
+            reference,
+            head: observed,
+            tip,
+            ..
+        } => {
+            if head != *observed || engine.resolve_commitish(reference).map_err(failed)? != head {
+                return Err(invalid(
+                    "source changed during capture; no backup was published",
+                ));
+            }
+            let bases = repo.merge_bases(*tip, head).map_err(|error| invalid(format!(
+                "pack -u: cannot find a common base ({error}); specify a related local revision with -r <rev>"
+            )))?;
+            if bases.len() != 1 {
+                return Err(invalid("pack -u requires one unambiguous merge base"));
+            }
+            return Ok((bases[0], head, *tip));
+        }
+    };
     let stream = engine
         .resolve_commitish(&format!("refs/sd/streams/{}", entry.stream))
         .map_err(failed)?;
@@ -516,7 +687,7 @@ fn read_config_snapshot(repo: &git2::Repository) -> Result<Vec<(String, Option<S
 
 fn read_refs_and_controls(
     context: &WorkspaceContext,
-    profile: &Path,
+    control_path: &Path,
 ) -> Result<(RefsMap, ControlsMap)> {
     let engine = &context.repository;
     let repo = engine.native_repository();
@@ -539,7 +710,7 @@ fn read_refs_and_controls(
     for path in [
         context.store.pending_path(),
         context.store.workspace_root().join("config.json"),
-        profile.join("sidequests.json"),
+        control_path.to_owned(),
         info.git_dir.join("index"),
         info.git_dir.join("HEAD"),
         info.git_dir.join("config.worktree"),
@@ -601,12 +772,12 @@ fn read_worktree_regular_or_symlink_image(
 
 fn capture_with_verify_state(
     context: &WorkspaceContext,
-    entry: &SidequestEntry,
-    profile: &Path,
+    source: &Source<'_>,
+    control_path: &Path,
 ) -> Result<(Capture, CaptureVerifyState)> {
     let engine = &context.repository;
     let repo = engine.native_repository();
-    let (base, head, origin) = resolve_sidequest_commits(context, entry)?;
+    let (base, head, origin) = resolve_commits(context, source)?;
     let base_tree = repo
         .find_commit(base)
         .and_then(|commit| commit.tree())
@@ -619,7 +790,7 @@ fn capture_with_verify_state(
     // WHY: Reload the index from disk so the second race-check capture observes concurrent staging.
     index.read(true).map_err(failed)?;
     if index.has_conflicts() {
-        return Err(invalid("sidequest index contains unresolved conflicts"));
+        return Err(invalid("source index contains unresolved conflicts"));
     }
     let mut indexed = BTreeMap::new();
     let mut candidates = BTreeSet::new();
@@ -659,6 +830,13 @@ fn capture_with_verify_state(
         .map_err(failed)?;
     collect_diff_paths(&head_to_index, &mut candidates, &mut attributes_changed)?;
     let tree_index_candidates = candidates.clone();
+    // A committed deletion can have an ignored replacement on disk. Only an
+    // untracked file reported by status can put that path back in the pack.
+    let deleted_paths: BTreeSet<_> = candidates
+        .iter()
+        .filter(|path| !indexed.contains_key(*path))
+        .cloned()
+        .collect();
     let mut options = StatusOptions::new();
     options
         .include_untracked(true)
@@ -666,9 +844,30 @@ fn capture_with_verify_state(
         .include_ignored(false);
     let statuses = repo.statuses(Some(&mut options)).map_err(failed)?;
     let mut dirty = BTreeSet::new();
+    let mut absent = deleted_paths.clone();
     let mut dirty_attributes = false;
     for status in statuses.iter() {
         let path = status.path().map_err(failed)?;
+        if status.status().contains(Status::WT_NEW) {
+            absent.remove(path);
+        }
+        if matches!(source, Source::Branch { .. }) {
+            let flags = status.status();
+            let staged_delete = flags.contains(Status::INDEX_DELETED)
+                && context.repo_root.join(path).try_exists().map_err(failed)?;
+            if staged_delete
+                || flags.intersects(
+                    Status::WT_MODIFIED
+                        | Status::WT_DELETED
+                        | Status::WT_TYPECHANGE
+                        | Status::WT_RENAMED,
+                )
+            {
+                if let Some(issue) = crate::git_engine::staged_index_issue(flags) {
+                    return Err(invalid(crate::git_engine::staged_index_detail(path, issue)));
+                }
+            }
+        }
         candidates.insert(path.to_owned());
         if is_gitattributes_path(path) && status.status() != Status::CURRENT {
             dirty_attributes = true;
@@ -739,6 +938,9 @@ fn capture_with_verify_state(
                 path.clone(),
                 commit_image(reader, path, oid, mode, autocrlf, core_eol)?,
             );
+        }
+        if absent.contains(path) {
+            continue;
         }
         let mode = engine.read_worktree_file_mode(path).map_err(failed)?;
         let image = match mode {
@@ -830,10 +1032,10 @@ fn capture_with_verify_state(
         )
     {
         if !identities.insert(normalize_workspace_path_preserving_case(path).to_lowercase()) {
-            return Err(invalid(format!("case-colliding sidequest path {path}")));
+            return Err(invalid(format!("case-colliding backup path {path}")));
         }
     }
-    let (refs, controls) = read_refs_and_controls(context, profile)?;
+    let (refs, controls) = read_refs_and_controls(context, control_path)?;
     let capture = Capture {
         base,
         head,
@@ -846,6 +1048,7 @@ fn capture_with_verify_state(
     };
     let verify_state = CaptureVerifyState {
         tree_index_candidates,
+        deleted_paths,
         candidates,
         checked_parents,
         executable_paths,
@@ -858,18 +1061,18 @@ fn capture_with_verify_state(
 
 fn verify_capture_unchanged(
     context: &WorkspaceContext,
-    entry: &SidequestEntry,
-    profile: &Path,
+    source: &Source<'_>,
+    control_path: &Path,
     first: &Capture,
     verify_state: &CaptureVerifyState,
 ) -> Result<bool> {
     let engine = &context.repository;
     let repo = engine.native_repository();
-    let (base, head, origin) = resolve_sidequest_commits(context, entry)?;
+    let (base, head, origin) = resolve_commits(context, source)?;
     if base != first.base || head != first.head || origin != first.origin {
         return Ok(false);
     }
-    let (refs, controls) = read_refs_and_controls(context, profile)?;
+    let (refs, controls) = read_refs_and_controls(context, control_path)?;
     if refs != first.refs || controls != first.controls {
         return Ok(false);
     }
@@ -885,7 +1088,7 @@ fn verify_capture_unchanged(
         || verify_state.has_sparse_or_gitlink
         || has_external_attributes_file
     {
-        return Ok(capture_with_verify_state(context, entry, profile)?.0 == *first);
+        return Ok(capture_with_verify_state(context, source, control_path)?.0 == *first);
     }
     // WHY: Commit tips, refs, index bytes, info/attributes, and config match bit-for-bit, so only worktree state can differ.
     for dir in &verify_state.checked_parents {
@@ -898,18 +1101,25 @@ fn verify_capture_unchanged(
         .include_ignored(false);
     let statuses = repo.statuses(Some(&mut options)).map_err(failed)?;
     let mut after_candidates = verify_state.tree_index_candidates.clone();
+    let mut absent = verify_state.deleted_paths.clone();
     for status in statuses.iter() {
         let path = status.path().map_err(failed)?;
+        if status.status().contains(Status::WT_NEW) {
+            absent.remove(path);
+        }
         if is_gitattributes_path(path) && status.status() != Status::CURRENT {
-            return Ok(capture_with_verify_state(context, entry, profile)?.0 == *first);
+            return Ok(capture_with_verify_state(context, source, control_path)?.0 == *first);
         }
         after_candidates.insert(path.to_owned());
     }
     if after_candidates != verify_state.candidates {
-        return Ok(capture_with_verify_state(context, entry, profile)?.0 == *first);
+        return Ok(capture_with_verify_state(context, source, control_path)?.0 == *first);
     }
     let mut after_final = BTreeMap::new();
     for path in &after_candidates {
+        if absent.contains(path) {
+            continue;
+        }
         let mode = engine.read_worktree_file_mode(path).map_err(failed)?;
         if let Some(image) = read_worktree_regular_or_symlink_image(
             context,
@@ -923,7 +1133,7 @@ fn verify_capture_unchanged(
     Ok(after_final == first.final_state)
 }
 
-fn records(capture: &Capture) -> Result<Vec<DpkRecord>> {
+fn records(capture: &Capture, source_kind: &str) -> Result<Vec<DpkRecord>> {
     let paths: BTreeSet<_> = capture
         .original
         .keys()
@@ -935,7 +1145,7 @@ fn records(capture: &Capture) -> Result<Vec<DpkRecord>> {
         let before = capture.original.get(path);
         let after = capture.final_state.get(path);
         if !identities.insert(normalize_workspace_path_preserving_case(path).to_lowercase()) {
-            return Err(invalid(format!("case-colliding sidequest path {path}")));
+            return Err(invalid(format!("case-colliding backup path {path}")));
         }
         if before == after {
             continue;
@@ -947,7 +1157,7 @@ fn records(capture: &Capture) -> Result<Vec<DpkRecord>> {
             || path.contains('\r')
         {
             return Err(invalid(format!(
-                "DPK cannot represent sidequest path {path:?}"
+                "DPK cannot represent {source_kind} path {path:?}"
             )));
         }
         if before
@@ -1017,7 +1227,7 @@ fn publish(
         drop(file);
         if !verify_archive_matches_manifest(&temporary, manifest).map_err(failed)? {
             return Err(invalid(
-                "sidequest DPK verification did not preserve its manifest and payloads",
+                "DPK verification did not preserve its manifest and payloads",
             ));
         }
 

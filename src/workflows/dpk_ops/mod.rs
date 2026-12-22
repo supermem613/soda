@@ -33,6 +33,8 @@ use crate::workspace_store::WorkspaceStoreError;
 struct PackOptions {
     changelist: Option<String>,
     sidequest: Option<String>,
+    unpushed: bool,
+    revision: Option<String>,
     from_diff: Option<PathBuf>,
     output: Option<PathBuf>,
     inspect: Option<PathBuf>,
@@ -116,6 +118,21 @@ fn run_pack(
     } else {
         crate::snapshot::assert_native_ownership_before_context(repo_root)
             .map_err(DpkOpsError::Failed)?;
+    }
+    if options.unpushed {
+        let output = options.output.as_deref().ok_or_else(|| {
+            DpkOpsError::Invalid("pack -u requires -o <external-file.dpk>".to_owned())
+        })?;
+        let timestamp = timestamp_now()?;
+        let context = crate::workspace_init::readonly_workspace(repo_root)
+            .map_err(|error| DpkOpsError::Failed(error.to_string()))?;
+        return crate::dpk_sidequest::run_unpushed(
+            &context,
+            repo_root,
+            options.revision.as_deref(),
+            output,
+            &timestamp,
+        );
     }
     if let Some(sidequest) = options.sidequest.as_deref() {
         let output = options.output.as_deref().ok_or_else(|| {
@@ -679,6 +696,8 @@ fn parse_pack_options(args: &[String]) -> Result<PackOptions, DpkOpsError> {
     let mut options = PackOptions {
         changelist: None,
         sidequest: None,
+        unpushed: false,
+        revision: None,
         from_diff: None,
         output: None,
         inspect: None,
@@ -688,6 +707,23 @@ fn parse_pack_options(args: &[String]) -> Result<PackOptions, DpkOpsError> {
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
+            "-u" => {
+                if options.unpushed {
+                    return Err(DpkOpsError::Invalid("pack accepts only one -u".to_owned()));
+                }
+                options.unpushed = true;
+            }
+            "-r" => {
+                index += 1;
+                let revision = option_value(args, index, "-r")?;
+                if revision.trim().is_empty()
+                    || options.revision.replace(revision.to_owned()).is_some()
+                {
+                    return Err(DpkOpsError::Invalid(
+                        "pack accepts one non-empty -r revision".to_owned(),
+                    ));
+                }
+            }
             "-s" => {
                 index += 1;
                 let name = option_value(args, index, "-s")?;
@@ -730,6 +766,20 @@ fn parse_pack_options(args: &[String]) -> Result<PackOptions, DpkOpsError> {
         ));
     }
     let changelist = positional.into_iter().next();
+    if options.revision.is_some() && !options.unpushed {
+        return Err(DpkOpsError::Invalid("pack -r requires -u".to_owned()));
+    }
+    if options.unpushed
+        && (changelist.is_some()
+            || options.sidequest.is_some()
+            || options.from_diff.is_some()
+            || options.inspect.is_some()
+            || options.verify.is_some())
+    {
+        return Err(DpkOpsError::Invalid(
+            "pack -u cannot be combined with a change, -s, -p, -i or -v".to_owned(),
+        ));
+    }
     if options.sidequest.is_some()
         && (changelist.is_some()
             || options.from_diff.is_some()

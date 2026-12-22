@@ -853,6 +853,11 @@ fn p6_fuzz_pack_shelf_label_inputs() -> TestResult {
     let mut oracle = BoundaryOracle::new(&fixture)?;
     oracle.reject(&["apply", &malformed])?;
     oracle.reject(&["pack", "-i", &malformed])?;
+    oracle.reject(&["pack", "-r", "HEAD", "-o", "not-a-backup.dpk"])?;
+    oracle.reject(&["pack", "-u", "-r", "HEAD"])?;
+    oracle.reject(&["pack", "-u", "-r", "HEAD", "-o", "inside.dpk"])?;
+    oracle.reject(&["pack", "-u", "-s", ".", "-o", &malformed])?;
+    oracle.reject(&["pack", "-u", "default", "-o", &malformed])?;
     for value in &hostile_pool(0x5036_0006, &fixture.outside) {
         oracle.reject(&["shelf", "save", value])?;
         oracle.reject(&["shelf", "show", value])?;

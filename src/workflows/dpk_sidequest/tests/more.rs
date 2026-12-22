@@ -519,7 +519,7 @@ fn case_collisions_include_unchanged_paths() {
             ),
         ]),
     };
-    let result = records(&capture).required_err("colliding final paths");
+    let result = records(&capture, "sidequest").required_err("colliding final paths");
     assert!(result.to_string().contains("case-colliding"));
 }
 
@@ -548,10 +548,30 @@ fn removing_the_execute_bit_is_a_mode_change() {
             },
         )]),
     };
-    assert!(records(&capture)
+    assert!(records(&capture, "sidequest")
         .required_err("execute-bit removal")
         .to_string()
         .contains("mode or special-file changes"));
+}
+
+#[test]
+fn branch_pack_rejects_a_branch_switch_at_the_same_commit() {
+    let fixture = Fixture::new(None);
+    let context = readonly_workspace(&fixture.origin).required("source context");
+    let repo = Repository::open(&fixture.origin).required("source repository");
+    repo.reference("refs/heads/other", fixture.base, false, "concurrent switch")
+        .required("second branch");
+    repo.set_head("refs/heads/other").required("switch branch");
+    let result = run_unpushed(
+        &context,
+        &fixture.origin,
+        Some("HEAD"),
+        &fixture.archive(),
+        "test",
+    )
+    .required_err("old branch must not be packaged");
+    assert!(result.to_string().contains("source changed"), "{result}");
+    assert!(!fixture.archive().exists());
 }
 
 #[test]
