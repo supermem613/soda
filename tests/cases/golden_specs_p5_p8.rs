@@ -2719,4 +2719,47 @@ mod p8 {
         );
         Ok(())
     }
+
+    #[test]
+    fn p8_finish_recovery_rejects_unproven_fold_without_state_writes() -> TestResult {
+        let fixture = OracleFixture::new("p8-finish-recovery")?;
+        let children = fixture.base.join("sidequests");
+        let (code, stdout, stderr) = fixture.raw(&[
+            "sidequest",
+            "start",
+            "guarded-finish",
+            "-r",
+            children.to_str().ok_or("UTF-8 sidequest root")?,
+            "-s",
+            "off",
+        ]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        let native = Repository::open(&fixture.root)?;
+        let head = native.head()?.target().ok_or("origin commit")?;
+        let index = fs::read(native.path().join("index"))?;
+        let registry_path = soda_rs::sidequest_registry::registry_path(&fixture.home);
+        let registry = fs::read(&registry_path)?;
+        for preview in [true, false] {
+            let commit = head.to_string();
+            let mut args = vec!["sidequest", "finish", "guarded-finish", "-t", &commit];
+            if preview {
+                args.push("-n");
+            }
+            let (code, stdout, stderr) = fixture.raw(&args);
+            assert_eq!(code, 1, "{stdout}\n{stderr}");
+            let result: Value = serde_json::from_str(&stdout)?;
+            assert!(
+                result["error"]
+                    .as_str()
+                    .ok_or("recovery error")?
+                    .contains("not the recorded sidequest's existing fold"),
+                "{result}"
+            );
+            assert_eq!(native.head()?.target(), Some(head));
+            assert_eq!(fs::read(native.path().join("index"))?, index);
+            assert_eq!(fs::read(&registry_path)?, registry);
+            assert_eq!(fs::read(fixture.root.join("tracked.txt"))?, b"base\n");
+        }
+        Ok(())
+    }
 }
