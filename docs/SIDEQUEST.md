@@ -431,13 +431,18 @@ The preview validates the recorded fold graph, sidequest tip, origin and affecte
 files. It reports `reservedPaths`, `checkoutPaths`, `preserveLiveMetadata`, and
 `alreadyCleaned` without changing the commit, index, checkout or registry.
 
-Recovery creates one cleanup child of the existing fold. It removes reserved
-Soda paths from the commit tree and index, not from disk. It preserves the fold
-and submitted history, reconciles the user-file checkout, then prunes the
-sidequest. The origin must still point to that fold or its recognized cleanup
-child. A changed sidequest tip, ambiguous user edits, conflicting or sparse
-index, special index flags, unsafe file types, or read-only affected files
-cause refusal. Unrelated staged and untracked files stay unchanged. A live
+Recovery creates one cleanup commit with the existing fold as its first parent.
+If the sidequest has advanced, its tip must descend from the folded sidequest
+parent. Recovery includes the later changes and records the tip as a second
+parent. It refuses a later change if the fold has a different change to the same
+path. It removes reserved Soda paths from the commit tree and index, not from
+disk. It reconciles the checkout, then prunes the sidequest.
+
+The origin must still point to the fold or its recognized cleanup commit.
+Ambiguous user edits, a conflicting or sparse index, special index flags,
+unsafe file types, file-to-directory changes, staged paths that overlap an
+affected file, or read-only affected files cause refusal. Unrelated staged
+and untracked files stay unchanged. A live
 sidequest must be clean and pass its configured finish check. Recovery cannot
 bypass that check with `-f`. The origin must have a healthy managed Git
 interlock. If requested by the error, run `sd hooks rebind` before recovery.
@@ -454,8 +459,9 @@ receipt. A finished registry entry remains for inspection and repeat invocation.
 It keeps the sidequest name reserved until explicit removal. Repeating the
 command while the origin remains at the cleanup child returns the same commit.
 If cleanup stopped after publishing the commit or removing the stream, the same
-command resumes lifecycle cleanup. It refuses to rewind an origin that moved
-later. A completed retry has `recoveryBackup: null`; keep the first backup path.
+command resumes lifecycle cleanup without rewriting the checkout. It refuses
+to rewind an origin that moved later or prune a stream that advanced after
+publication. A retry has `recoveryBackup: null`; keep the first backup path.
 Recovery does not push or change a remote.
 
 ---

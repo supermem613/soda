@@ -88,13 +88,19 @@ fn partial_finish_rolls_back_index_and_ref_publication_failures(
         let original_index = fs::read(fixture.root.join(".git/index"))?;
         let _index_failure = fail_index.then(TestFailIndexPublishGuard::arm);
         let _ref_failure = (!fail_index).then(TestFailRefCommitGuard::arm);
+        let plan = fixture.repository.plan_partial_finish_checkout(
+            fixture.base,
+            fixture.fold,
+            fixture.fold,
+            fixture.fold,
+        )?;
         let recover = || {
             fixture.repository.recover_partial_finish_checkout(
                 "refs/heads/main",
                 fixture.fold,
                 fixture.target,
-                fixture.base,
-                fixture.fold,
+                &plan,
+                None,
             )
         };
         let error = recover().required_err("publication must fail");
@@ -136,6 +142,44 @@ fn partial_finish_rolls_back_index_and_ref_publication_failures(
 }
 
 #[test]
+fn partial_finish_refuses_unplanned_staged_children_of_a_checkout_path(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let child = fixture.root.join("nested/new.txt/staged.txt");
+    fs::create_dir_all(child.parent().required("staged parent"))?;
+    fs::write(&child, b"staged user work\n")?;
+    let mut index = fixture.repository._repository.index()?;
+    index.add_path(Path::new("nested/new.txt/staged.txt"))?;
+    index.write()?;
+    fs::remove_file(child)?;
+    fs::remove_dir(fixture.root.join("nested/new.txt"))?;
+    let before = fs::read(fixture.root.join(".git/index"))?;
+    let plan = fixture.repository.plan_partial_finish_checkout(
+        fixture.base,
+        fixture.fold,
+        fixture.fold,
+        fixture.fold,
+    )?;
+    let result = fixture.repository.recover_partial_finish_checkout(
+        "refs/heads/main",
+        fixture.fold,
+        fixture.target,
+        &plan,
+        None,
+    );
+    let error = result.required_err("recovery must preserve staged children of checkout paths");
+    assert!(
+        error
+            .to_string()
+            .contains("overlaps an affected recovery path"),
+        "{error}"
+    );
+    assert_eq!(fs::read(fixture.root.join(".git/index"))?, before);
+    assert_eq!(fixture.repository.head_commit()?, fixture.fold);
+    Ok(())
+}
+
+#[test]
 fn partial_finish_refuses_special_index_flags() -> Result<(), Box<dyn std::error::Error>> {
     for (flags, extended) in [
         (git2::IndexEntryFlag::VALID.bits(), 0),
@@ -154,7 +198,12 @@ fn partial_finish_refuses_special_index_flags() -> Result<(), Box<dyn std::error
         let before = fs::read(fixture.root.join(".git/index"))?;
         let error = fixture
             .repository
-            .partial_finish_paths(fixture.base, fixture.fold)
+            .validate_partial_finish_checkout(&fixture.repository.plan_partial_finish_checkout(
+                fixture.base,
+                fixture.fold,
+                fixture.fold,
+                fixture.fold,
+            )?)
             .required_err("special index entries must refuse");
         assert!(error.to_string().contains("special index flags"), "{error}");
         assert_eq!(fs::read(fixture.root.join(".git/index"))?, before);
@@ -174,7 +223,12 @@ fn partial_finish_refuses_unmatched_executable_mode() -> Result<(), Box<dyn std:
         .set_bool("core.filemode", true)?;
     let error = fixture
         .repository
-        .partial_finish_paths(fixture.base, fixture.fold)
+        .validate_partial_finish_checkout(&fixture.repository.plan_partial_finish_checkout(
+            fixture.base,
+            fixture.fold,
+            fixture.fold,
+            fixture.fold,
+        )?)
         .required_err("local executable mode must refuse");
     assert!(
         error.to_string().contains("overwrite user changes"),
