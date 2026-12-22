@@ -263,6 +263,56 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn branch_pack_restores_commits_and_all_working_changes_without_mutating_source() {
+    let fixture = Fixture::new();
+    let root = &fixture.origin;
+    let restore = fixture.root.join("recipient");
+    let recipient = git2::build::RepoBuilder::new()
+        .with_checkout({
+            let mut checkout = git2::build::CheckoutBuilder::new();
+            checkout.disable_filters(true);
+            checkout
+        })
+        .clone(root.to_str().expect("origin"), &restore)
+        .expect("clone base");
+    recipient
+        .config()
+        .expect("config")
+        .set_bool("core.autocrlf", false)
+        .expect("match source EOL policy");
+    workspace_init::initialize(&restore, "recipient").expect("adopt recipient");
+    assert_eq!(inventory(&restore), fixture.baseline);
+    for (path, bytes) in [("edit.txt", "first\n"), ("committed.txt", "second\n")] {
+        fs::write(root.join(path), bytes).expect("local edit");
+        command(root, &["assign", "-c", "default", path]);
+        command(root, &["submit", "-c", "default", "-d", path]);
+    }
+    fs::write(root.join("edit.txt"), "first\nworking\n").expect("working edit");
+    fs::remove_file(root.join("delete.txt")).expect("working deletion");
+    for (cl, path) in [("one", "edit.txt"), ("two", "delete.txt")] {
+        command(root, &["change", cl]);
+        command(root, &["assign", "-c", cl, path]);
+    }
+    fs::write(root.join("new.bin"), b"\0raw\xff").expect("untracked");
+    let pending = workspace_init::cli_workspace(root, "snapshot")
+        .expect("workspace")
+        .store
+        .pending_path();
+    let before = snapshot(root, &pending);
+    let output = fixture.output.join("work.dpk");
+    let file = output.to_str().expect("archive");
+    let packed = command(
+        root,
+        &["pack", "-u", "-r", &fixture.base.to_string(), "-o", file],
+    );
+    assert_eq!(packed["data"][0]["base"], fixture.base.to_string());
+    assert_eq!(packed["data"][0]["head"], before.head.to_string());
+    assert_eq!(snapshot(root, &pending), before);
+    command(&restore, &["apply", file]);
+    assert_eq!(inventory(&restore), before.files);
+}
+
+#[test]
 fn public_sidequest_pack_restores_net_state_and_preserves_source() {
     let fixture = Fixture::new();
     let before = snapshot(&fixture.child, &fixture.pending_path);

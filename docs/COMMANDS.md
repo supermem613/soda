@@ -129,7 +129,7 @@ See [`SIDEQUEST.md`](./SIDEQUEST.md) for the complete sidequest lifecycle, donor
 
 | Command | Summary |
 | --- | --- |
-| `sd pack` | Pack a changelist, captured diff (`-p`), or sidequest net changes into a portable `.dpk` archive. |
+| `sd pack` | Pack a change, captured diff (`-p`), or sidequest (`-s`). Use `sd pack -u [-r <rev>] -o <external.dpk>` for unpushed and working changes together. |
 | `sd apply -f <file.dpk>` | Apply a `.dpk` archive into a new pending changelist. |
 | `sd shelf save` | Save a pending changelist into `.sd/shelves/<id>.dpk` and mint a shelf ID. |
 | `sd shelf list` | List existing shelves. |

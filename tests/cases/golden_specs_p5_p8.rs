@@ -1840,6 +1840,133 @@ mod p6 {
     }
 
     #[test]
+    fn p6_branch_pack_uses_live_common_base_without_publishing_or_importing_remote_edits(
+    ) -> TestResult {
+        let fixture = OracleFixture::new("p6-outgoing")?;
+        let output = fixture.base.join("outgoing.dpk");
+        let args = ["pack", "-u", "-o", output.to_str().ok_or("archive path")?];
+        let (code, out, err) = fixture.raw(&args);
+        assert_eq!(code, 1, "{out} {err}");
+        assert!(out.contains("-r <rev>"), "{out}");
+        assert!(!output.exists());
+        let (code, out, err) = fixture.raw(&["stream", "bind", "origin/main"]);
+        assert_eq!(code, 0, "{out} {err}");
+        let remote = Repository::open_bare(&fixture.origin)?;
+        let base = remote.head()?.peel_to_commit()?;
+        let mut tree = remote.treebuilder(Some(&base.tree()?))?;
+        tree.insert("only-remote.txt", remote.blob(b"remote")?, 0o100644)?;
+        let author = base.author();
+        let tip = remote.commit(
+            Some("HEAD"),
+            &author,
+            &author,
+            "remote",
+            &remote.find_tree(tree.write()?)?,
+            &[&base],
+        )?;
+        fs::write(fixture.root.join("tracked.txt"), b"local\n")?;
+        let (code, out, err) = fixture.raw(&["assign", "-c", "default", "tracked.txt"]);
+        assert_eq!(code, 0, "{out} {err}");
+        let (code, out, err) = fixture.raw(&["submit", "-c", "default", "-d", "local"]);
+        assert_eq!(code, 0, "{out} {err}");
+        let (code, out, err) = fixture.raw(&args);
+        assert_eq!(code, 0, "{out} {err}");
+        let manifest = read_archive(&output)?.manifest;
+        assert_eq!(manifest.provenance["sourceBase"], base.id().to_string());
+        assert_eq!(manifest.provenance["sourceOriginHead"], tip.to_string());
+        assert_eq!(remote.head()?.target(), Some(tip));
+        assert!(matches!(manifest.records.as_slice(), [record]
+            if record.changed.as_deref() == Some(b"local\n") && record.orig.as_deref() == Some(b"base\n")));
+        Ok(())
+    }
+
+    #[test]
+    fn p6_branch_pack_keeps_a_committed_delete_when_an_ignored_copy_exists() -> TestResult {
+        let fixture = OracleFixture::new("p6-ignored")?;
+        let path = fixture.root.join("tracked.txt");
+        fs::remove_file(&path)?;
+        for args in [
+            &["assign", "-c", "default", "tracked.txt"][..],
+            &["submit", "-c", "default", "-d", "delete"],
+        ] {
+            let (code, out, err) = fixture.raw(args);
+            assert_eq!(code, 0, "{out} {err}");
+        }
+        let exclude = fixture.root.join(".git/info/exclude");
+        let mut rules = fs::read(&exclude)?;
+        rules.extend_from_slice(b"\ntracked.txt\n");
+        fs::write(exclude, rules)?;
+        fs::write(&path, b"ignored replacement\n")?;
+        let output = fixture.base.join("delete.dpk");
+        let (code, out, err) = fixture.raw(&[
+            "pack",
+            "-u",
+            "-r",
+            "HEAD~1",
+            "-o",
+            output.to_str().ok_or("archive path")?,
+        ]);
+        assert_eq!(code, 0, "{out} {err}");
+        let archive = read_archive(&output)?;
+        assert!(
+            matches!(archive.manifest.records.as_slice(), [record]
+            if record.action == DpkAction::Delete && record.changed.is_none() && record.orig.as_deref() == Some(b"base\n")),
+            "{:?}",
+            archive.manifest.records
+        );
+        assert_eq!(fs::read(path)?, b"ignored replacement\n");
+        Ok(())
+    }
+
+    #[test]
+    fn p6_branch_pack_refuses_keep_local_removals() -> TestResult {
+        let fixture = OracleFixture::new("p6-untrack")?;
+        fs::write(fixture.root.join(".gitignore"), b"tracked.txt\n")?;
+        let (code, out, err) = fixture.raw(&["remove", "-k", "tracked.txt"]);
+        assert_eq!(code, 0, "{out} {err}");
+        let output = fixture.base.join("untrack.dpk");
+        let (code, out, err) = fixture.raw(&[
+            "pack",
+            "-u",
+            "-r",
+            "HEAD",
+            "-o",
+            output.to_str().ok_or("archive path")?,
+        ]);
+        assert_eq!(code, 1, "{out} {err}");
+        assert!(out.contains("keep-local"), "{out}");
+        assert!(!output.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn p6_branch_pack_refuses_to_drop_staged_only_bytes() -> TestResult {
+        let fixture = OracleFixture::new("p6-staged")?;
+        let path = fixture.root.join("tracked.txt");
+        let repository = Repository::open(&fixture.root)?;
+        let mut index = repository.index()?;
+        fs::write(&path, b"staged only\n")?;
+        index.add_path(Path::new("tracked.txt"))?;
+        index.write()?;
+        fs::write(&path, b"base\n")?;
+        let before = fs::read(repository.path().join("index"))?;
+        let output = fixture.base.join("lost.dpk");
+        let (code, out, err) = fixture.raw(&[
+            "pack",
+            "-u",
+            "-r",
+            "HEAD",
+            "-o",
+            output.to_str().ok_or("archive path")?,
+        ]);
+        assert_eq!(code, 1, "{out} {err}");
+        assert!(out.contains("staged-and-worktree"), "{out}");
+        assert_eq!(fs::read(repository.path().join("index"))?, before);
+        assert!(!output.exists());
+        Ok(())
+    }
+
+    #[test]
     fn p6_oracle_write_trace() -> TestResult {
         let fixture = OracleFixture::new("p6")?;
         let mut driver = P6OracleDriver {
