@@ -512,6 +512,7 @@ pub struct Token {
 
 pub fn tokens(path: &str, text: &str) -> Vec<Token> {
     let extension = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    let scala = extension == "scala";
     let hash_comment = matches!(
         extension.as_str(),
         "py" | "rb" | "sh" | "toml" | "yaml" | "yml"
@@ -525,13 +526,17 @@ pub fn tokens(path: &str, text: &str) -> Vec<Token> {
             | "go"
             | "cs"
             | "c"
+            | "cc"
             | "cpp"
+            | "cxx"
             | "h"
+            | "hpp"
             | "java"
             | "css"
             | "html"
             | "json"
     ) && !hash_comment
+        && !scala
     {
         return Vec::new();
     }
@@ -547,7 +552,7 @@ pub fn tokens(path: &str, text: &str) -> Vec<Token> {
             index += 2;
             let mut depth = 1;
             while let Some(next) = text[index..].chars().next().filter(|_| depth > 0) {
-                if extension == "rs" && text[index..].starts_with("/*") {
+                if (scala || extension == "rs") && text[index..].starts_with("/*") {
                     depth += 1;
                     index += 2;
                 } else if text[index..].starts_with("*/") {
@@ -586,7 +591,11 @@ pub fn tokens(path: &str, text: &str) -> Vec<Token> {
                 }
                 index += next.len_utf8();
             }
-            if !matches!(
+            if scala {
+                if !scala_keyword(&text[start..index]) {
+                    continue;
+                }
+            } else if !matches!(
                 &text[start..index],
                 "const"
                     | "let"
@@ -670,6 +679,55 @@ pub fn tokens(path: &str, text: &str) -> Vec<Token> {
         });
     }
     result
+}
+
+fn scala_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "abstract"
+            | "case"
+            | "catch"
+            | "class"
+            | "def"
+            | "do"
+            | "else"
+            | "enum"
+            | "export"
+            | "extends"
+            | "false"
+            | "final"
+            | "finally"
+            | "for"
+            | "forSome"
+            | "given"
+            | "if"
+            | "implicit"
+            | "import"
+            | "lazy"
+            | "match"
+            | "new"
+            | "null"
+            | "object"
+            | "override"
+            | "package"
+            | "private"
+            | "protected"
+            | "return"
+            | "sealed"
+            | "super"
+            | "then"
+            | "this"
+            | "throw"
+            | "trait"
+            | "true"
+            | "try"
+            | "type"
+            | "val"
+            | "var"
+            | "while"
+            | "with"
+            | "yield"
+    )
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -969,6 +1027,49 @@ mod tests {
                 ("// return".into(), SyntaxKind::Comment),
             ]
         );
+    }
+
+    #[test]
+    fn scala_highlights_keywords_and_keeps_nested_comments_together() {
+        let source = concat!(
+            "object Example:\n",
+            "  /* outer\n     /* inner */ val hidden */\n",
+            "  given String = \"value\"\n",
+            "  val function = 42\n",
+        );
+        let actual: Vec<_> = tokens("Example.scala", source)
+            .into_iter()
+            .map(|token| (&source[token.range], token.kind))
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                ("object", SyntaxKind::Keyword),
+                (
+                    "/* outer\n     /* inner */ val hidden */",
+                    SyntaxKind::Comment
+                ),
+                ("given", SyntaxKind::Keyword),
+                ("\"value\"", SyntaxKind::String),
+                ("val", SyntaxKind::Keyword),
+                ("42", SyntaxKind::Number),
+            ]
+        );
+    }
+
+    #[test]
+    fn cpp_source_and_header_aliases_highlight_keywords() {
+        let source = "inline void reset() { return; }";
+        let paths = ["widget.cc", "widget.cxx", "widget.hpp"];
+        let highlighted: Vec<_> = paths
+            .into_iter()
+            .filter(|path| {
+                tokens(path, source).into_iter().any(|token| {
+                    token.kind == SyntaxKind::Keyword && &source[token.range] == "return"
+                })
+            })
+            .collect();
+        assert_eq!(highlighted, paths);
     }
 
     #[test]
