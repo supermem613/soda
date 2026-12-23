@@ -89,7 +89,8 @@ function Get-SdPromptIdentity {
 function Format-SdPromptText {
     param(
         [Parameter(Mandatory)]
-        $View
+        $View,
+        $Sidequests
     )
 
     # A terminal orphaned sidequest husk exposes its identity through the
@@ -127,8 +128,20 @@ function Format-SdPromptText {
     if ($View.conflicts -gt 0) {
         $parts += "!$($View.conflicts)"
     }
+    $sqCount = 0
+    $inSidequest = $false
+    foreach ($sq in @($Sidequests)) {
+        if ($null -eq $sq -or $sq.state -in @('finished', 'abandoned', 'orphaned')) { continue }
+        $sqCount += 1
+        if (-not [string]::IsNullOrWhiteSpace($sq.path) -and $sq.path -eq $View.repoRoot) {
+            $inSidequest = $true
+        }
+    }
+    if ((-not $inSidequest -and $sqCount -gt 0) -or ($inSidequest -and $sqCount -gt 1)) {
+        $parts += "$([char]0x21AA) $sqCount"
+    }
     if ($View.shelves -gt 0) {
-        $parts += "shelf:$($View.shelves)"
+        $parts += "$([char]0x2261)$($View.shelves)"
     }
     if ($View.ahead -gt 0) {
         $parts += "$aheadGlyph$($View.ahead)"
@@ -153,11 +166,12 @@ function Clear-SdPromptEnv {
 function Set-SdPromptViewEnv {
     param(
         [Parameter(Mandatory)]
-        $View
+        $View,
+        $Sidequests
     )
 
     Clear-SdPromptEnv
-    $env:SD_PROMPT_TEXT = Format-SdPromptText -View $View
+    $env:SD_PROMPT_TEXT = Format-SdPromptText -View $View -Sidequests $Sidequests
 
     # Expose the identity parts separately so a theme can colour or glyph the
     # stream and the branch on its own terms without forking this extension.
@@ -217,7 +231,7 @@ function Set-EnvVar {
         return
     }
 
-    $raw = & $sdCommand.Source 'status' '-s'
+    $raw = & $sdCommand.Source 'status'
     if ($LASTEXITCODE -ne 0 -or -not $raw) {
         return
     }
@@ -229,7 +243,7 @@ function Set-EnvVar {
     }
 
     Clear-SdPromptEnv
-    Set-SdPromptViewEnv -View $view
+    Set-SdPromptViewEnv -View $view -Sidequests $response.data.sidequests
 }
 
 New-Alias -Name 'Set-PoshContext' -Value 'Set-EnvVar' -Scope Global -Force
