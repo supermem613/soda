@@ -16,7 +16,7 @@ Common clean case:
 Dirty case:
 
 ```text
-<stream> +<added> ~<changed> -<deleted> cl:<active> ?<default> !<conflicts> shelf:<shelves> ↑<ahead> ↓<behind>
+<stream> +<added> ~<changed> -<deleted> cl:<active> ?<default> !<conflicts> ↪ <sidequests> ≡<shelves> ↑<ahead> ↓<behind>
 ```
 
 Stream sitting on an unexpected branch:
@@ -27,7 +27,7 @@ Stream sitting on an unexpected branch:
 
 Rules:
 
-- The extension reads the `sd status` summary from `data.summary`.
+- The extension reads `data.summary` and `data.sidequests` from one `sd status` call.
 - Use the stream identity for the prompt text. Show the stream name for both
   `default` and named streams.
 - Append `⎇ <branch>` when the attached branch is neither the stream's own name
@@ -45,7 +45,11 @@ Rules:
 - Show `cl:<n>` when more than one active changelist exists.
 - Show `?<n>` when the default changelist has files and there is at least one
   named changelist. This flags uncategorized work.
-- Show `shelf:<n>` only when shelves exist.
+- Show `↪ <n>` for live sidequests, excluding `finished`, `abandoned`, and
+  `orphaned` states. Inside a sidequest, show the total only when more than one
+  live sidequest exists. Custom sidequest roots use the same rule.
+- Show `≡<n>` only when shelves exist. Both count symbols match the Copilot
+  status line.
 - Show `!<n>` only for conflicts.
 - Show `↑<n>` and `↓<n>` for pending push and pull counts.
 - Use `SD_PROMPT_COLOR_STATUS` for color. Conflicts and local changes take
@@ -97,3 +101,11 @@ Then add a text segment to the oh-my-posh config:
 
 Use oh-my-posh color templates in the theme for user-specific colors or glyphs.
 Do not fork this extension for personal branch names.
+
+## Tests
+
+Run the prompt hook tests with Node.js and PowerShell 7 on PATH:
+
+```text
+node --test extensions/oh-my-posh/test/*.test.mjs
+```
