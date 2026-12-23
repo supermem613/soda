@@ -15,11 +15,26 @@ archives or saved to shelves.
 ```text
 sd pack                             # pack non-empty default CL (else sole non-empty CL) to <cl>.dpk
 sd pack <cl> -o <file.dpk>          # pack a named CL to an explicit output path
+sd pack -u -o C:\backups\work.dpk  # current branch: unpushed commits plus all working changes
+sd pack -u -r origin/main -o C:\backups\local.dpk  # explicit local comparison, no network
 sd pack -p <diff.json> [-o <file>]  # pack a captured `sd diff` JSON bundle
 sd pack -s <name> -o <file.dpk>     # back up net changes of an active sidequest (`.` = current child)
 sd pack -i <file.dpk>               # inspect a .dpk archive manifest and records
 sd pack -v <file.dpk>               # verify a .dpk archive's integrity
 ```
+
+Branch backup rules (`sd pack -u`):
+
+- Use the live bound push destination. For an unbound or never-pushed branch,
+  or offline work, pass a known local comparison ref or commit with `-r`.
+  Do not guess the branch. The local tracking ref can be stale.
+- Includes all pending CLs and nonignored new files. Later edits replace
+  committed content. Fully reverted changes disappear. No push or source edits.
+- Use a new external `-o` path as for `-s`. Do not combine with a change,
+  `-s`, `-p`, `-i` or `-v`. Verify with `sd pack -v <file.dpk>`.
+- Save `data[0].base` (the unique merge base). Run `sd apply` in a clean
+  checkout at that commit. This restores one pending change, not commit
+  history or the original CL and chunk assignments.
 
 Sidequest backup rules (`sd pack -s`):
 

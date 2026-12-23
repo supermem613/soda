@@ -14,6 +14,8 @@ use crate::sidequest_registry::{
     SidequestStoreError,
 };
 
+mod recovery;
+
 #[derive(Debug)]
 pub enum SidequestFoldError {
     Disabled,
@@ -357,7 +359,7 @@ fn finish(
     }
 
     match entry.state.as_str() {
-        "orphaned" => {
+        "orphaned" if options.recover_fold.is_none() => {
             return Err(SidequestFoldError::InvalidInput(format!(
                 "sidequest {name} is orphaned and cannot be finished"
             )))
@@ -416,6 +418,15 @@ fn finish(
                 .to_owned(),
         ));
     }
+    if let Some(fold) = options.recover_fold {
+        if !from_origin {
+            return Err(SidequestFoldError::InvalidInput(
+                "finish recovery must run from the recorded origin worktree".to_owned(),
+            ));
+        }
+        let repository = validated_origin_repo.unwrap_or(recorded_repository);
+        return recovery::finish(&repository, &entry, &options, fold, home_dir);
+    }
     if options.dry_run {
         return preview_finish(&entry, &origin_path, home_dir);
     }
@@ -435,6 +446,15 @@ fn finish(
     let origin_tip = reference_target(&repository, &entry.origin_ref)?;
     let stream_ref = stream_reference(&entry.stream);
     let stream_tip = reference_target(&repository, &stream_ref)?;
+
+    let reserved_path_error = |path: &str| {
+        SidequestFoldError::InvalidInput(format!(
+            "reserved Soda metadata path '{path}' is tracked. Origin was not advanced. For a prior partial finish, run sd sidequest finish {name} -t <existing-fold> from the origin worktree"
+        ))
+    };
+    if let Some(path) = repository.reserved_soda_paths_at(stream_tip)?.first() {
+        return Err(reserved_path_error(path));
+    }
 
     if origin_tip.to_string() != entry.base_sha {
         return Err(SidequestFoldError::InvalidInput(format!(
@@ -465,6 +485,7 @@ fn finish(
             entry: &entry,
             merged_commit: origin_tip.to_string(),
             from_inside,
+            retain_receipt: false,
         })?;
         return Ok(finish_receipt(
             &name,
@@ -486,6 +507,13 @@ fn finish(
             "name": name,
             "status": "conflicted",
         }));
+    }
+    if let Some(path) = merge
+        .touched_paths
+        .iter()
+        .find(|path| crate::git_engine::reserved_soda_path(path))
+    {
+        return Err(reserved_path_error(path));
     }
     ensure_origin_fold_is_clean(&repository, &name, from_inside, &merge.touched_paths)?;
 
@@ -520,6 +548,7 @@ fn finish(
         entry: &entry,
         merged_commit: merged_commit.to_string(),
         from_inside,
+        retain_receipt: false,
     })?;
 
     Ok(finish_receipt(
@@ -745,6 +774,7 @@ struct PruneSidequestInput<'a> {
     entry: &'a SidequestEntry,
     merged_commit: String,
     from_inside: bool,
+    retain_receipt: bool,
 }
 
 fn prune_sidequest(input: PruneSidequestInput<'_>) -> Result<&'static str, SidequestFoldError> {
@@ -758,10 +788,15 @@ fn prune_sidequest(input: PruneSidequestInput<'_>) -> Result<&'static str, Sideq
         entry,
         merged_commit,
         from_inside,
+        retain_receipt,
     } = input;
-    repository.delete_reference(stream_ref, Some(stream_tip))?;
+    match repository.resolve_reference(stream_ref) {
+        Ok(_) => repository.delete_reference(stream_ref, Some(stream_tip))?,
+        Err(error) if retain_receipt && error.is_missing_reference() => {}
+        Err(error) => return Err(error.into()),
+    }
     if !sidequest_exists {
-        remove_registry_entry(home_dir, entry)?;
+        retire_registry_entry(home_dir, entry, retain_receipt.then_some(merged_commit))?;
         return Ok("pruned");
     }
     // A finish started inside the sidequest cannot delete its own cwd. Empty the
@@ -775,13 +810,14 @@ fn prune_sidequest(input: PruneSidequestInput<'_>) -> Result<&'static str, Sideq
         mark_orphaned(home_dir, entry, merged_commit)?;
         return Ok("orphaned");
     }
-    remove_registry_entry(home_dir, entry)?;
+    retire_registry_entry(home_dir, entry, retain_receipt.then_some(merged_commit))?;
     Ok("pruned")
 }
 
-fn remove_registry_entry(
+fn retire_registry_entry(
     home_dir: &Path,
     expected: &SidequestEntry,
+    receipt: Option<String>,
 ) -> Result<(), SidequestFoldError> {
     mutate_global_sidequests(home_dir, |registry| {
         if registry
@@ -789,7 +825,14 @@ fn remove_registry_entry(
             .get(&expected.name)
             .is_some_and(|current| current.same_instance(expected))
         {
-            registry.sidequests.remove(&expected.name);
+            if let Some(commit) = receipt {
+                if let Some(entry) = registry.sidequests.get_mut(&expected.name) {
+                    entry.state = "finished".to_owned();
+                    entry.merged_commit = Some(commit);
+                }
+            } else {
+                registry.sidequests.remove(&expected.name);
+            }
         }
     })?;
     Ok(())
@@ -1000,6 +1043,7 @@ fn parse_finish_args(args: &[String]) -> Result<FinishOptions, SidequestFoldErro
     let mut dry_run = false;
     let mut owner = None;
     let mut description = None;
+    let mut recover_fold = None;
     let mut index = 1;
     while index < args.len() {
         match args[index].as_str() {
@@ -1039,6 +1083,21 @@ fn parse_finish_args(args: &[String]) -> Result<FinishOptions, SidequestFoldErro
                 }
                 index += 1;
             }
+            "-t" => {
+                index += 1;
+                let value = args.get(index).ok_or_else(|| {
+                    SidequestFoldError::InvalidInput(
+                        "finish -t needs an existing fold commit".to_owned(),
+                    )
+                })?;
+                let fold = parse_commit(value, "existing fold")?;
+                if recover_fold.replace(fold).is_some() {
+                    return Err(SidequestFoldError::InvalidInput(
+                        "finish -t accepts one existing fold".to_owned(),
+                    ));
+                }
+                index += 1;
+            }
             other if other.starts_with('-') => {
                 return Err(SidequestFoldError::InvalidInput(format!(
                     "unknown finish option {other}"
@@ -1054,6 +1113,12 @@ fn parse_finish_args(args: &[String]) -> Result<FinishOptions, SidequestFoldErro
             }
         }
     }
+    if recover_fold.is_some() && (name.is_none() || all || description.is_some() || force) {
+        return Err(SidequestFoldError::InvalidInput(
+            "finish -t requires one named sidequest and cannot be combined with -a, -d or -f"
+                .to_owned(),
+        ));
+    }
     Ok(FinishOptions {
         name: name.filter(|value| !value.trim().is_empty()),
         force,
@@ -1061,6 +1126,7 @@ fn parse_finish_args(args: &[String]) -> Result<FinishOptions, SidequestFoldErro
         dry_run,
         owner,
         description,
+        recover_fold,
     })
 }
 
@@ -1071,6 +1137,7 @@ struct FinishOptions {
     dry_run: bool,
     owner: Option<String>,
     description: Option<String>,
+    recover_fold: Option<Oid>,
 }
 
 fn finish_batch(

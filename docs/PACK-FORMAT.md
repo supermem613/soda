@@ -36,6 +36,40 @@ outside that probe. Text facets remain raw bytes during packing and applying.
 This archive rule does not change native workspace file classification.
 Apply a submitted package in a clean recipient at the selected commit's parent.
 
+## Unpushed branch changes
+
+```text
+sd pack -u -o C:\backups\work.dpk
+sd pack -u -r origin/main -o C:\backups\offline.dpk
+```
+
+Use `-u` to export the current branch or Soda stream without pushing. By
+default, Soda reads the live tip of the bound push destination. It does not
+update tracking refs. If the branch has no binding, has never been pushed,
+or you are offline, use `-r <rev>` to select a local comparison commit or ref.
+For example, `origin/main` uses the local copy of that ref, which can be stale.
+Soda does not contact a remote with `-r`. It never guesses a missing base.
+
+The restore base is the unique common ancestor (merge base) of HEAD and
+the comparison tip. If the two branches diverged, changes made only on the
+other branch are not reversed in the pack. Unrelated or ambiguous histories
+fail. The result reports `kind: "unpushed"`, `base`, `head`, `file`, `fileCount`,
+`paths`, `readOnly` and `provenance`. The archive records the comparison as
+`sourceOriginRef` and `sourceOriginHead`.
+
+The pack contains the final changes from that base through all local commits,
+all pending changelists and nonignored working files, including new files.
+If you edit a committed file again, the working version wins. Fully reverted
+changes disappear. Soda refuses conflicting staged and working versions and
+pending keep-local removals instead of losing them. Do not combine `-u` with
+a change, `-s`, `-p`, `-i` or `-v`. Use `-r` only with `-u` on this command.
+
+Use a new output file in an existing directory outside all source worktrees
+and Git metadata. Apply with `sd apply <file.dpk>` in a clean checkout of
+the reported `base`, not necessarily the latest remote tip. This restores
+pending changes, not the original commits or changelist assignments.
+The same file, verification and restore limits as for sidequest backups apply.
+
 ## Sidequest net-change backups
 
 `sd pack -s <name> -o <external-file.dpk>` exports one DPK for a registered active

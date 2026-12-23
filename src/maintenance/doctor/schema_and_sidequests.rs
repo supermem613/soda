@@ -747,7 +747,7 @@ pub(super) fn sidequest_belongs_to_repo(
         .is_none_or(|entry_id| Some(entry_id) == identity)
 }
 
-pub(super) fn sidequest_integrity_check(repo_root: &Path, _fix: bool) -> Check {
+pub(super) fn sidequest_integrity_check(repo_root: &Path, fix: bool) -> Check {
     let profile = match profile_store_path(repo_root) {
         Ok(profile) => profile,
         Err(error) => return error_check("sidequest-integrity", error),
@@ -786,6 +786,35 @@ pub(super) fn sidequest_integrity_check(repo_root: &Path, _fix: bool) -> Check {
             });
             if valid {
                 None
+            } else if fix && entry.state == "active" {
+                Some(match repair_partial_sidequest_abandon(
+                    &origin_context,
+                    &profile,
+                    entry,
+                    identity.as_deref(),
+                ) {
+                    Ok(()) => fixed_record(
+                        "sidequest-integrity",
+                        Some("broken-worktree"),
+                        &format!("cleared stale registry entry for sidequest {}", entry.name),
+                        "removed the empty directory if present; kept the stream and ledger",
+                        Some(path),
+                        "removed",
+                    ),
+                    Err(error) => {
+                        let mut retained = record(
+                            "fix",
+                            "sidequest-integrity",
+                            false,
+                            Some("broken-worktree"),
+                            &format!("could not repair sidequest {}: {error}", entry.name),
+                            "inspect the sidequest path and Git worktree registration before recovery",
+                            Some(path),
+                        );
+                        retained["fixStatus"] = Value::String("retained".to_owned());
+                        retained
+                    }
+                })
             } else {
                 Some(record(
                     "issue",
@@ -804,11 +833,110 @@ pub(super) fn sidequest_integrity_check(repo_root: &Path, _fix: bool) -> Check {
         .collect();
     Check {
         name: "sidequest-integrity",
-        ok: records.is_empty(),
-        detail: format!("{} local sidequest worktree issue(s)", records.len()),
+        ok: records.iter().all(|record| record["ok"] == true),
+        detail: format!("{} local sidequest worktree finding(s)", records.len()),
         hint: None,
         records,
     }
+}
+
+fn repair_partial_sidequest_abandon(
+    context: &RepoContext,
+    profile: &Path,
+    entry: &crate::sidequest_registry::SidequestEntry,
+    identity: Option<&str>,
+) -> Result<(), String> {
+    use crate::sidequest_registry::{mutate_profile_sidequests, SidequestStoreError};
+
+    crate::workspace::validate_changelist_name(&entry.name).map_err(|error| error.to_string())?;
+    let registered_path = Path::new(&entry.path);
+    let expected_path = profile.join("sidequests").join(&entry.name);
+    let path = expected_path.as_path();
+    // Filesystem equivalence is insufficient here: a profile junction can alias an outside root.
+    let same_path = if cfg!(windows) {
+        interlock::slash_path(registered_path).eq_ignore_ascii_case(&interlock::slash_path(path))
+    } else {
+        registered_path == path
+    };
+    if identity.is_none()
+        || entry.repo_identity.as_deref() != identity
+        || entry.wt_name != entry.name
+        || entry.wt_name == context.worktree
+        || entry.wt_name == "main"
+        || !registered_path.is_absolute()
+        || registered_path
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+        || !same_path
+    {
+        return Err(
+            "sidequest does not have a verified profile path and repository identity".to_owned(),
+        );
+    }
+
+    mutate_profile_sidequests(profile, |registry| {
+        let error = |detail| SidequestStoreError::Io {
+            path: path.to_path_buf(),
+            detail,
+        };
+        if registry.sidequests.get(&entry.name) != Some(entry)
+            || registry.sidequests.iter().any(|(name, other)| {
+                name != &entry.name && interlock::paths_equal(Path::new(&other.path), path)
+            })
+        {
+            return Err(error(
+                "sidequest ownership changed or is ambiguous".to_owned(),
+            ));
+        }
+
+        let repository = crate::git_engine::open_native_repository(
+            context.repository.info().common_git_dir.as_path(),
+        )
+        .map_err(|err| error(err.to_string()))?;
+        let admin = repository
+            .commondir()
+            .join("worktrees")
+            .join(&entry.wt_name);
+        match fs::symlink_metadata(&admin) {
+            Ok(_) => {
+                return Err(error(
+                    "native worktree administration data remains".to_owned(),
+                ))
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(error(err.to_string())),
+        }
+        let canonical = crate::workspace_paths::try_canonical_existing_path(path)
+            .map_err(|err| error(err.to_string()))?;
+        let names = repository
+            .worktrees()
+            .map_err(|err| error(err.to_string()))?;
+        for name in &names {
+            let name = name
+                .map_err(|err| error(err.to_string()))?
+                .ok_or_else(|| error("invalid native worktree name".to_owned()))?;
+            let worktree = repository
+                .find_worktree(name)
+                .map_err(|err| error(err.to_string()))?;
+            let registered = crate::workspace_paths::try_canonical_existing_path(worktree.path())
+                .map_err(|err| error(err.to_string()))?;
+            if name == entry.wt_name || interlock::paths_equal(&canonical, &registered) {
+                return Err(error("the native worktree is still registered".to_owned()));
+            }
+        }
+
+        // The stream and ledger can still contain work even when the checkout is empty.
+        match crate::workflows::sidequest_lifecycle::remove_empty_sidequest_directory(path) {
+            Ok(()) => {}
+            // A prior repair can remove the directory before its registry update persists.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(error(err.to_string())),
+        }
+        registry.sidequests.remove(&entry.name);
+        Ok(())
+    })
+    .map(|_| ())
+    .map_err(|error| error.to_string())
 }
 
 pub(super) fn git_worktrees_check(repo_root: &Path, fix: bool) -> Check {
