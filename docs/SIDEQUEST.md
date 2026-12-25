@@ -95,7 +95,7 @@ over that stream. Its ordinary bound pull/push loop is:
 sd pull                                     # pull the bound source/review branch
 sd sync                                     # pull that bound source, then push it
 sd pull main                                # separate: exact recorded PR target
-sd conflicts -c                       # if branch divergence is reported
+sd conflicts -l                       # if branch divergence is reported
 sd resolve <path> -u                 # or -i / -b
 sd continue                                 # only after resolving reported conflicts
 sd push                                     # publish to the bound review branch
@@ -392,7 +392,7 @@ sd sidequest finish feature-x -n
 # If the origin moved, refresh first. Conflicts are resolved inside the sidequest.
 sd sidequest refresh feature-x
 cd "$(sd sidequest path feature-x | jq -r .data[0].path)"
-sd conflicts -c
+sd conflicts -l
 sd resolve app.txt -u     # or -i / -b / manual edit + bare resolve
 sd continue
 
@@ -570,7 +570,7 @@ skills and agency (session refs, host ids). Product code never interprets keys.
 | Pair count | 32 | Provisional until measured |
 | Total key+value UTF-8 bytes | 16384 | Provisional until measured |
 
-- **Create:** `sd sidequest start <name> -m key=value` (repeatable).
+- **Create:** `sd sidequest start <name> -p key=value` (repeatable).
 - **Update:** `sd sidequest metadata <name> -p key=value` / `-u key` / `-x`, with optional `-i key=value` CAS. A CAS miss refuses the whole write.
 - **Read:** missing `metadata` is an empty bag. Empty bags are not persisted.
 - **Clear:** finish/abandon that orphan a husk delete the bag; full prune/reclaim delete the entry (and the bag with it).
@@ -620,8 +620,8 @@ sidequest worktree, not the origin. The origin stays untouched.
 ```bash
 sd sidequest refresh feature-x
 cd "$(sd sidequest path feature-x | jq -r .data[0].path)"
-sd conflicts -c
-sd resolve app.txt -c <id> -i
+sd conflicts -l
+sd resolve app.txt -l <id> -i
 sd resolve app.txt -u
 sd continue
 ```
@@ -774,7 +774,7 @@ Recommended finish flow:
 sd sidequest finish feature-x -n
 sd sidequest refresh feature-x
 cd "$(sd sidequest path feature-x | jq -r .data[0].path)"
-sd conflicts -c
+sd conflicts -l
 sd resolve app.txt -u
 sd continue
 cd <origin-repo>
@@ -921,8 +921,8 @@ Run conflict commands from the sidequest path:
 ```bash
 sd sidequest path <name>
 cd <that-path>
-sd conflicts -c
-sd resolve <path> [-c <id>] -u|-i|-b
+sd conflicts -l
+sd resolve <path> [-l <id>] -u|-i|-b
 sd continue
 ```
 

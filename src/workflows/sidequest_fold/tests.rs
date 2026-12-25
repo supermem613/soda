@@ -1723,7 +1723,7 @@ fn finish_recovery_public_cli_records_terminal_receipt() -> Result<(), Box<dyn s
         inspected["data"]["mergeCommit"],
         result["data"][0]["commit"]
     );
-    let journal = invoke(&["journal", "-c", "sidequest", "-m", "5"]);
+    let journal = invoke(&["journal", "-v", "sidequest", "-m", "5"]);
     assert_eq!(journal.exit_code, 0, "{}", journal.stdout);
     let journal: Value = serde_json::from_str(&journal.stdout)?;
     assert!(journal["data"]["operations"]

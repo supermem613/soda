@@ -79,7 +79,7 @@ owns the setting.
 ## Commands
 
 ```bash
-sd config list -g
+sd config list -s
 sd config get user.name
 sd config set user.email me@example.com -p
 sd config set pack.client MY-CLIENT
@@ -129,7 +129,7 @@ Known keys:
 | `remote.trace.path` | Output path for remote transport trace logs. Profile-only. Default: `~/.sd/traces`. |
 | `update.sourceRoot` | Explicit absolute path to the Soda source checkout used by `sd update` ahead of compile-time build provenance and executable-directory lookup. `sd update` never probes the current working directory. Profile-only. Unset by default. Workspace values are ignored, and workspace mutations are rejected. When set to an invalid or non-Soda path, `sd update` fails loudly instead of falling back. |
 
-Every `sd config` command emits the standard JSON envelope. Use `-g`
+Every `sd config` command emits the standard JSON envelope. Use `-s`
 to see whether a value came from built-in defaults, profile config, workspace
 config, or Git bootstrap.
 
@@ -137,7 +137,7 @@ config, or Git bootstrap.
 
 ```bash
 sd config set push.blocked true
-sd config get push.blocked -g
+sd config get push.blocked -s
 sd config set push.blocked false
 ```
 
@@ -160,7 +160,7 @@ interlock is unchanged.
 
 ```bash
 sd config set commit.blocked true
-sd config get commit.blocked -g
+sd config get commit.blocked -s
 sd config set commit.blocked false
 ```
 

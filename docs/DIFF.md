@@ -384,7 +384,7 @@ visualizer never has to track this itself.
 
 ```bash
 sd chunk -c <cl> <file>:<a>-<b>   # assign the chunk(s) in worktree lines a..b to <cl>
-sd chunk -d <file>:<a>-<b>        # unassign those chunk(s) back to default
+sd chunk -u <file>:<a>-<b>        # unassign those chunk(s) back to default
 ```
 
 - The range selects **whole chunks**: any change chunk whose worktree lines
@@ -503,7 +503,7 @@ These hold by construction; build on them rather than re-deriving them.
    `default`, but the old changelist keeps a claim on those lines. `sd opened`
    and `sd status` name the lines in `diagnostics`. `sd submit` and `sd pack`
    refuse for that changelist and for `default` until `sd chunk -c` or
-   `sd chunk -d` decides the owner. They never omit the lines silently.
+   `sd chunk -u` decides the owner. They never omit the lines silently.
 6. **Reads never mutate.** `sd diff`, `sd chunks`, `sd opened` are side-effect
    free. Only `sd chunk` / `sd assign` / `sd revert` / `sd submit` change state.
 
@@ -533,7 +533,7 @@ These hold by construction; build on them rather than re-deriving them.
 | `sd vdiff [-p <file>\|-i]` | native visual diff surface | native live window by default; captured `sd diff` JSON and DPK inputs accepted read-only |
 | `sd chunks [<file>]` | chunk ownership (focused) | `ChunkView[]` (7 fields) |
 | `sd chunk -c <cl> <file>:<a>-<b>` | assign chunk(s) | `ChunkResult` |
-| `sd chunk -d <file>:<a>-<b>` | unassign chunk(s) | `ChunkResult` |
+| `sd chunk -u <file>:<a>-<b>` | unassign chunk(s) | `ChunkResult` |
 | `sd opened [<path>] [-a] [-c <cl>]` | files by CL (+ chunk label, stale warnings); an optional path scopes to one subtree | `OpenedFile[]` |
 | `sd submit -c <cl> -d <msg>` | commit one CL's blobs | submit result |
 

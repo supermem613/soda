@@ -13,7 +13,7 @@ forensic command timeline and explicit snapshot-backed undo/redo.
 sd journal                                # recent operations (default limit 50)
 sd journal -m <n>                         # limit result count
 sd journal -s <iso-timestamp>             # operations at or after ISO timestamp
-sd journal -c <command>                   # filter by command name (e.g. submit, sync)
+sd journal -v <command>                   # filter by command name (e.g. submit, sync)
 sd journal -t ok|error                    # filter by end status
 sd journal <eventId>                      # inspect one event in detail (incl. lifecycleHooks)
 sd journal undoable [-m <n>]              # list operations eligible for `sd undo`

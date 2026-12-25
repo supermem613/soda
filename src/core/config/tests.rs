@@ -136,11 +136,11 @@ fn repository_block_config_round_trip_and_profile_defaults() {
         );
         run(&["set", key, "true", "-p"]).required("profile policy");
         assert_eq!(
-            run(&["get", key, "-g"]).required("inherited policy")[0]["scope"],
+            run(&["get", key, "-s"]).required("inherited policy")[0]["scope"],
             "profile"
         );
         run(&["set", key, "false"]).required("repo override");
-        let listed = run(&["list", "-e", "-g"]).required("list repo policy");
+        let listed = run(&["list", "-e", "-s"]).required("list repo policy");
         let listed_entry = listed
             .as_array()
             .required("list repo policy array")
@@ -360,14 +360,14 @@ fn repository_block_config_is_shared_across_linked_worktrees() {
             ))
             .required("canonical config source")
         };
-        let value = run(&linked, &["get", key, "-g"]);
+        let value = run(&linked, &["get", key, "-s"]);
         assert_eq!(value[0]["value"], "true");
         assert_eq!(source_path(&value[0]), source);
         let value = run(&linked, &["set", key, "false"]);
         assert_eq!(source_path(&value[0]), source);
         assert_eq!(run(&root, &["get", key])[0]["value"], "false");
         run(&linked, &["set", "pack.client", "LINKED"]);
-        let listed = run(&linked, &["list", "-e", "-g"]);
+        let listed = run(&linked, &["list", "-e", "-s"]);
         let policy = listed
             .as_array()
             .required("shared config list")
@@ -812,7 +812,7 @@ fn config_cli_contract() {
         .iter()
         .any(|entry| entry["key"] == "lifecycleHooks.enabled"));
 
-    let local_origin = run(&["get", "pack.client", "-g"]).required("get local Git origin");
+    let local_origin = run(&["get", "pack.client", "-s"]).required("get local Git origin");
     assert_eq!(local_origin[0]["value"], "LOCAL-NESTED");
     assert_eq!(local_origin[0]["sourceType"], "git");
     assert_eq!(
@@ -822,7 +822,7 @@ fn config_cli_contract() {
             .replace('\\', "/")
             .as_str()
     );
-    let included_origin = run(&["get", "user.email", "-g"]).required("get included Git origin");
+    let included_origin = run(&["get", "user.email", "-s"]).required("get included Git origin");
     assert_eq!(included_origin[0]["value"], "conditional@example.com");
     assert_eq!(
         included_origin[0]["sourcePath"],
@@ -838,7 +838,7 @@ fn config_cli_contract() {
         &local_git_path,
         "[user]\n    email = local-direct@example.com\n",
     );
-    let global_origin = run(&["get", "pack.client", "-g"]).required("get global Git origin");
+    let global_origin = run(&["get", "pack.client", "-s"]).required("get global Git origin");
     assert_eq!(global_origin[0]["value"], "GLOBAL-HASCONFIG");
     assert_eq!(
         global_origin[0]["sourcePath"],
@@ -851,7 +851,7 @@ fn config_cli_contract() {
         &global_git_path,
         "[remote \"origin\"]\n    url = https://example.test/repo\n",
     );
-    let system_origin = run(&["get", "pack.client", "-g"]).required("get system Git origin");
+    let system_origin = run(&["get", "pack.client", "-s"]).required("get system Git origin");
     assert_eq!(system_origin[0]["value"], "SYSTEM-CONDITIONAL");
     assert_eq!(
         system_origin[0]["sourcePath"],
@@ -871,7 +871,7 @@ fn config_cli_contract() {
         "[includeIf \"hasconfig:remote.*.url\"]\n    path = malformed.gitconfig\n",
     );
     let malformed =
-        run(&["get", "pack.client", "-g"]).required_err("reject malformed hasconfig include");
+        run(&["get", "pack.client", "-s"]).required_err("reject malformed hasconfig include");
     assert!(matches!(
         malformed,
         ConfigCommandError::Failed(message) if message.contains("malformed hasconfig include")
@@ -888,7 +888,7 @@ fn config_cli_contract() {
         &global_hasconfig_path,
         "[REMOTE.included]\n    URL = https://included.example/repo\n",
     );
-    let forbidden_remote = run(&["get", "pack.client", "-g"])
+    let forbidden_remote = run(&["get", "pack.client", "-s"])
         .required_err("reject remote URL in hasconfig-included file");
     assert!(matches!(
         forbidden_remote,
@@ -908,7 +908,7 @@ fn config_cli_contract() {
         &global_hasconfig_nested_path,
         "[rEmOtE.nested]\n    uRl = https://nested.example/repo\n",
     );
-    let nested_forbidden_remote = run(&["get", "pack.client", "-g"])
+    let nested_forbidden_remote = run(&["get", "pack.client", "-s"])
         .required_err("reject nested remote URL in hasconfig-included file");
     assert!(matches!(
         nested_forbidden_remote,
@@ -926,7 +926,7 @@ fn config_cli_contract() {
         &global_hasconfig_path,
         "[REMOTE.included]\n    URL = https://included.example/repo\n",
     );
-    let case_variant_forbidden = run(&["get", "pack.client", "-g"])
+    let case_variant_forbidden = run(&["get", "pack.client", "-s"])
         .required_err("reject remote URL in case-variant hasconfig include");
     assert!(matches!(
         case_variant_forbidden,
@@ -946,7 +946,7 @@ fn config_cli_contract() {
         ),
     );
     let differently_cased_condition =
-        run(&["get", "pack.client", "-g"]).required("ignore differently cased hasconfig condition");
+        run(&["get", "pack.client", "-s"]).required("ignore differently cased hasconfig condition");
     assert_eq!(differently_cased_condition[0]["value"], "SODA-CLIENT");
     assert_eq!(differently_cased_condition[0]["sourcePath"], "");
     write_config(
@@ -974,7 +974,7 @@ fn config_cli_contract() {
         "[soda]\n    client = GLOBAL-ORDINARY\n[remote \"ordinary\"]\n    url = https://ordinary.example/repo\n",
     );
     let ordinary_remote =
-        run(&["get", "pack.client", "-g"]).required("accept remote URL in ordinary include");
+        run(&["get", "pack.client", "-s"]).required("accept remote URL in ordinary include");
     assert_eq!(ordinary_remote[0]["value"], "GLOBAL-ORDINARY");
     assert_eq!(
         ordinary_remote[0]["sourcePath"],
@@ -999,7 +999,7 @@ fn config_cli_contract() {
             global_ordinary_remote_path.to_string_lossy().replace('\\', "/")
         ),
     );
-    let hasconfig_lookahead = run(&["get", "pack.client", "-g"])
+    let hasconfig_lookahead = run(&["get", "pack.client", "-s"])
         .required("resolve hasconfig using a later ordinary include");
     assert_eq!(hasconfig_lookahead[0]["value"], "LOOKAHEAD-HASCONFIG");
     assert_eq!(
@@ -1024,7 +1024,7 @@ fn config_cli_contract() {
         &local_git_path,
         "[remote \"later-source\"]\n    url = https://source-later.example/repo\n",
     );
-    let hasconfig_later_source = run(&["get", "pack.client", "-g"])
+    let hasconfig_later_source = run(&["get", "pack.client", "-s"])
         .required("resolve hasconfig using a later Git config source");
     assert_eq!(hasconfig_later_source[0]["value"], "LATER-SOURCE-HASCONFIG");
     assert_eq!(
@@ -1054,7 +1054,7 @@ fn config_cli_contract() {
     let set_workspace =
         run(&["set", "pack.client", "WORKSPACE-CLIENT"]).required("set workspace config");
     assert_eq!(set_workspace[0]["scope"], "workspace");
-    let origin = run(&["get", "pack.client", "-g"]).required("get config origin");
+    let origin = run(&["get", "pack.client", "-s"]).required("get config origin");
     assert_eq!(origin[0]["value"], "WORKSPACE-CLIENT");
     assert_eq!(origin[0]["sourceType"], "workspace");
     assert_eq!(
@@ -1066,10 +1066,10 @@ fn config_cli_contract() {
 
     run(&["set", "user.name", "Profile User", "-p"]).required("set profile user");
     run(&["set", "user.name", "Workspace User"]).required("set workspace user");
-    let effective = run(&["get", "user.name", "-g"]).required("get effective user");
+    let effective = run(&["get", "user.name", "-s"]).required("get effective user");
     assert_eq!(effective[0]["value"], "Workspace User");
     assert_eq!(effective[0]["scope"], "workspace");
-    let profile = run(&["get", "user.name", "-p", "-g"]).required("get profile user");
+    let profile = run(&["get", "user.name", "-p", "-s"]).required("get profile user");
     assert_eq!(profile[0]["value"], "Profile User");
 
     let profile_only_error = run(&["set", "update.sourceRoot", "/tmp/soda"])
@@ -1140,7 +1140,7 @@ fn config_cli_contract() {
     assert!(after_unset["pack"].is_null());
     assert_eq!(after_unset["user"]["name"], "Git User");
 
-    let rendered = crate::render_at(&workspace_root, ["config", "get", "pack.client", "-g"]);
+    let rendered = crate::render_at(&workspace_root, ["config", "get", "pack.client", "-s"]);
     assert_eq!(rendered.exit_code, 0);
     let rendered_json: Value =
         serde_json::from_str(&rendered.stdout).required("parse config render envelope");
@@ -1359,7 +1359,7 @@ fn update_source_root_is_profile_only_and_round_trips() {
     let resolved = run(&["get", "update.sourceRoot"]).required("get update.sourceRoot");
     assert_eq!(resolved[0]["value"], source_path_str);
 
-    let workspace_get = run(&["get", "-e", "-g", "update.sourceRoot"])
+    let workspace_get = run(&["get", "-e", "-s", "update.sourceRoot"])
         .required("workspace get shows net inherited profile-only key");
     assert_eq!(workspace_get[0]["value"], source_path_str);
     assert_eq!(workspace_get[0]["scope"], "profile");
@@ -1490,7 +1490,7 @@ fn config_list_and_get_show_net_config_without_files_across_scopes() {
         .to_string_lossy()
         .into_owned();
 
-    let profile_list = run(None, &["list", "-p", "-g"]).required("profile list without files");
+    let profile_list = run(None, &["list", "-p", "-s"]).required("profile list without files");
     let profile_rows = profile_list.as_array().required("profile list array");
     let find_row = |rows: &[Value], key: &str| {
         rows.iter()
@@ -1548,11 +1548,11 @@ fn config_list_and_get_show_net_config_without_files_across_scopes() {
     );
 
     let profile_get =
-        run(None, &["get", "sidequest.root", "-p", "-g"]).required("profile get sidequest.root");
+        run(None, &["get", "sidequest.root", "-p", "-s"]).required("profile get sidequest.root");
     assert_eq!(profile_get[0]["value"], expected_sidequest_root);
     assert_eq!(profile_get[0]["scope"], "default");
 
-    let workspace_list = run(Some(workspace.clone()), &["list", "-e", "-g"])
+    let workspace_list = run(Some(workspace.clone()), &["list", "-e", "-s"])
         .required("workspace list without files");
     let workspace_rows = workspace_list.as_array().required("workspace list array");
     assert_eq!(
@@ -1571,7 +1571,7 @@ fn config_list_and_get_show_net_config_without_files_across_scopes() {
     .required("set workspace sidequest.root");
     let effective_ws = run(
         Some(workspace.clone()),
-        &["get", "sidequest.root", "-e", "-g"],
+        &["get", "sidequest.root", "-e", "-s"],
     )
     .required("workspace get sidequest.root");
     assert_eq!(effective_ws[0]["value"], "workspace-sq");
@@ -1579,7 +1579,7 @@ fn config_list_and_get_show_net_config_without_files_across_scopes() {
 
     let profile_still_default = run(
         Some(workspace.clone()),
-        &["get", "sidequest.root", "-p", "-g"],
+        &["get", "sidequest.root", "-p", "-s"],
     )
     .required("profile get ignores workspace override");
     assert_eq!(profile_still_default[0]["value"], expected_sidequest_root);
@@ -1608,7 +1608,7 @@ fn config_cli_list_and_get_work_outside_repository() {
         .to_string_lossy()
         .into_owned();
 
-    let listed = super::run_cli(&outside, &["list".to_owned(), "-g".to_owned()])
+    let listed = super::run_cli(&outside, &["list".to_owned(), "-s".to_owned()])
         .required("list outside repo must succeed");
     let rows = listed.as_array().required("list array");
     let sq_row = rows
@@ -1623,7 +1623,7 @@ fn config_cli_list_and_get_work_outside_repository() {
         &[
             "get".to_owned(),
             "sidequest.root".to_owned(),
-            "-g".to_owned(),
+            "-s".to_owned(),
         ],
     )
     .required("get outside repo must succeed");

@@ -145,17 +145,6 @@ violation(File, Line, Col, Path) :-
 @severity error
 @locked true
 @message "-z and -Z mean performance capture on every command. Fix: choose another free letter, and read the capture flags only in src/maintenance/perf.rs."
-command_switch(File, Line, Name) :-
-    data_scalar(File, Line, NodePath, Name, "string"),
-    File = "src/schema_catalog.json",
-    matches(NodePath, "^commands\\[\\d+\\]\\.input\\.flags\\[\\d+\\]\\.name$").
-command_switch(File, Line, Name) :-
-    data_scalar(File, Line, NodePath, Name, "string"),
-    File = "src/command_contract_catalog.json",
-    matches(NodePath, "^commands\\[\\d+\\]\\.valueFlags\\[\\d+\\]$").
-violation(File, Line, 1, Name) :-
-    command_switch(File, Line, Name),
-    matches(Name, "^-[zZ]$").
 in_test_module(File, Line) :-
     string_lit(File, Line, _, _),
     rust_mod(File, ModLine, _, _, true, true),
@@ -169,6 +158,70 @@ violation(File, Line, Col, Text) :-
     not ends_with(File, "/tests.rs"),
     not ends_with(File, "_tests.rs"),
     not in_test_module(File, Line).
+
+@law soda/no-global-switch-reuse
+@severity error
+@locked true
+@message "-g, -h, -V, and -z are global switches with one meaning on every command. Fix: choose another free letter for this command."
+command_switch(File, Line, Name) :-
+    data_scalar(File, Line, NodePath, Name, "string"),
+    File = "src/schema_catalog.json",
+    matches(NodePath, "^commands\\[\\d+\\]\\.input\\.flags\\[\\d+\\]\\.name$").
+command_switch(File, Line, Name) :-
+    data_scalar(File, Line, NodePath, Name, "string"),
+    File = "src/command_contract_catalog.json",
+    matches(NodePath, "^commands\\[\\d+\\]\\.valueFlags\\[\\d+\\]$").
+violation(File, Line, 1, Name) :-
+    command_switch(File, Line, Name),
+    matches(Name, "^-[ghVzZ]$").
+
+@law soda/shared-switch-meaning
+@severity error
+@locked true
+@message "This switch has one meaning on every command. Fix: match its value and summary to the table in this law, or choose another free letter. This law has no exceptions."
+// Switch, its value, and the words that its summary must contain. "none" means no value.
+// The catalog is the published contract. Behavior tests prove that each command obeys it.
+shared("-n", "none", "(?i)\\bpreview\\b").
+shared("-m", "<count>", "(?i)\\bmax(imum)?\\b").
+shared("-d", "<text>", "(?i)\\b(description|describe|reason|message)\\b").
+shared("-c", "<cl>", "\\bCL\\b|\\b[Cc]hangelist\\b").
+shared("-0", "none", "\\bNUL\\b").
+shared("-E", "<id>", "\\bpushEndpointId\\b").
+shared("-B", "none", "\\bstored or tracked\\b").
+command_switch(File, Line, Item, Name) :-
+    data_field(File, Line, Item, "name", NamePath, _),
+    File = "src/schema_catalog.json",
+    matches(Item, "^commands\\[\\d+\\]\\.input\\.flags\\[\\d+\\]$"),
+    data_scalar(File, _, NamePath, Name, _).
+has_value(File, Item) :-
+    data_field(File, _, Item, "value", _, _).
+switch_value(File, Item, Value) :-
+    command_switch(File, _, Item, _),
+    data_field(File, _, Item, "value", ValuePath, _),
+    data_scalar(File, _, ValuePath, Value, _).
+switch_value(File, Item, "none") :-
+    command_switch(File, _, Item, _),
+    data_field(File, _, Item, "type", TypePath, _),
+    data_scalar(File, _, TypePath, "boolean", _),
+    not has_value(File, Item).
+right_value(File, Item) :-
+    command_switch(File, _, Item, Name),
+    shared(Name, Value, _),
+    switch_value(File, Item, Value).
+right_summary(File, Item) :-
+    command_switch(File, _, Item, Name),
+    shared(Name, _, Words),
+    data_field(File, _, Item, "summary", SummaryPath, _),
+    data_scalar(File, _, SummaryPath, Summary, _),
+    matches(Summary, Words).
+violation(File, Line, 1, Name) :-
+    command_switch(File, Line, Item, Name),
+    shared(Name, _, _),
+    not right_value(File, Item).
+violation(File, Line, 1, Name) :-
+    command_switch(File, Line, Item, Name),
+    shared(Name, _, _),
+    not right_summary(File, Item).
 
 @law soda/single-letter-switches
 @severity error

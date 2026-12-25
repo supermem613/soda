@@ -13,8 +13,8 @@ returns a read-only Git snapshot flagged `"initialized": false`.
 
 ```text
 sd init [path]                                # adopt a directory or existing Git repo
-sd clone [-b <branch>] [-d <depth>] <remote> [path]
-                                              # clone and adopt; -b selects branch & binds default; -d shallow depth
+sd clone [-b <branch>] [-m <count>] <remote> [path]
+                                              # clone and adopt; -b selects branch & binds default; -m limits the commit count (shallow)
 sd connect <remote> [path]                    # connect an existing repo to a local or bare remote and adopt
 sd uninit                                     # remove managed hooks + .sd/ and return cleanly to plain Git
 ```

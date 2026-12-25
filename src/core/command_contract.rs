@@ -88,6 +88,13 @@ pub(crate) fn validate(args: &[String]) -> Result<(), ArityError> {
     else {
         return Ok(());
     };
+    if let Some((old, new)) = retired_switch(args, contract) {
+        return Err(ArityError {
+            command: command.clone(),
+            message: format!("soda: {command} {old} is now {new}. Use {new}."),
+            missing_parameter: None,
+        });
+    }
     if contract.arguments.is_empty() {
         if let Some(subcommand) = args
             .get(contract.path.len())
@@ -149,6 +156,37 @@ pub(crate) fn validate(args: &[String]) -> Result<(), ArityError> {
         });
     }
     Ok(())
+}
+
+/// Switches that changed in 1.28.0 because their letter has a different shared meaning.
+///
+/// An old call stops here and names the new switch. The old letter is never an alias.
+const RETIRED_SWITCHES: &[(&[&str], &str, &str)] = &[
+    (&["chunk"], "-d", "-u"),
+    (&["clone"], "-d", "-m"),
+    (&["config"], "-g", "-s"),
+    (&["conflicts"], "-c", "-l"),
+    (&["history"], "-n", "-x"),
+    (&["journal"], "-c", "-v"),
+    (&["resolve"], "-c", "-l"),
+    (&["sidequest", "start"], "-m", "-p"),
+];
+
+fn retired_switch(
+    args: &[String],
+    contract: &CommandContract,
+) -> Option<(&'static str, &'static str)> {
+    RETIRED_SWITCHES
+        .iter()
+        .find(|(path, old, _)| {
+            path.len() <= args.len()
+                && path
+                    .iter()
+                    .zip(args)
+                    .all(|(expected, actual)| expected == actual)
+                && slice_has_flag(&args[path.len()..], &contract.value_flags, old)
+        })
+        .map(|(_, old, new)| (*old, *new))
 }
 
 fn slice_has_flag(args: &[String], value_flags: &[String], flag: &str) -> bool {

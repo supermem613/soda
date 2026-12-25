@@ -6,10 +6,10 @@ Soda uses one uniform conflict transaction loop across `sd pull`, `sd sync`,
 ```text
 <operation>                             # stops on conflict and opens a transaction
 sd conflicts                            # list conflicted files and active transaction
-sd conflicts -c                         # include per-chunk IDs, sides, and previews
+sd conflicts -l                         # include per-chunk IDs, sides, and previews
 sd resolve <path> -u|-i|-b              # resolve whole file by role
-sd resolve <path> -c <id> -u|-i|-b      # resolve one chunk by role
-sd resolve <path> -c <id> -a <ref>      # resolve one chunk by ref
+sd resolve <path> -l <id> -u|-i|-b      # resolve one chunk by role
+sd resolve <path> -l <id> -a <ref>      # resolve one chunk by ref
 sd resolve <dependent-path>             # accept reviewed edits in another merge-touched file
 sd continue                             # finalize the active transaction
 ```

@@ -513,7 +513,7 @@ fn sidequest_commands_are_captured_in_journal() {
         &origin,
         &home,
         &empty_config,
-        &["journal", "-c", "sidequest", "-m", "20"],
+        &["journal", "-v", "sidequest", "-m", "20"],
     );
     assert_eq!(
         journal_output.status.code(),

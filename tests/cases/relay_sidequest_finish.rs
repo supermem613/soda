@@ -102,7 +102,7 @@ fn reserved_metadata_finish_recovery_public_cli_receipt_and_journal(
     assert_eq!(inspected["data"]["mergeCommit"], cleanup.to_string());
     let repeated = invoke(&["sidequest", "finish", "photon", "-t", &fold]);
     assert_eq!(repeated["data"][0]["commit"], cleanup.to_string());
-    let journal = invoke(&["journal", "-c", "sidequest", "-m", "5"]);
+    let journal = invoke(&["journal", "-v", "sidequest", "-m", "5"]);
     assert!(journal["data"]["operations"]
         .as_array()
         .expect("events")

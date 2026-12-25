@@ -111,13 +111,13 @@ Assign changed line ranges of a shared file without absorbing other slices:
 ```text
 sd chunks src/app.rs                        # read worktree line ranges and current owners
 sd chunk -c <cl> src/app.rs:10-25           # move lines 10..25 to <cl>
-sd chunk -d src/app.rs:10-25                # unassign lines 10..25 back to default
+sd chunk -u src/app.rs:10-25                # unassign lines 10..25 back to default
 ```
 
 Other changelists keep their chunks when you submit one changelist of a shared
 file. If you edit a chunk after you assign it, `sd opened` names the lines in
 `diagnostics`, and `sd submit` and `sd pack` refuse for the old changelist and
-for `default`. Run `sd chunk -c` to assign the lines again, or `sd chunk -d` to
+for `default`. Run `sd chunk -c` to assign the lines again, or `sd chunk -u` to
 release them.
 
 ## Stacked changes and freezing verified work

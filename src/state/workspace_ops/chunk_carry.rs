@@ -349,7 +349,7 @@ pub(crate) fn forget_edited_claims(
 /// Explains why a command stopped at hunks that were edited after their assignment.
 pub(crate) fn edited_hunks_message(action: &str, path: &str, hunks: &[UndecidedHunk]) -> String {
     format!(
-        "{action}: {path} has lines that were edited after they were assigned: {}. Assign them again with `sd chunk -c <changelist> {path}:<start>-<end>`, or release them with `sd chunk -d {path}:<start>-<end>`",
+        "{action}: {path} has lines that were edited after they were assigned: {}. Assign them again with `sd chunk -c <changelist> {path}:<start>-<end>`, or release them with `sd chunk -u {path}:<start>-<end>`",
         list(hunks)
     )
 }

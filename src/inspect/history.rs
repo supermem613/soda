@@ -349,7 +349,7 @@ fn parse_history_args(args: &[String]) -> Result<HistoryArgs, HistoryError> {
             "-o" => parsed.outgoing = true,
             "-B" => parsed.bound_only = true,
             "-a" => parsed.automatic = true,
-            "-n" => parsed.new_branch = true,
+            "-x" => parsed.new_branch = true,
             "-r" => {
                 index += 1;
                 let value = args
@@ -407,7 +407,7 @@ fn parse_history_args(args: &[String]) -> Result<HistoryArgs, HistoryError> {
         && (!parsed.outgoing || parsed.new_branch || parsed.local_only || parsed.revision.is_some())
     {
         return Err(HistoryError::Invalid(
-            "-a requires live -o without -n, -l or -r".to_owned(),
+            "-a requires live -o without -x, -l or -r".to_owned(),
         ));
     }
     Ok(parsed)
@@ -416,7 +416,7 @@ fn parse_history_args(args: &[String]) -> Result<HistoryArgs, HistoryError> {
 fn run_outgoing(args: HistoryArgs, requested_root: &Path) -> Result<Value, HistoryError> {
     if args.new_branch && (args.local_only || args.revision.is_some()) {
         return Err(HistoryError::Invalid(
-            "-n requires live outgoing history; omit -l and -r".to_owned(),
+            "-x requires live outgoing history; omit -l and -r".to_owned(),
         ));
     }
     if args.local_only && args.revision.is_some() {

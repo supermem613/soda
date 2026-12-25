@@ -438,7 +438,7 @@
           {
             "name": "-n",
             "type": "boolean",
-            "summary": "Dry run; report planned moves without modifying disk or pending state."
+            "summary": "Preview planned moves without modifying disk or pending state."
           },
           {
             "name": "-c",
@@ -551,7 +551,7 @@
           {
             "name": "-n",
             "type": "boolean",
-            "summary": "Dry run; report planned removals without modifying disk or pending state."
+            "summary": "Preview planned removals without modifying disk or pending state."
           },
           {
             "name": "-c",
@@ -781,7 +781,7 @@
           {
             "name": "-d",
             "type": "string",
-            "value": "<description>",
+            "value": "<text>",
             "summary": "Set or update the target changelist description when files are assigned."
           },
           {
@@ -793,7 +793,7 @@
           {
             "name": "-0",
             "type": "boolean",
-            "summary": "Use NUL separators for batch input from -f."
+            "summary": "Read NUL-separated paths from -f."
           },
           {
             "name": "-o",
@@ -887,7 +887,7 @@
             "summary": "Target changelist."
           },
           {
-            "name": "-d",
+            "name": "-u",
             "type": "boolean",
             "summary": "Unassign back to default."
           }
@@ -899,7 +899,7 @@
       },
       "examples": [
         "chunk -c fix-auth src/main.ts:10-14",
-        "chunk -d src/main.ts:10-14"
+        "chunk -u src/main.ts:10-14"
       ],
       "arguments": [
         {
@@ -917,7 +917,7 @@
         },
         {
           "label": "Example 2",
-          "command": "chunk -d src/main.ts:10-14",
+          "command": "chunk -u src/main.ts:10-14",
           "explanation": "Assign changed lines of a file to a changelist (file:start-end)."
         }
       ],
@@ -1033,7 +1033,7 @@
         "positionals": [],
         "flags": [
           {
-            "name": "-c",
+            "name": "-l",
             "type": "boolean",
             "summary": "List one record per conflict chunk (the per-chunk view)."
           }
@@ -1041,11 +1041,11 @@
       },
       "output": {
         "documented": true,
-        "schema": "{ path, cls, currentRef, otherRef, base, ours, theirs }[] (with -c adds chunk, ordinal, current, incoming, advice, status, accepted?)"
+        "schema": "{ path, cls, currentRef, otherRef, base, ours, theirs }[] (with -l adds chunk, ordinal, current, incoming, advice, status, accepted?)"
       },
       "examples": [
         "conflicts",
-        "conflicts -c"
+        "conflicts -l"
       ],
       "aliases": [],
       "description": "List carried conflicts recorded by a stream pull.",
@@ -1057,7 +1057,7 @@
         },
         {
           "label": "Example 2",
-          "command": "conflicts -c",
+          "command": "conflicts -l",
           "explanation": "List carried conflicts recorded by a stream pull."
         }
       ],
@@ -1105,10 +1105,10 @@
             "summary": "Accept one side of the conflict by ref (a stream, origin/<branch>, or 'base')."
           },
           {
-            "name": "-c",
+            "name": "-l",
             "type": "string",
             "value": "<id>",
-            "summary": "Accept just one conflict chunk by id (from 'sd conflicts -c'); requires -a."
+            "summary": "Accept just one conflict chunk by id (from 'sd conflicts -l'); requires -a, -u, -i, or -b."
           },
           {
             "name": "-u",
@@ -1134,7 +1134,7 @@
       "examples": [
         "resolve src/main.ts",
         "resolve src/main.ts -u",
-        "resolve src/main.ts -c <id> -i"
+        "resolve src/main.ts -l <id> -i"
       ],
       "arguments": [
         {
@@ -1157,7 +1157,7 @@
         },
         {
           "label": "Example 3",
-          "command": "resolve src/main.ts -c <id> -i",
+          "command": "resolve src/main.ts -l <id> -i",
           "explanation": "Clear a carried conflict after reconciling the file."
         }
       ],
@@ -1483,7 +1483,8 @@
           {
             "name": "-d",
             "type": "string",
-            "summary": "Explain why the ancestry is being recorded."
+            "value": "<text>",
+            "summary": "Reason why the ancestry is being recorded."
           }
         ]
       },
@@ -2256,8 +2257,8 @@
           {
             "name": "-c",
             "type": "string",
-            "value": "<commit>",
-            "summary": "Show a committed change as a read-only bundle."
+            "value": "<cl>",
+            "summary": "Show a pending changelist or committed change as a read-only bundle."
           },
           {
             "name": "-m",
@@ -2358,8 +2359,8 @@
           {
             "name": "-c",
             "type": "string",
-            "value": "<commit>",
-            "summary": "Show a committed change as a read-only bundle."
+            "value": "<cl>",
+            "summary": "Show a pending changelist or committed change as a read-only bundle."
           },
           {
             "name": "-m",
@@ -2493,7 +2494,7 @@
           {
             "name": "-d",
             "type": "string",
-            "value": "<description>",
+            "value": "<text>",
             "summary": "Description override."
           },
           {
@@ -2555,7 +2556,7 @@
             "name": "-E",
             "type": "string",
             "value": "<id>",
-            "summary": "With -p, require the pushEndpointId from live push -n or history -o before submit and push."
+            "summary": "With -p, require the pushEndpointId from live push -n or history -o to match the Git push address."
           }
         ]
       },
@@ -2722,7 +2723,7 @@
           {
             "name": "-d",
             "type": "string",
-            "value": "<description>",
+            "value": "<text>",
             "summary": "New description."
           }
         ]
@@ -3078,7 +3079,7 @@
           {
             "name": "-n",
             "type": "boolean",
-            "summary": "Read the live push destination without updating tracking refs. Omit remoteTip for an absent branch."
+            "summary": "Preview the push: read the live destination without updating tracking refs. Omit remoteTip for an absent branch."
           },
           {
             "name": "-s",
@@ -3090,7 +3091,7 @@
             "name": "-E",
             "type": "string",
             "value": "<id>",
-            "summary": "Require the Git push address to match the pushEndpointId from live push -n or history -o."
+            "summary": "Require the pushEndpointId from live push -n or history -o to match the Git push address."
           }
         ]
       },
@@ -3376,7 +3377,7 @@
             "summary": "Use the current workspace config (<repo>/.sd/config.json)."
           },
           {
-            "name": "-g",
+            "name": "-s",
             "type": "boolean",
             "summary": "Include the source scope and file for values."
           },
@@ -3392,7 +3393,7 @@
         "schema": "ConfigEntry[]"
       },
       "examples": [
-        "config list -g",
+        "config list -s",
         "config get user.name",
         "config get sidequest.enabled",
         "config set sidequest.enabled false",
@@ -3418,7 +3419,7 @@
       "labeledExamples": [
         {
           "label": "Run",
-          "command": "config list -g",
+          "command": "config list -s",
           "explanation": "Get, set, list, migrate, and manage repo-default soda configuration."
         },
         {
@@ -3507,7 +3508,7 @@
           {
             "name": "-m",
             "type": "string",
-            "value": "<n>",
+            "value": "<count>",
             "summary": "Maximum operations for list/undoable/redoable (default: 50)."
           },
           {
@@ -3517,7 +3518,7 @@
             "summary": "Filter records at or after an ISO timestamp."
           },
           {
-            "name": "-c",
+            "name": "-v",
             "type": "string",
             "value": "<name>",
             "summary": "Filter by command name."
@@ -3782,10 +3783,10 @@
             "summary": "Check out and bind the selected branch instead of the remote default."
           },
           {
-            "name": "-d",
+            "name": "-m",
             "type": "string",
-            "value": "<depth>",
-            "summary": "Create a shallow clone truncated to the last <depth> commits."
+            "value": "<count>",
+            "summary": "Create a shallow clone with a maximum of <count> commits."
           }
         ]
       },
@@ -3797,9 +3798,9 @@
         "clone ./remote.git",
         "clone ./remote.git ./repo",
         "clone -b feature/topic ./remote.git ./repo",
-        "clone -d 1 ./remote.git ./repo"
+        "clone -m 1 ./remote.git ./repo"
       ],
-      "usage": "clone [-b <branch>] [-d <depth>] <remote> [path]",
+      "usage": "clone [-b <branch>] [-m <count>] <remote> [path]",
       "arguments": [
         {
           "name": "remote",
@@ -4045,7 +4046,7 @@
           {
             "name": "-d",
             "type": "string",
-            "value": "<reason>",
+            "value": "<text>",
             "summary": "Optional reason for submit protection."
           }
         ]
@@ -4202,7 +4203,7 @@
           {
             "name": "-0",
             "type": "boolean",
-            "summary": "Read the -f path list as NUL-delimited entries; requires -f."
+            "summary": "Read NUL-separated paths from -f."
           },
           {
             "name": "-r",
@@ -4223,7 +4224,7 @@
           {
             "name": "-B",
             "type": "boolean",
-            "summary": "With -s -p, compare files only against a stored or tracked binding. Do not infer a destination."
+            "summary": "With -s -p, require a stored or tracked binding. Do not infer a destination."
           },
           {
             "name": "-H",
@@ -4678,7 +4679,7 @@
             "summary": "With live -o, use the destination tip if present. Otherwise exclude commits reachable from any advertised branch."
           },
           {
-            "name": "-n",
+            "name": "-x",
             "type": "boolean",
             "summary": "With live -o and an absent branch, exclude commits reachable from any advertised branch at the push destination."
           },
@@ -4702,7 +4703,7 @@
           {
             "name": "-B",
             "type": "boolean",
-            "summary": "Require an actual stored or tracked publication binding. Live only; supports -n or -a, not -r or -l."
+            "summary": "Require a stored or tracked binding. Do not infer a destination. Live only; supports -x or -a, not -r or -l."
           },
           {
             "name": "-f",
@@ -4713,7 +4714,7 @@
           {
             "name": "-0",
             "type": "boolean",
-            "summary": "Read -f input as NUL-delimited paths."
+            "summary": "Read NUL-separated paths from -f."
           }
         ]
       },
@@ -4726,7 +4727,7 @@
         "history -m 10",
         "history -o",
         "history -o -a",
-        "history -o -n",
+        "history -o -x",
         "history -o -l",
         "history -o -r none",
         "history -o -b origin/main",
@@ -4751,9 +4752,9 @@
       "criticalCases": [
         "Legacy history without -o preserves the streams and bounded submitted-tail output.",
         "-o returns full outgoing history, including merge commits, with per-file blobOid, sha256, and optional crlfSha256.",
-        "-o -a reports destinationExists from the same live snapshot as base. Do not combine -a with -n, -r or -l.",
-        "-o -n requires an absent destination branch and cannot use -r or -l. Plain -o includes all local history for an absent branch.",
-        "-o -B requires an actual stored or tracked publication binding and uses live observation only. It supports -n or -a, not -r or -l, and never infers a destination.",
+        "-o -a reports destinationExists from the same live snapshot as base. Do not combine -a with -x, -r or -l.",
+        "-o -x requires an absent destination branch and cannot use -r or -l. Plain -o includes all local history for an absent branch.",
+        "-o -B requires an actual stored or tracked publication binding and uses live observation only. It supports -x or -a, not -r or -l, and never infers a destination.",
         "Bound history returns headState (unborn or present), nullable head, and destinationExists from the same observation.",
         "Publication inspections and refusals use detail.code: unbound, unborn, refused, or inspectionFailed.",
         "-r <rev|none> selects the outgoing base; none means no base, while -l disables live fetching.",
@@ -5389,7 +5390,7 @@
           {
             "name": "-d",
             "type": "string",
-            "value": "<msg>",
+            "value": "<text>",
             "summary": "Annotated message."
           }
         ]
@@ -6207,16 +6208,10 @@
             "summary": "Start: assign an owner id to the sidequest. List: filter sidequests by owner. Abandon/Finish: target only sidequests owned by this id."
           },
           {
-            "name": "-m",
-            "type": "string",
-            "value": "<key=value>",
-            "summary": "Start: set an opaque string metadata pair (repeatable). soda stores and bounds pairs only; it does not interpret keys."
-          },
-          {
             "name": "-p",
             "type": "string",
             "value": "<key=value>",
-            "summary": "Metadata: set an opaque pair (repeatable)."
+            "summary": "Start or metadata: set an opaque string pair (repeatable). soda stores and bounds pairs only; it does not interpret keys."
           },
           {
             "name": "-u",
@@ -6273,7 +6268,7 @@
           {
             "name": "-n",
             "type": "boolean",
-            "summary": "Finish: report the plan without mutating."
+            "summary": "Finish: preview the plan without mutating."
           },
           {
             "name": "-f",
@@ -6288,7 +6283,7 @@
       },
       "examples": [
         "sidequest start feature-x",
-        "sidequest start feature-x -m run.host=claude -m run.sessionRef=abc",
+        "sidequest start feature-x -p run.host=claude -p run.sessionRef=abc",
         "sidequest start pr-review -e review",
         "sidequest start feature-x -w src/cli -w docs",
         "sidequest metadata feature-x -p run.sessionRef=xyz -i run.sessionRef=abc",
@@ -6781,7 +6776,7 @@
           {
             "name": "-d",
             "type": "string",
-            "value": "<reason>",
+            "value": "<text>",
             "summary": "Reason for the bypass."
           }
         ]

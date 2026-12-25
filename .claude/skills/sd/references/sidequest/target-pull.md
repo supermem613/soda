@@ -62,8 +62,8 @@ If `sd pull <recorded-target>` reports conflicts, keep the operation in this
 sidequest and inspect the recorded chunks:
 
 ```text
-sd conflicts -c
-sd resolve <path> [-c <id>] -u|-i|-b
+sd conflicts -l
+sd resolve <path> [-l <id>] -u|-i|-b
 sd continue
 ```
 

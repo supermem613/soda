@@ -135,7 +135,7 @@ refresh-first:
 ```bash
 sd pull                                     # argumentless bound-branch pull
 sd pull main                                # exact recorded PR target from the bound remote
-sd conflicts -c                       # if branch divergence is reported
+sd conflicts -l                       # if branch divergence is reported
 sd resolve <path> -u                 # or -i / -b
 sd continue                                 # only after resolving reported conflicts
 sd push                                     # argumentless push to the preserved review binding
@@ -414,7 +414,7 @@ create it. Stale-remote refusal stays on the existing fast-forward push path.
 ### Publish to the inspected destination
 
 For a new branch, `sd history -o` shows all local history. Use
-`sd history -o -n` to exclude commits reachable from any branch advertised
+`sd history -o -x` to exclude commits reachable from any branch advertised
 by the push destination. This downloads missing branch history without
 updating tracking refs. It does not use tags. `base` remains null. The
 command fails if the destination branch exists or you use `-l` or `-r`.
@@ -422,11 +422,11 @@ command fails if the destination branch exists or you use `-l` or `-r`.
 If you do not know whether the branch exists, run `sd history -o -a -b origin/main`.
 Soda reads the advertised branches once and downloads missing history for all
 of them. If `destinationExists` is true, only the destination tip limits the
-range (`base..head`). Otherwise Soda uses the same range as `-o -n`.
-Do not combine `-a` with `-n`, `-l`, or `-r`.
+range (`base..head`). Otherwise Soda uses the same range as `-o -x`.
+Do not combine `-a` with `-x`, `-l`, or `-r`.
 
 Use `sd history -o -B -a` to require a stored stream binding or branch
-tracking. `-B` also works with live `-o` or `-o -n`, not `-l` or `-r`.
+tracking. `-B` also works with live `-o` or `-o -x`, not `-l` or `-r`.
 An unbound read stops before network access (`detail.code: unbound`).
 A failed remote read (`inspectionFailed`) does not prove branch absence.
 
@@ -716,7 +716,7 @@ cd "$(sd sidequest path pr-review | jq -r .data[0].path)"
 # ...edit, sd submit...
 sd sync                                     # bound-source pull + bound-review push
 sd pull main                                # separate explicit recorded-target pull
-sd conflicts -c
+sd conflicts -l
 sd resolve <path> -u
 sd continue
 sd push                                     # argumentless push to the bound review branch

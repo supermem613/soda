@@ -172,7 +172,7 @@ pub(super) fn parse_journal_options(args: &[String]) -> Result<JournalOptions, C
     let mut since = None;
     let mut command = None;
     let mut status = None;
-    let usage = "usage: journal [event-id|undoable|redoable] [-m <limit>] [-s <timestamp>] [-c <command>] [-t ok|error]";
+    let usage = "usage: journal [event-id|undoable|redoable] [-m <limit>] [-s <timestamp>] [-v <command>] [-t ok|error]";
 
     let mut index = 0;
     while index < args.len() {
@@ -194,7 +194,7 @@ pub(super) fn parse_journal_options(args: &[String]) -> Result<JournalOptions, C
                 since =
                     Some(parse_iso_timestamp(value).ok_or_else(|| invalid_iso_timestamp(value))?);
             }
-            "-c" => {
+            "-v" => {
                 index += 1;
                 let Some(value) = args.get(index) else {
                     return Err(CliCommandError::Invalid(usage.to_owned()));
@@ -1256,10 +1256,10 @@ pub(super) fn run_chunk_with_source(
 ) -> Result<Value, CliCommandError> {
     let (unassign, target, spec) = match args {
         [flag, target, spec] if flag == "-c" => (false, Some(target.as_str()), spec.as_str()),
-        [flag, spec] if flag == "-d" => (true, None, spec.as_str()),
+        [flag, spec] if flag == "-u" => (true, None, spec.as_str()),
         _ => {
             return Err(CliCommandError::Invalid(
-                "usage: chunk -c <changelist> <file>:<start>-<end> | chunk -d <file>:<start>-<end>"
+                "usage: chunk -c <changelist> <file>:<start>-<end> | chunk -u <file>:<start>-<end>"
                     .to_owned(),
             ));
         }

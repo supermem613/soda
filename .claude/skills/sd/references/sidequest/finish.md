@@ -98,8 +98,8 @@ sd config unset sidequest.finishCheck
 ```text
 sd sidequest finish <name> -n
 sd sidequest refresh <name>
-sd conflicts -c
-sd resolve <path> [-c <id>] -u|-i|-b
+sd conflicts -l
+sd resolve <path> [-l <id>] -u|-i|-b
 sd continue
 sd sidequest finish <name>
 ```
@@ -168,9 +168,9 @@ Refresh outcomes:
 Run conflict commands from the sidequest worktree when refresh conflicts.
 
 ```text
-sd conflicts -c
+sd conflicts -l
 sd resolve <path> -u
-sd resolve <path> -c <id> -i
+sd resolve <path> -l <id> -i
 sd continue
 ```
 

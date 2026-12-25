@@ -29,7 +29,7 @@ These commands create or remove the `.sd/` workspace through the shared `initial
 | Command | Summary |
 | --- | --- |
 | `sd init` | Adopt a directory or existing Git repository and create `.sd/`. |
-| `sd clone [-b <branch>] [-d <depth>] <remote> [dir]` | Clone a remote repository and adopt it in one step. Omitting `dir` derives the target folder name from the remote URL. |
+| `sd clone [-b <branch>] [-m <count>] <remote> [dir]` | Clone a remote repository and adopt it in one step. Omitting `dir` derives the target folder name from the remote URL. |
 | `sd connect <remote>` | Connect an existing repository to a local or bare remote and adopt it. |
 | `sd uninit` | Remove managed Git interlock hooks and the repo `.sd/` workspace, restoring the prior `core.hooksPath` when valid. |
 
@@ -45,7 +45,7 @@ Read-only commands never mutate workspace state.
 | `sd diff [paths...]` | Emit a structured, lossless change bundle for opened files, revision ranges (`-i` / `-t`), or a stream (`-s <name>`). |
 | `sd tdiff` | Review a diff synchronously in the terminal. |
 | `sd vdiff` | Open the working diff and history in the native Windows visual diff viewer. |
-| `sd history [options] [paths...]` | Show stream history and bounded submitted commits. `-o` inspects the live push destination, even with `-b`, and returns `pushEndpointId` for `-E`. `-o -a` reports `destinationExists` and uses the destination tip if present. Otherwise it excludes commits reachable from all advertised branch heads. `-o -n` requires an absent branch. Offline `-r` and `-l` return a null ID. `-l` refuses a tracking ref from a different fetch URL. `-f/-0` read literal filters. Renames match either name before `-m` limits the result. |
+| `sd history [options] [paths...]` | Show stream history and bounded submitted commits. `-o` inspects the live push destination, even with `-b`, and returns `pushEndpointId` for `-E`. `-o -a` reports `destinationExists` and uses the destination tip if present. Otherwise it excludes commits reachable from all advertised branch heads. `-o -x` requires an absent branch. Offline `-r` and `-l` return a null ID. `-l` refuses a tracking ref from a different fetch URL. `-f/-0` read literal filters. Renames match either name before `-m` limits the result. |
 | `sd describe <rev...>` | Describe one or more submitted commits. |
 | `sd annotate <path[@rev]>` | Attribute each line of a file to the commit that last changed it. |
 | `sd files [options] [patterns...]` | List tracked files. `-s` requires a path, selector, or `-f` list. Use `-0` for NUL delimiters, `-r` for a revision, `-u` for a live upstream fetch, or `-p` to inspect the live push endpoint. `-p` returns file owners, local HEAD, remote binding, tip, ahead/behind counts, and endpoint identity. |

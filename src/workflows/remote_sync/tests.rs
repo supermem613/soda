@@ -2334,7 +2334,7 @@ fn native_https_clone_supports_shallow_depth(
         temporary.path(),
         [
             "clone",
-            "-d",
+            "-m",
             "1",
             server.url.as_str(),
             depth_one_dest.to_string_lossy().as_ref(),
@@ -2344,11 +2344,11 @@ fn native_https_clone_supports_shallow_depth(
     assert_eq!(depth_one_out.exit_code, 0, "{}", depth_one_out.stdout);
     assert!(
         counts.upload_pack_depths.contains(&1),
-        "clone -d 1 must negotiate deepen 1: {:?}",
+        "clone -m 1 must negotiate deepen 1: {:?}",
         counts.upload_pack_depths
     );
     let depth_one_repo = Repository::open(&depth_one_dest)?;
-    assert!(depth_one_repo.is_shallow(), "clone -d 1 must be shallow");
+    assert!(depth_one_repo.is_shallow(), "clone -m 1 must be shallow");
     assert_eq!(depth_one_repo.head()?.target(), Some(commit_3));
     assert!(depth_one_repo.find_commit(commit_3).is_ok());
     assert!(depth_one_repo.find_commit(commit_2).is_err());
@@ -2374,7 +2374,7 @@ fn native_https_clone_supports_shallow_depth(
         temporary.path(),
         [
             "clone",
-            "-d",
+            "-m",
             "2",
             server_two.url.as_str(),
             depth_two_dest.to_string_lossy().as_ref(),
@@ -2384,12 +2384,12 @@ fn native_https_clone_supports_shallow_depth(
     assert_eq!(depth_two_out.exit_code, 0, "{}", depth_two_out.stdout);
     assert!(counts_two.upload_pack_depths.contains(&2));
     let depth_two_repo = Repository::open(&depth_two_dest)?;
-    assert!(depth_two_repo.is_shallow(), "clone -d 2 must be shallow");
+    assert!(depth_two_repo.is_shallow(), "clone -m 2 must be shallow");
     assert!(depth_two_repo.find_commit(commit_3).is_ok());
     assert!(depth_two_repo.find_commit(commit_2).is_ok());
     assert!(depth_two_repo.find_commit(commit_1).is_err());
 
-    // Verify combining -b <branch> and -d 1 works together.
+    // Verify combining -b <branch> and -m 1 works together.
     let server_branch = HttpsGitServer::new(&bare_path)?;
     let _certificate_pin_branch = crate::git_engine::TestHttpsCertificatePinGuard::new(
         HTTPS_TEST_HOST,
@@ -2402,7 +2402,7 @@ fn native_https_clone_supports_shallow_depth(
             "clone",
             "-b",
             "feature/shallow",
-            "-d",
+            "-m",
             "1",
             server_branch.url.as_str(),
             branch_dest.to_string_lossy().as_ref(),

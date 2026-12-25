@@ -21,8 +21,8 @@ back to Git (`user.name`, `user.email`, `soda.client`) until soda owns a value.
 ### Config commands
 
 ```text
-sd config [list] [-p|-e] [-g]           # list net resolved config even without files (-p up to profile, -e up to workspace, no flag works outside repos; -g shows scope & file)
-sd config get <key> [-p|-e] [-g]        # read one net resolved key (-p up to profile, -e up to workspace, no flag works outside repos)
+sd config [list] [-p|-e] [-s]           # list net resolved config even without files (-p up to profile, -e up to workspace, no flag works outside repos; -s shows scope & file)
+sd config get <key> [-p|-e] [-s]        # read one net resolved key (-p up to profile, -e up to workspace, no flag works outside repos)
 sd config set <key> <value> [-p|-e]     # write one key (default scope: workspace)
 sd config unset <key> [-p|-e]           # remove one key
 sd config path [-p|-e]                  # show config file path(s)
@@ -37,14 +37,14 @@ override configuration for a single invocation without writing to disk. Later
 
 ```text
 sd -g profile.home=/tmp/sd-home status                     # override ~/.sd home directory for one invocation
-sd -g user.name="Ada Lovelace" config get user.name -g     # ephemeral override (scope: "cli") coexists with subcommand -g
+sd -g user.name="Ada Lovelace" config get user.name -s     # ephemeral override (scope: "cli") reported by -s
 sd -g pack.client=CI-RUNNER -g sidequest.setup=off sidequest start fix-1
 ```
 
 Rules:
 
-- Must appear before the subcommand so subcommand `-g` flags (such as
-  `sd config get <key> -g` and `sd config list -g`) keep their existing meaning.
+- Must appear before the subcommand. `-g` has no other meaning. Use `-s` on
+  `sd config get` and `sd config list` to see the source of a value.
 - `profile.home=<dir>` sets the profile home directory (`~/.sd`) for that
   invocation (replacing the removed `--home` flag).
 - Rejects repository policy locks (`push.blocked`, `commit.blocked`) and

@@ -114,7 +114,7 @@ Commands:
   annotate <path>                       Read native HEAD line attribution
   chunk -c <changelist> <file>:<start>-<end>
                                          Assign changed chunks to a changelist
-  chunk -d <file>:<start>-<end>         Return changed chunks to default
+  chunk -u <file>:<start>-<end>         Return changed chunks to default
   chunks [<path>]                       Read changed chunk ownership
   conflicts                             Read native whole-file conflicts
   resolve <file> -u|-i|-b               Resolve one native index conflict

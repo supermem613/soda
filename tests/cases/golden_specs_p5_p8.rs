@@ -862,7 +862,7 @@ mod p5 {
         assert!(absent["pushEndpointId"].is_string());
         assert_eq!(absent.get("base"), Some(&Value::Null));
         assert!(local.find_reference("refs/remotes/origin/sibling").is_err());
-        let (code, out, err) = fixture.raw(&["history", "-o", "-n"]);
+        let (code, out, err) = fixture.raw(&["history", "-o", "-x"]);
         assert_eq!(code, 0, "{out} {err}");
         let result: Value = serde_json::from_str(&out)?;
         let data = &result["data"];
@@ -880,7 +880,7 @@ mod p5 {
         assert_eq!(shared["data"]["destinationExists"], false);
         assert!(local.find_reference("refs/remotes/origin/sibling").is_err());
         for (args, count) in [
-            (vec!["history", "-o", "-n", "tracked.txt"], 0),
+            (vec!["history", "-o", "-x", "tracked.txt"], 0),
             (vec!["history", "-o", "tracked.txt"], 1),
             (vec!["history", "-o", "-r", "none", "tracked.txt"], 1),
         ] {
@@ -912,7 +912,7 @@ mod p5 {
             .ok_or("commits")?
             .iter()
             .any(|row| row["commit"] == parent.id().to_string()));
-        let (code, out, err) = fixture.raw(&["history", "-o", "-n"]);
+        let (code, out, err) = fixture.raw(&["history", "-o", "-x"]);
         assert_eq!(code, 1, "{out} {err}");
         assert!(out.contains("requires an absent remote branch"), "{out}");
         Ok(())
@@ -3115,6 +3115,61 @@ mod p8 {
         assert!(child.join("src/kept.txt").is_file());
         assert!(child.join("docs/kept.txt").is_file());
         assert!(!child.join("other").exists());
+        Ok(())
+    }
+
+    /// A switch that lost its letter must stop the command and name the new switch.
+    #[test]
+    fn p8_retired_switches_stop_and_name_the_new_switch() -> TestResult {
+        let fixture = OracleFixture::new("p8-retired-switches")?;
+        for (args, old, new) in [
+            (&["chunk", "-d", "tracked.txt:1-1"][..], "-d", "-u"),
+            (&["clone", "-d", "1", "missing", "copy"], "-d", "-m"),
+            (&["config", "get", "user.name", "-g"], "-g", "-s"),
+            (&["conflicts", "-c"], "-c", "-l"),
+            (&["history", "-o", "-n"], "-n", "-x"),
+            (&["journal", "-c", "submit"], "-c", "-v"),
+            (&["resolve", "tracked.txt", "-c", "id", "-u"], "-c", "-l"),
+            (&["sidequest", "start", "child", "-m", "a=b"], "-m", "-p"),
+        ] {
+            let (code, stdout, _) = fixture.raw(args);
+            assert_ne!(code, 0, "{args:?}\n{stdout}");
+            let expected = format!("{} {old} is now {new}. Use {new}.", args[0]);
+            assert!(stdout.contains(&expected), "{args:?}\n{stdout}");
+        }
+        // The value of another switch and a path after `--` are not switches.
+        for args in [
+            &["journal", "-v", "-c"][..],
+            &["history", "-o", "-r", "none", "--", "-n"],
+        ] {
+            let (_, stdout, _) = fixture.raw(args);
+            assert!(!stdout.contains("is now"), "{args:?}\n{stdout}");
+        }
+
+        let children = fixture
+            .base
+            .join("sidequests")
+            .to_string_lossy()
+            .into_owned();
+        let (code, stdout, stderr) = fixture.raw(&[
+            "sidequest",
+            "start",
+            "child",
+            "-r",
+            &children,
+            "-s",
+            "off",
+            "-p",
+            "run.host=test",
+        ]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        let (code, stdout, stderr) = fixture.raw(&["sidequest", "list"]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        let envelope: Value = serde_json::from_str(&stdout)?;
+        assert_eq!(
+            envelope["data"][0]["metadata"]["run.host"], "test",
+            "{envelope}"
+        );
         Ok(())
     }
 

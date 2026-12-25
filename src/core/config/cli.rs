@@ -400,7 +400,7 @@ pub(super) fn parse_args(args: &[String]) -> Result<ParsedConfigArgs, ConfigComm
                 }
                 scope = Some(ConfigScopeArg::Workspace);
             }
-            "-g" => show_origin = true,
+            "-s" => show_origin = true,
             argument if argument.starts_with('-') => {
                 return Err(invalid(
                     &format!("unknown config option \"{argument}\"."),

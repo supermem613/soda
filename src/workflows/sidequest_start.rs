@@ -541,7 +541,7 @@ fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
             .get(index + 1)
             .ok_or_else(|| SidequestStartError::Invalid(format!("{option} requires a value")))?;
         match option.as_str() {
-            "-m" => {
+            "-p" => {
                 let (key, value) = value.split_once('=').ok_or_else(|| {
                     SidequestStartError::Invalid("metadata must use key=value".to_owned())
                 })?;
@@ -1289,9 +1289,9 @@ mod tests {
         let fixture = Fixture::new("metadata")?;
         let mut start_args = args("metadata");
         start_args.extend([
-            "-m".to_owned(),
+            "-p".to_owned(),
             "run.host=claude".to_owned(),
-            "-m".to_owned(),
+            "-p".to_owned(),
             "run.sessionRef=abc".to_owned(),
         ]);
         run(&start_args, &fixture.repo, &fixture.home)?;
@@ -1305,7 +1305,7 @@ mod tests {
         assert_eq!(metadata["run.sessionRef"], "abc");
 
         let mut invalid_args = args("invalid-metadata");
-        invalid_args.extend(["-m".to_owned(), "=value".to_owned()]);
+        invalid_args.extend(["-p".to_owned(), "=value".to_owned()]);
         let error = run(&invalid_args, &fixture.repo, &fixture.home).expect_err("empty key");
         assert!(error.to_string().contains("metadata key must not be empty"));
         Ok(())
@@ -1403,7 +1403,7 @@ mod tests {
         start_args.extend([
             "-e".to_owned(),
             "review".to_owned(),
-            "-m".to_owned(),
+            "-p".to_owned(),
             "run.host=claude".to_owned(),
         ]);
         let result = run(&start_args, &fixture.repo, &fixture.home)?;

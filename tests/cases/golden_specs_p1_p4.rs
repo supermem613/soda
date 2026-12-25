@@ -2440,7 +2440,7 @@ fn p3_history_auto_requires_live_outgoing_only() -> TestResult {
         &["history", "-a"][..],
         &["history", "-o", "-a", "-l"],
         &["history", "-o", "-a", "-r", "none"],
-        &["history", "-o", "-n", "-a"],
+        &["history", "-o", "-x", "-a"],
         &["history", "-o", "-B", "-l"],
         &["history", "-o", "-B", "-r", "none"],
     ] {
@@ -2450,7 +2450,7 @@ fn p3_history_auto_requires_live_outgoing_only() -> TestResult {
             out.contains(if args.contains(&"-B") {
                 "-B requires live -o without -l or -r"
             } else {
-                "-a requires live -o without -n, -l or -r"
+                "-a requires live -o without -x, -l or -r"
             }),
             "{out}"
         );
@@ -2707,7 +2707,7 @@ fn p2_released_edited_hunk_belongs_to_default() -> TestResult {
     fixture.sd_json(&["chunk", "-c", "two", "tracked.txt:7-7"])?;
     fixture.write("tracked.txt", "1\nB\nC\n4\n5\n6\nG\n8\n")?;
     assert_ne!(fixture.sd_raw(&["submit", "-d", "blocked"]).0, 0);
-    fixture.sd_json(&["chunk", "-d", "tracked.txt:2-3"])?;
+    fixture.sd_json(&["chunk", "-u", "tracked.txt:2-3"])?;
     fixture.sd_json(&["submit", "-d", "released"])?;
     assert_eq!(head_text(&fixture)?, "1\nB\nC\n4\n5\n6\n7\n8\n");
     assert_eq!(hunk_owners(&fixture)?, [("two".to_owned(), 7)]);

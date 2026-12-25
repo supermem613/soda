@@ -13,7 +13,7 @@ sd history -m 20    # cap the submitted tail
 sd history -o       # outgoing commits against the live push destination
 sd history -o -a    # choose the range from the live destination branch state
 sd history -o -B -a # same range, but never infer a destination
-sd history -o -n    # absent branch only: omit commits already on other live branches
+sd history -o -x    # absent branch only: omit commits already on other live branches
 sd history -o -b <remote>/<branch>  # live inspection with a binding guard
 sd history -o -r <rev|none> -b <remote>/<branch>
                     # base override and binding guard
@@ -31,19 +31,19 @@ Live history reads the push destination, even with `-b`. Save `data.pushEndpoint
 for [guarded publication](streams-and-sync.md#publishing-sd-push). `pushEndpoint`
 is for display only. Both offline forms return a null ID. `-l` refuses a tracking
 ref from a different fetch URL. `-r` also returns a null display endpoint.
-For an absent branch, `-o` walks all local history. `-o -n` excludes commits
+For an absent branch, `-o` walks all local history. `-o -x` excludes commits
 reachable from any advertised branch at the push destination. `base` stays
-null. Do not combine `-n` with `-r` or `-l`.
+null. Do not combine `-x` with `-r` or `-l`.
 
-Use `-o -a` instead of a preliminary `-o` followed by `-o -n`. Both `-a`
+Use `-o -a` instead of a preliminary `-o` followed by `-o -x`. Both `-a`
 and `-B` add `destinationExists`. With `-a`, if true, inspect `base..head`. If false, `base`
 is null and Soda excludes commits reachable from any advertised branch head.
 Soda uses one snapshot of the push destination. It downloads missing commits
 for all branches without updating tracking refs. Do not combine `-a` with
-`-n`, `-l`, or `-r`. A failed read does not establish absence.
+`-x`, `-l`, or `-r`. A failed read does not establish absence.
 
 `-B` requires live `-o` and a stored or tracked binding. It permits `-a` or
-`-n`, not `-l` or `-r`. `detail.code: unbound` means no binding, not a
+`-x`, not `-l` or `-r`. `detail.code: unbound` means no binding, not a
 transport failure. `headState: unborn` means there is no local commit.
 Use `sd files -s -p -B -H -f <file>` for both comparisons and history.
 

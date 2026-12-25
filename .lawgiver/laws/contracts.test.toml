@@ -194,8 +194,8 @@ pub fn ok_unix() {
 expect_lines = [2, 11]
 
 [[case]]
-name = "flags a command that redefines the capture flag"
-law = "soda/capture-flag-reserved"
+name = "flags a command that redefines a global switch"
+law = "soda/no-global-switch-reuse"
 file = "src/schema_catalog.json"
 code = """
 {
@@ -203,16 +203,17 @@ code = """
   "commands": [
     { "path": ["sidequest"], "input": { "flags": [
       { "name": "-w" },
-      { "name": "-z" }
+      { "name": "-z" },
+      { "name": "-g" }
     ] } }
   ]
 }
 """
-expect_lines = [6]
+expect_lines = [6, 7]
 
 [[case]]
-name = "flags the capture flag in the contract catalog"
-law = "soda/capture-flag-reserved"
+name = "flags a global switch in the contract catalog"
+law = "soda/no-global-switch-reuse"
 file = "src/command_contract_catalog.json"
 code = """
 { "commands": [ { "path": ["sidequest"], "valueFlags": [
@@ -221,6 +222,40 @@ code = """
 ] } ] }
 """
 expect_lines = [3]
+
+[[case]]
+name = "flags a shared switch with another value, meaning, or no value"
+law = "soda/shared-switch-meaning"
+file = "src/schema_catalog.json"
+code = """
+{ "commands": [ { "path": ["sample"], "input": { "flags": [
+  { "name": "-n", "type": "boolean", "summary": "Exclude remote commits." },
+  { "name": "-n", "type": "string", "value": "<x>", "summary": "Preview." },
+  { "name": "-m", "type": "string", "value": "<key=value>", "summary": "Maximum." },
+  { "name": "-d", "type": "string", "summary": "Reason." },
+  { "name": "-c", "type": "boolean", "summary": "List chunks." },
+  { "name": "-0", "type": "boolean" }
+] } } ] }
+"""
+expect_lines = [2, 3, 4, 5, 6, 7]
+
+[[case]]
+name = "allows shared switches with their one meaning and unshared letters"
+law = "soda/shared-switch-meaning"
+file = "src/schema_catalog.json"
+code = """
+{ "commands": [ { "path": ["sample"], "input": { "flags": [
+  { "name": "-n", "type": "boolean", "summary": "With -p, preview the result." },
+  { "name": "-m", "type": "string", "value": "<count>", "summary": "Max commits." },
+  { "name": "-d", "type": "string", "value": "<text>", "summary": "Optional reason." },
+  { "name": "-c", "type": "string", "value": "<cl>", "summary": "Target changelist." },
+  { "name": "-0", "type": "boolean", "summary": "Read NUL-separated paths." },
+  { "name": "-E", "type": "string", "value": "<id>", "summary": "Require the pushEndpointId." },
+  { "name": "-B", "type": "boolean", "summary": "Require a stored or tracked binding." },
+  { "name": "-s", "type": "string", "value": "<mode>", "summary": "Anything." }
+] } } ] }
+"""
+expect = "pass"
 
 [[case]]
 name = "flags a command parser that reads the capture flag"

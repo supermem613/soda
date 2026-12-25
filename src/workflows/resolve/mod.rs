@@ -1501,7 +1501,7 @@ enum Choice {
 }
 
 fn parse_request(args: &[String]) -> Result<ResolveRequest, ResolveError> {
-    let usage = "usage: resolve <file> [-u|-i|-b|-a <ref>] [-c <chunk>]";
+    let usage = "usage: resolve <file> [-u|-i|-b|-a <ref>] [-l <id>]";
     let Some(file) = args.first() else {
         return Err(ResolveError::Invalid(usage.to_owned()));
     };
@@ -1517,7 +1517,7 @@ fn parse_request(args: &[String]) -> Result<ResolveRequest, ResolveError> {
             Choice::Reference(value.clone())
         }
         [_, chunk_flag, id, accept_flag, reference]
-            if chunk_flag == "-c"
+            if chunk_flag == "-l"
                 && accept_flag == "-a"
                 && !id.trim().is_empty()
                 && !reference.trim().is_empty() =>
@@ -1529,7 +1529,7 @@ fn parse_request(args: &[String]) -> Result<ResolveRequest, ResolveError> {
         }
         [_, accept_flag, reference, chunk_flag, id]
             if accept_flag == "-a"
-                && chunk_flag == "-c"
+                && chunk_flag == "-l"
                 && !id.trim().is_empty()
                 && !reference.trim().is_empty() =>
         {
@@ -1538,13 +1538,13 @@ fn parse_request(args: &[String]) -> Result<ResolveRequest, ResolveError> {
                 reference: reference.clone(),
             }
         }
-        [_, chunk_flag, id, role] if chunk_flag == "-c" && !id.trim().is_empty() => Choice::Chunk {
+        [_, chunk_flag, id, role] if chunk_flag == "-l" && !id.trim().is_empty() => Choice::Chunk {
             id: id.clone(),
             reference: role_reference(role)
                 .ok_or_else(|| ResolveError::Invalid(usage.to_owned()))?
                 .to_owned(),
         },
-        [_, role, chunk_flag, id] if chunk_flag == "-c" && !id.trim().is_empty() => Choice::Chunk {
+        [_, role, chunk_flag, id] if chunk_flag == "-l" && !id.trim().is_empty() => Choice::Chunk {
             id: id.clone(),
             reference: role_reference(role)
                 .ok_or_else(|| ResolveError::Invalid(usage.to_owned()))?

@@ -144,7 +144,7 @@ pub(crate) fn resolve_remote_tip_with_context(
                 match heads.iter().find(|(branch, _)| branch == &target.branch) {
                     Some(_) if matches!(source, TipSource::NewBranch) => {
                         return Err(RemoteSyncError::Failed(
-                            "history -o -n requires an absent remote branch; use history -o"
+                            "history -o -x requires an absent remote branch; use history -o"
                                 .to_owned(),
                         ));
                     }

@@ -23,7 +23,7 @@ sd sidequest start <name> -r <root-dir>
 sd sidequest start <name> -e <target-stream>                 # PR-backed sidequest bound to target stream
 sd sidequest start <name> -s auto|install|off                # override sidequest.setup for this start
 sd sidequest start <name> -w <path1> -w <path2>              # sparse checkout paths, one per -w (override sidequest.sparse)
-sd sidequest start <name> -m run.host=claude -m run.sessionRef=<id>
+sd sidequest start <name> -p run.host=claude -p run.sessionRef=<id>
 sd sidequest path <name>
 ```
 

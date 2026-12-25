@@ -81,5 +81,8 @@ switches, in public commands or in private worker processes. There are no
 exceptions. `--` alone is the end-of-options separator, not a switch. The
 `soda/single-letter-switches` law enforces this, and
 `soda/capture-flag-reserved` keeps `-z` for performance capture only.
+`soda/no-global-switch-reuse` stops a command from giving `-g`, `-h`, `-V`, or
+`-z` a second meaning, and `soda/shared-switch-meaning` gives `-n`, `-m`, `-d`,
+`-c`, `-0`, `-E`, and `-B` one meaning on every command.
 
 ---

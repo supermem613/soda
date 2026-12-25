@@ -164,7 +164,7 @@ recorded review binding but not arbitrary remote selection:
 sd pull                                     # bound source/review branch
 sd sync                                     # ordinary bound pull + push
 sd pull main                                # separate exact recorded PR target
-sd conflicts -c                       # if branch divergence is reported
+sd conflicts -l                       # if branch divergence is reported
 sd resolve <path> -u                 # or -i / -b
 sd continue                                 # only after resolving reported conflicts
 sd push                                     # argumentless push to the bound review binding

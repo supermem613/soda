@@ -122,13 +122,13 @@ pub fn clone_repository(invocation_root: &Path, args: &[String]) -> Result<Value
                 }
                 branch = Some(value.as_str());
             }
-            "-d" if !literal => {
+            "-m" if !literal => {
                 if depth.is_some() {
-                    return Err(invalid("clone accepts -d only once"));
+                    return Err(invalid("clone accepts -m only once"));
                 }
                 let value = arguments
                     .next()
-                    .ok_or_else(|| invalid("clone -d requires a positive integer depth"))?;
+                    .ok_or_else(|| invalid("clone -m requires a positive integer count"))?;
                 let parsed = value
                     .parse::<i32>()
                     .ok()
@@ -160,7 +160,7 @@ pub fn clone_repository(invocation_root: &Path, args: &[String]) -> Result<Value
         ),
         _ => {
             return Err(usage(
-                "clone [-b <branch>] [-d <depth>] <repository-or-url> [destination]",
+                "clone [-b <branch>] [-m <count>] <repository-or-url> [destination]",
             ))
         }
     };
@@ -1681,25 +1681,25 @@ pub(crate) mod tests {
         let dest_text = destination.to_string_lossy().into_owned();
 
         for bad_args in [
-            vec!["clone", "-d"],
-            vec!["clone", "-d", "0", source_text.as_str(), dest_text.as_str()],
+            vec!["clone", "-m"],
+            vec!["clone", "-m", "0", source_text.as_str(), dest_text.as_str()],
             vec![
                 "clone",
-                "-d",
+                "-m",
                 "-1",
                 source_text.as_str(),
                 dest_text.as_str(),
             ],
             vec![
                 "clone",
-                "-d",
+                "-m",
                 "abc",
                 source_text.as_str(),
                 dest_text.as_str(),
             ],
             vec![
                 "clone",
-                "-d",
+                "-m",
                 "1",
                 "-d",
                 "2",
@@ -1731,7 +1731,7 @@ pub(crate) mod tests {
         // (not as an unknown flag) and removes any partial destination directory.
         let local_shallow = render_at(
             &parent.root,
-            ["clone", "-d", "1", source_text.as_str(), dest_text.as_str()],
+            ["clone", "-m", "1", source_text.as_str(), dest_text.as_str()],
         );
         assert_eq!(
             local_shallow.exit_code, 1,

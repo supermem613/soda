@@ -1313,7 +1313,7 @@ fn execute_named(name: &str) {
                     .status,
                 0
             );
-            let result = repo.run_sd(&["config", "get", "pack.client", "-g"]);
+            let result = repo.run_sd(&["config", "get", "pack.client", "-s"]);
             assert_scenario(name, &repo, &result);
         }
         "change-create" => {
@@ -1477,7 +1477,7 @@ fn execute_named(name: &str) {
                 true,
             );
             make_conflict(&repo);
-            let result = repo.run_sd(&["conflicts", "-c"]);
+            let result = repo.run_sd(&["conflicts", "-l"]);
             assert_scenario(name, &repo, &result);
         }
         "merge-conflict" => {
@@ -1812,7 +1812,7 @@ mod live_conflict_owner_tests {
         let whole: Value =
             serde_json::from_str(&whole.stdout).expect("parse whole-file conflicts output");
 
-        let chunks = require_ok(repo.run_sd(&["conflicts", "-c"]), "conflicts -c");
+        let chunks = require_ok(repo.run_sd(&["conflicts", "-l"]), "conflicts -l");
         let chunks: Value =
             serde_json::from_str(&chunks.stdout).expect("parse chunk conflicts output");
 

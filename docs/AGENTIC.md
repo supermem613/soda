@@ -224,7 +224,7 @@ instead of treating every remote branch as interchangeable:
 sd pull                                     # bound source/review branch
 sd sync                                     # ordinary bound pull + push
 sd pull main                                # separate exact recorded PR target
-sd conflicts -c                       # if branch divergence is reported
+sd conflicts -l                       # if branch divergence is reported
 sd resolve <path> -u                 # or -i / -b
 sd continue                                 # only after resolving reported conflicts
 sd push                                     # argumentless push to the bound review binding
@@ -261,9 +261,9 @@ content conflict produces.) You resolve, then continue; nothing lands half-merge
 
 ```bash
 # After the operation reports a conflicted status:
-sd conflicts -c                       # one record per conflict region
+sd conflicts -l                       # one record per conflict region
 sd resolve <path> -u                 # or -i | -b
-sd resolve <path> -c <id> -i   # take just one region
+sd resolve <path> -l <id> -i   # take just one region
 sd continue                                 # finalizes once everything is resolved
 ```
 
@@ -412,7 +412,7 @@ Repair is preview-first: use `sd repair -n` to inspect the plan, then run `sd re
 | Publish the current branch | `sd push` |
 | Undo a submitted step | `sd revert <change>` |
 | Isolate a contained task in its own worktree | `sd sidequest start <name>` … `sd sidequest finish <name>` |
-| Resolve a conflict (any operation) | `sd conflicts -c`, `sd resolve <path> -u/-i/-b`, `sd continue` |
+| Resolve a conflict (any operation) | `sd conflicts -l`, `sd resolve <path> -u/-i/-b`, `sd continue` |
 | Discard a conflicting operation | `sd abort` |
 | Land the finished work | `sd submit -d "<summary>"` |
 

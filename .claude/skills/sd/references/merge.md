@@ -23,9 +23,9 @@ When `sd merge <stream>` reports conflicts, resolve every recorded conflict
 before finalizing:
 
 ```text
-sd conflicts -c                       # inspect conflict files and per-chunk IDs
+sd conflicts -l                       # inspect conflict files and per-chunk IDs
 sd resolve <path> -u|-i|-b            # resolve whole file (current / incoming / base)
-sd resolve <path> -c <id> -a <ref>    # resolve one conflict chunk by ref
+sd resolve <path> -l <id> -a <ref>    # resolve one conflict chunk by ref
 sd merge continue                     # finalize the two-parent stream merge (or `sd continue`)
 ```
 
