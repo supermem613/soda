@@ -138,7 +138,7 @@ fn tangle_detects_cross_module_item_cycle_and_survives_impl_move() {
 }
 
 #[test]
-fn tangle_allows_small_single_module_cycle_but_flags_oversized_one() {
+fn tangle_allows_a_cycle_of_any_size_inside_one_module() {
     let small = StructureFixture::new();
     small.write(
         "src/lib.rs",
@@ -151,7 +151,7 @@ fn tangle_allows_small_single_module_cycle_but_flags_oversized_one() {
         "src/lib.rs",
         "fn f1() { f2(); }\nfn f2() { f3(); }\nfn f3() { f4(); }\nfn f4() { f5(); }\nfn f5() { f6(); }\nfn f6() { f7(); }\nfn f7() { f8(); }\nfn f8() { f1(); }\n",
     );
-    large.assert_rules(&["tangle"]);
+    large.assert_rules(&[]);
 }
 
 #[test]
@@ -214,40 +214,6 @@ fn field_leak_flags_outside_mutation_and_mut_getter_but_allows_reads_and_dtos() 
             "use crate::vault::Vault;\nuse crate::dto::Config;\npub fn inspect(vault: &Vault, cfg: &mut Config) -> usize {\n    cfg.items.push(cfg.name.clone());\n    vault.count\n}\n",
         );
     clean.assert_rules(&[]);
-}
-
-#[test]
-fn shallow_module_flags_wide_exposed_parent_module_and_accepts_deep_one() {
-    let shallow = StructureFixture::new();
-    shallow
-        .write("src/lib.rs", "pub mod api;\n")
-        .write(
-            "src/api.rs",
-            "pub mod sub;\npub fn a1() { let _ = 1; }\npub fn a2() { let _ = 2; }\npub fn a3() { let _ = 3; }\npub fn a4() { let _ = 4; }\n",
-        )
-        .write(
-            "src/api/sub.rs",
-            "pub fn b1() { let _ = 1; }\npub fn b2() { let _ = 2; }\npub fn b3() { let _ = 3; }\npub fn b4() { let _ = 4; }\nfn hidden_one() { let _ = 9; }\n",
-        );
-
-    let (code, findings, _) = shallow.run(&["src"]);
-    assert_eq!(code, Some(1));
-    assert!(
-        findings.iter().any(|f| f.3 == "shallow-module"),
-        "expected shallow-module finding, got: {findings:#?}"
-    );
-
-    let deep = StructureFixture::new();
-    deep.write("src/lib.rs", "pub mod engine;\n")
-        .write(
-            "src/engine.rs",
-            "mod worker;\npub fn run() { worker::step_one(); }\n",
-        )
-        .write(
-            "src/engine/worker.rs",
-            "pub(super) fn step_one() { a(); b(); c(); }\nfn a() { let _ = 1; }\nfn b() { let _ = 2; }\nfn c() { let _ = 3; }\n",
-        );
-    deep.assert_rules(&[]);
 }
 
 #[test]

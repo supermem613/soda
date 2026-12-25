@@ -5,18 +5,14 @@ use crate::{Diagnostic, Finding};
 
 use super::model::{
     shortest_cycle, shortest_cycle_starting_with, tarjan_sccs, CrateModel, FieldAccess, ModuleId,
-    ParsedFile, Reference, ThingId, ThingKind, VisibilityScope,
+    ParsedFile, Reference, ThingId, ThingKind,
 };
-
-/// Measured cognitive span: 7 items matches a single readable working set for tangles and shallow modules.
-const HELD_IN_MIND: usize = 7;
 
 pub(super) fn check_crate(model: &CrateModel, files: &[ParsedFile]) -> Vec<Finding> {
     let mut findings = Vec::new();
     let tangle_of = compute_tangle_groups(model);
     findings.extend(check_tangles(model, files, &tangle_of));
     findings.extend(check_field_leaks(model, files, &tangle_of));
-    findings.extend(check_shallow_modules(model, files));
     findings
 }
 
@@ -116,17 +112,13 @@ fn check_tangles(
             .get(&group_id)
             .map(BTreeSet::len)
             .unwrap_or(0);
-        if module_count <= 1 && members.len() <= HELD_IN_MIND {
+        if module_count <= 1 {
             continue;
         }
-        let witness = if module_count > 1 {
-            shortest_cycle_starting_with(&members, &edges, |from, to| {
-                model.things[from].home != model.things[to].home
-            })
-            .or_else(|| shortest_cycle(&members, &edges))
-        } else {
-            shortest_cycle(&members, &edges)
-        };
+        let witness = shortest_cycle_starting_with(&members, &edges, |from, to| {
+            model.things[from].home != model.things[to].home
+        })
+        .or_else(|| shortest_cycle(&members, &edges));
         let Some(witness) = witness else {
             continue;
         };
@@ -138,19 +130,11 @@ fn check_tangles(
         let Some(reference) = first_ref_by_edge.get(&first_edge) else {
             continue;
         };
-        let message = if module_count > 1 {
-            format!(
-                "{} mutually dependent items across {module_count} modules: {}",
-                members.len(),
-                witness_names.join(" -> ")
-            )
-        } else {
-            format!(
-                "{} mutually dependent items in one module (limit {HELD_IN_MIND}): {}",
-                members.len(),
-                witness_names.join(" -> ")
-            )
-        };
+        let message = format!(
+            "{} mutually dependent items across {module_count} modules: {}",
+            members.len(),
+            witness_names.join(" -> ")
+        );
         findings.push(Finding {
             path: files[reference.file_index].normalized.clone(),
             diagnostic: Diagnostic {
@@ -247,79 +231,4 @@ fn check_field_leaks(
     }
 
     findings
-}
-
-fn check_shallow_modules(model: &CrateModel, files: &[ParsedFile]) -> Vec<Finding> {
-    let mut findings = Vec::new();
-    for (module_idx, module) in model.modules.iter().enumerate() {
-        if module.children.is_empty() {
-            continue;
-        }
-        let boundary = ModuleId(module_idx);
-        let is_crate_root = module_idx == 0;
-        let mut total_working = 0usize;
-        let mut shown_working = 0usize;
-
-        for func in &model.working_fns {
-            if func.is_wrapper {
-                continue;
-            }
-            if func.home != boundary && !model.is_ancestor(boundary, func.home) {
-                continue;
-            }
-            total_working += 1;
-            if is_fn_shown_outside(model, boundary, is_crate_root, func.home, func.visibility) {
-                shown_working += 1;
-            }
-        }
-
-        let hidden_working = total_working.saturating_sub(shown_working);
-        if shown_working > HELD_IN_MIND && hidden_working <= shown_working {
-            findings.push(Finding {
-                path: files[module.file_index].normalized.clone(),
-                diagnostic: Diagnostic {
-                    rule: "shallow-module",
-                    message: Cow::Owned(format!(
-                        "`{}` exposes {shown_working} of {total_working} working functions ({hidden_working} hidden; limit > {HELD_IN_MIND} with hidden <= shown)",
-                        module.full_path
-                    )),
-                    line: module.decl_line,
-                    column: module.decl_column,
-                },
-            });
-        }
-    }
-    findings
-}
-
-fn is_fn_shown_outside(
-    model: &CrateModel,
-    boundary: ModuleId,
-    is_crate_root: bool,
-    fn_home: ModuleId,
-    fn_visibility: VisibilityScope,
-) -> bool {
-    let min_visible = |vis: VisibilityScope| {
-        if is_crate_root {
-            vis == VisibilityScope::Public
-        } else {
-            matches!(vis, VisibilityScope::Public | VisibilityScope::CrateOrSuper)
-        }
-    };
-
-    if !min_visible(fn_visibility) {
-        return false;
-    }
-
-    let mut cursor = fn_home;
-    while cursor != boundary {
-        if !min_visible(model.modules[cursor.0].visibility) {
-            return false;
-        }
-        let Some(parent) = model.modules[cursor.0].parent else {
-            return false;
-        };
-        cursor = parent;
-    }
-    true
 }

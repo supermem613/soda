@@ -1,8 +1,3 @@
-pub(crate) mod repo_defaults_contract_tests;
-pub(crate) mod repo_defaults_crud_contract_tests;
-pub(crate) mod repo_defaults_json_parse_contract_tests;
-pub(crate) mod repo_defaults_json_parse_overwritten_member_contract_tests;
-
 use super::{
     profile_config_path, run_with_paths, workspace_config_path, ConfigCommandError, ConfigError,
     ConfigKey, ConfigPaths, ConfigResolver, ConfigSource,
@@ -12,6 +7,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 #[test]
 fn index_lock_age_config_parser_checks_hours_and_overflow() {
@@ -1639,4 +1635,896 @@ fn config_cli_list_and_get_work_outside_repository() {
     assert!(matches!(workspace_err, ConfigCommandError::Failed(_)));
 
     fs::remove_dir_all(root).required("cleanup outside repo fixture");
+}
+
+#[test]
+fn repo_defaults_contract() {
+    let root = fixture_root();
+    let home_dir = root.join("home");
+    let profile_path = home_dir.join(".sd").join("config.json");
+    write_config(
+        &profile_path,
+        r#"{
+            "version": 1,
+            "repoDefaults": [{
+                "match": "example/*",
+                "values": {"sidequest.root": "profile-root"}
+            }]
+        }"#,
+    );
+
+    let records = run_with_paths(
+        ConfigPaths {
+            home_dir,
+            workspace_root: None,
+            git_root: None,
+            git_system_path: None,
+            git_global_path: None,
+        },
+        &[
+            "repo-defaults".to_owned(),
+            "list".to_owned(),
+            "-p".to_owned(),
+        ],
+    )
+    .required("repo defaults list");
+
+    assert_eq!(
+        records,
+        json!([{
+            "match": "example/*",
+            "key": "sidequest.root",
+            "value": "profile-root",
+            "scope": "profile",
+            "sourcePath": profile_path.to_string_lossy().to_string(),
+        }])
+    );
+
+    fs::remove_dir_all(root).required("remove repo defaults contract directory");
+}
+
+#[test]
+fn repo_defaults_set_contract() {
+    let root = fixture_root();
+    fs::create_dir_all(&root).required("create repo defaults CRUD fixture");
+    let home_dir = root.join("home");
+    let profile_path = home_dir.join(".sd").join("config.json");
+
+    let create_result = run_with_paths(
+        ConfigPaths {
+            home_dir: home_dir.clone(),
+            workspace_root: None,
+            git_root: None,
+            git_system_path: None,
+            git_global_path: None,
+        },
+        &[
+            "repo-defaults".to_owned(),
+            "set".to_owned(),
+            "-p".to_owned(),
+            "example/*".to_owned(),
+            "sidequest.root".to_owned(),
+            "profile-root".to_owned(),
+        ],
+    );
+    let update_result = run_with_paths(
+        ConfigPaths {
+            home_dir,
+            workspace_root: None,
+            git_root: None,
+            git_system_path: None,
+            git_global_path: None,
+        },
+        &[
+            "repo-defaults".to_owned(),
+            "set".to_owned(),
+            "-p".to_owned(),
+            "example/*".to_owned(),
+            "sidequest.setup".to_owned(),
+            "profile-setup".to_owned(),
+        ],
+    );
+    let profile_contents = fs::read_to_string(&profile_path);
+    let cleanup = fs::remove_dir_all(&root);
+
+    let created_records = create_result.required("create repo defaults");
+    let updated_records = update_result.required("update repo defaults");
+    let profile: Value =
+        serde_json::from_str(&profile_contents.required("read repo defaults profile config"))
+            .required("parse repo defaults profile config");
+    cleanup.required("remove repo defaults CRUD fixture");
+
+    assert_eq!(
+        created_records,
+        json!([{
+            "match": "example/*",
+            "key": "sidequest.root",
+            "value": "profile-root",
+            "scope": "profile",
+            "sourcePath": profile_path.to_string_lossy().to_string(),
+        }])
+    );
+    assert_eq!(
+        updated_records,
+        json!([{
+            "match": "example/*",
+            "key": "sidequest.setup",
+            "value": "profile-setup",
+            "scope": "profile",
+            "sourcePath": profile_path.to_string_lossy().to_string(),
+        }])
+    );
+    assert_eq!(
+        profile,
+        json!({
+            "version": 1,
+            "repoDefaults": [{
+                "match": "example/*",
+                "values": {
+                    "sidequest.root": "profile-root",
+                    "sidequest.setup": "profile-setup",
+                },
+            }],
+        })
+    );
+}
+
+#[test]
+fn repo_defaults_invalid_key_contract() {
+    let actual = run_repo_defaults_error(&[
+        "repo-defaults",
+        "set",
+        "-p",
+        "example/*",
+        "user.name",
+        "profile-value",
+    ]);
+
+    assert_eq!(
+        actual,
+        json!({
+            "ok": false,
+            "command": "config",
+            "schemaVersion": 2,
+            "error": "soda: repo defaults cannot set \"user.name\".",
+            "hint": "Allowed repo default keys: sidequest.root, sidequest.setup, sidequest.sparse.",
+        })
+    );
+}
+
+#[test]
+fn repo_defaults_set_usage_envelope_contract() {
+    let actual =
+        run_repo_defaults_error(&["repo-defaults", "set", "-p", "example/*", "sidequest.root"]);
+
+    assert_eq!(
+        actual,
+        json!({
+            "ok": false,
+            "command": "config",
+            "schemaVersion": 2,
+            "error": "Usage: config repo-defaults set -p <match> <key> <value>",
+        })
+    );
+}
+
+#[test]
+fn repo_defaults_unset_usage_envelope_contract() {
+    let actual = run_repo_defaults_error(&["repo-defaults", "unset", "-p", "example/*"]);
+
+    assert_eq!(
+        actual,
+        json!({
+            "ok": false,
+            "command": "config",
+            "schemaVersion": 2,
+            "error": "Usage: config repo-defaults unset -p <match> <key>",
+        })
+    );
+}
+
+#[test]
+fn repo_defaults_remove_usage_envelope_contract() {
+    let actual = run_repo_defaults_error(&["repo-defaults", "remove", "-p"]);
+
+    assert_eq!(
+        actual,
+        json!({
+            "ok": false,
+            "command": "config",
+            "schemaVersion": 2,
+            "error": "Usage: config repo-defaults remove -p <match>",
+        })
+    );
+}
+
+#[test]
+fn repo_defaults_empty_match_error_envelope_contract() {
+    let actual = run_repo_defaults_error(&[
+        "repo-defaults",
+        "set",
+        "-p",
+        "",
+        "sidequest.root",
+        "profile-root",
+    ]);
+
+    assert_eq!(
+        actual,
+        json!({
+            "ok": false,
+            "command": "config",
+            "schemaVersion": 2,
+            "error": "soda: repo default match cannot be empty.",
+        })
+    );
+}
+
+#[test]
+fn repo_defaults_empty_value_error_envelope_contract() {
+    let actual = run_repo_defaults_error(&[
+        "repo-defaults",
+        "set",
+        "-p",
+        "example/*",
+        "sidequest.root",
+        "",
+    ]);
+
+    assert_eq!(
+        actual,
+        json!({
+            "ok": false,
+            "command": "config",
+            "schemaVersion": 2,
+            "error": "soda: repo default sidequest.root cannot be empty.",
+        })
+    );
+}
+
+fn run_repo_defaults_error(args: &[&str]) -> Value {
+    let repository_root = fixture_root();
+    fs::create_dir_all(&repository_root).required("create repo defaults error fixture");
+    let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+    let output = crate::run_config_command(&args, &repository_root, Instant::now());
+    let cleanup = fs::remove_dir_all(&repository_root);
+
+    cleanup.required("remove repo defaults error fixture");
+    assert_eq!(
+        output.exit_code,
+        crate::INVALID_INPUT_EXIT_CODE,
+        "config command output: {}",
+        output.stdout
+    );
+    let mut value: Value =
+        serde_json::from_str(&output.stdout).required("parse config error envelope");
+    value
+        .as_object_mut()
+        .required("get config error envelope object")
+        .remove("timingMs");
+    value
+}
+
+#[test]
+fn repo_defaults_unset_contract() {
+    let root = fixture_root();
+    fs::create_dir_all(&root).required("create repo defaults unset fixture");
+    let home_dir = root.join("home");
+    let profile_dir = home_dir.join(".sd");
+    let profile_path = profile_dir.join("config.json");
+    fs::create_dir_all(&profile_dir).required("create repo defaults profile directory");
+    let initial_profile = serde_json::to_vec_pretty(&json!({
+        "version": 1,
+        "repoDefaults": [{
+            "match": "example/*",
+            "values": {
+                "sidequest.root": "profile-root",
+                "sidequest.setup": "profile-setup",
+            },
+        }],
+    }))
+    .required("serialize repo defaults profile config");
+    fs::write(&profile_path, initial_profile).required("write repo defaults profile config");
+
+    let unset_result = run_with_paths(
+        ConfigPaths {
+            home_dir,
+            workspace_root: None,
+            git_root: None,
+            git_system_path: None,
+            git_global_path: None,
+        },
+        &[
+            "repo-defaults".to_owned(),
+            "unset".to_owned(),
+            "-p".to_owned(),
+            "example/*".to_owned(),
+            "sidequest.root".to_owned(),
+        ],
+    );
+    let profile_contents = fs::read_to_string(&profile_path);
+    let cleanup = fs::remove_dir_all(&root);
+
+    let records = unset_result.required("unset repo defaults");
+    let profile: Value = serde_json::from_str(
+        &profile_contents.required("read repo defaults profile config after unset"),
+    )
+    .required("parse repo defaults profile config after unset");
+    cleanup.required("remove repo defaults unset fixture");
+
+    assert_eq!(
+        records,
+        json!([{
+            "match": "example/*",
+            "key": "sidequest.root",
+            "value": "",
+            "scope": "profile",
+            "sourcePath": profile_path.to_string_lossy().to_string(),
+        }])
+    );
+    assert_eq!(
+        profile,
+        json!({
+            "version": 1,
+            "repoDefaults": [{
+                "match": "example/*",
+                "values": {"sidequest.setup": "profile-setup"},
+            }],
+        })
+    );
+}
+
+#[test]
+fn repo_defaults_unset_removes_empty_entry_contract() {
+    let root = fixture_root();
+    fs::create_dir_all(&root).required("create empty repo defaults unset fixture");
+    let home_dir = root.join("home");
+    let profile_dir = home_dir.join(".sd");
+    let profile_path = profile_dir.join("config.json");
+    fs::create_dir_all(&profile_dir).required("create repo defaults profile directory");
+    let initial_profile = serde_json::to_vec_pretty(&json!({
+        "version": 1,
+        "repoDefaults": [{
+            "match": "example/*",
+            "values": {"sidequest.root": "profile-root"},
+        }],
+    }))
+    .required("serialize repo defaults profile config");
+    fs::write(&profile_path, initial_profile).required("write repo defaults profile config");
+
+    let unset_result = run_with_paths(
+        ConfigPaths {
+            home_dir,
+            workspace_root: None,
+            git_root: None,
+            git_system_path: None,
+            git_global_path: None,
+        },
+        &[
+            "repo-defaults".to_owned(),
+            "unset".to_owned(),
+            "-p".to_owned(),
+            "example/*".to_owned(),
+            "sidequest.root".to_owned(),
+        ],
+    );
+    let profile_contents = fs::read_to_string(&profile_path);
+    let cleanup = fs::remove_dir_all(&root);
+
+    let records = unset_result.required("unset final repo default");
+    let profile: Value = serde_json::from_str(
+        &profile_contents.required("read repo defaults profile config after final unset"),
+    )
+    .required("parse repo defaults profile config after final unset");
+    cleanup.required("remove empty repo defaults unset fixture");
+
+    assert_eq!(
+        records,
+        json!([{
+            "match": "example/*",
+            "key": "sidequest.root",
+            "value": "",
+            "scope": "profile",
+            "sourcePath": profile_path.to_string_lossy().to_string(),
+        }])
+    );
+    assert_eq!(profile, json!({"version": 1}));
+}
+
+#[test]
+fn repo_defaults_remove_contract() {
+    let root = fixture_root();
+    fs::create_dir_all(&root).required("create repo defaults remove fixture");
+    let home_dir = root.join("home");
+    let profile_dir = home_dir.join(".sd");
+    let profile_path = profile_dir.join("config.json");
+    fs::create_dir_all(&profile_dir).required("create repo defaults profile directory");
+    let initial_profile = serde_json::to_vec_pretty(&json!({
+        "version": 1,
+        "repoDefaults": [
+            {
+                "match": "example/*",
+                "values": {"sidequest.root": "profile-root"},
+            },
+            {
+                "match": "other/*",
+                "values": {"sidequest.setup": "other-setup"},
+            },
+        ],
+    }))
+    .required("serialize repo defaults profile config");
+    fs::write(&profile_path, initial_profile).required("write repo defaults profile config");
+
+    let remove_result = run_with_paths(
+        ConfigPaths {
+            home_dir,
+            workspace_root: None,
+            git_root: None,
+            git_system_path: None,
+            git_global_path: None,
+        },
+        &[
+            "repo-defaults".to_owned(),
+            "remove".to_owned(),
+            "-p".to_owned(),
+            "example/*".to_owned(),
+        ],
+    );
+    let profile_contents = fs::read_to_string(&profile_path);
+    let cleanup = fs::remove_dir_all(&root);
+
+    let records = remove_result.required("remove repo defaults");
+    let profile: Value = serde_json::from_str(
+        &profile_contents.required("read repo defaults profile config after remove"),
+    )
+    .required("parse repo defaults profile config after remove");
+    cleanup.required("remove repo defaults remove fixture");
+
+    assert_eq!(
+        records,
+        json!([{
+            "match": "example/*",
+            "action": "removed",
+            "scope": "profile",
+            "sourcePath": profile_path.to_string_lossy().to_string(),
+        }])
+    );
+    assert_eq!(
+        profile,
+        json!({
+            "version": 1,
+            "repoDefaults": [{
+                "match": "other/*",
+                "values": {"sidequest.setup": "other-setup"},
+            }],
+        })
+    );
+}
+
+#[test]
+fn repo_defaults_remove_drops_empty_array_contract() {
+    let root = fixture_root();
+    fs::create_dir_all(&root).required("create final repo defaults remove fixture");
+    let home_dir = root.join("home");
+    let profile_dir = home_dir.join(".sd");
+    let profile_path = profile_dir.join("config.json");
+    fs::create_dir_all(&profile_dir).required("create repo defaults profile directory");
+    let initial_profile = serde_json::to_vec_pretty(&json!({
+        "version": 1,
+        "repoDefaults": [{
+            "match": "example/*",
+            "values": {"sidequest.root": "profile-root"},
+        }],
+    }))
+    .required("serialize repo defaults profile config");
+    fs::write(&profile_path, initial_profile).required("write repo defaults profile config");
+
+    let remove_result = run_with_paths(
+        ConfigPaths {
+            home_dir,
+            workspace_root: None,
+            git_root: None,
+            git_system_path: None,
+            git_global_path: None,
+        },
+        &[
+            "repo-defaults".to_owned(),
+            "remove".to_owned(),
+            "-p".to_owned(),
+            "example/*".to_owned(),
+        ],
+    );
+    let profile_contents = fs::read_to_string(&profile_path);
+    let cleanup = fs::remove_dir_all(&root);
+
+    let records = remove_result.required("remove final repo default");
+    let profile: Value = serde_json::from_str(
+        &profile_contents.required("read repo defaults profile config after final remove"),
+    )
+    .required("parse repo defaults profile config after final remove");
+    cleanup.required("remove final repo defaults fixture");
+
+    assert_eq!(
+        records,
+        json!([{
+            "match": "example/*",
+            "action": "removed",
+            "scope": "profile",
+            "sourcePath": profile_path.to_string_lossy().to_string(),
+        }])
+    );
+    assert_eq!(profile, json!({"version": 1}));
+}
+
+#[test]
+fn duplicate_values_key_matches_json_parse() {
+    let root = fixture_root();
+    let home_dir = root.join("home");
+    let profile_path = home_dir.join(".sd").join("config.json");
+    let root_key = ConfigKey::SidequestRoot.as_str();
+    let setup_key = ConfigKey::SidequestSetup.as_str();
+    let contents = format!(
+        r#"{{
+            "version": 1,
+            "repoDefaults": [{{
+                "match": "example/*",
+                "values": {{
+                    "{root_key}": "first-root",
+                    "{setup_key}": "setup",
+                    "{root_key}": "last-root"
+                }}
+            }}]
+        }}"#
+    );
+    write_config(&profile_path, &contents);
+
+    let result = run_with_paths(
+        ConfigPaths {
+            home_dir,
+            workspace_root: None,
+            git_root: None,
+            git_system_path: None,
+            git_global_path: None,
+        },
+        &[
+            "repo-defaults".to_owned(),
+            "list".to_owned(),
+            "-p".to_owned(),
+        ],
+    );
+
+    let expected = json!([
+        {
+            "match": "example/*",
+            "key": root_key,
+            "value": "last-root",
+            "scope": "profile",
+            "sourcePath": profile_path.to_string_lossy().to_string(),
+        },
+        {
+            "match": "example/*",
+            "key": setup_key,
+            "value": "setup",
+            "scope": "profile",
+            "sourcePath": profile_path.to_string_lossy().to_string(),
+        },
+    ]);
+
+    fs::remove_dir_all(root).required("remove duplicate values contract directory");
+
+    assert_eq!(
+        result.as_ref().ok(),
+        Some(&expected),
+        "duplicate values member semantics must match JSON.parse"
+    );
+}
+
+#[test]
+fn duplicate_repo_defaults_member_matches_json_parse() {
+    let root = fixture_root();
+    let home_dir = root.join("home");
+    let profile_path = home_dir.join(".sd").join("config.json");
+    let root_key = ConfigKey::SidequestRoot.as_str();
+    let contents = format!(
+        r#"{{
+            "version": 1,
+            "repoDefaults": [{{
+                "match": "first/*",
+                "values": {{
+                    "{root_key}": "first-root"
+                }}
+            }}],
+            "repoDefaults": [{{
+                "match": "last/*",
+                "values": {{
+                    "{root_key}": "last-root"
+                }}
+            }}]
+        }}"#
+    );
+    write_config(&profile_path, &contents);
+
+    let result = run_with_paths(
+        ConfigPaths {
+            home_dir,
+            workspace_root: None,
+            git_root: None,
+            git_system_path: None,
+            git_global_path: None,
+        },
+        &[
+            "repo-defaults".to_owned(),
+            "list".to_owned(),
+            "-p".to_owned(),
+        ],
+    );
+    let expected = json!([{
+        "match": "last/*",
+        "key": root_key,
+        "value": "last-root",
+        "scope": "profile",
+        "sourcePath": profile_path.to_string_lossy().to_string(),
+    }]);
+
+    fs::remove_dir_all(root).required("remove duplicate repoDefaults contract directory");
+
+    assert_eq!(
+        result.as_ref().ok(),
+        Some(&expected),
+        "duplicate repoDefaults member semantics must match JSON.parse"
+    );
+}
+
+#[test]
+fn duplicate_repo_default_entry_members_match_json_parse() {
+    let root = fixture_root();
+    let home_dir = root.join("home");
+    let profile_path = home_dir.join(".sd").join("config.json");
+    let root_key = ConfigKey::SidequestRoot.as_str();
+    let contents = format!(
+        r#"{{
+            "version": 1,
+            "repoDefaults": [{{
+                "match": "first/*",
+                "match": "last/*",
+                "values": {{
+                    "{root_key}": "first-root"
+                }},
+                "values": {{
+                    "{root_key}": "last-root"
+                }}
+            }}]
+        }}"#
+    );
+    write_config(&profile_path, &contents);
+
+    let result = run_with_paths(
+        ConfigPaths {
+            home_dir,
+            workspace_root: None,
+            git_root: None,
+            git_system_path: None,
+            git_global_path: None,
+        },
+        &[
+            "repo-defaults".to_owned(),
+            "list".to_owned(),
+            "-p".to_owned(),
+        ],
+    );
+    let expected = json!([{
+        "match": "last/*",
+        "key": root_key,
+        "value": "last-root",
+        "scope": "profile",
+        "sourcePath": profile_path.to_string_lossy().to_string(),
+    }]);
+
+    fs::remove_dir_all(root).required("remove duplicate entry members contract directory");
+
+    assert_eq!(
+        result.as_ref().ok(),
+        Some(&expected),
+        "duplicate repo-default entry member semantics must match JSON.parse"
+    );
+}
+
+#[test]
+fn overwritten_invalid_root_repo_defaults_member_matches_json_parse() {
+    let root = fixture_root();
+    let home_dir = root.join("home");
+    let profile_path = home_dir.join(".sd").join("config.json");
+    let contents = r#"{
+        "version": 1,
+        "repoDefaults": {"invalid": true},
+        "repoDefaults": [{
+            "match": "root/*",
+            "values": {"sidequest.root": "root-value"}
+        }]
+    }"#;
+    write_config(&profile_path, contents);
+
+    let result = run_with_paths(
+        ConfigPaths {
+            home_dir,
+            workspace_root: None,
+            git_root: None,
+            git_system_path: None,
+            git_global_path: None,
+        },
+        &[
+            "repo-defaults".to_owned(),
+            "list".to_owned(),
+            "-p".to_owned(),
+        ],
+    );
+    let expected = json!([{
+        "match": "root/*",
+        "key": "sidequest.root",
+        "value": "root-value",
+        "scope": "profile",
+        "sourcePath": profile_path.to_string_lossy().to_string(),
+    }]);
+
+    fs::remove_dir_all(root).required("remove overwritten root repo defaults directory");
+
+    assert_eq!(
+        result.as_ref().ok(),
+        Some(&expected),
+        "overwritten invalid root repoDefaults member must match JSON.parse"
+    );
+}
+
+#[test]
+fn overwritten_invalid_entry_match_member_matches_json_parse() {
+    let root = fixture_root();
+    let home_dir = root.join("home");
+    let profile_path = home_dir.join(".sd").join("config.json");
+    let contents = r#"{
+        "version": 1,
+        "repoDefaults": [{
+            "match": 42,
+            "match": "entry/*",
+            "values": {"sidequest.root": "entry-value"}
+        }]
+    }"#;
+    write_config(&profile_path, contents);
+
+    let result = run_with_paths(
+        ConfigPaths {
+            home_dir,
+            workspace_root: None,
+            git_root: None,
+            git_system_path: None,
+            git_global_path: None,
+        },
+        &[
+            "repo-defaults".to_owned(),
+            "list".to_owned(),
+            "-p".to_owned(),
+        ],
+    );
+    let expected = json!([{
+        "match": "entry/*",
+        "key": "sidequest.root",
+        "value": "entry-value",
+        "scope": "profile",
+        "sourcePath": profile_path.to_string_lossy().to_string(),
+    }]);
+
+    fs::remove_dir_all(root).required("remove overwritten entry match directory");
+
+    assert_eq!(
+        result.as_ref().ok(),
+        Some(&expected),
+        "overwritten invalid entry match member must match JSON.parse"
+    );
+}
+
+#[test]
+fn overwritten_invalid_entry_values_member_matches_json_parse() {
+    let root = fixture_root();
+    let home_dir = root.join("home");
+    let profile_path = home_dir.join(".sd").join("config.json");
+    let contents = r#"{
+        "version": 1,
+        "repoDefaults": [{
+            "match": "values/*",
+            "values": "invalid",
+            "values": {"sidequest.setup": "values-value"}
+        }]
+    }"#;
+    write_config(&profile_path, contents);
+
+    let result = run_with_paths(
+        ConfigPaths {
+            home_dir,
+            workspace_root: None,
+            git_root: None,
+            git_system_path: None,
+            git_global_path: None,
+        },
+        &[
+            "repo-defaults".to_owned(),
+            "list".to_owned(),
+            "-p".to_owned(),
+        ],
+    );
+    let expected = json!([{
+        "match": "values/*",
+        "key": "sidequest.setup",
+        "value": "values-value",
+        "scope": "profile",
+        "sourcePath": profile_path.to_string_lossy().to_string(),
+    }]);
+
+    fs::remove_dir_all(root).required("remove overwritten entry values directory");
+
+    assert_eq!(
+        result.as_ref().ok(),
+        Some(&expected),
+        "overwritten invalid entry values member must match JSON.parse"
+    );
+}
+
+#[test]
+fn overwritten_invalid_repo_default_value_member_matches_json_parse() {
+    let root = fixture_root();
+    let home_dir = root.join("home");
+    let profile_path = home_dir.join(".sd").join("config.json");
+    let root_key = ConfigKey::SidequestRoot.as_str();
+    let setup_key = ConfigKey::SidequestSetup.as_str();
+    let contents = format!(
+        r#"{{
+            "version": 1,
+            "repoDefaults": [{{
+                "match": "value/*",
+                "values": {{
+                    "{root_key}": 42,
+                    "{root_key}": "last-root",
+                    "{setup_key}": "setup"
+                }}
+            }}]
+        }}"#
+    );
+    write_config(&profile_path, &contents);
+
+    let result = run_with_paths(
+        ConfigPaths {
+            home_dir,
+            workspace_root: None,
+            git_root: None,
+            git_system_path: None,
+            git_global_path: None,
+        },
+        &[
+            "repo-defaults".to_owned(),
+            "list".to_owned(),
+            "-p".to_owned(),
+        ],
+    );
+    let expected = json!([
+        {
+            "match": "value/*",
+            "key": root_key,
+            "value": "last-root",
+            "scope": "profile",
+            "sourcePath": profile_path.to_string_lossy().to_string(),
+        },
+        {
+            "match": "value/*",
+            "key": setup_key,
+            "value": "setup",
+            "scope": "profile",
+            "sourcePath": profile_path.to_string_lossy().to_string(),
+        },
+    ]);
+
+    fs::remove_dir_all(root).required("remove overwritten repo default value directory");
+
+    assert_eq!(
+        result.as_ref().ok(),
+        Some(&expected),
+        "overwritten invalid repo-default value member must match JSON.parse"
+    );
 }

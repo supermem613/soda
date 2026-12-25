@@ -1,6 +1,5 @@
 use super::*;
 use crate::{render, render_at};
-mod config_error_envelope_contract_tests;
 
 use super::{
     attach_lifecycle_hook, classify, is_public_dispatch_command, map_submit_lock_error,

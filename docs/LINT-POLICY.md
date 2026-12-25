@@ -29,13 +29,13 @@ Declarative repository contracts, single-owner write boundaries, golden-registry
 
 - `.lawgiver/laws/golden-guards.dl`: `soda/no-lint-suppression`, `soda/no-ignored-tests`, `soda/single-owner-pending-write`, `soda/single-owner-streams-schema`, `soda/single-owner-config-write`, `soda/single-owner-conflict-write`, `soda/golden-registry-valid`, `soda/no-ci-bypass`.
 - `.lawgiver/laws/contracts.dl`: `soda/single-letter-switches`, `soda/capture-flag-reserved`, `soda/no-production-output`, `soda/no-unchecked-failure`, `soda/no-unsafe-code`, `soda/no-process-spawn`, `soda/no-environment-config`, `soda/no-dynamic-boundary`, `soda/unguarded-platform-api`, `soda/single-letter-skill-switches`.
-- `.lawgiver/laws/style-and-structure.dl`: `soda/no-known-test-doubles`, `soda/no-flake-masking-attr`, `soda/no-flake-masking-nextest`, `soda/colocated-test-modules`, `soda/rust-test-file-names`, `soda/no-public-glob-reexports`, `soda/no-explicit-unit-return`, `soda/module-cycle`, `soda/wide-directory`, `soda/long-file`, `soda/no-untested-law-pack`.
+- `.lawgiver/laws/style-and-structure.dl`: `soda/no-known-test-doubles`, `soda/no-flake-masking-attr`, `soda/no-flake-masking-nextest`, `soda/colocated-test-modules`, `soda/rust-test-file-names`, `soda/no-public-glob-reexports`, `soda/no-explicit-unit-return`, `soda/module-cycle`, `soda/no-untested-law-pack`.
 
 `tools/soda-lints` retains the remaining deep local flow, syntactic, and crate-model lints that are not pure declarative facts:
 
 - `check` / `check-ci`: `no-long-cli-flags` (no exceptions, and the parser-level partner of `soda/single-letter-switches`), `no-native-tree-default-suppression`, `no-selected-tree-accent-bar`.
 - `check-tests` / `check-policy`: `no-direct-test-sleep`, `no-unowned-test-network`, `no-recorder-busy-poll`, `no-flake-masking` (`catch_unwind` assertion retry loops), `no-colliding-test-temp-dir`, `no-tight-wall-clock-test-budget`, `cross-platform-dead-code`.
-- `check-structure`: `tangle`, `field-leak`, `shallow-module`.
+- `check-structure`: `tangle`, `field-leak`. No rule limits file length, directory size, or item count: those limits split code for the rule and not for the reader.
 
 ## Current policy
 
@@ -267,22 +267,15 @@ uses the same `path:line:column: rule: message` format and exits `0` when clean,
 `1` when structural findings exist, and `2` when an input path cannot be read or
 a Rust source file fails to parse.
 
-The profile enforces six structural rules across each crate rooted at `lib.rs`,
+The profile enforces two structural rules across each crate rooted at `lib.rs`,
 `main.rs`, or an explicit input file:
 
 | Rule | What it checks |
 | --- | --- |
-| `module-cycle` | Direct or transitive sibling module cycles under a shared parent module, with a shortest cycle witness and tie symbol. |
-| `tangle` | Strongly connected item groups (`>= 2` items) spanning more than one module, or exceeding 7 mutually dependent items within a single module. `impl` blocks attach to the type's home module so relocating an `impl` cannot hide a tangle. |
+| `tangle` | Strongly connected item groups (`>= 2` items) spanning more than one module. `impl` blocks attach to the type's home module so relocating an `impl` cannot hide a tangle. |
 | `field-leak` | Outside code mutating or invoking a mutating operation on a struct field (or a `&mut self.<field>` getter) while the struct guards other fields with its own methods. Pure data bags (no guarded fields) and read-only queries on immutable `&T` references are exempt. |
-| `shallow-module` | Exposed non-root modules that expose more than 7 non-delegation functions, or expose 1..=7 functions that are all single-expression forwarding wrappers over deeper modules. |
-| `wide-directory` | Directories holding more than 15 Rust entries (`.rs` files plus subdirectories containing Rust files). |
-| `long-file` | Rust files exceeding 2,000 lines. |
 
-Thresholds are measured on `soda`'s production Rust tree (117 production files
-across 7 directories): 6 of 7 directories hold 1..=7 Rust entries (`src/` holds
-101); file lengths sit at p50 = 696, p75 = 1,657, p85 = 2,023, and p90 = 2,500
-lines, so 2,000 lines separates normal modules from oversized outliers.
+`soda/module-cycle` checks sibling module cycles as a Lawgiver law.
 
 Coverage boundaries are explicit: analysis uses `syn` AST parsing without a
 Rust type checker or Cargo metadata expansion. `#[cfg(test)]` modules and items
@@ -291,16 +284,10 @@ cross-crate re-exports are not resolved. `field-leak` tracks local bindings,
 parameters, and `&mut self.<field>` getters within a crate; it treats immutable
 `&T` method calls as reads unless the method is an interior-mutability mutator.
 
-These six rule contracts were cleanly reimplemented in Rust from the published
+These rule contracts were cleanly reimplemented in Rust from the published
 rule descriptions of `https://github.com/deterministic-machines/deslop-please`
 at MIT commit `f678d10d6e6860e70900ceae919e2d769b0a11ae`. No upstream code was
 copied.
-
-The adoption scan of the command above reports 44 findings across the five
-production crates: 18 `long-file`, 15 `field-leak`, 5 `module-cycle`, 4
-`tangle`, 1 `wide-directory`, and 0 `shallow-module` (with 0 findings in
-`tools/soda-lints/src/structure`). Existing code is not refactored or suppressed
-to make the adoption profile pass.
 
 ## Anti-slop provenance and license boundary
 
