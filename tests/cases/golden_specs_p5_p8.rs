@@ -3007,6 +3007,119 @@ mod p8 {
         Ok(())
     }
 
+    /// `-z` means performance capture on every command, and `-w` selects sparse paths.
+    #[test]
+    fn p8_capture_flag_has_one_meaning_and_sidequest_sparse_paths_use_w() -> TestResult {
+        let catalog: Value = serde_json::from_str(include_str!("../../src/schema_catalog.json"))?;
+        for command in catalog["commands"].as_array().ok_or("commands")? {
+            for flag in command["input"]["flags"].as_array().into_iter().flatten() {
+                assert_ne!(flag["name"], "-z", "{} redefines -z", command["path"]);
+            }
+        }
+
+        let fixture = OracleFixture::new("p8-sparse-flag")?;
+        for path in ["src/kept.txt", "docs/kept.txt", "other/skipped.txt"] {
+            let path = fixture.root.join(path);
+            fs::create_dir_all(path.parent().ok_or("parent")?)?;
+            fs::write(path, b"text\n")?;
+        }
+        let (code, stdout, stderr) = fixture.raw(&["submit", "-d", "folders"]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        let children = fixture
+            .base
+            .join("sidequests")
+            .to_string_lossy()
+            .into_owned();
+
+        // The old form must stop before it creates a full checkout, and it must name the new flag.
+        let (code, stdout, _) = fixture.raw(&[
+            "sidequest",
+            "start",
+            "old",
+            "-r",
+            &children,
+            "-s",
+            "off",
+            "-z",
+            "src",
+        ]);
+        assert_ne!(code, 0, "{stdout}");
+        assert!(stdout.contains("-w <path>"), "{stdout}");
+        assert!(!Path::new(&children).join("old").exists());
+
+        let (code, stdout, stderr) = fixture.raw(&[
+            "sidequest",
+            "start",
+            "sparse",
+            "-r",
+            &children,
+            "-s",
+            "off",
+            "-w",
+            "src",
+            "-w",
+            "docs",
+            "-z",
+        ]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        assert!(stderr.contains(".json"), "no performance report: {stderr}");
+        let child = Path::new(&children).join("sparse");
+        assert!(child.join("src/kept.txt").is_file());
+        assert!(child.join("docs/kept.txt").is_file());
+        assert!(!child.join("other").exists());
+        Ok(())
+    }
+
+    /// The documented `-e` must work through the public CLI, which rejects every long flag.
+    #[test]
+    fn p8_sidequest_start_binds_to_an_existing_pr_stream_with_e() -> TestResult {
+        let fixture = OracleFixture::new("p8-existing-stream")?;
+        for args in [
+            &["stream", "create", "review"][..],
+            &["stream", "switch", "default"],
+        ] {
+            let (code, stdout, stderr) = fixture.raw(args);
+            assert_eq!(code, 0, "{stdout}\n{stderr}");
+        }
+        let children = fixture
+            .base
+            .join("sidequests")
+            .to_string_lossy()
+            .into_owned();
+        let start = |name: &str| {
+            fixture.raw(&[
+                "sidequest",
+                "start",
+                name,
+                "-r",
+                &children,
+                "-s",
+                "off",
+                "-e",
+                "review",
+            ])
+        };
+        let (code, stdout, _) = start("unbound");
+        assert_ne!(code, 0, "{stdout}");
+        assert!(
+            stdout.contains("stream review is not PR-backed"),
+            "{stdout}"
+        );
+
+        let streams_path = fixture.root.join(".sd/streams.json");
+        let mut streams: Value = serde_json::from_slice(&fs::read(&streams_path)?)?;
+        streams["streams"]["review"]["remoteBranch"] = "review".into();
+        streams["streams"]["review"]["pr"] =
+            serde_json::json!({ "sourceRef": "refs/heads/review" });
+        fs::write(&streams_path, serde_json::to_vec_pretty(&streams)?)?;
+        let (code, stdout, stderr) = start("bound");
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        let envelope: Value = serde_json::from_str(&stdout)?;
+        assert_eq!(envelope["data"][0]["stream"], "review", "{envelope}");
+        assert!(Path::new(&children).join("bound/tracked.txt").is_file());
+        Ok(())
+    }
+
     #[test]
     fn p8_sidequest_command_captured_in_journal() -> TestResult {
         let fixture = OracleFixture::new("p8-sq-journal")?;

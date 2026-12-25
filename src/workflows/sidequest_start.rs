@@ -587,10 +587,10 @@ fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
                     ));
                 }
             }
-            "--from-stream" => {
+            "-e" => {
                 if from_stream.replace(value.to_owned()).is_some() {
                     return Err(SidequestStartError::Invalid(
-                        "--from-stream may be specified only once".to_owned(),
+                        "-e may be specified only once".to_owned(),
                     ));
                 }
             }
@@ -1401,7 +1401,7 @@ mod tests {
 
         let mut start_args = args("published");
         start_args.extend([
-            "--from-stream".to_owned(),
+            "-e".to_owned(),
             "review".to_owned(),
             "-m".to_owned(),
             "run.host=claude".to_owned(),
