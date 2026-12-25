@@ -612,6 +612,7 @@ fn wait_for_native_ready(
     ready_path: &Path,
     log_path: &Path,
 ) -> Result<Value, String> {
+    let _sample = crate::perf::sample("review:wait-window");
     // 10s accommodates cold Win32 DirectWrite/UI startup while bounding wedged workers.
     const NATIVE_READY_TIMEOUT: Duration = Duration::from_secs(10);
     if let Some(result) = read_native_ready_payload(ready_path, child.id(), log_path)? {
@@ -780,6 +781,7 @@ fn forward_global_config_overrides(command: &mut windows_spawn::Command) {
 
 #[cfg(windows)]
 fn spawn_native_live_worker(working_dir: &Path, source_args: &[String]) -> Result<Value, String> {
+    let _sample = crate::perf::sample("review:start-worker");
     let ready_path = native_ready_path()?;
     let _ready_guard = TempFileGuard::new(ready_path.clone());
     let ready_signal =
@@ -828,6 +830,7 @@ fn spawn_native_captured_worker(
     working_dir: &Path,
     records: &[serde_json::Value],
 ) -> Result<Value, String> {
+    let _sample = crate::perf::sample("review:start-worker");
     let ready_path = native_ready_path()?;
     let _ready_guard = TempFileGuard::new(ready_path.clone());
     let ready_signal =

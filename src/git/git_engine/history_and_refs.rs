@@ -2,16 +2,6 @@ use super::*;
 
 use sha2::{Digest, Sha256};
 
-pub(crate) fn digest_to_hex(digest: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(digest.len() * 2);
-    for &byte in digest {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    out
-}
-
 fn outgoing_blob_hashes(bytes: &[u8], crlf_buf: &mut Vec<u8>) -> (String, Option<String>) {
     let sha256 = digest_to_hex(&Sha256::digest(bytes));
     let crlf_sha256 = if !bytes.contains(&b'\r')
@@ -377,6 +367,7 @@ impl GitRepository {
     }
 
     pub fn rev_list_count(&self, from: Oid, to: Oid) -> Result<usize, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:walk-history");
         self.commit_start(from)?;
         self.commit_start(to)?;
         if from == to {
@@ -400,6 +391,7 @@ impl GitRepository {
     }
 
     pub fn commit_range(&self, from: Oid, to: Oid) -> Result<Vec<Oid>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:walk-history");
         self.commit_start(from)?;
         self.commit_start(to)?;
         if from == to {
@@ -545,6 +537,7 @@ impl GitRepository {
         start: Option<Oid>,
         limit: usize,
     ) -> Result<Vec<GitCommit>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:walk-history");
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -605,6 +598,7 @@ impl GitRepository {
         search: Option<&str>,
         range: Option<std::ops::Range<usize>>,
     ) -> Result<Vec<GitFileHistoryRevision>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:walk-history");
         if search == Some("") {
             return Err(file_history_error("search text must not be empty"));
         }
@@ -826,6 +820,7 @@ impl GitRepository {
         base: Oid,
         tip: Oid,
     ) -> Result<Vec<GitCommit>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:walk-history");
         self.commit_start(base)?;
         self.commit_start(tip)?;
         if base == tip {
@@ -874,6 +869,7 @@ impl GitRepository {
         max_commits: Option<usize>,
         path_filter: Option<&dyn Fn(&str) -> bool>,
     ) -> Result<Vec<OutgoingCommitRecord>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:walk-history");
         self.commit_start(tip)?;
         if max_commits == Some(0) {
             return Ok(Vec::new());
@@ -1175,6 +1171,7 @@ impl GitRepository {
     }
 
     pub fn first_commit(&self) -> Result<Option<Oid>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:walk-history");
         let head = self._repository.head().map_err(|error| {
             if error.code() == ErrorCode::UnbornBranch {
                 unborn_commit_head_error()
@@ -1213,6 +1210,7 @@ impl GitRepository {
     }
 
     pub fn count_commits(&self, start: Option<Oid>) -> Result<usize, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:walk-history");
         let start = match start {
             Some(start) => start,
             None => {
@@ -1246,6 +1244,7 @@ impl GitRepository {
         path: P,
         revision: Option<Oid>,
     ) -> Result<Vec<GitBlameEntry>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:blame");
         let path = path.as_ref();
         let path_string = path
             .to_str()
@@ -1338,6 +1337,7 @@ impl GitRepository {
         revision: Option<Oid>,
         content: &[u8],
     ) -> Result<Vec<GitBlameEntry>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:blame");
         let path = path.as_ref();
         let path_string = path
             .to_str()
@@ -1438,6 +1438,7 @@ impl GitRepository {
         prefix: Option<&str>,
         direct_children_only: bool,
     ) -> Result<Vec<GitTreeEntry>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:list-tree");
         let object = self
             ._repository
             .find_object(commit, None)
@@ -1559,6 +1560,7 @@ impl GitRepository {
         limit: usize,
         search: Option<&str>,
     ) -> Result<Vec<Vec<GitFileHistoryRevision>>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:walk-history");
         if search == Some("") {
             return Err(file_history_error("search text must not be empty"));
         }

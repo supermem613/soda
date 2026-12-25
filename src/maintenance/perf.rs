@@ -19,6 +19,8 @@ struct Phase {
     name: &'static str,
     start_ms: f64,
     duration_ms: f64,
+    /// Time that no child phase explains. A large value shows where a probe is missing.
+    self_ms: f64,
     depth: usize,
     count: u64,
 }
@@ -45,6 +47,24 @@ impl Recorder {
             depth: 0,
             phases: Vec::new(),
             events: Vec::new(),
+        }
+    }
+
+    /// Phases are stored parent first, so the nearest earlier phase one level up is the parent.
+    fn assign_self_times(&mut self) {
+        let mut parents: Vec<usize> = Vec::new();
+        for index in 0..self.phases.len() {
+            let duration = self.phases[index].duration_ms;
+            self.phases[index].self_ms = duration;
+            parents.truncate(self.phases[index].depth);
+            if let Some(parent) = parents.last() {
+                self.phases[*parent].self_ms -= duration;
+            }
+            parents.push(index);
+        }
+        for phase in &mut self.phases {
+            // Keep the microsecond precision of `millis` after the subtractions.
+            phase.self_ms = (phase.self_ms.max(0.0) * 1_000.0).round() / 1_000.0;
         }
     }
 
@@ -116,6 +136,7 @@ fn open(name: &'static str, aggregate: bool) -> Span {
             name,
             start_ms,
             duration_ms: 0.0,
+            self_ms: 0.0,
             depth,
             count: 1,
         });
@@ -250,10 +271,20 @@ impl Capture {
         let started_at_epoch_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_millis() as u64);
+        let mut recorder = Recorder::new(started);
+        // Parsing ends before the capture request is known, so this phase is added here.
+        recorder.phases.push(Phase {
+            name: "runtime:parse-args",
+            start_ms: 0.0,
+            duration_ms: recorder.elapsed_ms(),
+            self_ms: 0.0,
+            depth: 0,
+            count: 1,
+        });
         Some(Self {
             started,
             started_at_epoch_ms,
-            outer: RECORDER.replace(Some(Recorder::new(started))),
+            outer: RECORDER.replace(Some(recorder)),
         })
     }
 
@@ -261,12 +292,18 @@ impl Capture {
     /// command result.
     pub(crate) fn finish(mut self, repo_root: &Path, command: &str, exit_code: u8) -> String {
         let duration_ms = millis(self.started.elapsed().as_nanos());
-        let Some(recorder) = RECORDER.replace(self.outer.take()) else {
+        let Some(mut recorder) = RECORDER.replace(self.outer.take()) else {
             return "soda: performance report not written: capture was lost\n".to_owned();
         };
-        let Some(root) = workspace_root(repo_root).filter(|root| root.is_dir()) else {
-            return "soda: performance report not written: no .sd workspace\n".to_owned();
-        };
+        recorder.assign_self_times();
+        // `clone`, `uninit`, and commands outside a repository have no `.sd` at this point. The
+        // report goes to the temporary directory so that every command can be measured.
+        let directory = workspace_root(repo_root)
+            .filter(|root| root.is_dir())
+            .map_or_else(
+                || std::env::temp_dir().join("soda-perf"),
+                |root| root.join("perf"),
+            );
         let report = Report {
             schema_version: REPORT_SCHEMA_VERSION,
             cli_version: crate::VERSION,
@@ -277,7 +314,7 @@ impl Capture {
             phases: &recorder.phases,
             events: &recorder.events,
         };
-        match write_report(&root.join("perf"), &report) {
+        match write_report(&directory, &report) {
             Ok(path) => format!("{}\n", path.display()),
             Err(error) => format!("soda: performance report not written: {error}\n"),
         }
@@ -324,6 +361,43 @@ mod tests {
             "src"
         ])));
         assert!(!requested(&args(&["submit", "--", "-z"])));
+    }
+
+    #[test]
+    fn self_time_excludes_child_phases() {
+        let mut recorder = Recorder::new(Instant::now());
+        for (name, depth, duration_ms) in [
+            ("root", 0, 10.0),
+            ("first", 1, 6.0),
+            ("leaf", 2, 5.5),
+            ("second", 1, 3.0),
+            ("other", 0, 2.0),
+        ] {
+            recorder.phases.push(super::Phase {
+                name,
+                start_ms: 0.0,
+                duration_ms,
+                self_ms: 0.0,
+                depth,
+                count: 1,
+            });
+        }
+        recorder.assign_self_times();
+        let times = recorder
+            .phases
+            .iter()
+            .map(|phase| (phase.name, phase.self_ms))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            times,
+            vec![
+                ("root", 1.0),
+                ("first", 0.5),
+                ("leaf", 5.5),
+                ("second", 3.0),
+                ("other", 2.0)
+            ]
+        );
     }
 
     #[test]

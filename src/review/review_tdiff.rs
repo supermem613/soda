@@ -142,6 +142,7 @@ pub(crate) fn provider_options_for_request_with_repository(
     working_dir: &Path,
     request: &ReviewTdiffRequest,
 ) -> Result<(ReviewProviderOptions, ReviewActiveSource, GitRepository), ReviewTdiffError> {
+    let _sample = crate::perf::sample("review:load-state");
     let (mut provider_options, initialized, repository) =
         provider_options_with_repository(working_dir)?;
     if let Some(target) = request
@@ -312,6 +313,7 @@ fn render_provider_text_with_repository(
     options: ReviewProviderOptions,
     repository: &GitRepository,
 ) -> Result<String, ReviewTdiffError> {
+    let _sample = crate::perf::sample("review:render");
     let providers = create_review_providers(options);
     let records = providers
         .get_bundle_with_repository(repository)
@@ -337,6 +339,7 @@ fn render_review_text_with_sources(
     records: &[Value],
     sources: &[(String, String)],
 ) -> Result<String, ReviewTdiffError> {
+    let _sample = crate::perf::sample("review:render");
     let mut lines = vec!["sd tdiff".to_owned()];
     for (id, label) in sources {
         lines.push(format!(

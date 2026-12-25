@@ -775,6 +775,7 @@ fn capture_with_verify_state(
     source: &Source<'_>,
     control_path: &Path,
 ) -> Result<(Capture, CaptureVerifyState)> {
+    let _sample = crate::perf::sample("pack:capture");
     let engine = &context.repository;
     let repo = engine.native_repository();
     let (base, head, origin) = resolve_commits(context, source)?;
@@ -1066,6 +1067,7 @@ fn verify_capture_unchanged(
     first: &Capture,
     verify_state: &CaptureVerifyState,
 ) -> Result<bool> {
+    let _sample = crate::perf::sample("pack:verify-unchanged");
     let engine = &context.repository;
     let repo = engine.native_repository();
     let (base, head, origin) = resolve_commits(context, source)?;

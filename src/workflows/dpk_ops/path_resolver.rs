@@ -19,6 +19,7 @@ impl<'repo> PackPathResolver<'repo> {
         repository: &'repo git2::Repository,
         requested_paths: &[String],
     ) -> Result<Self, DpkOpsError> {
+        let _sample = crate::perf::sample("git:list-tree");
         let mut requested_identities = BTreeSet::new();
         let mut requested_prefixes = BTreeSet::new();
         for requested in requested_paths {

@@ -272,6 +272,7 @@ pub fn mutate_global_sidequests<F>(
 where
     F: FnOnce(&mut SidequestRegistry),
 {
+    let _sample = crate::perf::sample("sidequest:save-registry");
     mutate_profile_sidequests(&profile_dir(home_dir), |registry| {
         mutate(registry);
         Ok(())

@@ -413,6 +413,7 @@ fn reserve_sidequest_start(
     worktree_path: &Path,
     reservation: SidequestEntry,
 ) -> Result<(), SidequestStartError> {
+    let _sample = crate::perf::sample("sidequest:reserve");
     let normalized_worktree = crate::interlock::normalize_path(worktree_path);
     try_mutate_global_sidequests(home_dir, |registry| {
         if registry.sidequests.contains_key(name) {
@@ -447,6 +448,7 @@ fn finalize_sidequest_start(
     entry_id: &str,
     entry: SidequestEntry,
 ) -> Result<(), SidequestStartError> {
+    let _sample = crate::perf::sample("sidequest:save-registry");
     try_mutate_global_sidequests(home_dir, |registry| {
         let matches = registry
             .sidequests

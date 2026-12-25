@@ -474,6 +474,7 @@ fn read_remote_info(
     branch: &str,
     stream_binding: Option<(&str, &str)>,
 ) -> Result<RemoteInfo, StatusError> {
+    let _sample = crate::perf::sample("status:remote-info");
     let (remote, remote_branch) = match stream_binding {
         Some((remote, remote_branch)) => (remote.to_owned(), remote_branch.to_owned()),
         None => {
@@ -616,6 +617,7 @@ fn read_native_files(
     pathspecs: Option<&[String]>,
     diagnostics: &mut Vec<String>,
 ) -> Result<(Vec<NativeFile>, Vec<String>, bool), StatusError> {
+    let _sample = crate::perf::sample("git:status");
     let scoped = pathspecs.filter(|specs| !specs.is_empty());
     let mut options = StatusOptions::new();
     options
@@ -793,6 +795,7 @@ fn project_files(
     native_files: &[NativeFile],
     repo_root: &Path,
 ) -> Vec<Value> {
+    let _sample = crate::perf::sample("status:project-files");
     let mut files_by_path = BTreeMap::new();
     let mut suppressed_native_exact = HashSet::new();
     let mut suppressed_native_folded = HashSet::new();
@@ -987,6 +990,7 @@ fn case_collisions(
     files: &[Value],
     index_collision_groups: Vec<(String, BTreeSet<String>)>,
 ) -> Vec<Value> {
+    let _sample = crate::perf::sample("status:case-collisions");
     let mut paths_by_folded = BTreeMap::<String, BTreeSet<String>>::new();
     for file in files {
         if let Some(path) = file["path"].as_str() {

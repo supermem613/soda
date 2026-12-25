@@ -532,3 +532,19 @@ fn dead_soda_sidecar_without_file_identity_fails_closed() {
 
     fs::remove_dir_all(root).required("cleanup");
 }
+
+#[test]
+fn release_detects_an_owner_file_replaced_with_the_same_length() {
+    let root = test_root("same-length-owner");
+    let result = run_guarded_with_guard(&root, fast_options(), |guard| {
+        let original = fs::read_to_string(guard.owner_metadata_path()).required("read owner");
+        let token = guard.owner_token().to_owned();
+        let forged = original.replace(&token, &"0".repeat(token.len()));
+        assert_ne!(forged, original);
+        assert_eq!(forged.len(), original.len());
+        fs::write(guard.owner_metadata_path(), forged).required("replace owner");
+        Ok::<_, &str>(())
+    });
+    assert!(matches!(result, Err(GuardedError::Compromised(_))));
+    fs::remove_dir_all(root).required("cleanup");
+}

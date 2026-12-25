@@ -254,6 +254,7 @@ fn incoming_files_changed(
     ours: Oid,
     theirs: Oid,
 ) -> Result<usize, RemoteSyncError> {
+    let _sample = crate::perf::sample("sync:incoming-files");
     if ours == theirs || repository.is_ancestor(theirs, ours).map_err(git_error)? {
         return Ok(0);
     }
@@ -503,6 +504,7 @@ fn run_pull(
     timestamp: &str,
     options: PullOptions,
 ) -> Result<Value, RemoteSyncError> {
+    let _sample = crate::perf::sample("sync:pull");
     if options.force && !options.fetch_only {
         return force_pull(context, timestamp, &options);
     }
@@ -527,6 +529,7 @@ fn run_push(
     prefetched: Option<&PrefetchedRemoteTip>,
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<Value, RemoteSyncError> {
+    let _sample = crate::perf::sample("sync:push");
     push_core(context, timestamp, &options, prefetched, hook_journal).map(|(outcome, endpoint)| {
         let mut result = if options.preview {
             let mut value = outcome.push_preview_value(&outcome.status);

@@ -127,6 +127,7 @@ fn ancestry_locked(
     reason: Option<&str>,
     timestamp: &str,
 ) -> Result<Value, MergeError> {
+    let _sample = crate::perf::sample("merge:ancestry");
     let reason = reason
         .map(str::trim)
         .filter(|candidate| !candidate.is_empty());
@@ -617,6 +618,7 @@ fn start_locked(
     source: &str,
     force: bool,
 ) -> Result<Value, MergeError> {
+    let _sample = crate::perf::sample("merge:start");
     let paths = WorkspacePaths::new(context.store.workspace_root());
     let transaction_path = paths.merge_transaction_path(&context.worktree);
     if transaction_path.exists() {
@@ -863,6 +865,7 @@ fn continue_merge_locked(
     context: &WorkspaceContext,
     expected_transaction_id: Option<&str>,
 ) -> Result<Value, MergeError> {
+    let _sample = crate::perf::sample("merge:continue");
     let paths = WorkspacePaths::new(context.store.workspace_root());
     let transaction_path = paths.merge_transaction_path(&context.worktree);
     let transaction = read_transaction(&transaction_path)?.ok_or_else(|| {
@@ -1087,6 +1090,7 @@ fn abort_merge_locked(
     context: &WorkspaceContext,
     expected_transaction_id: Option<&str>,
 ) -> Result<Value, MergeError> {
+    let _sample = crate::perf::sample("merge:abort");
     let paths = WorkspacePaths::new(context.store.workspace_root());
     let transaction_path = paths.merge_transaction_path(&context.worktree);
     let transaction = read_transaction(&transaction_path)?.ok_or_else(|| {
@@ -1155,6 +1159,7 @@ fn clear_state(
 }
 
 fn read_transaction(path: &Path) -> Result<Option<MergeTransaction>, MergeError> {
+    let _sample = crate::perf::sample("state:read");
     read_merge_transaction(path).map_err(MergeError::Failed)
 }
 
@@ -1177,6 +1182,7 @@ fn validate_transaction_state(
     transaction: &MergeTransaction,
     store: &conflicts::CarriedConflictStore,
 ) -> Result<(), MergeError> {
+    let _sample = crate::perf::sample("merge:validate");
     validate_transaction_graph(repository, transaction)?;
     let current = parse_oid(&transaction.current_commit, "merge current commit")?;
     let reference = repository
@@ -1362,6 +1368,7 @@ fn prepare_stream_merge_state(
     target_ref: &str,
     commit: Oid,
 ) -> Result<(PathBuf, StreamsState, StreamsState), MergeError> {
+    let _sample = crate::perf::sample("merge:prepare-state");
     let stream_name = target_ref.strip_prefix(STREAM_REF_PREFIX).ok_or_else(|| {
         MergeError::Failed(format!(
             "stream merge target is not a named stream reference: {target_ref}"
@@ -1387,6 +1394,7 @@ fn advance_stream_merge_head(
     previous_state: &StreamsState,
     streams_state: &StreamsState,
 ) -> Result<(), MergeError> {
+    let _sample = crate::perf::sample("merge:advance-head");
     let attached_to_target = context
         .repository
         .info()
@@ -1483,6 +1491,7 @@ fn apply_cached_resolution(
     entry: &ResolutionCacheEntry,
     triple_hash: &str,
 ) -> Result<(), MergeError> {
+    let _sample = crate::perf::sample("merge:reuse-resolution");
     let key = format!("file:{triple_hash}");
     let bytes = entry
         .decoded_resolution(&key)
@@ -1574,6 +1583,7 @@ pub(crate) fn materialize_write(
     bytes: Option<&[u8]>,
     mode: Option<i32>,
 ) -> Result<(), MergeError> {
+    let _sample = crate::perf::sample("file:write");
     #[cfg(not(unix))]
     let _ = mode;
 

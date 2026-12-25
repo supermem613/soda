@@ -25,6 +25,7 @@ pub(super) fn materialization_remove_batch(
     root: &Path,
     paths: &[&Path],
 ) -> Result<(), GitRepositoryError> {
+    let _sample = crate::perf::sample("git:checkout");
     let mut existing = Vec::new();
     for &path in paths {
         match std::fs::symlink_metadata(root.join(path)) {
@@ -72,6 +73,7 @@ impl GitRepository {
         new_target: Oid,
         expected_old: Option<Oid>,
     ) -> Result<GitReference, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:update-ref");
         let reference_name = cas_reference_name(name)?;
         let target = self
             ._repository
@@ -165,6 +167,7 @@ impl GitRepository {
         new_target: Oid,
         expected_old: Option<Oid>,
     ) -> Result<GitReference, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:update-ref");
         let reference_name = cas_reference_name(name)?;
         let target = self
             ._repository
@@ -696,6 +699,7 @@ impl GitRepository {
         target: Oid,
         paths: &[P],
     ) -> Result<(), GitRepositoryError> {
+        let _sample = crate::perf::sample("git:checkout");
         if paths.is_empty() {
             return Ok(());
         }
@@ -809,6 +813,7 @@ impl GitRepository {
     }
 
     pub(super) fn checkout_clean_admission(&self) -> Result<(), GitRepositoryError> {
+        let _sample = crate::perf::sample("git:diff-worktree");
         let admission = Self::discover(&self.info.git_dir)?;
         let odb = admission
             ._repository
@@ -1629,6 +1634,7 @@ impl GitRepository {
         &self,
         paths: &[String],
     ) -> Result<PathBuf, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:unstage-index");
         for path in paths {
             validate_repository_relative_path(Path::new(path))?;
         }
@@ -1785,6 +1791,7 @@ impl GitRepository {
         head: &str,
         ref_name: Option<&str>,
     ) -> Result<(), GitRepositoryError> {
+        let _sample = crate::perf::sample("git:restore-head");
         let oid = Oid::from_str(head).map_err(|error| {
             GitRepositoryError::Head(GitErrorDetails {
                 code: "InvalidObjectId".to_owned(),
@@ -1849,6 +1856,7 @@ impl GitRepository {
         current: &BTreeMap<String, String>,
         restored: &BTreeMap<String, String>,
     ) -> Result<usize, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:update-ref");
         self.validate_stream_refs(restored)?;
         let mut changed = 0;
 

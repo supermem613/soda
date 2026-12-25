@@ -983,6 +983,7 @@ fn pack_records(
     requested_path: &str,
     resolver: &PackPathResolver<'_>,
 ) -> Result<Vec<DpkRecord>, DpkOpsError> {
+    let _sample = crate::perf::sample("pack:collect-files");
     if file.action == "move" {
         let old_workspace = file.moved_from.as_deref().ok_or_else(|| {
             DpkOpsError::Invalid(format!(
@@ -1163,6 +1164,7 @@ fn preflight_apply(
     archive: &DpkArchive,
     force: bool,
 ) -> Result<Vec<ApplyStep>, DpkOpsError> {
+    let _sample = crate::perf::sample("apply:preflight");
     let staged = context
         .repository
         .staged_index_issues()
@@ -1295,6 +1297,7 @@ fn preflight_apply(
 }
 
 fn apply_step(context: &WorkspaceContext, step: &ApplyStep) -> Result<(), WorkspaceStoreError> {
+    let _sample = crate::perf::sample("apply:write-files");
     crate::workspace_paths::ensure_no_symlink_ancestors(&context.repo_root, &step.rel_path)
         .map_err(WorkspaceStoreError::Reconcile)?;
     match step.action {

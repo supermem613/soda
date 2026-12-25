@@ -281,6 +281,7 @@ pub(super) fn record_successful_mutation_with_policy(
         let cleanup_roots = load_and_apply_redo_retention_journal_if_present(history_path)?
             .map(|journal| journal.cleanup_roots)
             .unwrap_or_default();
+        let mut phases = crate::perf::Steps::start("undo:record");
         let applied = persist_successful_mutation_at_path(
             history_path,
             snapshot_root,
@@ -290,6 +291,7 @@ pub(super) fn record_successful_mutation_with_policy(
             retention,
             cleanup_roots,
         )?;
+        phases.next("undo:prune");
         drain_cleanup_roots_with_journal(history_path, snapshot_root, applied)?;
         Ok(())
     })();
@@ -375,6 +377,7 @@ pub fn evict_undo_history(
     history: &mut UndoHistory,
     retention: UndoRetention,
 ) -> Result<Vec<UndoOperation>, UndoError> {
+    let _sample = crate::perf::sample("undo:measure-snapshots");
     let count_keep_from = history.undo.len().saturating_sub(retention.max_entries);
     let floor_keep_from = history.undo.len().saturating_sub(retention.min_entries);
     let mut byte_keep_from = 0;
@@ -647,6 +650,7 @@ pub(super) fn drain_cleanup_roots_with_journal(
     snapshot_root: &Path,
     mut journal: RedoRetentionJournal,
 ) -> Result<(), UndoError> {
+    let _sample = crate::perf::sample("undo:remove-snapshots");
     let journal_path = redo_retention_journal_path(history_path);
     let rebased = rebase_cleanup_roots(snapshot_root, std::mem::take(&mut journal.cleanup_roots))?;
     let validated = validate_cleanup_roots(snapshot_root, &rebased)?;
@@ -941,6 +945,7 @@ pub fn cleanup_snapshot_roots(
     snapshot_root: impl AsRef<Path>,
     cleanup_roots: &[PathBuf],
 ) -> Result<(), UndoError> {
+    let _sample = crate::perf::sample("undo:remove-snapshots");
     let snapshot_root = snapshot_root.as_ref();
     let validated_roots = validate_cleanup_roots(snapshot_root, cleanup_roots)?;
 

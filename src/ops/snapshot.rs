@@ -138,6 +138,7 @@ pub(crate) fn assert_native_ownership_before_context(repo_root: &Path) -> Result
 pub(crate) fn assert_native_ownership_for_repository(
     repository: &crate::git_engine::GitRepository,
 ) -> Result<(), String> {
+    let _sample = crate::perf::sample("runtime:check-ownership");
     let context =
         crate::workspace_init::resolve_diagnostic_repository_context_with_repository(repository)
             .map_err(|error| error.to_string())?;

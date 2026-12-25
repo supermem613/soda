@@ -276,6 +276,7 @@ pub(crate) fn render_non_interactive_preprocessed_at<P: AsRef<Path>>(
 }
 
 pub(crate) fn preflight_public_command(args: &[String], started_at: Instant) -> Option<CliOutput> {
+    let _sample = crate::perf::sample("runtime:preflight");
     if let Some(command) = args.first() {
         let global_text_command = matches!(command.as_str(), "-h" | "-V");
         if !global_text_command && !is_public_dispatch_command(command) {
@@ -1079,6 +1080,7 @@ fn prepare_staged_index_with_repository(
     read_only: bool,
     provided_repository: Option<GitRepository>,
 ) -> Result<(Option<String>, Option<GitRepository>), crate::git_engine::GitRepositoryError> {
+    let _sample = crate::perf::sample("runtime:check-staged-index");
     if args.is_empty()
         || matches!(args[0].as_str(), "-h" | "-V" | "help" | "schema" | "clone")
         || (args[0] == "init" && args.len() > 1)
@@ -1368,6 +1370,7 @@ fn prepare_lifecycle_dispatch(
     repo_root: &Path,
     discovered_repository: Option<&GitRepository>,
 ) -> Result<Option<LifecycleDispatch>, String> {
+    let _sample = crate::perf::sample("hook:prepare");
     if !matches!(command, "pull" | "sync" | "stream") {
         return Ok(None);
     }
@@ -1421,6 +1424,7 @@ fn attach_lifecycle_hook(
     open_repository: Option<&GitRepository>,
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<(Value, Option<crate::hook_protocol::HookResultV1>), String> {
+    let _sample = crate::perf::sample("hook:finish");
     let Some(lifecycle) = lifecycle else {
         return Ok((data.clone(), None));
     };
@@ -1543,6 +1547,7 @@ impl RuntimeJournalCapture {
         started_at: Instant,
         diagnostics: &mut Vec<String>,
     ) -> Option<Self> {
+        let _sample = crate::perf::sample("journal:start");
         let adopted_context = match discovered_repository {
             Some(repository) => {
                 crate::workspace_init::resolve_diagnostic_repository_context_with_repository(
@@ -1646,6 +1651,7 @@ impl RuntimeJournalCapture {
     }
 
     fn finish(mut self, output: &CliOutput, hook_journal: &[JournalLifecycleHook]) -> Vec<String> {
+        let _sample = crate::perf::sample("journal:finish");
         let status = if output.exit_code == SUCCESS_EXIT_CODE {
             JournalStatus::Ok
         } else {
@@ -1797,6 +1803,7 @@ fn success_envelope_with_hook(
     timing_ms: u128,
     hook: Option<&crate::hook_protocol::HookResultV1>,
 ) -> String {
+    let _sample = crate::perf::sample("runtime:write-json");
     let Some(hook) = hook else {
         return success_envelope(command, data, timing_ms);
     };

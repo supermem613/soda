@@ -281,6 +281,7 @@ pub(super) fn build_shelf_archive(
     state: &PendingState,
     source_cl: &str,
 ) -> Result<ShelfArchive, String> {
+    let _sample = crate::perf::sample("shelf:collect-files");
     let changelist = state
         .changelists
         .get(source_cl)
@@ -672,6 +673,7 @@ pub(super) fn verify_shelf_cleanup(
     archive: &ShelfArchive,
     reverted: &[workspace_ops::RevertResult],
 ) -> Result<(), String> {
+    let _sample = crate::perf::sample("shelf:verify");
     let state = context
         .store
         .read("shelf-cleanup-verification")

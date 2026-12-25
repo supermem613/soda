@@ -484,7 +484,9 @@ fn initialize_with_repository(
             if let Some(first_commit) = first_commit {
                 updated.first_commit_sha = Some(first_commit.to_string());
             }
-            updated.last_used = timestamp;
+            if last_used_is_stale(&existing.last_used, &timestamp) {
+                updated.last_used = timestamp;
+            }
             if updated != existing {
                 write_meta_at(&paths, &updated)?;
             }
@@ -509,7 +511,18 @@ fn initialize_with_repository(
     Ok(metadata)
 }
 
+/// WHY: Each metadata write flushes to disk, about 12 ms. One update per day keeps the recency value
+/// without that cost on every command. A value that is not epoch milliseconds always updates.
+fn last_used_is_stale(recorded: &str, now: &str) -> bool {
+    const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
+    match (recorded.parse::<u64>(), now.parse::<u64>()) {
+        (Ok(recorded), Ok(now)) => now.abs_diff(recorded) >= DAY_MS,
+        _ => true,
+    }
+}
+
 fn ensure_workspace_excluded(repository: &GitRepository) -> Result<(), WorkspaceInitError> {
+    let _sample = crate::perf::sample("context:exclude-workspace");
     let path = repository
         .info()
         .common_git_dir
@@ -549,6 +562,7 @@ pub fn initialize_workspace(
     repo_root: impl AsRef<Path>,
     timestamp: impl Into<String>,
 ) -> Result<RepoMeta, WorkspaceInitError> {
+    let _sample = crate::perf::sample("context:initialize-repository");
     initialize(repo_root, timestamp)
 }
 
@@ -636,6 +650,7 @@ pub fn transaction_barrier(
     repo_root: impl AsRef<Path>,
     timestamp: impl Into<String>,
 ) -> Result<(), WorkspaceInitError> {
+    let _sample = crate::perf::sample("runtime:recover");
     cli_workspace_with_transaction_barrier(repo_root, timestamp).map(|_| ())
 }
 
@@ -676,15 +691,19 @@ pub(crate) fn cli_workspace_from_repository(
             message: "the current repository has no worktree".to_owned(),
         }))
     })?;
+    let mut phases = crate::perf::Steps::start("context:initialize");
     initialize_with_repository(&repository, &repo_root, timestamp.clone(), false)?;
+    phases.next("context:identity");
     let paths = paths_for_repository(&repository)?;
     let identity = read_identity_at(&paths)?.ok_or_else(|| stale_workspace(&paths))?;
     let worktree = worktree_name(&repository)?;
     let store = WorkspaceStore::new(paths, &worktree).with_repository(&repo_root);
     let profile_dir = read_optional_profile_dir(store.workspace_root());
+    phases.next("context:sidequest-registry");
     if let Ok(Some(profile_dir)) = profile_dir.as_ref() {
         repair_profile_sidequest_identities(profile_dir, &identity)?;
     }
+    phases.next("context:recover");
     recover_workspace_transactions(&store)?;
     let unsubmit_state = crate::transaction_markers::inspect_unsubmit_transaction(
         &store.unsubmit_transaction_path(),
@@ -698,12 +717,14 @@ pub(crate) fn cli_workspace_from_repository(
         .merge_transaction_path(&worktree)
         .exists()
     {
+        phases.next("context:reconcile-pending");
         // cli_workspace_from_repository discards the returned report, so skip
         // the unused worktree_status() observation pass here.
         store
             .reconcile_state_only(&repository, &timestamp)
             .map_err(|error| WorkspaceInitError::Reconcile(error.to_string()))?;
     }
+    phases.next("context:git-interlock");
     crate::interlock::ensure_git_interlock_with_repository(&repository, &repo_root).map_err(
         |error| WorkspaceInitError::Reconcile(format!("could not repair git interlock: {error}")),
     )?;
@@ -1337,6 +1358,7 @@ fn replace_metadata_document(temporary_path: &Path, path: &Path) -> io::Result<(
 }
 
 fn write_meta_at(paths: &WorkspacePaths, metadata: &RepoMeta) -> Result<(), WorkspaceInitError> {
+    let _sample = crate::perf::sample("state:write");
     let path = paths.meta_path();
     let mut contents = serde_json::to_vec_pretty(metadata).map_err(|source| {
         WorkspaceInitError::Metadata(MetadataError::Serialize {

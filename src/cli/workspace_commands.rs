@@ -1248,6 +1248,7 @@ pub(super) fn looks_like_revision(candidate: &str) -> bool {
 }
 
 pub(super) fn run_reference_transaction_phase(
+    repository: &crate::git_engine::GitRepository,
     repo_root: &Path,
     phase: &str,
     old_oid: &str,
@@ -1255,7 +1256,8 @@ pub(super) fn run_reference_transaction_phase(
     reference: &str,
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<(), String> {
-    let result = crate::hook_protocol::run_guard_hook_result(
+    let result = crate::hook_protocol::run_guard_hook_result_with_repository(
+        repository,
         repo_root,
         "reference-transaction",
         [phase.to_owned()],
@@ -1276,6 +1278,7 @@ pub(super) fn run_reference_transaction_phase(
 }
 
 pub(super) fn reference_transaction_failure_with_abort(
+    repository: &crate::git_engine::GitRepository,
     repo_root: &Path,
     old_oid: &str,
     new_oid: &str,
@@ -1284,6 +1287,7 @@ pub(super) fn reference_transaction_failure_with_abort(
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> String {
     match run_reference_transaction_phase(
+        repository,
         repo_root,
         "aborted",
         old_oid,

@@ -598,6 +598,7 @@ pub(super) fn remove_history_restore_journal(path: &Path) -> Result<(), UndoErro
 }
 
 pub(super) fn remove_redo_retention_journal(path: &Path) -> Result<(), UndoError> {
+    let _sample = crate::perf::sample("undo:remove-journal");
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),

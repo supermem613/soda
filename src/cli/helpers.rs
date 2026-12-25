@@ -132,6 +132,7 @@ pub(super) fn reject_history_target_typed_ownership(
     repo_root: &Path,
     args: &[String],
 ) -> Result<(), CliCommandError> {
+    let _sample = crate::perf::sample("runtime:check-ownership");
     let direction = match args.first().map(String::as_str) {
         Some("undo") => HistoryDirection::Undo,
         Some("redo") => HistoryDirection::Redo,
@@ -516,6 +517,7 @@ pub(super) fn reject_native_typed_ownership_before_context(
     repo_root: &Path,
     allow_resolved_text_revert: bool,
 ) -> Result<(), CliCommandError> {
+    let _sample = crate::perf::sample("runtime:check-ownership");
     let worktrees = WorkspacePaths::from_repo_root(repo_root).worktrees_root();
     let entries = match fs::read_dir(worktrees) {
         Ok(entries) => entries,

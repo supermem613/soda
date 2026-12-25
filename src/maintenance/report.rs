@@ -151,6 +151,7 @@ fn create_report(repo_root: &Path) -> Result<Value, ReportError> {
 }
 
 fn inspect_report(repo_root: &Path, zip: &str) -> Result<Value, ReportError> {
+    let _sample = crate::perf::sample("archive:read");
     let archive_path = resolve_archive_path(repo_root, zip);
     let file = File::open(&archive_path).map_err(|error| {
         ReportError::Failed(format!(
@@ -241,6 +242,7 @@ fn inspect_report(repo_root: &Path, zip: &str) -> Result<Value, ReportError> {
 }
 
 fn collect_journal_entries(root: &Path) -> Result<Vec<JournalEntry>, ReportError> {
+    let _sample = crate::perf::sample("report:collect-journal");
     let directory = match fs::read_dir(root) {
         Ok(directory) => directory,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -412,6 +414,7 @@ fn write_report_archive(
     manifest: &Value,
     journal_entries: &[JournalEntry],
 ) -> Result<(), ReportError> {
+    let _sample = crate::perf::sample("archive:write");
     let file = File::create(output_path).map_err(|error| {
         ReportError::Failed(format!(
             "report cannot create {}: {error}",

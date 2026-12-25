@@ -384,6 +384,7 @@ impl GitRepository {
         next: Oid,
         excluded: &[String],
     ) -> Result<(), GitRepositoryError> {
+        let _sample = crate::perf::sample("git:write-index");
         if previous == next {
             return Ok(());
         }
@@ -675,6 +676,7 @@ impl GitRepository {
         &self,
         tree_id: Oid,
     ) -> Result<(), GitRepositoryError> {
+        let _sample = crate::perf::sample("git:write-index");
         let tree = self
             ._repository
             .find_tree(tree_id)

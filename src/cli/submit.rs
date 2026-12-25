@@ -720,7 +720,8 @@ pub(super) fn run_submit(
             let pre_commit = if preview {
                 None
             } else {
-                crate::hook_protocol::run_guard_hook_result(
+                crate::hook_protocol::run_guard_hook_result_with_repository(
+                    &context.repository,
                     repo_root,
                     "pre-commit",
                     std::iter::empty::<String>(),
@@ -1004,6 +1005,7 @@ pub(super) fn run_submit(
                 .unwrap_or_else(|| git2::Oid::ZERO_SHA1.to_string());
             let new_oid = commit.to_string();
             if let Err(error) = run_reference_transaction_phase(
+                &context.repository,
                 repo_root,
                 "prepared",
                 &old_oid,
@@ -1015,6 +1017,7 @@ pub(super) fn run_submit(
             {
                 return Err(CliCommandError::Failed(
                     reference_transaction_failure_with_abort(
+                        &context.repository,
                         repo_root,
                         &old_oid,
                         &new_oid,
@@ -1032,6 +1035,7 @@ pub(super) fn run_submit(
                 let error = format!("reference-transaction CAS update failed: {error}");
                 return Err(CliCommandError::Failed(
                     reference_transaction_failure_with_abort(
+                        &context.repository,
                         repo_root,
                         &old_oid,
                         &new_oid,
@@ -1069,6 +1073,7 @@ pub(super) fn run_submit(
                             };
                             Err(CliCommandError::Failed(
                                 reference_transaction_failure_with_abort(
+                                    &context.repository,
                                     repo_root,
                                     &old_oid,
                                     &new_oid,
@@ -1086,6 +1091,7 @@ pub(super) fn run_submit(
                                 Ok(current) if current.target == Some(commit) => {
                                     submitted_commit = Some(commit.to_string());
                                     if let Err(hook_error) = run_reference_transaction_phase(
+                                        &context.repository,
                                         repo_root,
                                         "committed",
                                         &old_oid,
@@ -1098,6 +1104,7 @@ pub(super) fn run_submit(
                                 }
                                 Ok(_) => {
                                     if let Err(hook_error) = run_reference_transaction_phase(
+                                        &context.repository,
                                         repo_root,
                                         "aborted",
                                         &old_oid,
@@ -1176,6 +1183,7 @@ pub(super) fn run_submit(
             }
             phases.next("submit:committed-hook");
             if let Err(error) = run_reference_transaction_phase(
+                &context.repository,
                 repo_root,
                 "committed",
                 &old_oid,

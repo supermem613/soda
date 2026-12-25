@@ -195,6 +195,7 @@ fn run_compact(
     args: &[String],
     timestamp: &str,
 ) -> Result<Value, StreamOpsError> {
+    let _sample = crate::perf::sample("stream:compact");
     let options = parse_compact_options(args)?;
     if !options.dry_run && options.reason.is_none() && !options.force {
         return Err(StreamOpsError::Invalid(
@@ -661,6 +662,7 @@ fn run_rewind(
 }
 
 fn rewind_tree_scope(spec: &str) -> (Option<String>, bool) {
+    let _sample = crate::perf::sample("rewind:select-files");
     if spec == "." || spec == "..." {
         return (None, false);
     }
@@ -728,6 +730,7 @@ fn make_repo_relative_spec(spec: &str, prefix: &str) -> Result<String, StreamOps
 }
 
 fn expand_rewind_spec(spec: &str, paths: &[String]) -> Vec<String> {
+    let _sample = crate::perf::sample("rewind:select-files");
     let mut result = paths
         .iter()
         .filter(|path| {
@@ -777,6 +780,7 @@ fn reconcile_rewind_pending(
     head_paths: &BTreeSet<String>,
     timestamp: &str,
 ) -> Result<(), StreamOpsError> {
+    let _sample = crate::perf::sample("rewind:update-pending");
     let already_open = opened_paths(&pending);
     let changelist = pending
         .changelists
@@ -991,6 +995,7 @@ fn expand_clean_path(
     paths: &mut BTreeSet<String>,
     protected_roots: &[String],
 ) -> Result<(), StreamOpsError> {
+    let _sample = crate::perf::sample("clean:select-files");
     let normalized = candidate.replace('\\', "/");
     if protected_path(&normalized, protected_roots) {
         return Ok(());
@@ -1081,6 +1086,7 @@ fn clean_recovery_path(
 }
 
 fn archive_bytes(manifest: &DpkManifest, path: &str) -> Result<Vec<u8>, StreamOpsError> {
+    let _sample = crate::perf::sample("archive:write");
     manifest
         .records
         .iter()
@@ -1108,6 +1114,7 @@ fn collect_cleanable_dirs(
     protected_roots: &[String],
     planned_dirs: &mut BTreeSet<String>,
 ) -> Result<bool, StreamOpsError> {
+    let _sample = crate::perf::sample("clean:scan-directories");
     // Nested Git repositories and worktrees own their own .git entry and must
     // not be entered or pruned by sd clean.
     if !rel_dir.is_empty() && fs::symlink_metadata(absolute_dir.join(".git")).is_ok() {
@@ -1180,6 +1187,7 @@ fn remove_planned_directories(
     repo_root: &Path,
     planned_dirs: &[String],
 ) -> Result<Vec<String>, StreamOpsError> {
+    let _sample = crate::perf::sample("clean:remove-directories");
     let mut ordered = planned_dirs.to_vec();
     ordered.sort_by(|left, right| {
         let left_depth = left.split('/').count();

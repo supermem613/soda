@@ -1113,6 +1113,7 @@ fn resolve_locked(
     mut store: CarriedConflictStore,
     existed: bool,
 ) -> Result<Value, ResolveError> {
+    let _sample = crate::perf::sample("resolve:apply");
     let ResolveExecution {
         repository,
         repo_root,

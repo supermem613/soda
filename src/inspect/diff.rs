@@ -834,6 +834,7 @@ fn render_selected_pending_file(
     repository: &GitRepository,
     selection: PendingSelection<'_>,
 ) -> Result<Option<Vec<Value>>, DiffError> {
+    let _sample = crate::perf::sample("diff:render-file");
     let PendingSelection {
         pending,
         opened_file,
@@ -1415,6 +1416,7 @@ fn render_file(
     changelist: &str,
     projection: DiffProjection,
 ) -> Result<Value, DiffError> {
+    let _sample = crate::perf::sample("diff:render-file");
     let old_path = entry.old_path.as_deref().map(normalize_path);
     let new_path = entry.new_path.as_deref().map(normalize_path);
     let old_bytes = match old_path.as_deref() {
@@ -1595,6 +1597,7 @@ fn native_patch_bodies(
     tree: &git2::Tree<'_>,
     pathspecs: Option<&[&str]>,
 ) -> Result<BTreeMap<String, RenderedPatch>, DiffError> {
+    let _sample = crate::perf::sample("git:diff-worktree");
     let mut options = DiffOptions::new();
     options
         .include_untracked(true)

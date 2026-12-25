@@ -139,6 +139,7 @@ pub(crate) fn checkout_fresh_clone_head_with_threshold(
     trace: Option<Arc<TransportTrace>>,
     min_parallel_files: usize,
 ) -> Result<(), ParallelCheckoutError> {
+    let _sample = crate::perf::sample("git:checkout");
     let Some(workdir) = repository.workdir() else {
         return run_libgit2_checkout_head(repository, trace, None);
     };
@@ -542,6 +543,7 @@ pub(crate) fn try_checkout_selected_index_entries(
     all_entries: &[IndexEntry],
     indices: &[usize],
 ) -> Result<Option<Vec<usize>>, ParallelCheckoutError> {
+    let _sample = crate::perf::sample("git:checkout");
     if indices.len() < PARALLEL_CHECKOUT_MIN_FILES {
         return Ok(None);
     }
@@ -1601,6 +1603,7 @@ fn run_libgit2_checkout_head(
     trace: Option<Arc<TransportTrace>>,
     only_paths: Option<&[String]>,
 ) -> Result<(), ParallelCheckoutError> {
+    let _sample = crate::perf::sample("git:checkout");
     if let Ok(tree) = repository.head().and_then(|head| head.peel_to_tree()) {
         reject_reserved_soda_tree_paths(&tree)?;
     }

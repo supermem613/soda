@@ -245,6 +245,7 @@ fn append_record_inner(
     record: &JournalRecord,
     limits: JournalLimits,
 ) -> io::Result<(String, Option<String>)> {
+    let _sample = crate::perf::sample("journal:append");
     fs::create_dir_all(dir)?;
     let line = serialize_bounded_record(record, limits.output_preview_max_bytes)?;
 
@@ -296,6 +297,7 @@ fn append_record_inner(
 }
 
 pub fn read_records(dir: impl AsRef<Path>, limit: isize) -> JournalReadReport {
+    let _sample = crate::perf::sample("journal:read");
     if limit <= 0 {
         return empty_read_report();
     }
@@ -325,6 +327,7 @@ pub fn read_records(dir: impl AsRef<Path>, limit: isize) -> JournalReadReport {
 }
 
 pub fn read_latest(dir: impl AsRef<Path>) -> JournalLatestReport {
+    let _sample = crate::perf::sample("journal:read");
     let report = read_records(dir, 1);
     JournalLatestReport {
         record: report.records.into_iter().next(),

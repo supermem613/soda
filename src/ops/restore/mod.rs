@@ -206,6 +206,7 @@ fn plan_payload_copy(
     prefix: &str,
     destination_root: &Path,
 ) -> Result<PlannedCopy, SnapshotRestoreError> {
+    let _sample = crate::perf::sample("undo:plan-copy");
     validate_archive_path(&reference.rel)?;
     let relative = reference
         .rel
@@ -234,6 +235,7 @@ fn validate_restore_plan(
     input: &SnapshotRestoreInput<'_>,
     manifest: &crate::undo::SnapshotManifest,
 ) -> Result<ValidatedRestorePlan, SnapshotRestoreError> {
+    let _sample = crate::perf::sample("undo:check-plan");
     for relative in &manifest.deleted_worktree_files {
         validate_archive_path(relative)?;
     }
@@ -292,6 +294,7 @@ fn restore_snapshot_payload_with_manifest(
     manifest: &crate::undo::SnapshotManifest,
     preserve_unscoped_worktree: bool,
 ) -> Result<SnapshotRestoreReport, SnapshotRestoreError> {
+    let _sample = crate::perf::sample("undo:restore-payload");
     if manifest.head.is_none() && manifest.ref_name.is_some() {
         return Err(SnapshotRestoreError::InvalidGitState {
             reason: "a reference name requires a recorded HEAD",
@@ -466,6 +469,7 @@ pub fn restore_history_transaction_with_options(
     input: &SnapshotRestoreInput<'_>,
     preserve_unscoped_worktree: bool,
 ) -> Result<(SnapshotRestoreReport, UndoOperation), HistoryRestoreExecutionError> {
+    let _sample = crate::perf::sample("undo:restore");
     let expected_snapshot = transaction.plan().snapshot_dir.clone();
     if input.snapshot_dir != expected_snapshot {
         return Err(HistoryRestoreExecutionError::SnapshotPathMismatch {
@@ -502,6 +506,7 @@ fn capture_current_drift_snapshot(
     transaction: &HistoryRestoreTransaction,
     input: &SnapshotRestoreInput<'_>,
 ) -> Result<UndoSnapshotRef, HistoryRestoreExecutionError> {
+    let _sample = crate::perf::sample("undo:capture-drift");
     let operation = &transaction.plan().operation;
     let snapshot_dir = snapshot_path(
         input.workspace_root,
@@ -768,6 +773,7 @@ fn stream_refs_from_bytes(
 }
 
 fn copy_bytes(source: &Path, destination: &Path) -> Result<(), SnapshotRestoreError> {
+    let _sample = crate::perf::sample("undo:copy-file");
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
     }
@@ -815,6 +821,7 @@ fn remove_manifest_deletes(
     repo_root: &Path,
     deleted_paths: &[String],
 ) -> Result<usize, SnapshotRestoreError> {
+    let _sample = crate::perf::sample("undo:remove-files");
     let canonical_root =
         fs::canonicalize(repo_root).map_err(|source| io_error(repo_root, source))?;
     let mut removed = 0;

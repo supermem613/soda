@@ -744,6 +744,7 @@ where
     F: Fn() -> Result<R, String> + Sync,
     R: Fn(Oid, &Path) -> Result<Vec<u8>, String>,
 {
+    let _sample = crate::perf::sample("file:copy-tree");
     let mut resolved = vec![None; work_items.len()];
     let worker_count = cow_worker_count(work_items.len());
     if worker_count <= 1 {
@@ -1089,6 +1090,7 @@ fn checkout_selected_entries(
     all_entries: &[IndexEntry],
     indices: &[usize],
 ) -> Result<(), git2::Error> {
+    let _sample = crate::perf::sample("git:checkout");
     if indices.is_empty() {
         return Ok(());
     }

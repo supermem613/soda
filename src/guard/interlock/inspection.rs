@@ -4,6 +4,7 @@ pub(super) fn inspect_repository(
     repository: &GitRepository,
     repo_root: &Path,
 ) -> Result<GitInterlockInspection, GitInterlockError> {
+    let _sample = crate::perf::sample("hook:inspect-interlock");
     let inspection = inspect_repository_hooks(repository, repo_root)?;
     let workspace = WorkspacePaths::from_repo_root(repo_root);
     let metadata_path = workspace.git_interlock_meta_path();
@@ -632,6 +633,7 @@ pub(super) fn publish_hook_generation(
     root: &Path,
     spec: GenerationPublishSpec<'_>,
 ) -> Result<InterlockMetadata, GitInterlockError> {
+    let _sample = crate::perf::sample("hook:write-files");
     let workspace = WorkspacePaths::from_repo_root(root);
     let hooks_root = workspace.git_interlock_hooks_dir();
     require_regular_hook_path(&hooks_root, true)?;

@@ -347,6 +347,7 @@ fn prepare_range_plan(
     repository: &GitRepository,
     old_tip: Oid,
 ) -> Result<RangePlan, UnsubmitError> {
+    let _sample = crate::perf::sample("unsubmit:plan");
     let upstream = repository
         .upstream_reference()
         .map_err(git_error)?
@@ -647,6 +648,7 @@ fn assert_worktree_matches_old_tip(
     transaction: &UnsubmitTransaction,
     old_tip: Oid,
 ) -> Result<(), UnsubmitError> {
+    let _sample = crate::perf::sample("unsubmit:verify-worktree");
     for entry in &transaction.expected {
         let actual = repository
             .read_worktree_bytes(Path::new(&entry.path))
@@ -696,6 +698,7 @@ fn assert_index_matches_old_tip_or_parent(
     old_tip: Oid,
     parent: Oid,
 ) -> Result<(), UnsubmitError> {
+    let _sample = crate::perf::sample("unsubmit:verify-index");
     let actual_tree = repository.write_tree().map_err(git_error)?;
     let old_tip_tree = repository.commit_tree_id(old_tip).map_err(git_error)?;
     if actual_tree == old_tip_tree {
@@ -731,6 +734,7 @@ fn record_pending(
     context: &UnsubmitContext,
     transaction: &UnsubmitTransaction,
 ) -> Result<(), UnsubmitError> {
+    let _sample = crate::perf::sample("unsubmit:record-pending");
     if pending_matches(pending, transaction) {
         return Ok(());
     }

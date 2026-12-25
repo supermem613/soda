@@ -119,6 +119,7 @@ pub fn plan_moves(
     state: &PendingState,
     options: &MoveOptions,
 ) -> Result<MovePlan, MoveError> {
+    let _sample = crate::perf::sample("move:plan");
     let canonical_root = fs::canonicalize(&context.repo_root).map_err(|error| {
         MoveError::Failed(format!("could not resolve repository root: {error}"))
     })?;
@@ -520,6 +521,7 @@ pub fn execute_disk_moves(
     repo_root: &Path,
     plan: &MovePlan,
 ) -> Result<DiskMoveTransaction, DiskMoveFailure> {
+    let _sample = crate::perf::sample("move:rename-files");
     let mut performed_dir_renames: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut performed_file_moves: Vec<PerformedFileMove> = Vec::new();
 
@@ -688,6 +690,7 @@ pub fn apply_pending_moves(
     options: &MoveOptions,
     timestamp: &str,
 ) -> Result<PendingState, MoveError> {
+    let _sample = crate::perf::sample("move:update-pending");
     let head = context
         .repository
         .optional_head_commit()

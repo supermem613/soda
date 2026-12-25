@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) fn journal_structure_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:journal-structure");
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
         Ok(_) => return Check::ok("journal-structure", "not in a repo; skipped"),
@@ -123,6 +124,7 @@ pub(super) fn journal_structure_check(repo_root: &Path, fix: bool) -> Check {
 }
 
 pub(super) fn vdiff_logs_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:vdiff-logs");
     vdiff_logs_check_with_grace(repo_root, fix, UNDO_HYGIENE_GRACE_MS)
 }
 
@@ -222,6 +224,7 @@ pub(super) fn vdiff_logs_check_with_grace(repo_root: &Path, fix: bool, grace_ms:
 }
 
 pub(super) fn resolution_cache_retention_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:resolution-cache-retention");
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
         Ok(_) => return Check::ok("resolution-cache-retention", "not in a repo; skipped"),
@@ -291,6 +294,7 @@ pub(super) fn resolution_cache_retention_check(repo_root: &Path, fix: bool) -> C
 }
 
 pub(super) fn perf_reports_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:perf-reports");
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
         Ok(_) => return Check::ok("perf-reports", "not in a repo; skipped"),
@@ -387,6 +391,7 @@ pub(super) fn perf_reports_check(repo_root: &Path, fix: bool) -> Check {
 }
 
 pub(super) fn stale_opened_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:stale-opened");
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
         Ok(_) => return Check::ok("stale-opened", "not in a repo; skipped"),
@@ -471,6 +476,7 @@ pub(super) fn stale_opened_check(repo_root: &Path, fix: bool) -> Check {
 }
 
 pub(super) fn sidecar_opened_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:sidecar-opened");
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
         Ok(_) => return Check::ok("sidecar-opened", "not a soda workspace; skipped"),
@@ -536,6 +542,7 @@ pub(super) fn sidecar_opened_check(repo_root: &Path, fix: bool) -> Check {
 }
 
 pub(super) fn missing_workspace_opened_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:missing-workspace-opened");
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
         Ok(_) => return Check::ok("missing-workspace-opened", "not a soda workspace; skipped"),
@@ -640,6 +647,7 @@ pub(super) fn missing_workspace_opened_check(repo_root: &Path, fix: bool) -> Che
 }
 
 pub(super) fn index_stat_cache_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:index-stat-cache");
     let context = match repo_context(repo_root) {
         Ok(context) => context,
         Err(_) => return Check::ok("index-stat-cache", "not in a repo; skipped"),
@@ -716,6 +724,7 @@ pub(super) fn index_stat_cache_check(repo_root: &Path, fix: bool) -> Check {
 }
 
 pub(super) fn phantom_dirty_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:phantom-dirty");
     let context = match repo_context(repo_root) {
         Ok(context) => context,
         Err(_) => return Check::ok("phantom-dirty", "not in a repo; skipped"),
@@ -797,6 +806,7 @@ pub(super) fn phantom_dirty_check(repo_root: &Path, fix: bool) -> Check {
 }
 
 pub(super) fn case_collision_check(repo_root: &Path, _fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:case-collision");
     let context = match repo_context(repo_root) {
         Ok(context) => context,
         Err(_) => return Check::ok("case-collision", "not in a repo; skipped"),
@@ -852,6 +862,7 @@ pub(super) fn case_collision_check(repo_root: &Path, _fix: bool) -> Check {
 }
 
 pub(super) fn git_index_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:git-index");
     let context = match repo_context(repo_root) {
         Ok(context) => context,
         Err(_) => return Check::ok("git-index", "not in a repo; skipped"),
@@ -870,6 +881,7 @@ pub(super) fn git_index_check(repo_root: &Path, fix: bool) -> Check {
     }
 
     fn git_index_lock_check(repo_root: &Path, lock_path: &Path, fix: bool) -> Option<Check> {
+        let _sample = crate::perf::sample("doctor:git-index-lock");
         let metadata = match fs::symlink_metadata(lock_path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
@@ -1277,6 +1289,7 @@ pub(super) fn git_index_check(repo_root: &Path, fix: bool) -> Check {
 }
 
 pub(super) fn merge_git_index_check(prefix: Option<Check>, mut current: Check) -> Check {
+    let _sample = crate::perf::sample("doctor:merge-git-index");
     let Some(mut prefix) = prefix else {
         return current;
     };
@@ -1287,6 +1300,7 @@ pub(super) fn merge_git_index_check(prefix: Option<Check>, mut current: Check) -
 }
 
 pub(super) fn ignored_opened_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:ignored-opened");
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
         Ok(_) => return Check::ok("ignored-opened", "not a soda workspace; skipped"),
@@ -1387,6 +1401,7 @@ pub(super) fn git_interlock_check(
     baseline: Option<&Path>,
     backup: Option<&Path>,
 ) -> Check {
+    let _sample = crate::perf::sample("doctor:git-interlock");
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
         Ok(_) => {
@@ -1670,6 +1685,7 @@ fn interlock_issue_check(detail: &str, hint: &str, action: &str, path: &Path) ->
 }
 
 fn empty_managed_hooks_check(repo_root: &Path, fix: bool) -> Option<Check> {
+    let _sample = crate::perf::sample("doctor:empty-managed-hooks");
     let plan = match interlock::inspect_empty_managed_hooks(repo_root) {
         Ok(Some(plan)) => plan,
         Ok(None) => return None,
@@ -1728,6 +1744,7 @@ fn empty_managed_hooks_check(repo_root: &Path, fix: bool) -> Option<Check> {
 }
 
 pub(super) fn semantic_recovery_check(repo_root: &Path, _fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:semantic-recovery");
     if repo_context(repo_root).is_err() {
         return Check::ok("semantic-recovery", "not in a repo; skipped");
     }

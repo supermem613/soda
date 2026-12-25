@@ -778,6 +778,7 @@ struct PruneSidequestInput<'a> {
 }
 
 fn prune_sidequest(input: PruneSidequestInput<'_>) -> Result<&'static str, SidequestFoldError> {
+    let _sample = crate::perf::sample("sidequest:remove");
     let PruneSidequestInput {
         repository,
         stream_ref,
@@ -905,6 +906,7 @@ fn ensure_origin_fold_is_clean(
     from_inside: bool,
     footprint: &[String],
 ) -> Result<(), SidequestFoldError> {
+    let _sample = crate::perf::sample("sidequest:check-clean");
     if !from_inside {
         if footprint.is_empty() {
             return Ok(());
@@ -982,6 +984,7 @@ fn record_refresh(
 }
 
 fn ensure_clean(repository: &GitRepository, name: &str) -> Result<(), SidequestFoldError> {
+    let _sample = crate::perf::sample("sidequest:check-clean");
     let dirty = repository
         .worktree_status()?
         .iter()

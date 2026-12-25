@@ -10,6 +10,7 @@ use crate::git::reference_locks::reference_lock_anchor;
 const DEFAULT_UNOWNED_REFERENCE_LOCK_STALE_AGE: Duration = Duration::from_secs(5 * 60);
 
 pub(super) fn git_reference_locks_check(repo_root: &Path, fix: bool) -> Vec<Check> {
+    let _sample = crate::perf::sample("doctor:git-reference-locks");
     let context = match repo_context(repo_root) {
         Ok(context) => context,
         Err(_) => return Vec::new(),
@@ -59,6 +60,7 @@ fn git_reference_lock_check(
     reference: &str,
     fix: bool,
 ) -> Option<Check> {
+    let _sample = crate::perf::sample("doctor:git-reference-lock");
     if !git2::Reference::is_valid_name(reference) {
         return Some(error_check(
             "git-reference-lock",

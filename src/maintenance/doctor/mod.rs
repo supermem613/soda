@@ -303,6 +303,7 @@ fn fixed_record(
 }
 
 fn ownership_transition_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:ownership-transition");
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
         Ok(_) => return Check::ok("ownership-transition", "not a soda workspace; skipped"),
@@ -474,6 +475,7 @@ fn repository_error_check(name: &'static str, error: GitRepositoryError) -> Chec
 }
 
 fn node_check() -> Check {
+    let _sample = crate::perf::sample("doctor:node");
     Check::ok("node", "not applicable; standalone Rust binary")
 }
 
@@ -858,6 +860,7 @@ fn detached_default_head_check(
     path: &Path,
     fix: bool,
 ) -> Check {
+    let _sample = crate::perf::sample("doctor:detached-default-head");
     let branch = state.get("defaultBranch").and_then(Value::as_str);
     let detail = if fix {
         let repair = branch
@@ -912,6 +915,7 @@ fn detached_default_head_check(
 }
 
 fn profile_sd_structure_check(repo_root: &Path, _fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:profile-sd-structure");
     let profile = match profile_store_path(repo_root) {
         Ok(profile) => profile,
         Err(error) => return error_check("profile-sd-structure", error),
@@ -983,6 +987,7 @@ fn known_workspace_entries() -> BTreeSet<&'static str> {
 }
 
 fn repo_sd_structure_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:repo-sd-structure");
     let context = match repo_context(repo_root) {
         Ok(context) => context,
         Err(_) => return Check::ok("repo-sd-structure", "not in a repo; skipped"),
@@ -1099,6 +1104,7 @@ fn repo_sd_structure_check(repo_root: &Path, fix: bool) -> Check {
 }
 
 fn registered_temp_residue_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:registered-temp-residue");
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
         Ok(_) => {
@@ -1275,6 +1281,7 @@ fn is_process_alive(pid: u32) -> bool {
 }
 
 fn undo_retention_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:undo-retention");
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
         Ok(_) => return Check::ok("undo-retention", "not in a repo; skipped"),
@@ -1349,6 +1356,7 @@ fn undo_retention_check(repo_root: &Path, fix: bool) -> Check {
 }
 
 fn undo_hygiene_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:undo-hygiene");
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
         Ok(_) => return Check::ok("undo-hygiene", "not in a repo; skipped"),

@@ -171,6 +171,7 @@ pub(crate) fn phantom_dirty_paths_for_candidates(
     repository: &GitRepository,
     candidate_paths: &[&str],
 ) -> Result<Vec<String>, ReconcileError> {
+    let _sample = crate::perf::sample("status:check-phantom-edits");
     if candidate_paths.is_empty() {
         return Ok(Vec::new());
     }

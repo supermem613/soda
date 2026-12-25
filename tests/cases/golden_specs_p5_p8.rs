@@ -2889,6 +2889,67 @@ mod p8 {
         Ok(())
     }
 
+    /// Each command family must name its slow step, so a report explains where the time went.
+    #[test]
+    fn p8_performance_capture_names_the_slow_step_of_each_command_family() -> TestResult {
+        let fixture = OracleFixture::new("p8-perf-families")?;
+        // The in-process CLI resolves a relative output path against the test process directory.
+        let archive = fixture
+            .root
+            .join(".sd")
+            .join("out.dpk")
+            .to_string_lossy()
+            .into_owned();
+        fs::write(fixture.root.join("tracked.txt"), b"changed\n")?;
+        for (args, expected) in [
+            (&["status"][..], "git:status"),
+            (&["opened"], "git:status"),
+            (&["diff"], "git:diff-worktree"),
+            (&["tdiff"], "review:render"),
+            (&["history"], "git:walk-history"),
+            (&["annotate", "tracked.txt"], "git:blame"),
+            (&["files", "..."], "git:list-tree"),
+            (&["config", "list"], "config:run"),
+            (&["journal"], "journal:read"),
+            (&["recovery"], "recovery:scan"),
+            (&["doctor"], "doctor:git-index"),
+            (&["hooks", "status"], "hook:inspect-interlock"),
+            (&["sidequest", "list"], "sidequest:load-registry"),
+            (&["pack", "-o", &archive], "archive:write"),
+            (&["shelf", "save"], "shelf:verify"),
+            (&["stream", "create", "topic"], "stream:create"),
+            (&["uninit"], "file:remove-tree"),
+        ] {
+            let mut captured = args.to_vec();
+            captured.push("-Z");
+            let (_, stdout, stderr) = fixture.raw(&captured);
+            let path = stderr
+                .lines()
+                .map(Path::new)
+                .find(|line| {
+                    line.extension()
+                        .is_some_and(|extension| extension == "json")
+                })
+                .ok_or_else(|| format!("{args:?} wrote no report\n{stdout}\n{stderr}"))?;
+            let report: Value = serde_json::from_slice(&fs::read(path)?)?;
+            let phases = report["phases"].as_array().ok_or("phases")?;
+            assert!(
+                phases.iter().any(|phase| phase["name"] == expected),
+                "{args:?} is missing {expected}: {report}"
+            );
+            assert!(
+                phases.iter().all(|phase| phase["selfMs"].is_number()),
+                "{args:?}: {report}"
+            );
+            if args == ["uninit"] {
+                // The command removed `.sd`, so the report must be elsewhere and must not restore it.
+                assert!(!fixture.root.join(".sd").exists());
+                fs::remove_file(path)?;
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn p8_sidequest_command_captured_in_journal() -> TestResult {
         let fixture = OracleFixture::new("p8-sq-journal")?;

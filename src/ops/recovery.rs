@@ -78,6 +78,7 @@ fn parse_path(args: &[String], flag: &str, operation: &str) -> Result<PathBuf, R
 }
 
 fn scan(repo_root: &Path) -> Result<Value, RecoveryError> {
+    let _sample = crate::perf::sample("recovery:scan");
     let (repository, paths, worktree, _) = workspace_context(repo_root)?;
     let worktree_names = list_worktree_names(&paths)?;
 
@@ -423,6 +424,7 @@ fn continue_record(
 }
 
 fn export_state(repo_root: &Path, output: &Path) -> Result<Value, RecoveryError> {
+    let _sample = crate::perf::sample("recovery:export");
     let (repository, paths, worktree, worktree_root) = workspace_context(repo_root)?;
     let workspace_root = paths.root().to_path_buf();
     let main_repo_root = workspace_root.parent().ok_or_else(|| {
@@ -566,6 +568,7 @@ fn pending_worktree_files(
 }
 
 fn write_archive(output: &Path, entries: &[(String, Vec<u8>, bool)]) -> Result<(), RecoveryError> {
+    let _sample = crate::perf::sample("archive:write");
     let file = File::create(output).map_err(|error| failed_write(output, error))?;
     let mut archive = ZipWriter::new(file);
     for (name, data, compress) in entries {
@@ -858,6 +861,7 @@ enum PlannedImportWrite {
 }
 
 fn import_state(repo_root: &Path, input: &Path) -> Result<Value, RecoveryError> {
+    let _sample = crate::perf::sample("archive:read");
     if !input.is_file() {
         return Err(RecoveryError::Invalid(format!(
             "soda: recovery import archive {} does not exist.",

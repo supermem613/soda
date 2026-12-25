@@ -1483,8 +1483,34 @@ pub struct LockGuard {
     lock_key: String,
     owner_token: String,
     owner_record: LockOwnerRecord,
+    owner_stamp: Option<OwnerStamp>,
     file: Option<File>,
     released: bool,
+}
+
+/// Identifies one write of the owner file without opening its contents.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct OwnerStamp {
+    length: u64,
+    modified: SystemTime,
+    created: SystemTime,
+}
+
+impl OwnerStamp {
+    /// WHY: On Windows, the first read of a new file waits about 9 ms for the virus scanner, and
+    /// every lock release paid that cost. NTFS time stamps have 100 ns resolution, so another
+    /// write changes the stamp. Other systems have coarser stamps and no scan, so they always read.
+    fn capture(owner_path: &Path) -> Option<Self> {
+        if !cfg!(windows) {
+            return None;
+        }
+        let metadata = fs::symlink_metadata(owner_path).ok()?;
+        Some(Self {
+            length: metadata.len(),
+            modified: metadata.modified().ok()?,
+            created: metadata.created().ok()?,
+        })
+    }
 }
 
 impl LockGuard {
@@ -1503,6 +1529,7 @@ impl LockGuard {
         resource: &LockResource,
         options: impl Into<LockOptions>,
     ) -> Result<Self, LockError> {
+        let _sample = crate::perf::sample("lock:acquire");
         let options = options.into();
         options.validate()?;
         let lock_file = resource.lock_file().to_path_buf();
@@ -1577,7 +1604,9 @@ impl LockGuard {
                             source,
                         });
                     }
+                    let owner_stamp = OwnerStamp::capture(&owner_path);
                     return Ok(Self {
+                        owner_stamp,
                         lock_dir,
                         lock_file,
                         owner_path,
@@ -1649,6 +1678,7 @@ impl LockGuard {
             });
         }
         self.released = true;
+        let _sample = crate::perf::sample("lock:release");
 
         let verify_result = self.verify_owner();
         let owner_remove_result = if verify_result.is_ok() {
@@ -1693,6 +1723,9 @@ impl LockGuard {
                 lock_dir: self.lock_dir.clone(),
                 reason: "OS file lock handle is no longer held".to_owned(),
             });
+        }
+        if self.owner_stamp.is_some() && self.owner_stamp == OwnerStamp::capture(&self.owner_path) {
+            return Ok(());
         }
         let raw = match fs::read_to_string(&self.owner_path) {
             Ok(raw) => raw,

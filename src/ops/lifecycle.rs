@@ -292,12 +292,14 @@ pub fn uninit(invocation_root: &Path, args: &[String]) -> Result<Value, Lifecycl
         &common_hooks_dir,
         &worktree_hooks_dir,
     )?;
+    let removal = crate::perf::span("file:remove-tree");
     fs::remove_dir_all(&workspace_root).map_err(|error| {
         failed(format!(
             "could not remove workspace {}: {error}",
             workspace_root.display()
         ))
     })?;
+    drop(removal);
     let mut output = json!([{
         "action": "uninitialized",
         "removed": true,
@@ -397,6 +399,7 @@ fn prepare_init_worktree(
     invocation_root: &Path,
     explicit_path: Option<&str>,
 ) -> Result<PreparedInitWorktree, LifecycleError> {
+    let _sample = crate::perf::sample("init:prepare-repository");
     match explicit_path {
         None => {
             let metadata = fs::metadata(invocation_root).map_err(|error| {

@@ -74,6 +74,7 @@ fn load_or_reuse_registry<'a>(
     home_dir: &Path,
     preloaded: Option<&'a SidequestRegistry>,
 ) -> Result<std::borrow::Cow<'a, SidequestRegistry>, SidequestQueryError> {
+    let _sample = crate::perf::sample("sidequest:load-registry");
     match preloaded {
         Some(registry) => Ok(std::borrow::Cow::Borrowed(registry)),
         None => Ok(std::borrow::Cow::Owned(read_global_sidequests(home_dir)?)),
@@ -108,6 +109,7 @@ pub(crate) fn list_for_repository(
     repository: &crate::git_engine::GitRepository,
     home_dir: &Path,
 ) -> Result<Vec<Value>, SidequestQueryError> {
+    let _sample = crate::perf::sample("sidequest:list");
     let registry = read_global_sidequests(home_dir)?;
     if registry.sidequests.is_empty() {
         return Ok(Vec::new());

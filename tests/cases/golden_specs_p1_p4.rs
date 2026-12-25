@@ -615,6 +615,88 @@ fn p1_status_honors_attributes_and_capture_leaves_its_result_unchanged() -> Test
     Ok(())
 }
 
+/// Each metadata write flushes to disk, so `lastUsed` changes at most one time per day.
+#[test]
+fn p1_metadata_is_written_once_per_day_and_not_by_every_command() -> TestResult {
+    let fixture = GoldenFixture::new(&[("tracked.txt", "base\n")])?;
+    fixture.sd_json(&["init"])?;
+    let meta_path = fixture.root.join(".sd").join("meta.json");
+    // The first commands can still fill in repository facts.
+    fixture.sd_json(&["change", "settle"])?;
+    let settled = fs::read(&meta_path)?;
+    fs::write(fixture.root.join("tracked.txt"), "edit\n")?;
+    fixture.sd_json(&["submit", "-d", "same day"])?;
+    assert_eq!(
+        fs::read(&meta_path)?,
+        settled,
+        "a command on the same day must not rewrite metadata"
+    );
+
+    let mut metadata: Value = serde_json::from_slice(&settled)?;
+    let recorded: u64 = metadata["lastUsed"].as_str().ok_or("lastUsed")?.parse()?;
+    let two_days_ago = recorded - 2 * 24 * 60 * 60 * 1_000;
+    metadata["lastUsed"] = two_days_ago.to_string().into();
+    fs::write(&meta_path, serde_json::to_vec_pretty(&metadata)?)?;
+    fixture.sd_json(&["change", "next-day"])?;
+    let refreshed: Value = serde_json::from_slice(&fs::read(&meta_path)?)?;
+    let updated: u64 = refreshed["lastUsed"].as_str().ok_or("lastUsed")?.parse()?;
+    assert!(updated >= recorded, "{refreshed}");
+    assert_eq!(refreshed["repoId"], metadata["repoId"]);
+    Ok(())
+}
+
+/// Capture must name the slow steps of the commands that change history and conflicts.
+#[test]
+fn p2_p3_p4_performance_capture_names_undo_diff_and_merge_steps() -> TestResult {
+    let fixture = GoldenFixture::new(&[("shared.txt", "base\n")])?;
+    fixture.sd_json(&["init"])?;
+    let captured = |args: &[&str], expected: &[&str]| -> TestResult {
+        let mut command = args.to_vec();
+        command.push("-z");
+        let (_, stdout, stderr) = fixture.sd_raw(&command);
+        let path = stderr
+            .lines()
+            .find(|line| line.ends_with(".json"))
+            .ok_or_else(|| format!("{args:?} wrote no report\n{stdout}\n{stderr}"))?;
+        let report: Value = serde_json::from_slice(&fs::read(path)?)?;
+        for name in expected {
+            assert!(
+                report["phases"]
+                    .as_array()
+                    .is_some_and(|phases| phases.iter().any(|phase| phase["name"] == *name)),
+                "{args:?} is missing {name}: {report}"
+            );
+        }
+        Ok(())
+    };
+    fixture.sd_json(&["stream", "create", "theirs"])?;
+    fixture.sd_json(&["stream", "create", "ours"])?;
+    fixture.sd_json(&["stream", "switch", "theirs"])?;
+    fs::write(fixture.root.join("shared.txt"), "theirs\n")?;
+    fixture.sd_json(&["submit", "-d", "theirs"])?;
+    fixture.sd_json(&["stream", "switch", "ours"])?;
+    fs::write(fixture.root.join("shared.txt"), "ours\n")?;
+    captured(&["diff"], &["diff:render-file"])?;
+    fixture.sd_json(&["submit", "-d", "ours"])?;
+
+    captured(&["merge", "theirs"], &["merge:start"])?;
+    captured(&["merge", "abort"], &["merge:abort"])?;
+    fixture.sd_raw(&["merge", "theirs"]);
+    fs::write(fixture.root.join("shared.txt"), "both\n")?;
+    captured(&["resolve", "shared.txt"], &["resolve:apply"])?;
+    captured(&["continue"], &["merge:continue", "merge:advance-head"])?;
+
+    captured(
+        &["move", "shared.txt", "moved.txt"],
+        &["move:rename-files", "undo:record"],
+    )?;
+    let undoable = fixture.sd_json(&["journal", "undoable"])?;
+    let event = undoable["operations"][0]["eventId"]
+        .as_str()
+        .ok_or_else(|| format!("no undoable event: {undoable}"))?;
+    captured(&["undo", event], &["undo:restore"])
+}
+
 #[test]
 fn p1_scoped_opened_and_chunks_reconcile_only_matching_subtree() -> TestResult {
     let fixture = GoldenFixture::new(&[

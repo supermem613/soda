@@ -243,6 +243,7 @@ impl GitRepository {
         &self,
         preserve_staged: bool,
     ) -> Result<(usize, usize), GitRepositoryError> {
+        let _sample = crate::perf::sample("git:refresh-index");
         if self.missing_index_stat_paths()?.is_empty() {
             return Ok((0, 0));
         }
@@ -292,6 +293,7 @@ impl GitRepository {
     pub(crate) fn raw_worktree_status_entries(
         &self,
     ) -> Result<Vec<(String, LibgitStatus)>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:status");
         let mut options = StatusOptions::new();
         options.include_untracked(true).recurse_untracked_dirs(true);
         let fast_repo = self.open_fast_clean_status_repository()?;
@@ -787,6 +789,7 @@ impl GitRepository {
     }
 
     pub(crate) fn staged_index_entries(&self) -> Result<Vec<GitIndexEntry>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:diff-index");
         let mut index = self
             ._repository
             .index()
@@ -900,6 +903,7 @@ impl GitRepository {
         commit: Oid,
         paths: &[&str],
     ) -> Result<BTreeSet<String>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:diff-worktree");
         let worktree = self.info.worktree.as_deref().ok_or_else(|| {
             GitRepositoryError::Status(GitErrorDetails {
                 code: "MissingWorktree".to_owned(),
@@ -1161,6 +1165,7 @@ impl GitRepository {
     pub(crate) fn staged_index_issues(
         &self,
     ) -> Result<Vec<(String, &'static str)>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:status");
         let statuses = self
             ._repository
             .statuses(None)
@@ -1353,6 +1358,7 @@ impl GitRepository {
         path: P,
         target: Oid,
     ) -> Result<(), GitRepositoryError> {
+        let _sample = crate::perf::sample("git:add-worktree");
         let path = path.as_ref();
         let name = validate_worktree_path(path)?;
         self.commit_start(target)?;
@@ -1431,6 +1437,7 @@ impl GitRepository {
         target: Oid,
         sparse_paths: Option<&[&str]>,
     ) -> Result<(crate::worktree_cow::WorktreeCowReport, Self), GitRepositoryError> {
+        let _sample = crate::perf::sample("git:add-worktree");
         let path = path.as_ref();
         let name = validate_worktree_path(path)?;
         let validated_sparse = match sparse_paths {
@@ -1509,6 +1516,7 @@ impl GitRepository {
         path: P,
         target: Oid,
     ) -> Result<(), GitRepositoryError> {
+        let _sample = crate::perf::sample("git:add-worktree");
         let path = path.as_ref();
         let name = validate_worktree_path(path)?;
         self.commit_start(target)?;
@@ -1714,6 +1722,7 @@ impl GitRepository {
     }
 
     pub fn sparse_checkout_set_cone(&self, paths: &[&str]) -> Result<(), GitRepositoryError> {
+        let _sample = crate::perf::sample("git:checkout");
         let paths = validate_sparse_checkout_paths(paths)?;
         let head = self._repository.head().map_err(|error| {
             if error.code() == ErrorCode::UnbornBranch {
@@ -1828,6 +1837,7 @@ fn index_stat_matches_metadata(
 /// Removes non-`.git` entries inside a verified worktree directory in parallel before `libgit2`
 /// prunes the empty worktree root and admin directory.
 fn remove_worktree_contents_parallel(worktree_root: &Path) {
+    let _sample = crate::perf::sample("file:remove-tree");
     let Ok(meta) = std::fs::symlink_metadata(worktree_root) else {
         return;
     };

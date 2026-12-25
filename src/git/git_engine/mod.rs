@@ -1120,6 +1120,7 @@ fn configure_windows_longpaths_defaults(repository: &Repository) -> Result<(), g
 }
 
 pub(crate) fn open_native_repository<P: AsRef<Path>>(path: P) -> Result<Repository, git2::Error> {
+    let _sample = crate::perf::sample("git:open");
     let repository = Repository::open(path)?;
     configure_windows_longpaths_defaults(&repository)?;
     Ok(repository)
@@ -1128,6 +1129,7 @@ pub(crate) fn open_native_repository<P: AsRef<Path>>(path: P) -> Result<Reposito
 pub(crate) fn discover_native_repository<P: AsRef<Path>>(
     path: P,
 ) -> Result<Repository, git2::Error> {
+    let _sample = crate::perf::sample("git:open");
     let repository = Repository::discover(path)?;
     configure_windows_longpaths_defaults(&repository)?;
     Ok(repository)
@@ -1400,6 +1402,7 @@ impl GitRepository {
     }
 
     pub fn connect_origin(&self, url: &str) -> Result<(), GitRepositoryError> {
+        let _sample = crate::perf::sample("git:write-config");
         if url.trim().is_empty() {
             return Err(GitRepositoryError::InvalidInput(GitErrorDetails {
                 code: "EmptyOriginUrl".to_owned(),
@@ -1731,8 +1734,8 @@ mod strict_http;
 mod trees_and_blobs;
 mod worktrees_and_status;
 
+pub(crate) use helpers::digest_to_hex;
 use helpers::*;
-pub(crate) use history_and_refs::digest_to_hex;
 pub use history_and_refs::{OutgoingCommitFile, OutgoingCommitRecord};
 pub(crate) use remotes::PublicationEndpoint;
 use remotes::*;

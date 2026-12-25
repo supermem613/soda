@@ -147,6 +147,7 @@ pub fn resolve_review_source(
     options: &ReviewSourceOptions,
     state: &ReviewSourceState,
 ) -> Option<ResolvedReviewSource> {
+    let _sample = crate::perf::sample("review:resolve-source");
     if target.is_none() {
         if let Some(stream) = options
             .stream

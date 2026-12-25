@@ -256,6 +256,7 @@ fn load_state(
     context: &WorkspaceContext,
     timestamp: &str,
 ) -> Result<LoadedState, StreamError> {
+    let _sample = crate::perf::sample("stream:load-state");
     let path = paths.streams_path();
     let (mut state, mut changed) = match read_streams_state_file(&path) {
         Ok(Some(state)) => {
@@ -770,6 +771,7 @@ pub(crate) fn register_sidequest_stream_with_context(
     name: &str,
     timestamp: &str,
 ) -> Result<String, StreamError> {
+    let _sample = crate::perf::sample("sidequest:create-stream");
     if name == DEFAULT_STREAM || validate_changelist_name(name).is_err() {
         return Err(StreamError::Failed(format!(
             "stream name '{name}' is not valid for a sidequest"
@@ -825,6 +827,7 @@ pub(crate) fn register_sidequest_worktree_with_context(
     name: &str,
     timestamp: &str,
 ) -> Result<(), StreamError> {
+    let _sample = crate::perf::sample("sidequest:register-worktree");
     if child.info().common_git_dir != context.repository.info().common_git_dir
         || child.info().git_dir == child.info().common_git_dir
         || !child.info().detached
@@ -996,6 +999,7 @@ fn refuse_opened_switch(
     target: Oid,
     name: &str,
 ) -> Result<(), StreamError> {
+    let _sample = crate::perf::sample("stream:check-opened");
     if current == target {
         return Ok(());
     }
@@ -1022,6 +1026,7 @@ fn list_streams(
     context: &WorkspaceContext,
     _timestamp: &str,
 ) -> Result<Value, StreamError> {
+    let _sample = crate::perf::sample("stream:list");
     let current = current_stream(&loaded.state, &context.worktree)?;
     let mut names: Vec<&String> = loaded.state.streams.keys().collect();
     names.sort_by(|left, right| {
@@ -1057,6 +1062,7 @@ fn create_stream(
     name: &str,
     timestamp: &str,
 ) -> Result<Value, StreamError> {
+    let _sample = crate::perf::sample("stream:create");
     if name == DEFAULT_STREAM || loaded.state.streams.contains_key(name) {
         return Err(StreamError::Failed(format!("stream {name} already exists")));
     }
@@ -1118,6 +1124,7 @@ fn switch_stream(
     timestamp: &str,
     action: &str,
 ) -> Result<Value, StreamError> {
+    let _sample = crate::perf::sample("stream:switch");
     let target = if name == DEFAULT_STREAM {
         let branch = default_branch(&loaded.state, &context.repository)?;
         branch_target(&context.repository, &branch)?
@@ -1175,6 +1182,7 @@ fn delete_stream(
     name: &str,
     timestamp: &str,
 ) -> Result<Value, StreamError> {
+    let _sample = crate::perf::sample("stream:delete");
     if name == DEFAULT_STREAM {
         return Err(StreamError::Failed(
             "the default stream cannot be deleted".to_owned(),

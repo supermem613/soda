@@ -596,11 +596,16 @@ pub struct LenientRead<T> {
     pub warning: Option<String>,
 }
 
+fn read_state_text(path: &Path) -> io::Result<String> {
+    let _sample = crate::perf::sample("state:read");
+    fs::read_to_string(path)
+}
+
 pub fn read_json_strict<T: DeserializeOwned>(
     path: &Path,
     fallback: T,
 ) -> Result<(T, bool), SidecarError> {
-    let text = match fs::read_to_string(path) {
+    let text = match read_state_text(path) {
         Ok(text) => text,
         Err(source) if source.kind() == io::ErrorKind::NotFound => {
             return Ok((fallback, false));
@@ -633,7 +638,7 @@ pub fn parse_json_value<T: DeserializeOwned>(
 }
 
 pub fn read_json_lenient<T: DeserializeOwned>(path: &Path, fallback: T) -> LenientRead<T> {
-    let text = match fs::read_to_string(path) {
+    let text = match read_state_text(path) {
         Ok(text) => text,
         Err(source) if source.kind() == io::ErrorKind::NotFound => {
             return LenientRead {
@@ -681,6 +686,7 @@ pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), Sid
 }
 
 pub fn write_bytes_atomic(path: &Path, contents: &[u8]) -> Result<(), SidecarError> {
+    let _sample = crate::perf::sample("state:write");
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -1172,7 +1178,7 @@ pub fn read_pending(
 }
 
 pub(crate) fn inspect_legacy_pending_version(path: &Path) -> Result<Option<u32>, SidecarError> {
-    let text = match fs::read_to_string(path) {
+    let text = match read_state_text(path) {
         Ok(text) => text,
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(source) => {
@@ -1211,7 +1217,7 @@ pub(crate) fn inspect_legacy_pending_version(path: &Path) -> Result<Option<u32>,
 }
 
 pub(crate) fn migrate_legacy_pending_for_doctor(path: &Path) -> Result<bool, SidecarError> {
-    let text = match fs::read_to_string(path) {
+    let text = match read_state_text(path) {
         Ok(text) => text,
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(source) => {

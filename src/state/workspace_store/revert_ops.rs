@@ -93,6 +93,7 @@ impl WorkspaceStore {
         timestamp: &str,
         repository: &GitRepository,
     ) -> Result<Vec<workspace_ops::RevertResult>, WorkspaceStoreError> {
+        let _sample = crate::perf::sample("shelf:revert-files");
         self.revert_opened_files_with_options_and_repository(
             RevertRequest {
                 repo_root,
@@ -167,6 +168,7 @@ impl WorkspaceStore {
     where
         F: FnOnce(&Path, &PendingState) -> Result<(), SidecarError>,
     {
+        let _sample = crate::perf::sample("revert:restore-files");
         let RevertRequest {
             repo_root,
             paths,

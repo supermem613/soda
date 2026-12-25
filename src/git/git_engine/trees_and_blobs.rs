@@ -806,6 +806,7 @@ pub(super) fn diff_trees_exact(
 
 impl GitRepository {
     pub fn list_tree(&self, commit: Oid) -> Result<Vec<GitTreeEntry>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:list-tree");
         let object = self
             ._repository
             .find_object(commit, None)
@@ -857,6 +858,7 @@ impl GitRepository {
         &self,
         include_ignored: bool,
     ) -> Result<Vec<String>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:status");
         let mut options = StatusOptions::new();
         options
             .include_untracked(true)
@@ -1069,6 +1071,7 @@ impl GitRepository {
     }
 
     pub fn commit_name_status(&self, oid: Oid) -> Result<Vec<u8>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:diff-trees");
         let commit = self.commit_start(oid)?;
         let new_tree = commit
             .tree()
@@ -1116,6 +1119,7 @@ impl GitRepository {
         pathspecs: &[String],
         disable_pathspec_match: bool,
     ) -> Result<Vec<GitDiffEntry>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:diff-worktree");
         let commit = self.commit_start(start)?;
         let tree = commit
             .tree()
@@ -1275,6 +1279,7 @@ impl GitRepository {
         base: Oid,
         head: Oid,
     ) -> Result<Vec<GitObjectEntry>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:walk-history");
         self.commit_start(base)?;
         self.commit_start(head)?;
 

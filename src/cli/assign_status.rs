@@ -64,6 +64,7 @@ impl AssignStatusSnapshot {
         context: &WorkspaceContext,
         pathspecs: Option<&[String]>,
     ) -> Result<Self, CliCommandError> {
+        let _sample = crate::perf::sample("git:status");
         let scoped = pathspecs.filter(|specs| !specs.is_empty());
         let mut options = StatusOptions::new();
         options
@@ -183,6 +184,7 @@ pub(super) fn repo_may_have_deleted_tracked_files(
 }
 
 fn compute_repo_may_have_deleted_tracked_files(context: &WorkspaceContext) -> bool {
+    let _sample = crate::perf::sample("git:diff-index");
     // WHY: A native move (WT_RENAMED or INDEX_RENAMED) requires at least one deleted tracked file.
     // Proving zero INDEX_DELETED (in-memory tree-to-index diff) and zero WT_DELETED (one read_dir
     // per unique index parent dir) avoids a full-repo libgit2 status + content re-hash scan.

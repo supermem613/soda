@@ -28,6 +28,7 @@ pub(super) struct ConfigPaths {
 }
 
 pub fn run_cli(repo_root: &Path, args: &[String]) -> Result<Value, ConfigCommandError> {
+    let _sample = crate::perf::sample("config:run");
     let parsed = parse_args(args)?;
     let workspace_required = parsed.operation == "migrate"
         || parsed.scope == Some(ConfigScopeArg::Workspace)

@@ -1207,6 +1207,7 @@ fn manifest_bytes(baseline: &Path, state: &CapturedState) -> Result<Vec<u8>, Str
 }
 
 fn write_backup(path: &Path, baseline: &Path, state: &CapturedState) -> Result<(), String> {
+    let _sample = crate::perf::sample("archive:write");
     let file = OpenOptions::new().write(true).create_new(true).open(path).map_err(|error| {
         format!("could not create new external backup {} (existing files are never overwritten): {error}", path.display())
     })?;
@@ -1244,6 +1245,7 @@ fn write_backup(path: &Path, baseline: &Path, state: &CapturedState) -> Result<(
 }
 
 fn verify_backup(path: &Path, baseline: &Path, state: &CapturedState) -> Result<(), String> {
+    let _sample = crate::perf::sample("archive:read");
     let file = File::open(path)
         .map_err(|error| format!("could not reopen backup {}: {error}", path.display()))?;
     let mut archive = zip::ZipArchive::new(file)
