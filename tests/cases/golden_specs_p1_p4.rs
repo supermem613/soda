@@ -2575,3 +2575,143 @@ fn p1_p3_p4_command_handlers_accept_only_single_letter_switches(
     fs::remove_dir_all(&root)?;
     Ok(())
 }
+
+/// Reads the owner of each hunk as `(changelist, first line)`.
+fn hunk_owners(fixture: &GoldenFixture) -> TestResult<Vec<(String, u64)>> {
+    let chunks = fixture.sd_json(&["chunks", "tracked.txt"])?;
+    Ok(chunks
+        .as_array()
+        .ok_or("chunks must return a list")?
+        .iter()
+        .map(|chunk| {
+            (
+                chunk["cl"].as_str().unwrap_or_default().to_owned(),
+                chunk["worktreeStart"].as_u64().unwrap_or_default(),
+            )
+        })
+        .collect())
+}
+
+fn submitted_count(fixture: &GoldenFixture) -> TestResult<usize> {
+    let history = fixture.sd_json(&["history"])?;
+    Ok(history["submitted"]
+        .as_array()
+        .ok_or("history must list submitted changes")?
+        .len())
+}
+
+fn head_text(fixture: &GoldenFixture) -> TestResult<String> {
+    let printed = fixture.sd_json(&["print", "tracked.txt@HEAD"])?;
+    Ok(printed[0]["content"]
+        .as_str()
+        .ok_or("print must return content")?
+        .replace("\r\n", "\n"))
+}
+
+/// A submit moves HEAD, so the diff can cut the hunks of other changelists in a new way. They
+/// must keep their owner although no byte in the worktree changed.
+#[test]
+fn p2_submit_keeps_the_hunks_of_other_changelists() -> TestResult {
+    let fixture = GoldenFixture::new(&[("tracked.txt", "1\n2\n3\n4\n5\n6\n7\n8\n")])?;
+    fixture.sd_json(&["init"])?;
+    let work = "1\nnew\n2\n3\nsame\n4\n5\n6\nsame\n7\n8 end\n";
+    fixture.write("tracked.txt", work)?;
+    for (name, line) in [("one", 2), ("two", 5), ("three", 9)] {
+        fixture.sd_json(&["chunk", "-c", name, &format!("tracked.txt:{line}-{line}")])?;
+    }
+    fixture.sd_json(&["submit", "-c", "one", "-d", "one"])?;
+    let owned = |name: &str, line| (name.to_owned(), line);
+    assert_eq!(
+        hunk_owners(&fixture)?,
+        [owned("two", 5), owned("three", 9), owned("default", 11)]
+    );
+    fixture.sd_json(&["submit", "-c", "three", "-d", "three"])?;
+    assert_eq!(head_text(&fixture)?, "1\nnew\n2\n3\n4\n5\n6\nsame\n7\n8\n");
+    assert_eq!(
+        hunk_owners(&fixture)?,
+        [owned("two", 5), owned("default", 11)]
+    );
+    fixture.sd_json(&["submit", "-c", "two", "-d", "two"])?;
+    assert_eq!(hunk_owners(&fixture)?, [owned("default", 11)]);
+    fixture.sd_json(&["submit", "-d", "rest"])?;
+    assert_eq!(head_text(&fixture)?, work);
+    Ok(())
+}
+
+/// A submit must publish all lines of its changelist or change nothing.
+#[test]
+fn p2_submit_refuses_edited_or_missing_lines_instead_of_reporting_success() -> TestResult {
+    let fixture = GoldenFixture::new(&[("tracked.txt", "1\n2\n3\n4\n5\n6\n7\n8\n")])?;
+    fixture.sd_json(&["init"])?;
+    fixture.write("tracked.txt", "1\nB\n3\n4\n5\n6\nG\n8\n")?;
+    fixture.sd_json(&["chunk", "-c", "one", "tracked.txt:2-2"])?;
+    fixture.sd_json(&["chunk", "-c", "two", "tracked.txt:7-7"])?;
+    let commits = submitted_count(&fixture)?;
+
+    let (code, error, _) = fixture.sd_raw(&["submit", "-d", "nothing"]);
+    assert_ne!(
+        code, 0,
+        "default owns no line, so this must not make an empty commit"
+    );
+    assert!(error.contains("owns no changed lines"), "{error}");
+
+    let work = "1\nB\nB2\n3\n4\n5\n6\nG\n8\n";
+    fixture.write("tracked.txt", work)?;
+    for args in [
+        &["submit", "-c", "one", "-d", "one"][..],
+        &["submit", "-d", "rest"][..],
+    ] {
+        let (code, error, _) = fixture.sd_raw(args);
+        assert_ne!(code, 0, "{args:?}");
+        assert!(error.contains("2-3 (one)"), "must name the lines: {error}");
+        assert!(
+            error.contains("sd chunk -c"),
+            "must name the repair: {error}"
+        );
+    }
+    assert_eq!(
+        submitted_count(&fixture)?,
+        commits,
+        "a refusal must not commit"
+    );
+    let opened = fixture.sd_json(&["opened"])?;
+    assert!(
+        opened["diagnostics"].to_string().contains("2-3 (one)"),
+        "opened must warn before the submit: {opened}"
+    );
+
+    fixture.sd_json(&["submit", "-c", "two", "-d", "two"])?;
+    let (code, _, _) = fixture.sd_raw(&["submit", "-c", "one", "-d", "one"]);
+    assert_ne!(
+        code, 0,
+        "the claim must survive a submit of another changelist"
+    );
+
+    fixture.sd_json(&["chunk", "-c", "one", "tracked.txt:2-3"])?;
+    assert_eq!(
+        fixture.sd_json(&["opened"])?["diagnostics"],
+        serde_json::json!([]),
+        "the repair must clear the warning"
+    );
+    fixture.sd_json(&["submit", "-c", "one", "-d", "one"])?;
+    assert_eq!(head_text(&fixture)?, work);
+    assert_eq!(submitted_count(&fixture)?, commits + 2);
+    Ok(())
+}
+
+/// Releasing an edited hunk gives it to default and ends the claim of its old changelist.
+#[test]
+fn p2_released_edited_hunk_belongs_to_default() -> TestResult {
+    let fixture = GoldenFixture::new(&[("tracked.txt", "1\n2\n3\n4\n5\n6\n7\n8\n")])?;
+    fixture.sd_json(&["init"])?;
+    fixture.write("tracked.txt", "1\nB\n3\n4\n5\n6\nG\n8\n")?;
+    fixture.sd_json(&["chunk", "-c", "one", "tracked.txt:2-2"])?;
+    fixture.sd_json(&["chunk", "-c", "two", "tracked.txt:7-7"])?;
+    fixture.write("tracked.txt", "1\nB\nC\n4\n5\n6\nG\n8\n")?;
+    assert_ne!(fixture.sd_raw(&["submit", "-d", "blocked"]).0, 0);
+    fixture.sd_json(&["chunk", "-d", "tracked.txt:2-3"])?;
+    fixture.sd_json(&["submit", "-d", "released"])?;
+    assert_eq!(head_text(&fixture)?, "1\nB\nC\n4\n5\n6\n7\n8\n");
+    assert_eq!(hunk_owners(&fixture)?, [("two".to_owned(), 7)]);
+    Ok(())
+}

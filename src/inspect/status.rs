@@ -171,6 +171,10 @@ pub(crate) fn read_opened_status_scoped(
         &mut native_diagnostics,
     )?;
     diagnostics.extend(native_diagnostics);
+    diagnostics.extend(
+        crate::workspace_ops::edited_chunk_warnings(pending, discovered)
+            .map_err(|error| StatusError::Failed(error.to_string()))?,
+    );
     let files = project_files(pending, &native_files, &repo_root);
     let carried = crate::conflicts::read_carried_conflicts(&workspace.conflicts_path(worktree))
         .map_err(|error| StatusError::Failed(error.to_string()))?;
@@ -263,6 +267,10 @@ fn run_internal(
         }
     }
     diagnostics.extend(native_diagnostics);
+    diagnostics.extend(
+        crate::workspace_ops::edited_chunk_warnings(&pending, discovered)
+            .map_err(|error| StatusError::Failed(error.to_string()))?,
+    );
     let head = repo_info.head.clone().unwrap_or_default();
     let branch = repo_info
         .head_name

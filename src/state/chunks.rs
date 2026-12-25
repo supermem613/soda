@@ -814,7 +814,7 @@ struct ChangeSegmentRef<'a> {
     new_lines: &'a [Vec<u8>],
 }
 
-fn match_assignments_to_segments(
+pub(crate) fn match_assignments_to_segments(
     segments: &[DiffSegment],
     assignments: &[ChunkAssignment],
 ) -> (Vec<ResolvedChunkOwner>, Vec<ChunkAssignment>) {

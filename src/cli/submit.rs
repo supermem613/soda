@@ -758,6 +758,8 @@ pub(super) fn run_submit(
             let mut deleted_paths = Vec::new();
             let mut submitted_worktree_stats = std::collections::HashMap::new();
             let mut clean_session = context.repository.worktree_clean_session();
+            let mut carried_ownership = BTreeMap::new();
+            let mut unchanged_targets = 0;
             for target in &targets {
                 let path = PathBuf::from(git_relative_path(
                     repo_root,
@@ -787,6 +789,7 @@ pub(super) fn run_submit(
                     repo_root,
                     target.file.head_workspace_path(),
                 ));
+                let mut split_file = None;
                 let contents = if matches!(target.file.action.as_str(), "edit" | "move") {
                     if let Some(checkpoint) = state
                         .ownership
@@ -880,13 +883,22 @@ pub(super) fn run_submit(
                                     target.file.workspace_path
                                 ))
                             })?;
-                        crate::chunks::materialize_with_ownership(
+                        let owned = crate::workspace_ops::chunk_carry::materialize_owned(
                             &head_form,
                             &worktree,
                             &assignments,
                             changelist,
                             DEFAULT_CHANGELIST,
                         )
+                        .map_err(|hunks| {
+                            CliCommandError::Failed(crate::workspace_ops::chunk_carry::edited_hunks_message(
+                                &format!("cannot submit changelist '{changelist}'"),
+                                &target.file.workspace_path,
+                                &hunks,
+                            ))
+                        })?;
+                        split_file = Some((head_form, worktree, assignments));
+                        owned
                     }
                     }
                 } else {
@@ -923,6 +935,43 @@ pub(super) fn run_submit(
                 let cleaned = clean_session
                     .clean_worktree_form(&path, &contents)
                     .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                if let Some((head_form, worktree, assignments)) = split_file {
+                    let head_mode = context
+                        .repository
+                        .read_head_file_mode(&head_path)
+                        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                    let worktree_mode = context
+                        .repository
+                        .read_worktree_file_mode(&path)
+                        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                    if target.file.action == "edit"
+                        && contents == head_form
+                        && head_mode == worktree_mode
+                    {
+                        unchanged_targets += 1;
+                    }
+                    let new_head = context
+                        .repository
+                        .worktree_form_from_bytes(&path, &cleaned)
+                        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                    // WHY: Decide this before the commit. After it, a hunk without an owner is lost.
+                    let carried = crate::workspace_ops::chunk_carry::carry_assignments(
+                        &head_form,
+                        &worktree,
+                        &assignments,
+                        changelist,
+                        DEFAULT_CHANGELIST,
+                        &new_head,
+                    )
+                    .map_err(|hunks| {
+                        CliCommandError::Failed(crate::workspace_ops::chunk_carry::joined_hunks_message(
+                            changelist,
+                            &target.file.workspace_path,
+                            &hunks,
+                        ))
+                    })?;
+                    carried_ownership.insert(target.file.depot_path.clone(), carried);
+                }
                 if let Some(scope) = &mut scope {
                     scope.record(&path, mode, &contents, &cleaned)?;
                 }
@@ -935,6 +984,11 @@ pub(super) fn run_submit(
             clean_session
                 .finish()
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            if !targets.is_empty() && unchanged_targets == targets.len() {
+                return Err(CliCommandError::Failed(format!(
+                    "changelist '{changelist}' owns no changed lines; inspect `sd chunks` and assign lines with `sd chunk` before submitting"
+                )));
+            }
             phases.next("submit:approval");
             let approved_tree = if let Some(scope) = scope {
                 recheck_endpoint().map_err(CliCommandError::Failed)?;
@@ -1262,6 +1316,15 @@ pub(super) fn run_submit(
                     .flatten()
                     .collect::<Vec<_>>()
             };
+            if let Some(ownership) = state.chunk_ownership.as_mut() {
+                for (depot_path, assignments) in carried_ownership {
+                    if assignments.is_empty() {
+                        ownership.remove(&depot_path);
+                    } else {
+                        ownership.insert(depot_path, assignments);
+                    }
+                }
+            }
             crate::workspace_ops::remove_submitted_files_with_consumed_siblings(
                 state,
                 changelist,

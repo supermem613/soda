@@ -1032,13 +1032,18 @@ fn pack_records(
                     .as_deref(),
                 assignments,
             ) {
-                (Some(head), Some(assignments)) => crate::chunks::materialize_with_ownership(
-                    head,
-                    &new_worktree,
-                    assignments,
-                    changelist,
-                    DEFAULT_CHANGELIST,
-                ),
+                (Some(head), Some(assignments)) => {
+                    crate::workspace_ops::chunk_carry::materialize_owned(
+                        head,
+                        &new_worktree,
+                        assignments,
+                        changelist,
+                        DEFAULT_CHANGELIST,
+                    )
+                    .map_err(|hunks| {
+                        edited_hunks_block_pack(changelist, &file.workspace_path, &hunks)
+                    })?
+                }
                 _ => new_worktree,
             }
         } else {
@@ -1384,13 +1389,18 @@ fn materialize_pending_record(
             .and_then(|ownership| ownership.get(&file.depot_path))
             .filter(|assignments| !assignments.is_empty());
         Some(match (base.as_deref(), assignments) {
-            (Some(head), Some(assignments)) => crate::chunks::materialize_with_ownership(
-                head,
-                &worktree,
-                assignments,
-                changelist,
-                DEFAULT_CHANGELIST,
-            ),
+            (Some(head), Some(assignments)) => {
+                crate::workspace_ops::chunk_carry::materialize_owned(
+                    head,
+                    &worktree,
+                    assignments,
+                    changelist,
+                    DEFAULT_CHANGELIST,
+                )
+                .map_err(|hunks| {
+                    edited_hunks_block_pack(changelist, &file.workspace_path, &hunks)
+                })?
+            }
             _ => worktree,
         })
     };
@@ -1492,6 +1502,18 @@ fn image_value(bytes: Option<&[u8]>, binary: bool) -> Value {
     }
 }
 
+fn edited_hunks_block_pack(
+    changelist: &str,
+    path: &str,
+    hunks: &[crate::workspace_ops::chunk_carry::UndecidedHunk],
+) -> DpkOpsError {
+    DpkOpsError::Failed(crate::workspace_ops::chunk_carry::edited_hunks_message(
+        &format!("cannot pack changelist '{changelist}'"),
+        path,
+        hunks,
+    ))
+}
+
 fn pending_changed_facet(
     context: &WorkspaceContext,
     file_type: &DpkFileType,
@@ -1519,13 +1541,14 @@ fn pending_changed_facet(
     else {
         return Ok(worktree);
     };
-    let owned = crate::chunks::materialize_with_ownership(
+    let owned = crate::workspace_ops::chunk_carry::materialize_owned(
         &head,
         &worktree,
         assignments,
         changelist,
         DEFAULT_CHANGELIST,
-    );
+    )
+    .map_err(|hunks| edited_hunks_block_pack(changelist, rel_path, &hunks))?;
     context
         .repository
         .clean_worktree_form(rel_path, &owned)

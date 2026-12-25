@@ -176,15 +176,17 @@ pub struct ChunkAssignmentRequest<'a> {
     pub timestamp: &'a str,
 }
 
+pub(crate) mod chunk_carry;
 mod ops_impl;
 pub use ops_impl::{
     assign_chunk, assign_chunks, assign_file, changelists, chunk_for_file, chunks_for_file,
-    create_changelist, delete_changelist, file_has_visible_chunks_for_changelist,
-    file_has_visible_chunks_for_changelist_from_repository, file_visible_for_changelist,
-    file_visible_for_changelist_from_repository, open_file, opened_files, remove_reverted_files,
-    remove_submitted_files, remove_submitted_files_with_consumed_siblings, reopen_file,
-    require_staged_index, reword_changelist, select_revert_targets, select_submit_targets,
-    staged_index, staged_opened_files, staged_opened_files_from_repository, unassign_chunk,
+    create_changelist, delete_changelist, edited_chunk_warnings,
+    file_has_visible_chunks_for_changelist, file_has_visible_chunks_for_changelist_from_repository,
+    file_visible_for_changelist, file_visible_for_changelist_from_repository, open_file,
+    opened_files, remove_reverted_files, remove_submitted_files,
+    remove_submitted_files_with_consumed_siblings, reopen_file, require_staged_index,
+    reword_changelist, select_revert_targets, select_submit_targets, staged_index,
+    staged_opened_files, staged_opened_files_from_repository, unassign_chunk,
     whole_file_fallback_cl,
 };
 pub(crate) use ops_impl::{assign_file_from_source, has_explicit_chunk_owner};

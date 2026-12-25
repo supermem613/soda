@@ -1996,6 +1996,30 @@ mod p6 {
         Ok(())
     }
 
+    /// A pack without lines that its changelist owned must not report success.
+    #[test]
+    fn p6_changelist_pack_refuses_to_omit_edited_lines() -> TestResult {
+        let fixture = OracleFixture::new("p6-edited-hunk")?;
+        let path = fixture.root.join("tracked.txt");
+        let (code, out, err) = fixture.raw(&["init"]);
+        assert_eq!(code, 0, "{out} {err}");
+        fs::write(&path, b"owned\n")?;
+        let assign = ["chunk", "-c", "one", "tracked.txt:1-1"];
+        assert_eq!(fixture.raw(&assign).0, 0);
+        fs::write(&path, b"owned\nedited later\n")?;
+        let output = fixture.base.join("one.dpk");
+        let args = ["pack", "one", "-o", output.to_str().ok_or("archive path")?];
+        let (code, out, err) = fixture.raw(&args);
+        assert_eq!(code, 1, "{out} {err}");
+        assert!(out.contains("1-2 (one)"), "must name the lines: {out}");
+        assert!(!output.exists());
+        assert_eq!(fixture.raw(&assign).0, 0);
+        let (code, out, err) = fixture.raw(&args);
+        assert_eq!(code, 0, "{out} {err}");
+        assert!(output.exists());
+        Ok(())
+    }
+
     #[test]
     fn p6_branch_pack_refuses_to_drop_staged_only_bytes() -> TestResult {
         let fixture = OracleFixture::new("p6-staged")?;
@@ -3191,4 +3215,43 @@ mod p8 {
         }
         Ok(())
     }
+}
+
+/// The handlers themselves reject long names, not only the public argument check.
+#[test]
+fn p5_p8_command_handlers_accept_only_single_letter_switches(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!(
+        "soda-p5_p8_command_handlers_accept_only_single_letter_switches-{}",
+        uuid::Uuid::new_v4()
+    ));
+    fs::create_dir_all(&root)?;
+    git2::Repository::init(&root)?;
+    soda_rs::lifecycle::init(&root, &[])?;
+    let args = |values: &[&str]| {
+        values
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert!(soda_rs::schema::run(&args(&["-s"]), "0", 0).is_ok());
+    let error = soda_rs::schema::run(&args(&["--summary"]), "0", 0).unwrap_err();
+    assert!(
+        format!("{error:?}").contains("unknown schema flag"),
+        "{error:?}"
+    );
+    for (command, flag) in [
+        ("rewind", "--dry-run"),
+        ("rewind", "--force"),
+        ("clean", "--dry-run"),
+        ("clean", "--ignored"),
+    ] {
+        let error = soda_rs::stream_ops::run(command, &args(&[flag]), &root).unwrap_err();
+        assert!(
+            error.to_string().contains("option"),
+            "{command} {flag}: {error}"
+        );
+    }
+    fs::remove_dir_all(&root)?;
+    Ok(())
 }

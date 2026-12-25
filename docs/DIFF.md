@@ -498,9 +498,12 @@ These hold by construction; build on them rather than re-deriving them.
 4. **Worktree coordinates everywhere.** `sd diff` (+ side), `sd chunks`, and
    `sd chunk` all use 1-based worktree line numbers. One coordinate space.
 5. **Content-anchored ownership.** A chunk keeps its CL across unrelated edits
-   that shift its position. If the user edits the chunk's own content so it no
-   longer matches, that assignment falls back to `default`; `sd opened` surfaces
-   a one-line warning. `sd chunks` will simply report the chunk as `default`.
+   that shift its position, and when a submit of another changelist moves HEAD.
+   If the user edits the chunk's own content, `sd chunks` reports it as
+   `default`, but the old changelist keeps a claim on those lines. `sd opened`
+   and `sd status` name the lines in `diagnostics`. `sd submit` and `sd pack`
+   refuse for that changelist and for `default` until `sd chunk -c` or
+   `sd chunk -d` decides the owner. They never omit the lines silently.
 6. **Reads never mutate.** `sd diff`, `sd chunks`, `sd opened` are side-effect
    free. Only `sd chunk` / `sd assign` / `sd revert` / `sd submit` change state.
 
