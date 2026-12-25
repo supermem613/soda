@@ -6247,10 +6247,10 @@
             "summary": "Start: create the sidequest from an existing PR-bound stream instead of forking a new child stream."
           },
           {
-            "name": "-z",
+            "name": "-w",
             "type": "string",
-            "value": "<paths...>",
-            "summary": "Start: create a sparse worktree with the given in-cone paths; overrides sidequest.sparse."
+            "value": "<path>",
+            "summary": "Start: create a sparse worktree with this in-cone path (repeatable); overrides sidequest.sparse."
           },
           {
             "name": "-t",
@@ -6289,7 +6289,7 @@
         "sidequest start feature-x",
         "sidequest start feature-x -m run.host=claude -m run.sessionRef=abc",
         "sidequest start pr-review -e review",
-        "sidequest start feature-x -z src/app.ts src/lib.ts",
+        "sidequest start feature-x -w src/cli -w docs",
         "sidequest metadata feature-x -p run.sessionRef=xyz -i run.sessionRef=abc",
         "sidequest metadata feature-x -x",
         "sidequest status pr-review",

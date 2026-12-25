@@ -197,10 +197,10 @@ back into the origin without the cwd being inside it. Per-worktree soda state
 still lives in the origin repo's shared `.sd/worktrees/<name>/`; only the
 registry of which sidequests exist went global.
 
-For sparse sidequests, `sd sidequest start -z <paths...>` changes the
+For sparse sidequests, `sd sidequest start <name> -w <path>` changes the
 checkout mechanics: it creates a no-checkout worktree (`git worktree add
 --detach --no-checkout`), initializes cone-mode sparse-checkout, and
-materializes only the requested tracked paths. The sidequest still shares the
+materializes only the requested tracked paths. Repeat `-w` for each path. The sidequest still shares the
 object store and `.sd/` state, but the worktree starts as a sparse checkout
 that excludes unrelated tracked files. Invalid sparse paths are rejected before
 the sidequest is registered, so a failed sparse start does not leave an active
@@ -222,7 +222,7 @@ sd sidequest start feature-x
 ```
 
 `sidequest.sparse` is a comma-separated list of repo-relative paths. It applies
-only when `-z` is omitted; explicit `-z <paths...>` overrides the
+only when `-w` is omitted; explicit `-w <path>` values override the
 configured value for that start.
 
 ### Large monorepo sparse presets
@@ -309,7 +309,7 @@ detects the project's package manager from the checkout and runs a
 | none of the above | Skipped silently (not a Node project). |
 
 For sparse sidequests, bootstrap is scoped to the materialized tree rather than
-the whole worktree. In Yarn Berry workspaces, `sd sidequest start -z ...`
+the whole worktree. In Yarn Berry workspaces, `sd sidequest start -w ...`
 uses `yarn workspaces focus` when the `workspace-tools` plugin is available; if
 it is missing, the bootstrap fails clearly on the start record. Non-sparse setup
 still runs the full install path.
@@ -370,11 +370,11 @@ sd sidequest start feature-x -o worker-a
 
 # A sparse sidequest creates a no-checkout worktree and only materializes the
 # requested tracked paths.
-sd sidequest start feature-x -z src/cli docs
+sd sidequest start feature-x -w src/cli -w docs
 # -> creates cone-mode sparse-checkout, materializes only src/cli and docs,
 #    and rejects invalid sparse paths before the sidequest is registered.
 
-# Or configure sparse defaults for this repo and omit -z.
+# Or configure sparse defaults for this repo and omit -w.
 sd config set sidequest.sparse src/cli,docs
 sd sidequest start feature-y
 

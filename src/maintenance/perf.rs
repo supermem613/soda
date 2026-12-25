@@ -194,29 +194,21 @@ pub(crate) fn event(name: &'static str, value: usize) {
     });
 }
 
-/// `sidequest ... -z` selects sparse paths, so only `-Z` requests capture after that command.
-pub(crate) fn is_capture_flag(argument: &str, command: Option<&str>) -> bool {
-    argument == "-Z" || (argument == "-z" && command != Some("sidequest"))
+/// INVARIANT: No command can give these flags another meaning.
+pub(crate) fn is_capture_flag(argument: &str) -> bool {
+    matches!(argument, "-z" | "-Z")
 }
 
 /// Reports whether the raw arguments ask for capture.
 pub(crate) fn requested(args: &[String]) -> bool {
-    let mut command = None;
     let mut index = 0;
     while index < args.len() && args[index] == "-g" {
         index += 2;
     }
-    for argument in args
-        .iter()
+    args.iter()
         .skip(index)
         .take_while(|argument| *argument != "--")
-    {
-        if is_capture_flag(argument, command) {
-            return true;
-        }
-        command = command.or(Some(argument.as_str()));
-    }
-    false
+        .any(|argument| is_capture_flag(argument))
 }
 
 /// Finds the shared `.sd` directory for a path inside a primary or linked worktree. This reads a
@@ -348,18 +340,12 @@ mod tests {
     }
 
     #[test]
-    fn capture_flag_is_distinct_from_sidequest_sparse_paths() {
+    fn capture_flag_works_at_any_position_of_every_command() {
         assert!(requested(&args(&["-z", "status"])));
         assert!(requested(&args(&["-g", "user.name=x", "-z", "status"])));
         assert!(requested(&args(&["submit", "-d", "text", "-z"])));
         assert!(requested(&args(&["sidequest", "start", "name", "-Z"])));
-        assert!(!requested(&args(&[
-            "sidequest",
-            "start",
-            "name",
-            "-z",
-            "src"
-        ])));
+        assert!(requested(&args(&["sidequest", "start", "name", "-z"])));
         assert!(!requested(&args(&["submit", "--", "-z"])));
     }
 

@@ -22,7 +22,7 @@ sd sidequest start <name> -o <owner-id>
 sd sidequest start <name> -r <root-dir>
 sd sidequest start <name> -e <target-stream>                 # PR-backed sidequest bound to target stream
 sd sidequest start <name> -s auto|install|off                # override sidequest.setup for this start
-sd sidequest start <name> -z <path1> [path2...]              # sparse checkout paths (override sidequest.sparse)
+sd sidequest start <name> -w <path1> -w <path2>              # sparse checkout paths, one per -w (override sidequest.sparse)
 sd sidequest start <name> -m run.host=claude -m run.sessionRef=<id>
 sd sidequest path <name>
 ```
@@ -38,8 +38,7 @@ Worktree root and setup defaults:
 - Dependency setup defaults to `sidequest.setup` (`auto`). On ReFS volumes on
   Windows, soda can Copy-on-Write clone dependency trees from a healthy donor
   worktree instead of re-installing.
-- Use `-Z` (uppercase) when capturing a performance profile of `sd sidequest start`
-  so it does not collide with `-z` (sparse paths).
+- `-z` captures a performance report here, as on every other command. It takes no value.
 
 ### Opaque metadata for AI session recovery (`sd sidequest metadata`)
 

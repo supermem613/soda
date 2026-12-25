@@ -13,7 +13,9 @@ sd dev perf status      # check whether sticky capture is active
 sd dev perf off         # disable sticky capture
 ```
 
-Each capture writes a `schemaVersion` 1 JSON report under `<repo>/.sd/perf/` and prints only the report file path to stderr, so stdout remains valid JSON. A command that ends without a `.sd` directory, such as `sd uninit` or a failed `sd clone`, writes its report under `soda-perf` in the system temporary directory. In `sd sidequest`, `-z` selects sparse paths, so use `-Z` there. `sd -V` and `sd -h` do not capture.
+`-z` works alone on any command, at any position, and takes no value. It needs no setup and no `sd dev perf on`. Use `sd dev perf on` only when you cannot add `-z` yourself, such as for commands that an agent, script, or hook runs, or to catch a command that is slow only sometimes. It records every `sd` command in the repository until `sd dev perf off`.
+
+Each capture writes a `schemaVersion` 1 JSON report under `<repo>/.sd/perf/` and prints only the report file path to stderr, so stdout remains valid JSON. A command that ends without a `.sd` directory, such as `sd uninit` or a failed `sd clone`, writes its report under `soda-perf` in the system temporary directory. `sd -V` and `sd -h` do not capture.
 
 ### Read a report
 

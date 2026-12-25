@@ -133,10 +133,16 @@ pub(crate) fn validate(args: &[String]) -> Result<(), ArityError> {
     let variadic = contract.arguments.iter().any(|argument| argument.variadic);
     if !variadic && positionals > contract.arguments.len() {
         let display_name = contract.path.last().unwrap_or(command);
+        // WHY: `-z <path>` selected sparse paths up to 1.26.1, so an old call leaves its path here.
+        let sparse_hint = if args.starts_with(&["sidequest".to_owned(), "start".to_owned()]) {
+            " Select each sparse path with -w <path>."
+        } else {
+            ""
+        };
         return Err(ArityError {
             command: command.clone(),
             message: format!(
-                "soda: too many arguments for '{display_name}'. Expected {} arguments but got {positionals}.",
+                "soda: too many arguments for '{display_name}'. Expected {} arguments but got {positionals}.{sparse_hint}",
                 contract.arguments.len()
             ),
             missing_parameter: None,

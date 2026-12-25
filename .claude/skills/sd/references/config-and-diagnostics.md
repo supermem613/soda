@@ -74,7 +74,7 @@ sd config repo-defaults remove -p <match>
 | `sidequest.enabled` | Repo policy / `true` | Set `false` to block `start`/`finish`/`refresh`/`recover` and sidequest `sync`; read/cleanup remain allowed |
 | `sidequest.root` | `~/.sd/sidequests` | Base directory for new sidequest worktrees (Windows auto-uses `<drive>:\s` if over `MAX_PATH`) |
 | `sidequest.setup` | `auto` | Dependency bootstrap on start: `auto`, `install`, or `off` (overridden by `-s`) |
-| `sidequest.sparse` | unset | Comma-separated repo-relative sparse paths for start (overridden by `-z`) |
+| `sidequest.sparse` | unset | Comma-separated repo-relative sparse paths for start (overridden by `-w`) |
 | `sidequest.finishCheck` | `off` | Pre-fold check: `off`, `auto`, or an explicit command |
 | `journal.ringMaxBytes` | `67108864` (64 MiB) | Local journal ring buffer size cap |
 | `journal.segmentMaxBytes` | `4194304` (4 MiB) | Local journal segment rotation size |
@@ -119,11 +119,15 @@ stdout remains valid JSON. A command that leaves no `.sd` directory writes the r
 under `soda-perf` in the system temp directory:
 
 ```text
-sd status -z            # capture one command trace (works on any command; use `-Z` if `-z` is sidequest sparse paths)
+sd status -z            # capture one command trace (works on any command, with no setup)
 sd dev perf on          # sticky: capture every sd command in this repo
 sd dev perf status      # check sticky capture state
 sd dev perf off         # turn sticky capture off
 ```
+
+`-z` has one meaning on every command and needs no `sd dev perf on`. Use sticky capture
+only when you cannot add `-z`, such as for commands that a script or hook runs, or to
+catch a command that is slow only sometimes.
 
 Inspect `phases` (`runtime:build-context`, `runtime:command`, `submit:<step>`,
 `reconcile:<step>`, `snapshot:<step>`, `git:<verb>`) and `events` in the generated

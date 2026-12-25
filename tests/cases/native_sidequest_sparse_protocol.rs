@@ -58,7 +58,7 @@ fn sidequest_sparse_cone_public_consumers_preserve_selection(
                 root.to_string_lossy().into_owned(),
                 "-s".into(),
                 "off".into(),
-                "-z".into(),
+                "-w".into(),
                 selected.into(),
             ],
             &fixture.cwd,

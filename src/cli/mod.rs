@@ -1259,7 +1259,7 @@ pub(crate) fn preprocess_public_args_inner(
             index += 1;
             continue;
         }
-        if crate::perf::is_capture_flag(arg, remaining.first().map(String::as_str)) {
+        if crate::perf::is_capture_flag(arg) {
             index += 1;
             continue;
         }

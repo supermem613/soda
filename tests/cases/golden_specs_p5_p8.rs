@@ -2978,7 +2978,7 @@ mod p8 {
             (&["uninit"], "file:remove-tree"),
         ] {
             let mut captured = args.to_vec();
-            captured.push("-Z");
+            captured.push("-z");
             let (_, stdout, stderr) = fixture.raw(&captured);
             let path = stderr
                 .lines()

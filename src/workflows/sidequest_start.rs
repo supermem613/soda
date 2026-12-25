@@ -552,7 +552,7 @@ fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
                 }
                 metadata.insert(key.to_owned(), value.to_owned());
             }
-            "-z" => {
+            "-w" => {
                 if value.is_empty() {
                     return Err(SidequestStartError::Invalid(
                         "sparse path must not contain an empty segment".to_owned(),
@@ -1320,7 +1320,7 @@ mod tests {
             ("docs/guide.md", "guide\n"),
         ])?;
         let mut start_args = args("sparse");
-        start_args.extend(["-z".to_owned(), "src".to_owned()]);
+        start_args.extend(["-w".to_owned(), "src".to_owned()]);
 
         run(&start_args, &fixture.repo, &fixture.home)?;
 
@@ -1354,7 +1354,7 @@ mod tests {
         }
 
         let mut start_args = args("symlink");
-        start_args.extend(["-z".to_owned(), "linked".to_owned()]);
+        start_args.extend(["-w".to_owned(), "linked".to_owned()]);
         let error = run(&start_args, &fixture.repo, &fixture.home).expect_err("symlink");
         assert!(error.to_string().contains("symlink"));
         let registry = read_global_sidequests(&fixture.home)?;
