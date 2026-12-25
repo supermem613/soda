@@ -124,8 +124,10 @@ sd dev perf status      # check sticky capture state
 sd dev perf off         # turn sticky capture off
 ```
 
-Inspect `phases` (`runtime:build-context`, `runtime:command`, `git:<verb>`) and
-`events` in the generated JSON report.
+Inspect `phases` (`runtime:build-context`, `runtime:command`, `submit:<step>`,
+`reconcile:<step>`, `snapshot:<step>`, `git:<verb>`) and `events` in the generated
+JSON report. `depth` gives the nesting. `count` gives the number of iterations that
+one phase sums, such as one per file.
 
 ## Maintenance, diagnostics, and surface discovery
 

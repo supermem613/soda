@@ -207,11 +207,32 @@ pub(super) fn canonicalize_submit_paths(
         None => None,
     };
     let canonical_root = fs::canonicalize(&context.repo_root).ok();
+    let repo_root = context.repo_root.as_path();
+    let exact_adds = crate::parallel::map_ordered(files, |file| {
+        if file.action != "add" {
+            return false;
+        }
+        let path = git_relative_path(repo_root, &file.workspace_path);
+        canonical_root
+            .as_deref()
+            .and_then(|root| {
+                let canonical_file = fs::canonicalize(repo_root.join(&path)).ok()?;
+                if !canonical_file.is_file() {
+                    return None;
+                }
+                canonical_file
+                    .strip_prefix(root)
+                    .ok()
+                    .and_then(Path::to_str)
+                    .map(|relative| relative.replace('\\', "/") == path)
+            })
+            .unwrap_or(false)
+    });
     let mut head_paths: Option<Vec<String>> = None;
     let mut worktree_paths: Option<Vec<String>> = None;
     let mut head_keys = None;
     let mut index_keys = None;
-    for file in files {
+    for (file, exact_on_disk) in files.iter_mut().zip(exact_adds) {
         if file.action == "move" {
             continue;
         }
@@ -226,29 +247,14 @@ pub(super) fn canonicalize_submit_paths(
                 file.workspace_path = path;
                 continue;
             }
-        } else if head_tree
-            .as_ref()
-            .is_none_or(|tree| tree.get_path(Path::new(&path)).is_err())
+        } else if exact_on_disk
+            && head_tree
+                .as_ref()
+                .is_none_or(|tree| tree.get_path(Path::new(&path)).is_err())
             && matches!(repository.is_path_ignored(Path::new(&path)), Ok(false))
         {
-            let exact_on_disk = canonical_root
-                .as_deref()
-                .and_then(|root| {
-                    let canonical_file = fs::canonicalize(context.repo_root.join(&path)).ok()?;
-                    if !canonical_file.is_file() {
-                        return None;
-                    }
-                    canonical_file
-                        .strip_prefix(root)
-                        .ok()
-                        .and_then(Path::to_str)
-                        .map(|relative| relative.replace('\\', "/") == path)
-                })
-                .unwrap_or(false);
-            if exact_on_disk {
-                file.workspace_path = path;
-                continue;
-            }
+            file.workspace_path = path;
+            continue;
         }
         if head_paths.is_none() {
             head_paths = Some(match head {

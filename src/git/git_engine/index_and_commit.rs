@@ -7,11 +7,23 @@ pub(crate) struct CandidateTree<'a> {
     files: &'a [GitCommitFile],
 }
 
+#[cfg(unix)]
+fn is_executable(metadata: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    metadata.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn is_executable(_metadata: &std::fs::Metadata) -> bool {
+    false
+}
+
 impl CandidateTree<'_> {
     pub(crate) fn persist(self) -> Result<Oid, git2::Error> {
         let Some(scratch) = self.scratch else {
             return Ok(self.id);
         };
+        let mut phases = crate::perf::Steps::start("git:select-objects");
         let odb = self.destination.odb()?;
         let tree = scratch.find_tree(self.id)?;
         let mut pack = scratch.packbuilder()?;
@@ -46,8 +58,12 @@ impl CandidateTree<'_> {
             }
         }
         if pack.object_count() != 0 {
+            // Zero lets libgit2 use one delta thread per processor.
+            pack.set_threads(0);
+            phases.next("git:pack-objects");
             let mut writer = odb.packwriter()?;
             pack.foreach(|bytes| writer.write_all(bytes).is_ok())?;
+            phases.next("git:index-pack");
             writer.commit()?;
         }
         Ok(self.id)
@@ -95,6 +111,7 @@ impl GitRepository {
         let filemode_enabled = self.core_filemode_enabled()?;
         let mut clean_session = trees_and_blobs::WorktreeCleanSession::new_read_only(self);
 
+        let mut candidates = Vec::new();
         for (position, &path) in paths.iter().enumerate() {
             let path_ref = Path::new(path);
             let Ok(entry) = tree.get_path(path_ref) else {
@@ -112,47 +129,49 @@ impl GitRepository {
                 continue;
             }
 
-            let worktree_path = worktree.join(path_ref);
-            let metadata = match std::fs::symlink_metadata(&worktree_path) {
-                Ok(metadata) => metadata,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    on_result(position, Some((entry.id(), None)));
-                    continue;
-                }
-                Err(_) => continue,
-            };
-            if !metadata.file_type().is_file() {
-                continue;
-            }
-            let bytes = match std::fs::read(&worktree_path) {
-                Ok(bytes) => bytes,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    on_result(position, Some((entry.id(), None)));
-                    continue;
-                }
-                Err(_) => continue,
-            };
-            if filemode_enabled {
-                #[cfg(unix)]
-                let worktree_executable = {
-                    use std::os::unix::fs::PermissionsExt;
-                    metadata.permissions().mode() & 0o111 != 0
+            candidates.push((position, path_ref, entry, worktree.join(path_ref)));
+        }
+
+        let paths_to_read = candidates
+            .iter()
+            .map(|(_, _, _, worktree_path)| worktree_path.as_path())
+            .collect::<Vec<_>>();
+        // The batch bounds how many file bodies are in memory at one time.
+        const READ_BATCH_FILES: usize = 256;
+        let reads = paths_to_read.chunks(READ_BATCH_FILES).flat_map(|batch| {
+            crate::parallel::map_ordered(batch, |path| {
+                let metadata = std::fs::symlink_metadata(path)?;
+                let bytes = if metadata.file_type().is_file() {
+                    Some(std::fs::read(path)?)
+                } else {
+                    None
                 };
-                #[cfg(not(unix))]
-                let worktree_executable = false;
-                if worktree_executable != (entry.filemode() == 0o100755) {
-                    on_result(
-                        position,
-                        Some((
-                            entry.id(),
-                            Some(crate::workspace::classify_workspace_bytes(
-                                &worktree_path,
-                                &bytes,
-                            )),
-                        )),
-                    );
+                Ok::<_, std::io::Error>((is_executable(&metadata), bytes))
+            })
+        });
+        for ((position, path_ref, entry, worktree_path), read) in candidates.iter().zip(reads) {
+            let position = *position;
+            let path_ref = *path_ref;
+            let (worktree_executable, bytes) = match read {
+                Ok((executable, Some(bytes))) => (executable, bytes),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    on_result(position, Some((entry.id(), None)));
                     continue;
                 }
+                Ok((_, None)) | Err(_) => continue,
+            };
+            if filemode_enabled && worktree_executable != (entry.filemode() == 0o100755) {
+                on_result(
+                    position,
+                    Some((
+                        entry.id(),
+                        Some(crate::workspace::classify_workspace_bytes(
+                            worktree_path,
+                            &bytes,
+                        )),
+                    )),
+                );
+                continue;
             }
             if clean_session
                 .has_custom_filter_or_encoding(path_ref)
@@ -172,7 +191,7 @@ impl GitRepository {
                     Some((
                         entry.id(),
                         Some(crate::workspace::classify_workspace_bytes(
-                            &worktree_path,
+                            worktree_path,
                             &bytes,
                         )),
                     )),
@@ -935,11 +954,14 @@ impl GitRepository {
         author: &GitSignature,
         committer: &GitSignature,
     ) -> Result<Oid, GitRepositoryError> {
+        let mut phases = crate::perf::Steps::start("git:build-tree");
         let parent = self.optional_head_commit()?;
-        let tree = self
-            .candidate_tree(parent, files, false)?
+        let candidate = self.candidate_tree(parent, files, false)?;
+        phases.next("git:write-pack");
+        let tree = candidate
             .persist()
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        phases.next("git:commit");
         let parent_oids = parent.into_iter().collect::<Vec<_>>();
         self.commit_object(tree, &parent_oids, message, author, committer)
     }

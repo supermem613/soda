@@ -6,7 +6,7 @@ use crate::workspace::{
 use crate::CliCommandError;
 use git2::{Status, StatusOptions};
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 struct ScopedStatusPlan {
     changes: Vec<(String, git2::Status)>,
@@ -123,6 +123,7 @@ pub(crate) fn reconcile_auto_discovered_submit_files_scoped(
     forced_paths: &BTreeSet<String>,
     pathspecs: Option<&[String]>,
 ) -> Result<bool, CliCommandError> {
+    let mut phases = crate::perf::Steps::start("reconcile:scan-status");
     let repository = context.repository.native_repository();
     let scoped = pathspecs
         .filter(|specs| !specs.is_empty() && specs.iter().all(|spec| !spec.contains('\0')));
@@ -155,6 +156,7 @@ pub(crate) fn reconcile_auto_discovered_submit_files_scoped(
     {
         None
     } else {
+        let _phase = crate::perf::span("status:libgit2-scan");
         Some(
             status_repository
                 .statuses(Some(&mut options))
@@ -163,6 +165,7 @@ pub(crate) fn reconcile_auto_discovered_submit_files_scoped(
                 })?,
         )
     };
+    phases.next("reconcile:classify");
     let head_tree = repository.head().and_then(|head| head.peel_to_tree()).ok();
     let mut moved_from_paths = BTreeSet::new();
     let mut untrack_paths = BTreeSet::new();
@@ -181,7 +184,8 @@ pub(crate) fn reconcile_auto_discovered_submit_files_scoped(
             }
         }
     }
-    let mut discovered = Vec::new();
+    let mut discovered = Vec::<OpenedFile>::new();
+    let mut untyped = Vec::<(usize, PathBuf)>::new();
     let mut has_staged_or_conflicted = false;
     let mut normalizer = context.repository.worktree_status_normalizer();
     let mut status_entries = Vec::<(String, Status, bool)>::new();
@@ -247,6 +251,7 @@ pub(crate) fn reconcile_auto_discovered_submit_files_scoped(
             forced
         } else {
             if from_git {
+                let _sample = crate::perf::sample("reconcile:normalize-file");
                 normalizer
                     .normalize(Path::new(&workspace_path), raw_status)
                     .map_err(|error| CliCommandError::Failed(error.to_string()))?
@@ -323,10 +328,8 @@ pub(crate) fn reconcile_auto_discovered_submit_files_scoped(
                 .as_str()
                 .to_owned()
         } else {
-            classify_workspace_file(context.repo_root.join(&workspace_path))
-                .map_err(|error| CliCommandError::Failed(error.to_string()))?
-                .as_str()
-                .to_owned()
+            untyped.push((discovered.len(), context.repo_root.join(&workspace_path)));
+            String::new()
         };
         let have_rev = if action == "add" {
             "0".to_owned()
@@ -351,6 +354,18 @@ pub(crate) fn reconcile_auto_discovered_submit_files_scoped(
     normalizer
         .finish()
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+
+    phases.next("reconcile:detect-file-types");
+    // WHY: The first open of a changed file waits on the virus scanner, so one thread per file
+    // in turn made this the largest submit cost.
+    let file_types =
+        crate::parallel::map_ordered(&untyped, |(_, path)| classify_workspace_file(path));
+    for ((index, _), file_type) in untyped.iter().zip(file_types) {
+        file_type
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?
+            .as_str()
+            .clone_into(&mut discovered[*index].file_type);
+    }
 
     if !discovered.is_empty() {
         let default = state

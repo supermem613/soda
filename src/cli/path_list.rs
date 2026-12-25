@@ -4,7 +4,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::path_policy::{
-    repo_relative_literal_for_root, resolve_filesystem_artifact_path, RepoRelativeLiteralError,
+    resolve_filesystem_artifact_path, LiteralRoots, RepoRelativeLiteralError,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -84,18 +84,20 @@ pub fn resolve_literal_repo_paths(
     repo_root: &Path,
     working_dir: &Path,
 ) -> Result<Vec<String>, PathListError> {
-    let mut resolved = Vec::with_capacity(raw_paths.len());
-    for raw_path in raw_paths {
-        let path =
-            repo_relative_literal_for_root(raw_path, repo_root, working_dir).map_err(|error| {
-                match error {
-                    RepoRelativeLiteralError::Invalid(message) => PathListError::Invalid(message),
-                    RepoRelativeLiteralError::Failed(message) => PathListError::Failed(message),
-                }
-            })?;
-        resolved.push(path);
+    if raw_paths.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(resolved)
+    LiteralRoots::resolve(repo_root, working_dir)
+        .and_then(|roots| {
+            raw_paths
+                .iter()
+                .map(|raw_path| roots.repo_relative_literal(raw_path))
+                .collect()
+        })
+        .map_err(|error| match error {
+            RepoRelativeLiteralError::Invalid(message) => PathListError::Invalid(message),
+            RepoRelativeLiteralError::Failed(message) => PathListError::Failed(message),
+        })
 }
 
 #[cfg(test)]

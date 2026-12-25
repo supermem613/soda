@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -433,6 +433,7 @@ fn capture_snapshot_with_worktree_filter(
     }
     fs::create_dir_all(snapshot_dir).map_err(|source| io_error(snapshot_dir, source))?;
 
+    let mut phases = crate::perf::Steps::start("snapshot:collect");
     let workspace_entries = collect_workspace_entries(input.workspace_root)?;
     let mut worktree_entries = BTreeMap::new();
     let mut deleted_worktree_files = Vec::new();
@@ -453,53 +454,49 @@ fn capture_snapshot_with_worktree_filter(
                 .iter()
                 .map(|path| normalize_status_path(input.repo_root, path))
                 .collect::<Vec<_>>();
+            let mut unique_paths = BTreeSet::new();
             for path in &worktree_paths {
                 validate_archive_path(path)?;
+                unique_paths.insert(path.as_str());
+            }
+            let unique_paths = unique_paths.into_iter().collect::<Vec<_>>();
+            let present = crate::parallel::map_ordered(&unique_paths, |path| {
                 let source_path = input.repo_root.join(path);
-                let entry_name = format!("{WORKTREE_PREFIX}{path}");
-                if worktree_entries.contains_key(&entry_name)
-                    || deleted_worktree_files.iter().any(|deleted| deleted == path)
-                {
-                    continue;
-                }
                 match fs::metadata(&source_path) {
                     Ok(metadata) if metadata.is_file() => {
-                        let exact_match = match canonical_root.as_deref() {
-                            Some(canonical_root) => {
-                                // WHY: On case-insensitive filesystems, verify the exact on-disk relative path matches.
-                                fs::canonicalize(&source_path)
-                                    .ok()
-                                    .and_then(|canonical| {
-                                        canonical
-                                            .strip_prefix(canonical_root)
-                                            .ok()
-                                            .and_then(|rel| slash_path(rel).ok())
-                                    })
-                                    .is_some_and(|actual| actual == *path)
-                            }
-                            None => true,
-                        };
-                        if exact_match {
-                            worktree_entries.insert(
-                                entry_name.clone(),
-                                SnapshotEntry {
-                                    name: entry_name,
-                                    source_path,
-                                },
-                            );
-                        } else {
-                            deleted_worktree_files.push(path.clone());
-                        }
+                        Some(canonical_root.as_deref().is_none_or(|canonical_root| {
+                            // WHY: On case-insensitive filesystems, verify the exact on-disk relative path matches.
+                            fs::canonicalize(&source_path)
+                                .ok()
+                                .and_then(|canonical| {
+                                    canonical
+                                        .strip_prefix(canonical_root)
+                                        .ok()
+                                        .and_then(|rel| slash_path(rel).ok())
+                                })
+                                .is_some_and(|actual| actual == *path)
+                        }))
                     }
-                    Ok(_) => {}
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        deleted_worktree_files.push(path.clone());
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Some(false),
+                    Ok(_) | Err(_) => None,
+                }
+            });
+            for (path, present) in unique_paths.into_iter().zip(present) {
+                match present {
+                    Some(true) => {
+                        let name = format!("{WORKTREE_PREFIX}{path}");
+                        worktree_entries.insert(
+                            name.clone(),
+                            SnapshotEntry {
+                                name,
+                                source_path: input.repo_root.join(path),
+                            },
+                        );
                     }
-                    Err(_) => {}
+                    Some(false) => deleted_worktree_files.push(path.to_owned()),
+                    None => {}
                 }
             }
-            deleted_worktree_files.sort();
-            deleted_worktree_files.dedup();
         }
     } else {
         let (native_worktree_entries, native_deleted) =
@@ -516,6 +513,7 @@ fn capture_snapshot_with_worktree_filter(
     }
     deleted_worktree_files
         .retain(|relative| !worktree_entries.contains_key(&format!("{WORKTREE_PREFIX}{relative}")));
+    phases.next("snapshot:copy");
     let mut hash_entries = Vec::new();
     let mut workspace_files = Vec::new();
     let mut worktree_files = Vec::new();
@@ -524,56 +522,15 @@ fn capture_snapshot_with_worktree_filter(
         .map(str::to_owned)
         .unwrap_or_else(|| default_state_info(input, &workspace_entries));
 
-    let mut created_dirs = std::collections::HashSet::new();
-    created_dirs.insert(snapshot_dir.to_path_buf());
-    for entry in workspace_entries
+    let entries = workspace_entries
         .into_iter()
         .chain(worktree_entries.into_values())
-    {
-        let bytes = match fs::read(&entry.source_path) {
-            Ok(bytes) => bytes,
-            Err(source) if source.kind() == io::ErrorKind::NotFound => continue,
-            Err(source) => return Err(io_error(&entry.source_path, source)),
-        };
-        let is_pending = entry.name
-            == format!(
-                "{WORKSPACE_PREFIX}worktrees/{}/pending.json",
-                input.worktree
-            );
-        let bytes = if is_pending {
-            snapshot_pending_bytes(&bytes, input.repo_root)
-                .map_err(|source| io_error(&entry.source_path, source))?
-        } else {
-            bytes
-        };
-        let destination = snapshot_dir.join(entry.name.split('/').collect::<PathBuf>());
-        if let Some(parent) = destination.parent() {
-            if !created_dirs.contains(parent) {
-                fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
-                created_dirs.insert(parent.to_path_buf());
-            }
-        }
-        fs::write(&destination, &bytes).map_err(|source| io_error(&destination, source))?;
-
-        let hash_bytes = if is_pending {
-            snapshot_pending_hash_bytes(&bytes, input.repo_root)
-                .map_err(|source| io_error(&entry.source_path, source))?
-        } else if entry.name == format!("{WORKSPACE_PREFIX}streams.json") {
-            canonical_json_bytes(&bytes)
-        } else {
-            bytes
-        };
-        let state_hash = hash_snapshot_entries(
-            [SnapshotHashEntry::new(
-                entry.name.clone(),
-                hash_bytes.clone(),
-            )],
-            None,
-        );
-        let reference = UndoSnapshotRef {
-            file: snapshot_dir.to_string_lossy().into_owned(),
-            rel: entry.name.clone(),
-            state_hash,
+        .collect::<Vec<_>>();
+    let copies =
+        crate::parallel::map_ordered(&entries, |entry| copy_entry(snapshot_dir, input, entry));
+    for (entry, copied) in entries.into_iter().zip(copies) {
+        let Some((reference, hash_bytes)) = copied? else {
+            continue;
         };
         if entry.name.starts_with(WORKSPACE_PREFIX) {
             workspace_files.push(reference);
@@ -589,6 +546,7 @@ fn capture_snapshot_with_worktree_filter(
         ));
     }
 
+    phases.next("snapshot:manifest");
     // Callers without a profile pass empty bytes to exclude registry state.
     let sidequests = if input.sidequests_json.is_empty() {
         Vec::new()
@@ -625,6 +583,63 @@ fn capture_snapshot_with_worktree_filter(
     };
     write_snapshot_manifest(snapshot_dir, &manifest)?;
     Ok(manifest)
+}
+
+/// Copies one entry and returns its reference with the bytes that the manifest hashes. A source
+/// that disappeared after collection returns `None`.
+fn copy_entry(
+    snapshot_dir: &Path,
+    input: &SnapshotCaptureInput<'_>,
+    entry: &SnapshotEntry,
+) -> Result<Option<(UndoSnapshotRef, Vec<u8>)>, SnapshotCaptureError> {
+    let bytes = match fs::read(&entry.source_path) {
+        Ok(bytes) => bytes,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(io_error(&entry.source_path, source)),
+    };
+    let is_pending = entry.name
+        == format!(
+            "{WORKSPACE_PREFIX}worktrees/{}/pending.json",
+            input.worktree
+        );
+    let bytes = if is_pending {
+        snapshot_pending_bytes(&bytes, input.repo_root)
+            .map_err(|source| io_error(&entry.source_path, source))?
+    } else {
+        bytes
+    };
+    let destination = snapshot_dir.join(entry.name.split('/').collect::<PathBuf>());
+    let mut written = fs::write(&destination, &bytes);
+    // Most files share a directory, so create it only when the first write finds it missing.
+    if let (Err(error), Some(parent)) = (&written, destination.parent()) {
+        if error.kind() == io::ErrorKind::NotFound {
+            fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
+            written = fs::write(&destination, &bytes);
+        }
+    }
+    written.map_err(|source| io_error(&destination, source))?;
+
+    let hash_bytes = if is_pending {
+        snapshot_pending_hash_bytes(&bytes, input.repo_root)
+            .map_err(|source| io_error(&entry.source_path, source))?
+    } else if entry.name == format!("{WORKSPACE_PREFIX}streams.json") {
+        canonical_json_bytes(&bytes)
+    } else {
+        bytes
+    };
+    let state_hash = hash_snapshot_entries(
+        [SnapshotHashEntry::new(
+            entry.name.clone(),
+            hash_bytes.clone(),
+        )],
+        None,
+    );
+    let reference = UndoSnapshotRef {
+        file: snapshot_dir.to_string_lossy().into_owned(),
+        rel: entry.name.clone(),
+        state_hash,
+    };
+    Ok(Some((reference, hash_bytes)))
 }
 
 fn snapshot_pending_bytes(bytes: &[u8], repo_root: &Path) -> Result<Vec<u8>, io::Error> {

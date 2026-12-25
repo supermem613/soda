@@ -2819,6 +2819,77 @@ mod p8 {
     }
 
     #[test]
+    fn p8_performance_capture_writes_report_and_keeps_stdout_json() -> TestResult {
+        let fixture = OracleFixture::new("p8-perf")?;
+        let perf_dir = fixture.root.join(".sd").join("perf");
+        let report_count = || fs::read_dir(&perf_dir).map_or(0, |entries| entries.count());
+        let captured = |args: &[&str]| -> TestResult<Value> {
+            let before = report_count();
+            let (code, stdout, stderr) = fixture.raw(args);
+            assert_eq!(code, 0, "{args:?}\n{stdout}\n{stderr}");
+            let envelope: Value = serde_json::from_str(&stdout)?;
+            assert_eq!(envelope["ok"], true, "{envelope}");
+            assert_eq!(report_count(), before + 1, "{args:?}\n{stderr}");
+            let path = stderr
+                .lines()
+                .map(Path::new)
+                .find(|line| {
+                    line.extension()
+                        .is_some_and(|extension| extension == "json")
+                })
+                .ok_or_else(|| format!("no report path on stderr: {stderr}"))?;
+            assert_eq!(
+                fs::canonicalize(path.parent().ok_or("report directory")?)?,
+                fs::canonicalize(&perf_dir)?
+            );
+            let report: Value = serde_json::from_slice(&fs::read(path)?)?;
+            assert_eq!(report["schemaVersion"], 1, "{report}");
+            assert_eq!(report["exitCode"], 0, "{report}");
+            Ok(report)
+        };
+        let has_phase = |report: &Value, name: &str| {
+            report["phases"].as_array().is_some_and(|phases| {
+                phases
+                    .iter()
+                    .any(|phase| phase["name"] == name && phase["durationMs"].is_number())
+            })
+        };
+
+        for args in [["-z", "status"], ["status", "-z"], ["status", "-Z"]] {
+            let report = captured(&args)?;
+            assert_eq!(report["command"], "status", "{report}");
+            assert!(has_phase(&report, "runtime:build-context"), "{report}");
+            assert!(has_phase(&report, "runtime:command"), "{report}");
+        }
+
+        fs::write(fixture.root.join("tracked.txt"), b"changed\n")?;
+        let report = captured(&["submit", "-d", "perf capture", "-z"])?;
+        for phase in [
+            "submit:reconcile",
+            "submit:undo-before",
+            "submit:commit",
+            "git:write-pack",
+            "submit:undo-after",
+        ] {
+            assert!(has_phase(&report, phase), "missing {phase}: {report}");
+        }
+        assert!(
+            report["events"].as_array().is_some_and(|events| events
+                .iter()
+                .any(|event| event["name"] == "submit:files" && event["value"] == 1)),
+            "{report}"
+        );
+
+        assert_eq!(fixture.raw(&["dev", "perf", "on"]).0, 0);
+        captured(&["status"])?;
+        assert_eq!(fixture.raw(&["dev", "perf", "off"]).0, 0);
+        let before = report_count();
+        assert_eq!(fixture.raw(&["status"]).0, 0);
+        assert_eq!(report_count(), before);
+        Ok(())
+    }
+
+    #[test]
     fn p8_sidequest_command_captured_in_journal() -> TestResult {
         let fixture = OracleFixture::new("p8-sq-journal")?;
 

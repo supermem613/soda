@@ -581,6 +581,41 @@ fn p1_uninit_refuses_managed_hooks_without_provenance_and_init_rolls_back_fresh_
 }
 
 #[test]
+fn p1_status_honors_attributes_and_capture_leaves_its_result_unchanged() -> TestResult {
+    let fixture = GoldenFixture::new(&[
+        ("plain/a.txt", "one\n"),
+        (
+            "encoded/.gitattributes",
+            "*.txt working-tree-encoding=UTF-16LE\n",
+        ),
+        ("encoded/same.txt", "same\n"),
+        ("encoded/edited.txt", "before\n"),
+    ])?;
+    fixture.sd_json(&["init"])?;
+    let utf16 =
+        |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    fs::write(fixture.root.join("plain/a.txt"), "one\ntwo\n")?;
+    fs::write(fixture.root.join("encoded/same.txt"), utf16("same\n"))?;
+    fs::write(fixture.root.join("encoded/edited.txt"), utf16("after\n"))?;
+
+    let paths = |args: &[&str]| -> TestResult<Vec<String>> {
+        let status = fixture.sd_json(args)?;
+        let mut paths = status["files"]
+            .as_array()
+            .ok_or("status files")?
+            .iter()
+            .filter_map(|file| file["path"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>();
+        paths.sort();
+        Ok(paths)
+    };
+    let expected = vec!["encoded/edited.txt".to_owned(), "plain/a.txt".to_owned()];
+    assert_eq!(paths(&["status"])?, expected);
+    assert_eq!(paths(&["status", "-z"])?, expected);
+    Ok(())
+}
+
+#[test]
 fn p1_scoped_opened_and_chunks_reconcile_only_matching_subtree() -> TestResult {
     let fixture = GoldenFixture::new(&[
         ("dir/top.txt", "one\n"),
@@ -1109,6 +1144,94 @@ fn p2_scoped_revert_and_remove_preserve_sibling_subtrees() -> TestResult {
     assert_eq!(removed_files, vec!["rem/a.txt"]);
     assert!(!fixture.root.join("rem/a.txt").exists());
     assert!(fixture.root.join("rem/sub/b.txt").exists());
+    Ok(())
+}
+
+/// Uses enough files to reach the parallel reconcile and snapshot paths.
+#[test]
+fn p2_bulk_submit_commits_every_action_and_undo_restores_it() -> TestResult {
+    const FILES: usize = 60;
+    let path = |index: usize| format!("dir{}/file{index:02}.txt", index % 5);
+    let initial = (0..FILES)
+        .map(|index| (path(index), format!("base {index}\n")))
+        .collect::<Vec<_>>();
+    let borrowed = initial
+        .iter()
+        .map(|(path, content)| (path.as_str(), content.as_str()))
+        .collect::<Vec<_>>();
+    let fixture = GoldenFixture::new(&borrowed)?;
+    fixture.sd_json(&["init"])?;
+    let base = fixture.head_id()?;
+
+    // One third is edited, one third is deleted, and one third stays. New files are added.
+    for index in 0..FILES {
+        match index % 3 {
+            0 => fixture.write(&path(index), &format!("edited {index}\n"))?,
+            1 => fs::remove_file(fixture.root.join(path(index)))?,
+            _ => {}
+        }
+        fixture.write(
+            &format!("new/added{index:02}.txt"),
+            &format!("added {index}\n"),
+        )?;
+    }
+    let content = |index: usize| match index % 3 {
+        0 => Some(format!("edited {index}\n")),
+        1 => None,
+        _ => Some(format!("base {index}\n")),
+    };
+
+    // A scoped submit takes only the named edits and leaves every other file open.
+    let edits = (0..FILES).step_by(3).map(path).collect::<Vec<_>>();
+    let mut args = vec!["submit", "-d", "bulk edits"];
+    args.extend(edits.iter().map(String::as_str));
+    fixture.sd_json(&args)?;
+    let status = fixture.sd_json(&["status"])?;
+    assert_eq!(
+        status["files"].as_array().map(Vec::len),
+        Some(FILES / 3 + FILES),
+        "{status}"
+    );
+    let scoped = fixture.head_id()?;
+    assert_ne!(scoped, base);
+
+    fixture.sd_json(&["submit", "-d", "bulk adds and deletes"])?;
+    let head_content = |relative: &str| -> TestResult<Option<String>> {
+        let repository = Repository::open(&fixture.root)?;
+        let tree = repository.head()?.peel_to_tree()?;
+        let Ok(entry) = tree.get_path(Path::new(relative)) else {
+            return Ok(None);
+        };
+        let blob = repository.find_blob(entry.id())?;
+        Ok(Some(String::from_utf8(blob.content().to_vec())?))
+    };
+    for index in 0..FILES {
+        assert_eq!(head_content(&path(index))?, content(index));
+        assert_eq!(
+            head_content(&format!("new/added{index:02}.txt"))?,
+            Some(format!("added {index}\n"))
+        );
+    }
+
+    let undoable = fixture.sd_json(&["journal", "undoable"])?;
+    let event_id = undoable["operations"][0]["eventId"]
+        .as_str()
+        .ok_or("submit event id")?;
+    fixture.sd_json(&["undo", event_id])?;
+    assert_eq!(fixture.head_id()?, scoped);
+    let status = fixture.sd_json(&["status"])?;
+    assert_eq!(
+        status["files"].as_array().map(Vec::len),
+        Some(FILES / 3 + FILES),
+        "{status}"
+    );
+    for index in 0..FILES {
+        assert_eq!(fixture.read(&path(index)).ok(), content(index));
+        assert_eq!(
+            fixture.read(&format!("new/added{index:02}.txt"))?,
+            format!("added {index}\n")
+        );
+    }
     Ok(())
 }
 

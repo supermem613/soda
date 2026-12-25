@@ -7,6 +7,7 @@ pub(super) fn run_submit(
     journal_event_id: Option<&str>,
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<Value, CliCommandError> {
+    let mut phases = crate::perf::Steps::start("submit:context");
     reject_native_typed_ownership_before_context(repo_root, true)?;
     let invocation_cwd = repo_root;
     let mut changelist = DEFAULT_CHANGELIST;
@@ -146,6 +147,7 @@ pub(super) fn run_submit(
         literal_paths.sort();
         literal_paths.dedup();
     }
+    phases.next("submit:push-preflight");
     let prefetched_push = if push {
         match crate::workflows::remote_sync::validate_push_preconditions(
             &context,
@@ -177,6 +179,7 @@ pub(super) fn run_submit(
     } else {
         None
     };
+    phases.next("submit:guard");
     let guard_state = context
         .store
         .read(timestamp.clone())
@@ -254,6 +257,7 @@ pub(super) fn run_submit(
     } else {
         None
     };
+    phases.next("submit:lock");
     let submit_result = context
         .store
         .with_submit_lock(&timestamp, |state, submit| {
@@ -262,6 +266,7 @@ pub(super) fn run_submit(
                 crate::reconcile::reconcile_pending(&context.repository, state, &timestamp)
                     .map_err(approval::failed)?;
             }
+            phases.next("submit:reconcile");
             let check_staged_index = if changelist == DEFAULT_CHANGELIST {
                 // WHY: Auto-discovery already scanned HEAD-to-index status; skip the redundant
                 // diff_tree_to_index scan when no staged or conflicted entries were observed.
@@ -274,6 +279,7 @@ pub(super) fn run_submit(
             } else {
                 true
             };
+            phases.next("submit:canonicalize");
             canonicalize_submit_paths(&context, state, changelist)?;
             let mut scope = if strict {
                 let scope = approval::scope(&context, state, &literal_paths)?;
@@ -294,6 +300,7 @@ pub(super) fn run_submit(
             } else {
                 None
             };
+            phases.next("submit:select");
             let mut targets = crate::workspace_ops::select_submit_targets(state, changelist)
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
             if let Some(scope) = &scope {
@@ -385,12 +392,12 @@ pub(super) fn run_submit(
                     })
                 };
 
+                let target_paths = targets
+                    .iter()
+                    .map(|target| state_relative_path(repo_root, &target.file.workspace_path))
+                    .collect::<std::collections::HashSet<_>>();
                 for requested in &requested_paths {
-                    let exists_in_targets = targets.iter().any(|target| {
-                        state_relative_path(repo_root, &target.file.workspace_path)
-                            == normalize_workspace_path(requested)
-                    });
-                    if exists_in_targets {
+                    if target_paths.contains(&normalize_workspace_path(requested)) {
                         continue;
                     }
                     if ignore_unopened {
@@ -455,6 +462,7 @@ pub(super) fn run_submit(
                     .filter(|value| !value.trim().is_empty())
                     .unwrap_or_else(|| format!("Submitted from soda CL {changelist}")),
             };
+            phases.next("submit:check-staged");
             let staged = if check_staged_index {
                 let staged = crate::workspace_ops::staged_opened_files_from_repository(
                     state,
@@ -498,6 +506,7 @@ pub(super) fn run_submit(
                     hint: "Inspect staged content before changing the index; sd doctor fix preserves staged changes. Soda submits changelists, not Git staging.",
                 });
             }
+            crate::perf::event("submit:files", targets.len());
             let submitted_depot_paths = targets
                 .iter()
                 .map(|target| target.file.depot_path.clone())
@@ -605,6 +614,7 @@ pub(super) fn run_submit(
                 .optional_head_commit()
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?
                 .is_some();
+            phases.next("submit:check-head");
             let mut already_at_head = has_committed_head && !strict;
             if already_at_head {
                 for target in &targets {
@@ -706,6 +716,7 @@ pub(super) fn run_submit(
                 )
                 .map_err(|error| error.to_string())
             };
+            phases.next("submit:pre-commit-hook");
             let pre_commit = if preview {
                 None
             } else {
@@ -741,6 +752,7 @@ pub(super) fn run_submit(
                 ));
             }
             let reference = submit_target.reference.as_str();
+            phases.next("submit:read-and-clean");
             let mut changes = Vec::new();
             let mut deleted_paths = Vec::new();
             let mut submitted_worktree_stats = std::collections::HashMap::new();
@@ -922,6 +934,7 @@ pub(super) fn run_submit(
             clean_session
                 .finish()
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            phases.next("submit:approval");
             let approved_tree = if let Some(scope) = scope {
                 recheck_endpoint().map_err(CliCommandError::Failed)?;
                 let tree = context.repository.candidate_tree(head, &changes, preview)
@@ -962,6 +975,7 @@ pub(super) fn run_submit(
                 SnapshotLabel::Before,
             )
             .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            phases.next("submit:undo-before");
             let before = capture_history_snapshot(
                 &context,
                 state,
@@ -970,6 +984,7 @@ pub(super) fn run_submit(
                 Some(snapshot_paths.as_slice()),
             )
             .map_err(CliCommandError::Failed)?;
+            phases.next("submit:commit");
             let commit = match approved_tree {
                 Some(tree) => context.repository.commit_object(
                     tree, head.as_slice(), &message, &signature, &signature,
@@ -982,6 +997,7 @@ pub(super) fn run_submit(
             if let Some(source) = expected_source {
                 validate_guarded_commit(&context.repository, source, commit, &paths)?;
             }
+            phases.next("submit:update-ref");
             let case_only_moves = verified_case_moves(&context.repository, commit, &case_moves)?;
             let old_oid = head
                 .map(|oid| oid.to_string())
@@ -1105,34 +1121,51 @@ pub(super) fn run_submit(
                 }
                 submitted_commit = Some(commit.to_string());
             }
+            phases.next("submit:check-deleted-case");
             let mut post_commit_errors = Vec::new();
             let mut index_paths = paths.clone();
             let mut kept_case_paths = Vec::new();
-            for path in &deleted_paths {
-                let folded = normalize_workspace_path(path.to_str().unwrap_or_default());
-                let sibling = context
+            let deleted_keys = deleted_paths
+                .iter()
+                .map(|path| normalize_workspace_path(path.to_str().unwrap_or_default()))
+                .collect::<std::collections::HashSet<_>>();
+            // WHY: One tree walk serves every deleted path. A walk per path made large deletes quadratic.
+            let retained = if deleted_keys.is_empty() {
+                Ok(Vec::new())
+            } else {
+                context
                     .repository
                     .list_tree(commit)
                     .map_err(|error| error.to_string())
                     .map(|entries| {
-                        entries.into_iter().find(|entry| {
-                            entry.kind == Some(git2::ObjectType::Blob)
-                                && normalize_workspace_path(&entry.path) == folded
-                                && entry.path != path.to_str().unwrap_or_default()
-                        })
-                    });
-                match sibling {
-                    Ok(Some(entry)) => {
-                        index_paths.push(entry.path.clone());
-                        kept_case_paths.push(path.clone());
+                        entries
+                            .into_iter()
+                            .filter(|entry| entry.kind == Some(git2::ObjectType::Blob))
+                            .map(|entry| (normalize_workspace_path(&entry.path), entry.path))
+                            .filter(|(key, _)| deleted_keys.contains(key))
+                            .collect::<Vec<_>>()
+                    })
+            };
+            for path in &deleted_paths {
+                let raw = path.to_str().unwrap_or_default();
+                let folded = normalize_workspace_path(raw);
+                match &retained {
+                    Ok(retained) => {
+                        if let Some((_, sibling)) = retained
+                            .iter()
+                            .find(|(key, sibling)| *key == folded && sibling != raw)
+                        {
+                            index_paths.push(sibling.clone());
+                            kept_case_paths.push(path.clone());
+                        }
                     }
-                    Ok(None) => {}
                     Err(error) => post_commit_errors.push(format!(
                         "could not check retained case path for {}: {error}",
                         path.display()
                     )),
                 }
             }
+            phases.next("submit:sync-index");
             if let Err(error) = synchronize_submitted_index(
                 &context.repository,
                 commit,
@@ -1141,6 +1174,7 @@ pub(super) fn run_submit(
             ) {
                 post_commit_errors.push(format!("updating the Git index failed: {error}"));
             }
+            phases.next("submit:committed-hook");
             if let Err(error) = run_reference_transaction_phase(
                 repo_root,
                 "committed",
@@ -1151,6 +1185,7 @@ pub(super) fn run_submit(
             ) {
                 post_commit_errors.push(error);
             }
+            phases.next("submit:delete-worktree");
             for path in deleted_paths {
                 // Windows has one worktree file for both cases. Keep it when the other case remains.
                 if kept_case_paths.iter().any(|kept| kept == &path) {
@@ -1166,6 +1201,7 @@ pub(super) fn run_submit(
                     })?;
                 }
             }
+            phases.next("submit:update-pending");
             // WHY: consumed_sibling_paths is only inspected against files opened in other changelists.
             let sibling_opened_paths: BTreeSet<String> = state
                 .changelists
@@ -1262,6 +1298,7 @@ pub(super) fn run_submit(
                         "submitted {commit}, but workspace state update failed: {error}"
                     ))
                 })?;
+            phases.next("submit:undo-after");
             let after_snapshot_path = snapshot_path(
                 context.store.workspace_root(),
                 &event_id,
@@ -1284,6 +1321,7 @@ pub(super) fn run_submit(
                     "submitted {commit}, but capturing the undo after snapshot failed: {error}"
                 ))
             })?;
+            phases.next("submit:undo-record");
             let retention =
                 read_undo_retention(context.store.workspace_root()).map_err(|error| {
                     CliCommandError::Failed(format!(
@@ -1322,6 +1360,7 @@ pub(super) fn run_submit(
                 )));
             }
 
+            phases.next("submit:receipt");
             let subject = context
                 .repository
                 .commit_subject(commit)
@@ -1381,6 +1420,7 @@ pub(super) fn run_submit(
             Ok((Some(commit), has_remaining, receipt))
         })
         .map_err(|error| map_submit_lock_error(submitted_commit.as_deref(), error))?;
+    phases.next("submit:push");
     let (commit, has_remaining, mut receipt) = submit_result?;
     let Some(commit) = commit else {
         return Ok(receipt);

@@ -20,11 +20,11 @@ pub use self::core::{
 pub use self::git::{
     checkout_filter, checkout_form, git_compatibility, git_engine, transport_trace, worktree_cow,
 };
-pub(crate) use self::git::{pack_indexer, parallel_checkout};
+pub(crate) use self::git::{pack_indexer, parallel, parallel_checkout};
 pub use self::guard::{hook_protocol, hooks, interlock, interlock_meta};
 pub use self::inspect::{annotate, describe, diff, filelog, files, history, labels, print, status};
 pub use self::maintenance::{doctor, repair, report};
-pub(crate) use self::maintenance::{update, update_process};
+pub(crate) use self::maintenance::{perf, update, update_process};
 pub use self::ops::{
     hook_recovery, lifecycle, merge, move_ops, recovery, remove_ops, restore, shelf_restore,
     snapshot, stream, stream_ops, unsubmit,
@@ -104,7 +104,7 @@ where
             };
         }
     };
-    render_preprocessed_at(repo_root, args, started_at)
+    render_preprocessed_at(repo_root, args, perf::requested(&raw_args), started_at)
 }
 
 pub fn render_tdiff_at<P: AsRef<Path>>(
@@ -173,7 +173,7 @@ where
         Err(error) => return cli::preprocess_error(&raw_args, &error, started_at),
     };
     let _config_guard = self::config::ScopedCliConfigGuard::new(cli_config);
-    render_preprocessed_at(repo_root, args, started_at)
+    render_preprocessed_at(repo_root, args, perf::requested(&raw_args), started_at)
 }
 
 /// Runs the CLI command in-process against `repo_root` with a thread-local home directory.
@@ -198,22 +198,41 @@ where
         cli_config.explicit_home = Some(home_dir.as_ref().to_path_buf());
     }
     let _config_guard = self::config::ScopedCliConfigGuard::new(cli_config);
-    render_preprocessed_at(repo_root, args, started_at)
+    render_preprocessed_at(repo_root, args, perf::requested(&raw_args), started_at)
 }
 
 fn render_preprocessed_at<P: AsRef<Path>>(
     repo_root: P,
     args: Vec<String>,
+    capture_requested: bool,
     started_at: Instant,
 ) -> cli::CliOutput {
+    let repo_root = repo_root.as_ref();
+    let command = args.first().cloned().unwrap_or_default();
+    // Global options such as `-V` have a frozen output contract and no work to time.
+    let capture = if command.starts_with('-') {
+        None
+    } else {
+        perf::Capture::start(capture_requested, repo_root, started_at)
+    };
+    let mut output = render_command_at(repo_root, args, started_at);
+    if let Some(capture) = capture {
+        output
+            .stderr
+            .push_str(&capture.finish(repo_root, &command, output.exit_code));
+    }
+    output
+}
+
+fn render_command_at(repo_root: &Path, args: Vec<String>, started_at: Instant) -> cli::CliOutput {
     if let Some(help_or_error) = cli::preflight_public_command(&args, started_at) {
         return help_or_error;
     }
     if args.first().is_some_and(|command| command == "vdiff") {
-        return render_vdiff_at(repo_root.as_ref(), &args[1..], None);
+        return render_vdiff_at(repo_root, &args[1..], None);
     }
     if args.first().is_some_and(|command| command == "tdiff") {
-        return render_tdiff_at(repo_root.as_ref(), &args[1..], None);
+        return render_tdiff_at(repo_root, &args[1..], None);
     }
     cli::render_non_interactive_body(repo_root, args, started_at)
 }

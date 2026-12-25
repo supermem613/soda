@@ -58,6 +58,7 @@ pub(crate) struct WorktreeStatusNormalizer<'a> {
     repo: &'a GitRepository,
     index: Option<git2::Index>,
     filemode_enabled: Option<bool>,
+    attributes: Option<CheckoutAttrCache>,
     clean: trees_and_blobs::WorktreeCleanSession<'a>,
 }
 
@@ -67,6 +68,7 @@ impl<'a> WorktreeStatusNormalizer<'a> {
             repo,
             index: None,
             filemode_enabled: None,
+            attributes: None,
             clean: trees_and_blobs::WorktreeCleanSession::new_read_only(repo),
         }
     }
@@ -127,7 +129,12 @@ impl<'a> WorktreeStatusNormalizer<'a> {
             return Ok(status);
         }
 
-        let needs_normalization = self.repo.needs_checkout_form_normalization(path)?;
+        let repo = self.repo;
+        let needs_normalization = !self
+            .attributes
+            .get_or_insert_with(|| CheckoutAttrCache::new(repo, AttrCheckFlags::default()))
+            .has_no_attribute_source(path)
+            && repo.needs_checkout_form_normalization(path)?;
         if !needs_normalization && !enforce_clean_admission {
             return Ok(status);
         }
@@ -524,6 +531,7 @@ impl GitRepository {
                 return Ok(None);
             }
         }
+        let mut phases = crate::perf::Steps::start("status:stat-tracked");
         let entries: Vec<git2::IndexEntry> = disk_index.iter().collect();
         drop(disk_index);
 
@@ -561,6 +569,7 @@ impl GitRepository {
             return Ok(None);
         }
 
+        phases.next("status:select-hash-candidates");
         // INVARIANT: Track case-folded path multiplicity so a case-insensitive index never
         // overwrites one colliding spelling when updating VALID flags.
         let mut folded_counts: HashMap<String, usize> = HashMap::with_capacity(entries.len());
@@ -649,6 +658,8 @@ impl GitRepository {
 
         /* INVARIANT: Mark VALID only when bytes contain neither `\r` nor `$Id:`,
         guaranteeing built-in CRLF and ident filters are the identity. */
+        crate::perf::event("status:hash-candidates", candidates.len());
+        phases.next("status:hash-in-parallel");
         let hash_chunk = candidates.len().div_ceil(n_threads).max(1);
         let mut clean_mask = vec![false; entries.len()];
         let mut clean_count = 0usize;

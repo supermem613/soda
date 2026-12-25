@@ -321,6 +321,7 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
     args: Vec<String>,
     started_at: Instant,
 ) -> CliOutput {
+    let mut phases = crate::perf::Steps::start("runtime:build-context");
     if args
         .first()
         .is_some_and(|command| matches!(command.as_str(), "submit" | "revert"))
@@ -522,6 +523,7 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
         drop(discovered_repository);
         (None, None)
     };
+    phases.next("runtime:command");
     let mut post_fingerprint_unchanged: Option<bool> = None;
     let mut output = (|| -> CliOutput {
         match args.as_slice() {
@@ -821,6 +823,7 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
             [command, ..] => unknown_command_output(command, started_at),
         }
     })();
+    phases.next("runtime:finish");
     if let Some(message) = &staging_message {
         output.stderr.push_str("soda: ");
         output.stderr.push_str(message);
@@ -1254,8 +1257,7 @@ pub(crate) fn preprocess_public_args_inner(
             index += 1;
             continue;
         }
-        let sidequest_sparse_paths = remaining.first().is_some_and(|first| first == "sidequest");
-        if arg == "-Z" || (arg == "-z" && !sidequest_sparse_paths) {
+        if crate::perf::is_capture_flag(arg, remaining.first().map(String::as_str)) {
             index += 1;
             continue;
         }
