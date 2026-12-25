@@ -615,10 +615,10 @@ fn run_rewind(
         .repository
         .head_commit()
         .map_err(|error| StreamOpsError::Failed(error.to_string()))?;
-    let selected_refs = selected.keys().map(String::as_str).collect::<Vec<_>>();
-    let head_paths = context
+    let selected_paths = selected.keys().map(PathBuf::from).collect::<Vec<_>>();
+    let head_blobs = context
         .repository
-        .tree_contains_paths(head, &selected_refs)
+        .lookup_blobs_at_batch(head, &selected_paths)
         .map_err(|error| StreamOpsError::Failed(error.to_string()))?;
     let mut original = BTreeMap::new();
     for path in selected.keys() {
@@ -641,7 +641,10 @@ fn run_rewind(
     }
     let mut applied = Vec::new();
     for (target, batch_paths) in batches {
-        if let Err(error) = context.repository.checkout_paths_at(target, &batch_paths) {
+        if let Err(error) = context
+            .repository
+            .restore_worktree_paths_at(target, &batch_paths)
+        {
             for path in &batch_paths {
                 applied.push((*path).to_owned());
             }
@@ -653,7 +656,7 @@ fn run_rewind(
         }
     }
     if let Err(error) =
-        reconcile_rewind_pending(context, pending, &selected, &head_paths, timestamp)
+        reconcile_rewind_pending(context, pending, &selected, &head_blobs, timestamp)
     {
         rollback_rewind(context, head, &applied, &original)?;
         return Err(error);
@@ -777,7 +780,7 @@ fn reconcile_rewind_pending(
     context: &WorkspaceContext,
     mut pending: PendingState,
     selected: &BTreeMap<String, (String, Oid)>,
-    head_paths: &BTreeSet<String>,
+    head_blobs: &BTreeMap<PathBuf, Option<Oid>>,
     timestamp: &str,
 ) -> Result<(), StreamOpsError> {
     let _sample = crate::perf::sample("rewind:update-pending");
@@ -798,17 +801,13 @@ fn reconcile_rewind_pending(
         }
         let file_type = classify_workspace_file(context.repo_root.join(path))
             .map_err(|error| StreamOpsError::Failed(error.to_string()))?;
+        let head_blob = head_blobs.get(Path::new(path)).copied().flatten();
         changelist.files.push(OpenedFile {
             workspace_path: path.clone(),
             depot_path: format!("//depot/{path}"),
-            action: if head_paths.contains(path) {
-                "edit"
-            } else {
-                "add"
-            }
-            .to_owned(),
+            action: if head_blob.is_some() { "edit" } else { "add" }.to_owned(),
             file_type: file_type.as_str().to_owned(),
-            have_rev: "rewind".to_owned(),
+            have_rev: head_blob.map_or_else(|| "0".to_owned(), |blob| blob.to_string()),
             opened_at: timestamp.to_owned(),
             auto: Some(true),
             moved_from: None,

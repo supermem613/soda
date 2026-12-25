@@ -691,6 +691,31 @@ impl WorkspaceStore {
                             planned_state.chunk_ownership = None;
                         }
                         Some(replacement)
+                    } else if matches!(target.file.action.as_str(), "edit" | "delete")
+                        && matches!(target.file.have_rev.as_str(), "head" | "rewind")
+                    {
+                        // WHY: Applied packs, and rewinds from versions up to 1.26.1, record a
+                        // name for the HEAD content instead of a blob ID.
+                        let repository = repository.as_ref().ok_or_else(|| {
+                            MutationError::Git(
+                                "could not restore tracked edit without a repository.".to_owned(),
+                            )
+                        })?;
+                        let replacement = repository
+                            .read_head_worktree_form(&repository_path)
+                            .map_err(|error| {
+                                MutationError::Git(format!(
+                                    "could not restore {} from HEAD: {error}",
+                                    target.file.workspace_path
+                                ))
+                            })?
+                            .ok_or_else(|| {
+                                MutationError::Git(format!(
+                                    "could not restore {}: HEAD has no file content.",
+                                    target.file.workspace_path
+                                ))
+                            })?;
+                        Some(replacement)
                     } else if target.file.action == "edit" || target.file.action == "delete" {
                         let revision = target.file.have_rev.parse::<git2::Oid>().map_err(|_| {
                             MutationError::Git(format!(

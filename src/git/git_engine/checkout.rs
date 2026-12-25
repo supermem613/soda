@@ -699,6 +699,24 @@ impl GitRepository {
         target: Oid,
         paths: &[P],
     ) -> Result<(), GitRepositoryError> {
+        self.materialize_paths_at(target, paths, true)
+    }
+
+    /// Writes a batch of paths at `target` to the worktree and leaves the repository index as it is.
+    pub(crate) fn restore_worktree_paths_at<P: AsRef<Path>>(
+        &self,
+        target: Oid,
+        paths: &[P],
+    ) -> Result<(), GitRepositoryError> {
+        self.materialize_paths_at(target, paths, false)
+    }
+
+    fn materialize_paths_at<P: AsRef<Path>>(
+        &self,
+        target: Oid,
+        paths: &[P],
+        publish_index: bool,
+    ) -> Result<(), GitRepositoryError> {
         let _sample = crate::perf::sample("git:checkout");
         if paths.is_empty() {
             return Ok(());
@@ -710,7 +728,7 @@ impl GitRepository {
             validated.push(path);
         }
         self.commit_start(target)?;
-        self.with_index_transaction(|| {
+        let materialize = || {
             let root = self
                 .info
                 .worktree
@@ -728,7 +746,51 @@ impl GitRepository {
                 return Ok(());
             }
             self.materialize_checkout_locked_scopes(target, &validated, None, None, false)
-        })
+        };
+        if publish_index {
+            self.with_index_transaction(materialize)
+        } else {
+            self.with_discarded_index(materialize)
+        }
+    }
+
+    /// Runs a checkout against a private copy of the index, then drops the copy.
+    /// WHY: Checkout code records every written path in its index. Publishing that record would
+    /// stage the paths, and Soda would then back up the index and unstage them again.
+    fn with_discarded_index<T>(
+        &self,
+        operation: impl FnOnce() -> Result<T, GitRepositoryError>,
+    ) -> Result<T, GitRepositoryError> {
+        let index_error = |error| GitRepositoryError::Index(error_details(error));
+        let mut original = self._repository.index().map_err(index_error)?;
+        let git_dir = self._repository.path();
+        let directory = git_dir.join(format!("index.doctor-{}.tmp", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).map_err(|error| index_file_error(&directory, error))?;
+        let private_index = directory.join("index");
+        let result = (|| {
+            match std::fs::copy(git_dir.join("index"), &private_index) {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(index_file_error(&private_index, error)),
+            }
+            let mut private = git2::Index::open(&private_index).map_err(index_error)?;
+            self._repository
+                .set_index(&mut private)
+                .map_err(index_error)?;
+            let edited = operation();
+            let restored = self
+                ._repository
+                .set_index(&mut original)
+                .map_err(index_error);
+            let value = edited?;
+            restored?;
+            Ok(value)
+        })();
+        let cleanup = std::fs::remove_dir_all(&directory)
+            .map_err(|error| index_file_error(&directory, error));
+        let value = result?;
+        cleanup?;
+        Ok(value)
     }
 
     pub fn set_head_detached(&self, target: Oid) -> Result<(), GitRepositoryError> {

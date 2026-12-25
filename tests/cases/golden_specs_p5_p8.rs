@@ -679,6 +679,63 @@ mod p5 {
         Ok(())
     }
 
+    /// A rewind changes only the worktree and the pending list, so `revert` can always go back.
+    #[test]
+    fn p5_rewind_leaves_the_index_alone_and_revert_restores_head() -> TestResult {
+        let fixture = OracleFixture::new("p5-rewind-revert")?;
+        let read = || -> TestResult<String> {
+            Ok(fs::read_to_string(fixture.root.join("tracked.txt"))?.replace("\r\n", "\n"))
+        };
+        let base = Repository::open(&fixture.root)?
+            .head()?
+            .target()
+            .ok_or("base commit")?;
+        fs::write(fixture.root.join("tracked.txt"), b"tip\n")?;
+        let (code, stdout, stderr) = fixture.raw(&["submit", "-d", "tip"]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        let head_blob = Repository::open(&fixture.root)?
+            .head()?
+            .peel_to_tree()?
+            .get_path(Path::new("tracked.txt"))?
+            .id()
+            .to_string();
+        let git_dir = fixture.root.join(".git");
+        let index = fs::read(git_dir.join("index"))?;
+
+        let (code, stdout, stderr) = fixture.raw(&["rewind", &format!("tracked.txt@{base}")]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        assert_eq!(read()?, "base\n");
+        assert_eq!(stderr, "", "a rewind must not report unstaged paths");
+        assert_eq!(fs::read(git_dir.join("index"))?, index);
+        let leftovers = fs::read_dir(&git_dir)?
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("index."))
+            .collect::<Vec<_>>();
+        assert_eq!(leftovers, Vec::<String>::new());
+
+        let pending_path = fixture.root.join(".sd/worktrees/main/pending.json");
+        let mut pending: Value = serde_json::from_slice(&fs::read(&pending_path)?)?;
+        let file = pending["changelists"]["default"]["files"][0].clone();
+        assert_eq!(file["action"], "edit", "{pending}");
+        assert_eq!(file["haveRev"], head_blob.as_str(), "{pending}");
+        let (code, stdout, stderr) = fixture.raw(&["revert", "tracked.txt"]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        assert_eq!(read()?, "tip\n");
+
+        // Older versions and applied packs store a name instead of a blob ID.
+        for symbolic in ["rewind", "head"] {
+            fixture.raw(&["rewind", &format!("tracked.txt@{base}")]);
+            pending = serde_json::from_slice(&fs::read(&pending_path)?)?;
+            pending["changelists"]["default"]["files"][0]["haveRev"] = symbolic.into();
+            fs::write(&pending_path, serde_json::to_vec_pretty(&pending)?)?;
+            let (code, stdout, stderr) = fixture.raw(&["revert", "tracked.txt"]);
+            assert_eq!(code, 0, "{symbolic}: {stdout}\n{stderr}");
+            assert_eq!(read()?, "tip\n", "{symbolic}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn p5_empty_pushurl_checks_fallback_destinations() -> TestResult {
         let fixture = OracleFixture::new("p5-empty-pushurl")?;
