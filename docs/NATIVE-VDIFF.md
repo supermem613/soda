@@ -123,9 +123,9 @@ The Windows-native viewer is under implementation. On Windows, captured
 full-text input through `sd vdiff -p <file>`, `sd vdiff -i`, or a positional
 `sd vdiff <archive.dpk>` opens a native
 frame in a consoleless child of the same `sd.exe`. Captured input stays a
-one-shot offline viewer (`--__native-capture`) with `sessionId` null. A windowed
+one-shot offline viewer with `sessionId` null. A windowed
 `sd vdiff` of a live working set, changelist, stream, commit, or history source
-opens the same native frame through a bound review session (`--__native-live`).
+opens the same native frame through a bound review session.
 The STA watches the live worker thread handle while it pumps messages, so a
 failed wake still destroys the owned frame. Native structure publication writes
 owner identity and revisions in one atomic replace before in-memory adoption.

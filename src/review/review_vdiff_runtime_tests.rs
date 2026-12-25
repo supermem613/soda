@@ -131,7 +131,7 @@ mod tests {
         fs::write(root.join("tracked.txt"), "initial worktree body\n")
             .required("write worktree change");
         let status =
-            crate::status::run(&["--summary".to_owned()], &root).required("read fixture worktree");
+            crate::status::run(&["-s".to_owned()], &root).required("read fixture worktree");
         let worktree = status["summary"]["worktree"]
             .as_str()
             .required("fixture worktree name");
@@ -299,8 +299,7 @@ mod tests {
             .get_path(Path::new("new-file.txt"))
             .required("healthy second file")
             .id();
-        let status =
-            crate::status::run(&["--summary".to_owned()], &fixture.0).required("read worktree");
+        let status = crate::status::run(&["-s".to_owned()], &fixture.0).required("read worktree");
         let worktree = status["summary"]["worktree"]
             .as_str()
             .required("worktree name");
@@ -416,8 +415,8 @@ mod tests {
             .blob(b"nested base\n")
             .required("create nested base blob")
             .to_string();
-        let status = crate::status::run(&["--summary".to_owned()], &fixture.0)
-            .required("read nested worktree");
+        let status =
+            crate::status::run(&["-s".to_owned()], &fixture.0).required("read nested worktree");
         let worktree = status["summary"]["worktree"]
             .as_str()
             .required("nested worktree name");
@@ -653,8 +652,7 @@ mod tests {
             .required("read fixture HEAD")
             .peel_to_tree()
             .required("read committed fixture tree");
-        let status =
-            crate::status::run(&["--summary".to_owned()], &fixture.0).required("read worktree");
+        let status = crate::status::run(&["-s".to_owned()], &fixture.0).required("read worktree");
         let worktree = status["summary"]["worktree"]
             .as_str()
             .required("fixture worktree name");
@@ -887,8 +885,7 @@ mod tests {
         fs::write(fixture.0.join("Added.txt"), "brand new line\n")
             .required("write newly added file");
 
-        let status =
-            crate::status::run(&["--summary".to_owned()], &fixture.0).required("read worktree");
+        let status = crate::status::run(&["-s".to_owned()], &fixture.0).required("read worktree");
         let worktree = status["summary"]["worktree"]
             .as_str()
             .required("fixture worktree name");

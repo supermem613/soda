@@ -1775,10 +1775,10 @@ fn parse_mode(args: &[String]) -> Result<MergeMode, MergeError> {
             "usage: merge <stream> [-f] | merge continue | merge abort".to_owned(),
         ));
     }
-    if args == ["continue"] || args == ["--continue"] {
+    if args == ["continue"] {
         return Ok(MergeMode::Continue);
     }
-    if args == ["abort"] || args == ["--abort"] {
+    if args == ["abort"] {
         return Ok(MergeMode::Abort);
     }
     if args.first().map(String::as_str) == Some("ancestry") {
@@ -1824,7 +1824,7 @@ fn parse_mode(args: &[String]) -> Result<MergeMode, MergeError> {
     let mut force = false;
     for arg in args {
         match arg.as_str() {
-            "-f" | "--force" if source.is_some() || !force => force = true,
+            "-f" if source.is_some() || !force => force = true,
             value if !value.starts_with('-') && source.is_none() => source = Some(value.to_owned()),
             _ => {
                 return Err(MergeError::Invalid(

@@ -799,16 +799,15 @@ fn spawn_native_live_worker(working_dir: &Path, source_args: &[String]) -> Resul
     let mut command = windows_spawn::Command::new(executable);
     forward_global_config_overrides(&mut command);
     command
-        .arg("vdiff")
-        .arg("--__native-vdiff-worker")
-        .arg("--__ready-file")
+        .arg("native-vdiff-worker")
+        .arg("ready-file")
         .arg(&ready_path)
         .current_dir(working_dir)
         .stdin(windows_spawn::Stdio::null())
         .stdout(windows_spawn::Stdio::null())
         .stderr(windows_spawn::Stdio::from(log));
     for argument in source_args {
-        command.arg("--__source-arg").arg(argument);
+        command.arg("source-arg").arg(argument);
     }
     let mut child = command
         .spawn_with(
@@ -858,11 +857,10 @@ fn spawn_native_captured_worker(
     let mut command = windows_spawn::Command::new(executable);
     forward_global_config_overrides(&mut command);
     command
-        .arg("vdiff")
-        .arg("--__native-vdiff-worker")
-        .arg("--__ready-file")
+        .arg("native-vdiff-worker")
+        .arg("ready-file")
         .arg(&ready_path)
-        .arg("--__capture-file")
+        .arg("capture-file")
         .arg(&capture_path)
         .current_dir(working_dir)
         .stdin(windows_spawn::Stdio::null())

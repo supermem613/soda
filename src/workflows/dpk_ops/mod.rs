@@ -733,19 +733,19 @@ fn parse_pack_options(args: &[String]) -> Result<PackOptions, DpkOpsError> {
                     ));
                 }
             }
-            "-o" | "--output" => {
+            "-o" => {
                 index += 1;
                 options.output = Some(PathBuf::from(option_value(args, index, "-o")?));
             }
-            "-p" | "--from-diff" => {
+            "-p" => {
                 index += 1;
                 options.from_diff = Some(PathBuf::from(option_value(args, index, "-p")?));
             }
-            "-i" | "--inspect" => {
+            "-i" => {
                 index += 1;
                 options.inspect = Some(PathBuf::from(option_value(args, index, "-i")?));
             }
-            "-v" | "--verify" => {
+            "-v" => {
                 index += 1;
                 options.verify = Some(PathBuf::from(option_value(args, index, "-v")?));
             }
@@ -762,7 +762,7 @@ fn parse_pack_options(args: &[String]) -> Result<PackOptions, DpkOpsError> {
     }
     if positional.len() > 1 {
         return Err(DpkOpsError::Invalid(
-            "Usage: pack [<changelist>] [--from-diff <bundle.json>] [-o <file.dpk>]".to_owned(),
+            "Usage: pack [<changelist>] [-p <bundle.json>] [-o <file.dpk>]".to_owned(),
         ));
     }
     let changelist = positional.into_iter().next();
@@ -792,7 +792,7 @@ fn parse_pack_options(args: &[String]) -> Result<PackOptions, DpkOpsError> {
     }
     if changelist.is_some() && options.from_diff.is_some() {
         return Err(DpkOpsError::Invalid(
-            "pack accepts either a changelist or --from-diff, not both".to_owned(),
+            "pack accepts either a changelist or -p, not both".to_owned(),
         ));
     }
     options.changelist = changelist;
@@ -808,13 +808,13 @@ fn parse_apply_options(args: &[String], repo_root: &Path) -> Result<ApplyOptions
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
-            "-f" | "--force" => force = true,
-            "-n" | "--dry-run" => dry_run = true,
-            "-c" | "--changelist" => {
+            "-f" => force = true,
+            "-n" => dry_run = true,
+            "-c" => {
                 index += 1;
                 changelist = Some(option_value(args, index, "-c")?.to_owned());
             }
-            "-d" | "--description" => {
+            "-d" => {
                 index += 1;
                 description = Some(option_value(args, index, "-d")?.to_owned());
             }
@@ -868,11 +868,11 @@ fn parse_materialize_options(args: &[String]) -> Result<MaterializeOptions, DpkO
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
-            "-c" | "--changelist" => {
+            "-c" => {
                 index += 1;
                 changelist = Some(option_value(args, index, "-c")?.to_owned());
             }
-            "-r" | "--record" => {
+            "-r" => {
                 index += 1;
                 let value = option_value(args, index, "-r")?;
                 record = Some(value.parse().map_err(|_| {

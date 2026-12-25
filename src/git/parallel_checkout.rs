@@ -1306,7 +1306,7 @@ fn parse_attr_file(bytes: &[u8]) -> Option<Vec<ParsedAttrRule>> {
                     assignments.text = Some(ParsedAttrState::Unset);
                     has_relevant = true;
                 }
-                "-binary" => {
+                _ if token.strip_prefix('-') == Some("binary") => {
                     assignments.text = Some(ParsedAttrState::Set);
                     has_relevant = true;
                 }
@@ -1318,7 +1318,7 @@ fn parse_attr_file(bytes: &[u8]) -> Option<Vec<ParsedAttrRule>> {
                     assignments.text = Some(ParsedAttrState::Set);
                     has_relevant = true;
                 }
-                "-crlf" => {
+                _ if token.strip_prefix('-') == Some("crlf") => {
                     assignments.text = Some(ParsedAttrState::Unset);
                     has_relevant = true;
                 }

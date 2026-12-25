@@ -1861,7 +1861,7 @@ pub(super) fn parse_pull(args: &[String]) -> Result<PullOptions, RemoteSyncError
             }
             "-n" => options.preview = true,
             "-f" => options.force = true,
-            "-e" | "--fetch-only" => options.fetch_only = true,
+            "-e" => options.fetch_only = true,
             value if value.starts_with('-') => return Err(unknown_option(value)),
             value => {
                 if options.branch.replace(value.to_owned()).is_some() {

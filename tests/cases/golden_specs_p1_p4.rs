@@ -2534,3 +2534,44 @@ fn p4_oracle_write_trace() -> TestResult {
         .assert_all_reached(&["P4-L1", "P4-L2", "P4-L3", "P4-L4", "P4-abort"])?;
     Ok(())
 }
+
+/// The handlers themselves reject long names, not only the public argument check.
+#[test]
+fn p1_p3_p4_command_handlers_accept_only_single_letter_switches(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!(
+        "soda-p1_p3_p4_command_handlers_accept_only_single_letter_switches-{}",
+        uuid::Uuid::new_v4()
+    ));
+    fs::create_dir_all(&root)?;
+    git2::Repository::init(&root)?;
+    soda_rs::lifecycle::init(&root, &[])?;
+    let args = |values: &[&str]| {
+        values
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert!(soda_rs::status::run(&args(&["-s"]), &root)?.is_object());
+    let error = soda_rs::status::run(&args(&["--summary"]), &root).unwrap_err();
+    assert!(error.to_string().contains("usage: status [-s]"), "{error}");
+    for flag in ["--preview", "--publish"] {
+        let error = soda_rs::repair::run(&args(&[flag]), &root).unwrap_err();
+        assert!(
+            format!("{error:?}").contains("unknown repair argument"),
+            "{error:?}"
+        );
+    }
+    for flag in ["--continue", "--abort", "--force"] {
+        let error = soda_rs::merge::run(&args(&[flag]), &root).unwrap_err();
+        assert!(error.to_string().contains("usage: merge"), "{error}");
+    }
+    for flag in ["--changelist", "--stream", "--from", "--to", "--from-dpk"] {
+        assert!(
+            soda_rs::diff::run(&args(&[flag, "default"]), &root).is_err(),
+            "{flag}"
+        );
+    }
+    fs::remove_dir_all(&root)?;
+    Ok(())
+}

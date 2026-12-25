@@ -68,18 +68,7 @@ fn extract_projection(args: &[String]) -> Result<(DiffProjection, Vec<String>), 
             cleaned.extend(args[index..].iter().cloned());
             break;
         }
-        if matches!(
-            argument,
-            "-c" | "--changelist"
-                | "-s"
-                | "--stream"
-                | "-i"
-                | "--from"
-                | "-t"
-                | "--to"
-                | "-p"
-                | "--from-dpk"
-        ) {
+        if matches!(argument, "-c" | "-s" | "-i" | "-t" | "-p") {
             cleaned.push(args[index].clone());
             if let Some(value) = args.get(index + 1) {
                 cleaned.push(value.clone());
@@ -276,7 +265,7 @@ fn parse_revision_range(args: &[String]) -> Result<Option<RevisionRange>, DiffEr
                 *endpoint = Some(value.clone());
                 index += 1;
             }
-            "-c" | "--changelist" | "-s" | "--stream" | "-p" | "--from-dpk" => {
+            "-c" | "-s" | "-p" => {
                 return Err(DiffError::Invalid(
                     "range diff cannot be combined with -c, -s, or -p".to_owned(),
                 ));
@@ -1329,7 +1318,7 @@ fn parse_dpk_path(args: &[String]) -> Result<Option<PathBuf>, DiffError> {
             return Ok(None);
         }
         match args[index].as_str() {
-            "-p" | "--from-dpk" => {
+            "-p" => {
                 if dpk_path.is_some() {
                     return Err(DiffError::Invalid(
                         "diff accepts only one DPK source".to_owned(),
@@ -1344,7 +1333,7 @@ fn parse_dpk_path(args: &[String]) -> Result<Option<PathBuf>, DiffError> {
                     })?;
                 dpk_path = Some(PathBuf::from(path));
             }
-            "-c" | "--changelist" | "-s" | "--stream" | "-i" | "--from" | "-t" | "--to" => {
+            "-c" | "-s" | "-i" | "-t" => {
                 if dpk_path.is_some() {
                     return Err(DiffError::Invalid(
                         "-p cannot be combined with other diff source selectors".to_owned(),

@@ -1275,7 +1275,7 @@ pub(crate) fn preprocess_public_args_inner(
 fn is_public_long_flag(arg: &str) -> bool {
     arg.strip_prefix("--")
         .and_then(|suffix| suffix.chars().next())
-        .is_some_and(|character| character.is_ascii_alphabetic())
+        .is_some_and(|character| character.is_ascii_alphabetic() || character == '_')
 }
 
 fn is_public_multi_character_short_flag(arg: &str) -> bool {

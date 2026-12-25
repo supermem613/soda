@@ -28,12 +28,12 @@ runs a mixed submit with an isolated `core.autocrlf=true` global configuration.
 Declarative repository contracts, single-owner write boundaries, golden-registry and CI integrity guards, and cross-file structural contracts live in `.lawgiver/laws/` and are enforced by `lawgiver enforce -U` with zero baseline entries:
 
 - `.lawgiver/laws/golden-guards.dl`: `soda/no-lint-suppression`, `soda/no-ignored-tests`, `soda/single-owner-pending-write`, `soda/single-owner-streams-schema`, `soda/single-owner-config-write`, `soda/single-owner-conflict-write`, `soda/golden-registry-valid`, `soda/no-ci-bypass`.
-- `.lawgiver/laws/contracts.dl`: `soda/no-production-output`, `soda/no-unchecked-failure`, `soda/no-unsafe-code`, `soda/no-process-spawn`, `soda/no-environment-config`, `soda/no-dynamic-boundary`, `soda/unguarded-platform-api`, `soda/single-letter-skill-switches`.
+- `.lawgiver/laws/contracts.dl`: `soda/single-letter-switches`, `soda/capture-flag-reserved`, `soda/no-production-output`, `soda/no-unchecked-failure`, `soda/no-unsafe-code`, `soda/no-process-spawn`, `soda/no-environment-config`, `soda/no-dynamic-boundary`, `soda/unguarded-platform-api`, `soda/single-letter-skill-switches`.
 - `.lawgiver/laws/style-and-structure.dl`: `soda/no-known-test-doubles`, `soda/no-flake-masking-attr`, `soda/no-flake-masking-nextest`, `soda/colocated-test-modules`, `soda/rust-test-file-names`, `soda/no-public-glob-reexports`, `soda/no-explicit-unit-return`, `soda/module-cycle`, `soda/wide-directory`, `soda/long-file`, `soda/no-untested-law-pack`.
 
 `tools/soda-lints` retains the remaining deep local flow, syntactic, and crate-model lints that are not pure declarative facts:
 
-- `check` / `check-ci`: `no-long-cli-flags` (with closed legacy exceptions), `no-native-tree-default-suppression`, `no-selected-tree-accent-bar`.
+- `check` / `check-ci`: `no-long-cli-flags` (no exceptions, and the parser-level partner of `soda/single-letter-switches`), `no-native-tree-default-suppression`, `no-selected-tree-accent-bar`.
 - `check-tests` / `check-policy`: `no-direct-test-sleep`, `no-unowned-test-network`, `no-recorder-busy-poll`, `no-flake-masking` (`catch_unwind` assertion retry loops), `no-colliding-test-temp-dir`, `no-tight-wall-clock-test-budget`, `cross-platform-dead-code`.
 - `check-structure`: `tangle`, `field-leak`, `shallow-module`.
 

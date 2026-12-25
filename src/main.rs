@@ -10,7 +10,10 @@ fn main() -> ExitCode {
         Err(message) => return write_cli_diagnostic(format!("sd: {message}"), 2),
     };
     soda_rs::config::set_explicit_cli_config(cli_config);
-    if matches!(args.as_slice(), [command, worker, ..] if command == "vdiff" && worker == "--__native-vdiff-worker")
+    // The vdiff launcher starts this private worker. It takes named fields, not switches.
+    if args
+        .first()
+        .is_some_and(|command| command == "native-vdiff-worker")
     {
         #[cfg(not(windows))]
         {
@@ -21,10 +24,10 @@ fn main() -> ExitCode {
             let mut ready_path = None;
             let mut capture_path = None;
             let mut source_args = Vec::new();
-            let mut index = 2;
+            let mut index = 1;
             while index < args.len() {
                 match args[index].as_str() {
-                    "--__ready-file" if ready_path.is_none() => {
+                    "ready-file" if ready_path.is_none() => {
                         index += 1;
                         let Some(path) = args.get(index) else {
                             return write_cli_diagnostic(
@@ -34,7 +37,7 @@ fn main() -> ExitCode {
                         };
                         ready_path = Some(std::path::PathBuf::from(path));
                     }
-                    "--__capture-file" if capture_path.is_none() => {
+                    "capture-file" if capture_path.is_none() => {
                         index += 1;
                         let Some(path) = args.get(index) else {
                             return write_cli_diagnostic(
@@ -44,7 +47,7 @@ fn main() -> ExitCode {
                         };
                         capture_path = Some(std::path::PathBuf::from(path));
                     }
-                    "--__source-arg" => {
+                    "source-arg" => {
                         index += 1;
                         let Some(argument) = args.get(index) else {
                             return write_cli_diagnostic(

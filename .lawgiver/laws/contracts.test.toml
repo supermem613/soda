@@ -192,3 +192,115 @@ pub fn ok_unix() {
 }
 """
 expect_lines = [2, 11]
+
+[[case]]
+name = "flags a command that redefines the capture flag"
+law = "soda/capture-flag-reserved"
+file = "src/schema_catalog.json"
+code = """
+{
+  "globalFlags": [{ "name": "-z" }],
+  "commands": [
+    { "path": ["sidequest"], "input": { "flags": [
+      { "name": "-w" },
+      { "name": "-z" }
+    ] } }
+  ]
+}
+"""
+expect_lines = [6]
+
+[[case]]
+name = "flags the capture flag in the contract catalog"
+law = "soda/capture-flag-reserved"
+file = "src/command_contract_catalog.json"
+code = """
+{ "commands": [ { "path": ["sidequest"], "valueFlags": [
+  "-w",
+  "-Z"
+] } ] }
+"""
+expect_lines = [3]
+
+[[case]]
+name = "flags a command parser that reads the capture flag"
+law = "soda/capture-flag-reserved"
+file = "src/workflows/sample.rs"
+code = """
+fn parse(flag: &str) -> bool {
+    flag == "-z"
+}
+
+#[cfg(test)]
+mod tests {
+    fn sample() -> &'static str {
+        "-z"
+    }
+}
+"""
+expect_lines = [2]
+
+[[case]]
+name = "allows the capture owner to read the capture flag"
+law = "soda/capture-flag-reserved"
+file = "src/maintenance/perf.rs"
+code = """
+fn is_capture_flag(flag: &str) -> bool {
+    matches!(flag, "-z" | "-Z")
+}
+"""
+expect = "pass"
+
+[[case]]
+name = "flags published long and multiple-letter switches"
+law = "soda/single-letter-switches"
+file = "src/schema_catalog.json"
+code = """
+{
+  "globalFlags": [
+    { "name": "--home" }
+  ],
+  "commands": [ { "path": ["diff"], "input": { "flags": [
+    { "name": "-c" },
+    { "name": "-cl" },
+    { "name": "-0" }
+  ] } } ]
+}
+"""
+expect_lines = [3, 7]
+
+[[case]]
+name = "flags long and multiple-letter names in a switch parser"
+law = "soda/single-letter-switches"
+file = "src/ops/sample.rs"
+code = """
+fn parse(flag: &str) -> bool {
+    match flag {
+        "-n" => true,
+        "--dry-run" => true,
+        "-dry" => true,
+        "--__worker" => true,
+        "--" | "---" => false,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    fn rejected() -> &'static str {
+        "--unknown"
+    }
+}
+"""
+expect_lines = [4, 5, 6]
+
+[[case]]
+name = "allows long arguments for another program"
+law = "soda/single-letter-switches"
+file = "src/maintenance/sample.rs"
+code = """
+fn arguments() -> [&'static str; 3] {
+    ["install", "--path", "--locked"]
+}
+"""
+expect = "pass"

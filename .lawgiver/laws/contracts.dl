@@ -140,3 +140,70 @@ violation(File, Line, Col, Path) :-
     rust_path_ref(File, Line, Col, Path, _, _, Cfg),
     matches(Path, "^(rustix|signal_hook|std::os::unix)(::|$)"),
     not matches(Cfg, "(^|,)(unix|target_family=unix|target_os=(linux|macos|freebsd|openbsd|netbsd|dragonfly|ios|android))(,|$)").
+
+@law soda/capture-flag-reserved
+@severity error
+@locked true
+@message "-z and -Z mean performance capture on every command. Fix: choose another free letter, and read the capture flags only in src/maintenance/perf.rs."
+command_switch(File, Line, Name) :-
+    data_scalar(File, Line, NodePath, Name, "string"),
+    File = "src/schema_catalog.json",
+    matches(NodePath, "^commands\\[\\d+\\]\\.input\\.flags\\[\\d+\\]\\.name$").
+command_switch(File, Line, Name) :-
+    data_scalar(File, Line, NodePath, Name, "string"),
+    File = "src/command_contract_catalog.json",
+    matches(NodePath, "^commands\\[\\d+\\]\\.valueFlags\\[\\d+\\]$").
+violation(File, Line, 1, Name) :-
+    command_switch(File, Line, Name),
+    matches(Name, "^-[zZ]$").
+in_test_module(File, Line) :-
+    string_lit(File, Line, _, _),
+    rust_mod(File, ModLine, _, _, true, true),
+    ModLine < Line.
+violation(File, Line, Col, Text) :-
+    string_lit(File, Line, Col, Text),
+    matches(Text, "^-[zZ]$"),
+    starts_with(File, "src/"),
+    File != "src/maintenance/perf.rs",
+    not contains(File, "/tests/"),
+    not ends_with(File, "/tests.rs"),
+    not ends_with(File, "_tests.rs"),
+    not in_test_module(File, Line).
+
+@law soda/single-letter-switches
+@severity error
+@locked true
+@message "sd switches are one dash and one letter or digit. Fix: use a single-letter switch and delete the long name. This law has no exceptions."
+// 1. Every published switch.
+published_switch(File, Line, Name) :-
+    data_scalar(File, Line, NodePath, Name, "string"),
+    File = "src/schema_catalog.json",
+    matches(NodePath, "^(globalFlags|commands\\[\\d+\\]\\.input\\.flags)\\[\\d+\\]\\.name$").
+published_switch(File, Line, Name) :-
+    data_scalar(File, Line, NodePath, Name, "string"),
+    File = "src/command_contract_catalog.json",
+    matches(NodePath, "^commands\\[\\d+\\]\\.valueFlags\\[\\d+\\]$").
+violation(File, Line, 1, Name) :-
+    published_switch(File, Line, Name),
+    not matches(Name, "^-[A-Za-z0-9]$").
+// 2. Every source file that reads switches. A file reads switches when its production code names a
+// single-letter one. Files that only build arguments for another program do not match.
+in_test_module(File, Line) :-
+    string_lit(File, Line, _, _),
+    rust_mod(File, ModLine, _, _, true, true),
+    ModLine < Line.
+production_literal(File, Line, Col, Text) :-
+    string_lit(File, Line, Col, Text),
+    starts_with(Text, "-"),
+    starts_with(File, "src/"),
+    not contains(File, "/tests/"),
+    not ends_with(File, "/tests.rs"),
+    not ends_with(File, "_tests.rs"),
+    not in_test_module(File, Line).
+reads_switches(File) :-
+    production_literal(File, _, _, Text),
+    matches(Text, "^-[A-Za-z0-9]$").
+violation(File, Line, Col, Text) :-
+    reads_switches(File),
+    production_literal(File, Line, Col, Text),
+    matches(Text, "^(--[A-Za-z_]|-[A-Za-z][A-Za-z0-9])[A-Za-z0-9_=-]*$").

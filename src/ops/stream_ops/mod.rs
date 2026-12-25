@@ -370,17 +370,17 @@ fn parse_compact_options(args: &[String]) -> Result<CompactOptions, StreamOpsErr
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
-            "-n" | "--dry-run" => options.dry_run = true,
-            "-f" | "--force" => options.force = true,
-            "-d" | "--description" => {
+            "-n" => options.dry_run = true,
+            "-f" => options.force = true,
+            "-d" => {
                 index += 1;
                 options.reason = Some(required_arg(args, index, "-d")?);
             }
-            "-b" | "--base" => {
+            "-b" => {
                 index += 1;
                 options.base = Some(required_arg(args, index, "-b")?);
             }
-            "-t" | "--threshold" => {
+            "-t" => {
                 index += 1;
                 let value = required_arg(args, index, "-t")?;
                 options.threshold = value.parse::<usize>().map_err(|_| {
@@ -526,9 +526,9 @@ fn parse_rewind_options(args: &[String]) -> Result<RewindOptions, StreamOpsError
     };
     let mut after_options = false;
     for value in args {
-        if !after_options && (value == "-n" || value == "--dry-run") {
+        if !after_options && value == "-n" {
             options.dry_run = true;
-        } else if !after_options && (value == "-f" || value == "--force") {
+        } else if !after_options && value == "-f" {
             options.force = true;
         } else if value == "--" {
             after_options = true;
@@ -856,8 +856,8 @@ fn parse_clean_options(args: &[String]) -> Result<(bool, bool), StreamOpsError> 
     let mut include_ignored = false;
     for value in args {
         match value.as_str() {
-            "-n" | "--dry-run" => dry_run = true,
-            "-x" | "--ignored" => include_ignored = true,
+            "-n" => dry_run = true,
+            "-x" => include_ignored = true,
             _ => {
                 return Err(StreamOpsError::Invalid(format!(
                     "unknown clean option '{value}'"

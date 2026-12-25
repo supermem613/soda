@@ -300,8 +300,8 @@ fn parse_args(args: &[String]) -> Result<RepairOptions, RepairError> {
     let mut options = RepairOptions::default();
     for argument in args {
         match argument.as_str() {
-            "-n" | "--preview" => options.preview = true,
-            "-p" | "--publish" => options.publish = true,
+            "-n" => options.preview = true,
+            "-p" => options.publish = true,
             _ => {
                 return Err(RepairError::Invalid(format!(
                     "unknown repair argument '{argument}'"

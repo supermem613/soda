@@ -77,8 +77,9 @@ every change.
 be single-letter `-<letter>` flags (`^-[A-Za-z0-9]$`), including the leading
 global `-g <key>=<value>` ephemeral config override (for example
 `-g profile.home=<dir>`). Never introduce `--long` or multi-letter `-word`
-public switches. The only closed runtime exceptions are the `--` end-of-options
-separator and internal worker flags using the `--__*` prefix (never public
-switches).
+switches, in public commands or in private worker processes. There are no
+exceptions. `--` alone is the end-of-options separator, not a switch. The
+`soda/single-letter-switches` law enforces this, and
+`soda/capture-flag-reserved` keeps `-z` for performance capture only.
 
 ---

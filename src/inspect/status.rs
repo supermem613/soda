@@ -191,7 +191,7 @@ fn run_internal(
 ) -> Result<StatusRunOutput, StatusError> {
     let summary_only = match args {
         [] => false,
-        [flag] if flag == "-s" || flag == "--summary" => true,
+        [flag] if flag == "-s" => true,
         _ => {
             return Err(StatusError::Invalid("usage: status [-s]".to_owned()));
         }
