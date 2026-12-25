@@ -54,7 +54,9 @@ base success/error shape; usage-error subtypes may add the optional
 `missingParameter` / `schema` / `help` fields above. A command may also add an
 optional top-level `meta` object when it has something cross-cutting to report.
 `meta` is absent from every envelope with no gap. The only shipped `meta` key is
-`undoCaptureGap`, whose exact shape is `{ command, eventId, reason }`. This is
+`undoCaptureGap`, whose exact shape is `{ command, eventId, reason }`. `-z` adds
+an optional top-level `performance` object as the last field of a success or
+error envelope. It is absent without `-z`. Both fields are
 additive, so `SCHEMA_VERSION` stays at 2 here; the bump-only-for-breaking-changes
 rule is in §11.
 

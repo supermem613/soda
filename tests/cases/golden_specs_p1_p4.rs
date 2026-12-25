@@ -654,11 +654,9 @@ fn p2_p3_p4_performance_capture_names_undo_diff_and_merge_steps() -> TestResult 
         let mut command = args.to_vec();
         command.push("-z");
         let (_, stdout, stderr) = fixture.sd_raw(&command);
-        let path = stderr
-            .lines()
-            .find(|line| line.ends_with(".json"))
-            .ok_or_else(|| format!("{args:?} wrote no report\n{stdout}\n{stderr}"))?;
-        let report: Value = serde_json::from_slice(&fs::read(path)?)?;
+        let envelope: Value = serde_json::from_str(&stdout)
+            .map_err(|error| format!("{args:?}: {error}\n{stdout}\n{stderr}"))?;
+        let report = &envelope["performance"];
         for name in expected {
             assert!(
                 report["phases"]

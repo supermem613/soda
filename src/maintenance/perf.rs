@@ -9,7 +9,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use serde::de::IgnoredAny;
 use serde::Serialize;
+
+use crate::cli::CliOutput;
 
 const REPORT_SCHEMA_VERSION: u8 = 1;
 
@@ -253,11 +256,16 @@ pub(crate) struct Capture {
     started: Instant,
     started_at_epoch_ms: u64,
     outer: Option<Recorder>,
+    /// `-z` asked for the report, so it belongs in the result.
+    requested: bool,
+    /// `sd dev perf on` records every command to a file and leaves the result unchanged.
+    sticky: bool,
 }
 
 impl Capture {
     pub(crate) fn start(requested: bool, repo_root: &Path, started: Instant) -> Option<Self> {
-        if !requested && !marker_enabled(&marker_path(repo_root)) {
+        let sticky = marker_enabled(&marker_path(repo_root));
+        if !requested && !sticky {
             return None;
         }
         let started_at_epoch_ms = SystemTime::now()
@@ -277,17 +285,38 @@ impl Capture {
             started,
             started_at_epoch_ms,
             outer: RECORDER.replace(Some(recorder)),
+            requested,
+            sticky,
         })
     }
 
-    /// Writes the report and returns the line for stderr. A capture failure never changes the
-    /// command result.
-    pub(crate) fn finish(mut self, repo_root: &Path, command: &str, exit_code: u8) -> String {
+    /// Delivers the report. A capture failure never changes the command result.
+    ///
+    /// `-z` adds the report to the JSON result. A file is written for sticky capture, and for
+    /// `-z` on text output such as help, which has no JSON object to hold the report.
+    pub(crate) fn finish(mut self, repo_root: &Path, command: &str, output: &mut CliOutput) {
         let duration_ms = millis(self.started.elapsed().as_nanos());
         let Some(mut recorder) = RECORDER.replace(self.outer.take()) else {
-            return "soda: performance report not written: capture was lost\n".to_owned();
+            output
+                .stderr
+                .push_str("soda: performance report not available: capture was lost\n");
+            return;
         };
         recorder.assign_self_times();
+        let report = Report {
+            schema_version: REPORT_SCHEMA_VERSION,
+            cli_version: crate::VERSION,
+            command,
+            started_at_epoch_ms: self.started_at_epoch_ms,
+            duration_ms,
+            exit_code: output.exit_code,
+            phases: &recorder.phases,
+            events: &recorder.events,
+        };
+        let returned = self.requested && add_to_result(&mut output.stdout, &report);
+        if returned && !self.sticky {
+            return;
+        }
         // `clone`, `uninit`, and commands outside a repository have no `.sd` at this point. The
         // report goes to the temporary directory so that every command can be measured.
         let directory = workspace_root(repo_root)
@@ -296,21 +325,33 @@ impl Capture {
                 || std::env::temp_dir().join("soda-perf"),
                 |root| root.join("perf"),
             );
-        let report = Report {
-            schema_version: REPORT_SCHEMA_VERSION,
-            cli_version: crate::VERSION,
-            command,
-            started_at_epoch_ms: self.started_at_epoch_ms,
-            duration_ms,
-            exit_code,
-            phases: &recorder.phases,
-            events: &recorder.events,
-        };
-        match write_report(&directory, &report) {
-            Ok(path) => format!("{}\n", path.display()),
-            Err(error) => format!("soda: performance report not written: {error}\n"),
-        }
+        output
+            .stderr
+            .push_str(&match write_report(&directory, &report) {
+                Ok(path) => format!("{}\n", path.display()),
+                Err(error) => format!("soda: performance report not written: {error}\n"),
+            });
     }
+}
+
+/// Adds the report as the last field of a JSON object and returns false for any other output.
+///
+/// WHY: The text is extended in place because parsing it into a map would sort the fields of the
+/// command result, and a large diff would be copied again.
+fn add_to_result(stdout: &mut String, report: &Report<'_>) -> bool {
+    let end = stdout.trim_end().len();
+    if !stdout.trim_start().starts_with('{') || serde_json::from_str::<IgnoredAny>(stdout).is_err()
+    {
+        return false;
+    }
+    let Ok(report) = serde_json::to_string(report) else {
+        return false;
+    };
+    let body = stdout[..end - 1].trim_end();
+    let comma = if body.ends_with('{') { "" } else { "," };
+    let body_end = body.len();
+    stdout.replace_range(body_end..end, &format!("{comma}\"performance\":{report}}}"));
+    true
 }
 
 fn write_report(directory: &Path, report: &Report<'_>) -> io::Result<PathBuf> {
@@ -332,7 +373,7 @@ fn write_report(directory: &Path, report: &Report<'_>) -> io::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{requested, sample, span, Recorder, RECORDER};
+    use super::{add_to_result, requested, sample, span, Recorder, Report, RECORDER};
     use std::time::Instant;
 
     fn args(values: &[&str]) -> Vec<String> {
@@ -347,6 +388,44 @@ mod tests {
         assert!(requested(&args(&["sidequest", "start", "name", "-Z"])));
         assert!(requested(&args(&["sidequest", "start", "name", "-z"])));
         assert!(!requested(&args(&["submit", "--", "-z"])));
+    }
+
+    #[test]
+    fn report_joins_only_a_json_object_and_keeps_its_text() {
+        let report = Report {
+            schema_version: 1,
+            cli_version: "0",
+            command: "status",
+            started_at_epoch_ms: 0,
+            duration_ms: 1.0,
+            exit_code: 0,
+            phases: &[],
+            events: &[],
+        };
+        for text in [
+            "{\"ok\":true,\"data\":{\"z\":1,\"a\":\"}\"}}\n",
+            "{\n  \"b\": 1,\n  \"a\": 2\n}\n",
+            "{}",
+        ] {
+            let mut output = text.to_owned();
+            assert!(add_to_result(&mut output, &report), "{text}");
+            let kept = text.trim_end().trim_end_matches('}').trim_end();
+            assert!(output.starts_with(kept), "{output}");
+            assert_eq!(output.ends_with('\n'), text.ends_with('\n'));
+            let value: serde_json::Value = serde_json::from_str(&output).unwrap_or_default();
+            assert_eq!(value["performance"]["command"], "status", "{output}");
+        }
+        for text in [
+            "",
+            "Usage: sd status\n",
+            "[1]\n",
+            "{\"a\":1}\n{\"b\":2}\n",
+            "{",
+        ] {
+            let mut output = text.to_owned();
+            assert!(!add_to_result(&mut output, &report), "{text}");
+            assert_eq!(output, text);
+        }
     }
 
     #[test]

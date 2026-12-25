@@ -4,18 +4,20 @@ Performance work uses the integration fixtures (`tests/`). Measure the target wo
 
 ## Runtime performance-breakdown capture
 
-Any `sd` command can record a structured JSON timing trace without altering stdout:
+Any `sd` command can return or record a structured JSON timing report:
 
 ```bash
-sd status -z            # capture one command trace into <repo>/.sd/perf/
-sd dev perf on          # enable sticky capture for every sd command in this repo
+sd status -z            # return the report in the JSON result
+sd dev perf on          # write a report file for every sd command in this repo
 sd dev perf status      # check whether sticky capture is active
 sd dev perf off         # disable sticky capture
 ```
 
 `-z` works alone on any command, at any position, and takes no value. It needs no setup and no `sd dev perf on`. Use `sd dev perf on` only when you cannot add `-z` yourself, such as for commands that an agent, script, or hook runs, or to catch a command that is slow only sometimes. It records every `sd` command in the repository until `sd dev perf off`.
 
-Each capture writes a `schemaVersion` 1 JSON report under `<repo>/.sd/perf/` and prints only the report file path to stderr, so stdout remains valid JSON. A command that ends without a `.sd` directory, such as `sd uninit` or a failed `sd clone`, writes its report under `soda-perf` in the system temporary directory. `sd -V` and `sd -h` do not capture.
+`-z` adds the `schemaVersion` 1 report as the top-level `performance` field, beside `data` or `error`. It writes no file. The report cannot include the time to print the result that contains it.
+
+Sticky capture leaves the result unchanged. It writes each report under `<repo>/.sd/perf/` and prints the file path to stderr. `-z` on text output, such as `sd status -h`, does the same because there is no JSON to hold the report. A command that ends without a `.sd` directory, such as `sd uninit`, writes its file under `soda-perf` in the system temporary directory. `sd -V` and `sd -h` do not capture.
 
 ### Read a report
 

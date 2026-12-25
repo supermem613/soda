@@ -2899,8 +2899,9 @@ mod p8 {
         Ok(())
     }
 
+    /// `-z` returns the report in the result, and sticky capture writes a file instead.
     #[test]
-    fn p8_performance_capture_writes_report_and_keeps_stdout_json() -> TestResult {
+    fn p8_performance_capture_returns_the_report_in_the_result() -> TestResult {
         let fixture = OracleFixture::new("p8-perf")?;
         let perf_dir = fixture.root.join(".sd").join("perf");
         let report_count = || fs::read_dir(&perf_dir).map_or(0, |entries| entries.count());
@@ -2910,20 +2911,10 @@ mod p8 {
             assert_eq!(code, 0, "{args:?}\n{stdout}\n{stderr}");
             let envelope: Value = serde_json::from_str(&stdout)?;
             assert_eq!(envelope["ok"], true, "{envelope}");
-            assert_eq!(report_count(), before + 1, "{args:?}\n{stderr}");
-            let path = stderr
-                .lines()
-                .map(Path::new)
-                .find(|line| {
-                    line.extension()
-                        .is_some_and(|extension| extension == "json")
-                })
-                .ok_or_else(|| format!("no report path on stderr: {stderr}"))?;
-            assert_eq!(
-                fs::canonicalize(path.parent().ok_or("report directory")?)?,
-                fs::canonicalize(&perf_dir)?
-            );
-            let report: Value = serde_json::from_slice(&fs::read(path)?)?;
+            assert!(envelope.get("data").is_some(), "{envelope}");
+            assert_eq!(report_count(), before, "{args:?} must not write a file");
+            assert!(!stderr.contains("perf"), "{args:?}\n{stderr}");
+            let report = envelope["performance"].clone();
             assert_eq!(report["schemaVersion"], 1, "{report}");
             assert_eq!(report["exitCode"], 0, "{report}");
             Ok(report)
@@ -2961,8 +2952,37 @@ mod p8 {
             "{report}"
         );
 
+        let (code, stdout, stderr) = fixture.raw(&["diff", "missing.txt", "-z"]);
+        assert_ne!(code, 0);
+        let failed: Value = serde_json::from_str(&stdout)?;
+        assert_eq!(failed["ok"], false, "{stderr}");
+        assert_eq!(failed["performance"]["exitCode"], code, "{failed}");
+
+        // Help is text, so the report still needs a file.
+        let before = report_count();
+        let (_, stdout, stderr) = fixture.raw(&["status", "-h", "-z"]);
+        assert!(format!("{stdout}{stderr}").contains("Usage: sd status"));
+        assert!(
+            stderr.lines().any(|line| line.ends_with(".json")),
+            "{stderr}"
+        );
+        assert_eq!(report_count(), before + 1);
+
         assert_eq!(fixture.raw(&["dev", "perf", "on"]).0, 0);
-        captured(&["status"])?;
+        for (args, returned) in [(&["status"][..], false), (&["status", "-z"], true)] {
+            let before = report_count();
+            let (_, stdout, stderr) = fixture.raw(args);
+            assert_eq!(report_count(), before + 1, "{args:?}\n{stderr}");
+            let envelope: Value = serde_json::from_str(&stdout)?;
+            assert_eq!(
+                envelope.get("performance").is_some(),
+                returned,
+                "{envelope}"
+            );
+            let path = Path::new(stderr.lines().last().ok_or("report path")?);
+            let report: Value = serde_json::from_slice(&fs::read(path)?)?;
+            assert_eq!(report["command"], "status", "{report}");
+        }
         assert_eq!(fixture.raw(&["dev", "perf", "off"]).0, 0);
         let before = report_count();
         assert_eq!(fixture.raw(&["status"]).0, 0);
@@ -3004,15 +3024,16 @@ mod p8 {
             let mut captured = args.to_vec();
             captured.push("-z");
             let (_, stdout, stderr) = fixture.raw(&captured);
-            let path = stderr
-                .lines()
-                .map(Path::new)
-                .find(|line| {
-                    line.extension()
-                        .is_some_and(|extension| extension == "json")
-                })
-                .ok_or_else(|| format!("{args:?} wrote no report\n{stdout}\n{stderr}"))?;
-            let report: Value = serde_json::from_slice(&fs::read(path)?)?;
+            // `tdiff` prints text for a person, so its report is in a file.
+            let report: Value = if args == ["tdiff"] {
+                let path = stderr.lines().last().ok_or("report path")?;
+                serde_json::from_slice(&fs::read(path)?)?
+            } else {
+                serde_json::from_str::<Value>(&stdout)
+                    .map_err(|error| format!("{args:?}: {error}\n{stdout}\n{stderr}"))?
+                    ["performance"]
+                    .clone()
+            };
             let phases = report["phases"].as_array().ok_or("phases")?;
             assert!(
                 phases.iter().any(|phase| phase["name"] == expected),
@@ -3023,9 +3044,8 @@ mod p8 {
                 "{args:?}: {report}"
             );
             if args == ["uninit"] {
-                // The command removed `.sd`, so the report must be elsewhere and must not restore it.
+                // Capture must not restore the directory that the command removed.
                 assert!(!fixture.root.join(".sd").exists());
-                fs::remove_file(path)?;
             }
         }
         Ok(())
@@ -3086,7 +3106,11 @@ mod p8 {
             "-z",
         ]);
         assert_eq!(code, 0, "{stdout}\n{stderr}");
-        assert!(stderr.contains(".json"), "no performance report: {stderr}");
+        let envelope: Value = serde_json::from_str(&stdout)?;
+        assert_eq!(
+            envelope["performance"]["command"], "sidequest",
+            "{envelope}"
+        );
         let child = Path::new(&children).join("sparse");
         assert!(child.join("src/kept.txt").is_file());
         assert!(child.join("docs/kept.txt").is_file());

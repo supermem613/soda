@@ -11,7 +11,8 @@
       "data"
     ],
     "optionalSuccessEnvelope": [
-      "meta"
+      "meta",
+      "performance"
     ],
     "errorEnvelope": [
       "ok",
@@ -42,7 +43,7 @@
     {
       "name": "-z",
       "type": "boolean",
-      "summary": "Capture a performance breakdown for this command and write a JSON report to .sd/perf/."
+      "summary": "Return a performance breakdown of this command in the top-level performance field of the JSON result."
     }
   ],
   "commands": [

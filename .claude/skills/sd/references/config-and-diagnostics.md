@@ -113,14 +113,14 @@ sd dev git-interlock enable                     # re-enable raw-Git interlock
 
 ## Performance breakdown (`-z`, `sd dev perf`)
 
-Every `sd` command supports opt-in JSON performance capture (`schemaVersion` 1)
-written under `<repo>/.sd/perf/` with only the report path echoed to stderr so
-stdout remains valid JSON. A command that leaves no `.sd` directory writes the report
-under `soda-perf` in the system temp directory:
+`-z` returns a performance report (`schemaVersion` 1) in the top-level `performance`
+field of the JSON result, on success and on error. It writes no file. Sticky capture
+leaves the result unchanged, writes report files under `<repo>/.sd/perf/`, and prints
+each path to stderr. Text output such as `-h` has no JSON, so `-z` writes a file there:
 
 ```text
-sd status -z            # capture one command trace (works on any command, with no setup)
-sd dev perf on          # sticky: capture every sd command in this repo
+sd status -z            # read .performance in the result (works on any command, with no setup)
+sd dev perf on          # sticky: write a report file for every sd command
 sd dev perf status      # check sticky capture state
 sd dev perf off         # turn sticky capture off
 ```
@@ -130,8 +130,7 @@ only when you cannot add `-z`, such as for commands that a script or hook runs, 
 catch a command that is slow only sometimes.
 
 Inspect `phases` (`runtime:build-context`, `runtime:command`, `submit:<step>`,
-`reconcile:<step>`, `snapshot:<step>`, `git:<verb>`) and `events` in the generated
-JSON report. Sort `phases` by `selfMs` to find the slow step. `selfMs` excludes child
+`reconcile:<step>`, `snapshot:<step>`, `git:<verb>`) and `events` in the report. Sort `phases` by `selfMs` to find the slow step. `selfMs` excludes child
 phases. `depth` gives the nesting. `count` gives the number of iterations that
 one phase sums, such as one per file.
 

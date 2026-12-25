@@ -25,7 +25,7 @@ Soda initializes Git in place, so the Git directory stays `<repo>/.git` and the 
   streams.json           # schemaVersion 3: active stream and explicit remote bindings
   cl-counter             # Monotonically incrementing pending changelist number
   git-hooks/             # Managed hooks guarding raw git commit and git push
-  perf/                  # Optional JSON perf-breakdown traces (when -z or dev perf is active)
+  perf/                  # Optional JSON perf-breakdown traces (when sd dev perf is on)
   shelves/<id>.dpk       # Immutable DPK archive per shelf (no git stash or hidden refs)
   worktrees/<wt>/
     pending.json         # Named pending changelists (default + numbered)

@@ -221,9 +221,7 @@ fn render_preprocessed_at<P: AsRef<Path>>(
     };
     let mut output = render_command_at(repo_root, args, started_at);
     if let Some(capture) = capture {
-        output
-            .stderr
-            .push_str(&capture.finish(repo_root, &command, output.exit_code));
+        capture.finish(repo_root, &command, &mut output);
     }
     output
 }
