@@ -63,8 +63,7 @@ Returns JSON with `mode` (`soda` or `git`), repo facts from `sd status`, and a
 mode-correct `commands` map (`status`, `diff`, `diffStat`, `log`, `show`,
 `blame`, `stage`, `commit`, `push`, `branchCreate`, `branchSwitch`, `revert`).
 Exits `0` in any Git repo, `1` outside one, `2` on usage error—fail closed on
-non-zero exit. Keep `git credential fill` as `git` in both modes (auth, not
-VCS). Guard tests: `node --test scripts/vcs-mode.test.mjs` and
+non-zero exit. Guard tests: `node --test scripts/vcs-mode.test.mjs` and
 `node --test scripts/resolver-path-contract.test.mjs`.
 
 ## Everyday `git` → `sd` quick map
