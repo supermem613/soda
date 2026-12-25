@@ -1,3 +1,6 @@
+// Rebuilds this crate when another checkout reuses its target directory. See .cargo/config.toml.
+const _: Option<&str> = option_env!("SODA_WORKSPACE_ROOT");
+
 #[path = "support/disposable_fixture.rs"]
 pub mod disposable_fixture;
 #[path = "support/golden.rs"]

@@ -1,3 +1,7 @@
+// Rebuilds this crate when another checkout reuses its target directory. See .cargo/config.toml.
+#[cfg(test)]
+const _: Option<&str> = option_env!("SODA_WORKSPACE_ROOT");
+
 mod cli;
 mod core;
 mod git;

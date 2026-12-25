@@ -74,6 +74,9 @@ fn compile_ico_to_res(ico: &[u8]) -> Vec<u8> {
     res
 }
 
+// Rebuilds this crate when another checkout reuses its target directory. See .cargo/config.toml.
+const _: Option<&str> = option_env!("SODA_WORKSPACE_ROOT");
+
 fn main() {
     println!("cargo:rerun-if-changed=resources/sd.manifest");
     println!("cargo:rerun-if-changed=windows/assets/app-dark.ico");

@@ -4,3 +4,8 @@ ci-main = "run --quiet --package xtask --bin ci-main --"
 
 [build]
 target-dir = "target"
+
+# Cargo does not track CARGO_MANIFEST_DIR. Without this variable, two checkouts that share or copy a
+# target directory reuse the first checkout's compiled-in path.
+[env]
+SODA_WORKSPACE_ROOT = { value = "", relative = true, force = true }

@@ -6,6 +6,9 @@ use serde_json::Value;
 
 use crate::Result;
 
+// Rebuilds this crate when another checkout reuses its target directory. See .cargo/config.toml.
+const _: Option<&str> = option_env!("SODA_WORKSPACE_ROOT");
+
 struct Schema {
     global_flags: Vec<String>,
     commands: Vec<SchemaCommand>,
@@ -402,6 +405,9 @@ fn validate(schema: &Schema, contracts: &Contracts) -> Result<usize> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
     use serde_json::json;
 
     #[test]
@@ -535,5 +541,69 @@ mod tests {
                 "expected invalid Rust help source `{bad_source}` to be rejected"
             );
         }
+    }
+
+    /// Cargo does not rebuild for a new `CARGO_MANIFEST_DIR`, so every crate that compiles in its
+    /// path must also name the variable that Cargo does track.
+    #[test]
+    fn crates_with_compiled_paths_rebuild_for_another_checkout() {
+        fn rust_files(directory: &std::path::Path, found: &mut Vec<PathBuf>) {
+            for entry in fs::read_dir(directory).expect("read source directory") {
+                let path = entry.expect("read source entry").path();
+                if path.is_dir() {
+                    rust_files(&path, found);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    found.push(path);
+                }
+            }
+        }
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask has a repository parent");
+        let mut files = vec![root.join("build.rs")];
+        for directory in ["src", "tests", "tools", "ui-contract", "windows", "xtask"] {
+            rust_files(&root.join(directory), &mut files);
+        }
+        // The first matching prefix owns the file.
+        let owners: [(&str, &[&str]); 6] = [
+            ("build.rs", &["build.rs"]),
+            ("windows/tests/", &["windows/tests/integration.rs"]),
+            ("windows/src/", &["windows/src/lib.rs"]),
+            (
+                "tests/",
+                &["tests/integration.rs", "tests/support/filter_fixture.rs"],
+            ),
+            ("xtask/src/", &["xtask/src/catalogs.rs"]),
+            ("src/", &["src/lib.rs"]),
+        ];
+        let mut checked = 0;
+        for file in files {
+            let source = fs::read_to_string(&file).expect("read Rust source");
+            if !source.contains("env!(\"CARGO_MANIFEST_DIR\")") {
+                continue;
+            }
+            let relative = file
+                .strip_prefix(root)
+                .expect("source is in the repository")
+                .to_string_lossy()
+                .replace('\\', "/");
+            let (_, crate_roots) = owners
+                .iter()
+                .find(|(prefix, _)| relative.starts_with(prefix))
+                .unwrap_or_else(|| panic!("no crate root is registered for {relative}"));
+            for crate_root in *crate_roots {
+                let text = fs::read_to_string(root.join(crate_root)).expect("read crate root");
+                assert!(
+                    text.contains("option_env!(\"SODA_WORKSPACE_ROOT\")"),
+                    "{relative} compiles in its path, so {crate_root} must name SODA_WORKSPACE_ROOT"
+                );
+            }
+            checked += 1;
+        }
+        assert!(checked > 0, "the scan must find compiled paths");
+        let config =
+            fs::read_to_string(root.join(".cargo").join("config.toml")).expect("read Cargo config");
+        assert!(config.contains("SODA_WORKSPACE_ROOT = { value = \"\", relative = true"));
     }
 }
