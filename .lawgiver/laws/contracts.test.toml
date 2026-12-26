@@ -234,10 +234,18 @@ code = """
   { "name": "-m", "type": "string", "value": "<key=value>", "summary": "Maximum." },
   { "name": "-d", "type": "string", "summary": "Reason." },
   { "name": "-c", "type": "boolean", "summary": "List chunks." },
-  { "name": "-0", "type": "boolean" }
+  { "name": "-0", "type": "boolean" },
+  { "name": "-f", "type": "string", "value": "<file|->", "summary": "Force a read from a file." },
+  { "name": "-k", "type": "boolean", "summary": "Keep the shelf." },
+  { "name": "-o", "type": "string", "value": "<id>", "summary": "Export for an owner." },
+  { "name": "-a", "type": "string", "value": "<ref>", "summary": "Accept all." },
+  { "name": "-b", "type": "string", "value": "<rev>", "summary": "Branch tip." },
+  { "name": "-r", "type": "string", "value": "<remote>", "summary": "Remote revision." },
+  { "name": "-R", "type": "boolean", "summary": "Recursive." },
+  { "name": "-T", "type": "string", "value": "<bytes>", "summary": "Read a path threshold." }
 ] } } ] }
 """
-expect_lines = [2, 3, 4, 5, 6, 7]
+expect_lines = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
 
 [[case]]
 name = "allows shared switches with their one meaning and unshared letters"
@@ -252,6 +260,15 @@ code = """
   { "name": "-0", "type": "boolean", "summary": "Read NUL-separated paths." },
   { "name": "-E", "type": "string", "value": "<id>", "summary": "Require the pushEndpointId." },
   { "name": "-B", "type": "boolean", "summary": "Require a stored or tracked binding." },
+  { "name": "-f", "type": "boolean", "summary": "Force the merge." },
+  { "name": "-T", "type": "string", "value": "<file|->", "summary": "Read literal paths from a file." },
+  { "name": "-k", "type": "boolean", "summary": "Skip lifecycle hooks for this command." },
+  { "name": "-o", "type": "string", "value": "<file>", "summary": "Output path." },
+  { "name": "-a", "type": "boolean", "summary": "Revert all files." },
+  { "name": "-b", "type": "string", "value": "<branch>", "summary": "Require this branch." },
+  { "name": "-r", "type": "string", "value": "<rev>", "summary": "From this revision." },
+  { "name": "-r", "type": "string", "value": "<rev|none>", "summary": "Base revision." },
+  { "name": "-R", "type": "string", "value": "<remote>", "summary": "Remote to use." },
   { "name": "-s", "type": "string", "value": "<mode>", "summary": "Anything." }
 ] } } ] }
 """

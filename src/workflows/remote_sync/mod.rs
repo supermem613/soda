@@ -90,7 +90,7 @@ struct PushOptions {
     target: Option<String>,
     expected_tip: Option<ExpectedTip>,
     expected_source: Option<Oid>,
-    expected_binding: Option<(String, String)>,
+    expected_binding: Option<String>,
     expected_endpoint: Option<String>,
 }
 
@@ -147,11 +147,15 @@ fn bound_target(
         .filter(|s| !s.is_empty())
         .ok_or_else(unbound)?;
     validate_branch(&branch)?;
-    if expected.is_some_and(|(r, b)| r != remote || b != branch) {
-        return Err(RemoteSyncError::Publication(
-            "refused",
-            "push binding mismatch".to_owned(),
-        ));
+    if let Some((expected_remote, expected_branch)) = expected {
+        if expected_remote != remote || expected_branch != branch {
+            return Err(RemoteSyncError::Publication(
+                "refused",
+                format!(
+                    "push binding mismatch: expected {expected_remote}/{expected_branch}, actual {remote}/{branch}"
+                ),
+            ));
+        }
     }
     if binding.name == DEFAULT_STREAM && context.repository.info().head_name.is_none() {
         return Err(RemoteSyncError::Publication(

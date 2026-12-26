@@ -83,6 +83,9 @@ exceptions. `--` alone is the end-of-options separator, not a switch. The
 `soda/capture-flag-reserved` keeps `-z` for performance capture only.
 `soda/no-global-switch-reuse` stops a command from giving `-g`, `-h`, `-V`, or
 `-z` a second meaning, and `soda/shared-switch-meaning` gives `-n`, `-m`, `-d`,
-`-c`, `-0`, `-E`, and `-B` one meaning on every command.
+`-c`, `-0`, `-E`, `-B`, `-f`, `-T`, `-k`, `-o`, `-a`, `-b`, `-r`, and `-R` one
+meaning on every command. One check before every parser refuses a switch that
+the catalog does not publish. `cargo xtask lint` requires the schema, the
+contract catalog, the help text, and each `sd` example in the docs to agree.
 
 ---

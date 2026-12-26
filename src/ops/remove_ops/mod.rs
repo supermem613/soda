@@ -24,7 +24,7 @@ use self::selectors::{
     validate_tracked_mode, validate_worktree_file,
 };
 
-const USAGE: &str = "usage: remove [-k] [-n] [-c <changelist>] <path>...";
+const USAGE: &str = "usage: remove [-u] [-n] [-c <changelist>] <path>...";
 
 #[derive(Debug)]
 pub enum RemoveError {
@@ -71,7 +71,7 @@ pub fn parse_args(args: &[String]) -> Result<RemoveOptions, RemoveError> {
     while let Some(arg) = iter.next() {
         match arg {
             "-n" => dry_run = true,
-            "-k" => keep_local = true,
+            "-u" => keep_local = true,
             "-c" => {
                 let name = iter
                     .next()

@@ -18,8 +18,8 @@ refresh/finish path as a substitute for target reconciliation.
 ```text
 sd status
 sd sidequest start <name>
-sd sidequest start <name> -o <owner-id>
-sd sidequest start <name> -r <root-dir>
+sd sidequest start <name> -O <owner-id>
+sd sidequest start <name> -l <root-dir>
 sd sidequest start <name> -e <target-stream>                 # PR-backed sidequest bound to target stream
 sd sidequest start <name> -s auto|install|off                # override sidequest.setup for this start
 sd sidequest start <name> -w <path1> -w <path2>              # sparse checkout paths, one per -w (override sidequest.sparse)

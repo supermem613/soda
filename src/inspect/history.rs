@@ -346,9 +346,9 @@ fn parse_history_args(args: &[String]) -> Result<HistoryArgs, HistoryError> {
                     );
                 }
             }
-            "-o" => parsed.outgoing = true,
+            "-u" => parsed.outgoing = true,
             "-B" => parsed.bound_only = true,
-            "-a" => parsed.automatic = true,
+            "-t" => parsed.automatic = true,
             "-x" => parsed.new_branch = true,
             "-r" => {
                 index += 1;
@@ -365,7 +365,7 @@ fn parse_history_args(args: &[String]) -> Result<HistoryArgs, HistoryError> {
             "-b" => {
                 index += 1;
                 let value = args.get(index).ok_or_else(|| {
-                    HistoryError::Invalid("-b requires <remote>/<branch>".to_owned())
+                    HistoryError::Invalid("-b requires <branch> or <remote>/<branch>".to_owned())
                 })?;
                 if parsed.binding.replace(value.to_owned()).is_some() {
                     return Err(HistoryError::Invalid(
@@ -373,14 +373,14 @@ fn parse_history_args(args: &[String]) -> Result<HistoryArgs, HistoryError> {
                     ));
                 }
             }
-            "-f" => {
+            "-T" => {
                 index += 1;
                 let value = args
                     .get(index)
                     .ok_or_else(|| HistoryError::Invalid("-f requires <file|->".to_owned()))?;
                 if parsed.path_source.replace(value.to_owned()).is_some() {
                     return Err(HistoryError::Invalid(
-                        "history accepts at most one -f".to_owned(),
+                        "history accepts at most one -T".to_owned(),
                     ));
                 }
             }
@@ -400,14 +400,14 @@ fn parse_history_args(args: &[String]) -> Result<HistoryArgs, HistoryError> {
     }
     if parsed.bound_only && (!parsed.outgoing || parsed.local_only || parsed.revision.is_some()) {
         return Err(HistoryError::Invalid(
-            "-B requires live -o without -l or -r".to_owned(),
+            "-B requires live -u without -l or -r".to_owned(),
         ));
     }
     if parsed.automatic
         && (!parsed.outgoing || parsed.new_branch || parsed.local_only || parsed.revision.is_some())
     {
         return Err(HistoryError::Invalid(
-            "-a requires live -o without -x, -l or -r".to_owned(),
+            "-t requires live -u without -x, -l or -r".to_owned(),
         ));
     }
     Ok(parsed)
@@ -425,7 +425,7 @@ fn run_outgoing(args: HistoryArgs, requested_root: &Path) -> Result<Value, Histo
         ));
     }
     if args.nul_delimited && args.path_source.is_none() {
-        return Err(HistoryError::Invalid("-0 requires -f <file|->".to_owned()));
+        return Err(HistoryError::Invalid("-0 requires -T <file|->".to_owned()));
     }
 
     let timestamp = std::time::SystemTime::now()

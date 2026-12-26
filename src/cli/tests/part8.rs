@@ -747,7 +747,7 @@ fn public_flag_error_includes_command_usage_from_schema_catalog() {
         serde_json::from_str(&history_err.stdout).required("parse history flag error");
     assert_eq!(
         history_json["hint"],
-        "Matrix v5: no --name and no multi-character -word public flags. Usage: sd history [-m <count>] [-o] [-a] [-x] [-r <rev|none>] [-l] [-b <remote>/<branch>] [-B] [-f <file|->] [-0] [paths]."
+        "Matrix v5: no --name and no multi-character -word public flags. Usage: sd history [-m <count>] [-u] [-t] [-x] [-r <rev|none>] [-l] [-b <branch>] [-B] [-T <file|->] [-0] [paths]."
     );
     assert_eq!(history_json["schema"], "sd schema history");
 
@@ -767,7 +767,7 @@ fn public_flag_error_includes_command_usage_from_schema_catalog() {
         serde_json::from_str(&subcmd_err.stdout).required("parse subcommand flag error");
     assert_eq!(
         subcmd_json["hint"],
-        "Matrix v5: no --name and no multi-character -word public flags. Usage: sd stream compact [-n] [-d <text>] [-b <rev>] [-t <bytes>]."
+        "Matrix v5: no --name and no multi-character -word public flags. Usage: sd stream compact [-n] [-d <text>] [-r <rev>] [-t <bytes>] [-f]."
     );
     assert_eq!(subcmd_json["schema"], "sd schema stream compact");
 

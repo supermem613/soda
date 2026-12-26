@@ -191,7 +191,7 @@ sd pull                   # ✅ on a stream: fetch + advance the default, rebase
                           #    first-class worktree conflict — pull never aborts
 sd status                 # ✅ shows opened files and flags carried conflicts
 sd conflicts              # ✅ list the carried conflicts as base/ours/theirs
-sd resolve auth.ts -a origin/main   # ✅ clear one by ref, or edit the markers away
+sd resolve auth.ts -r origin/main   # ✅ clear one by ref, or edit the markers away
 sd submit -d "..."        # ✅ land your work once reconciled
 ```
 

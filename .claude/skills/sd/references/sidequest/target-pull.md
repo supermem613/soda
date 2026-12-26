@@ -63,7 +63,7 @@ sidequest and inspect the recorded chunks:
 
 ```text
 sd conflicts -l
-sd resolve <path> [-l <id>] -u|-i|-b
+sd resolve <path> [-l <id>] -u|-i|-r base
 sd continue
 ```
 

@@ -26,7 +26,7 @@ pub(super) fn run_submit(
     let mut file_arguments = Vec::new();
     let usage = || {
         CliCommandError::Invalid(
-            "usage: submit [-c <cl>] [-d <description>] [-f <file|->] [-0] [-o] [-i] [-p] [-n|-A <token>] [-s <oid|none>] [-e <oid|none>] [-b <remote>/<branch>] [-E <id>] [files...]"
+            "usage: submit [-c <cl>] [-d <text>] [-T <file|->] [-0] [-x] [-i] [-p] [-n|-A <token>] [-s <oid|none>] [-e <oid|none>] [-b <branch>] [-E <id>] [files...]"
                 .to_owned(),
         )
     };
@@ -35,7 +35,7 @@ pub(super) fn run_submit(
         match argument.as_str() {
             "-c" => changelist = arguments.next().ok_or_else(usage)?.as_str(),
             "-d" => description = Some(arguments.next().ok_or_else(usage)?.as_str()),
-            "-f" => path_list_source = Some(arguments.next().ok_or_else(usage)?.as_str()),
+            "-T" => path_list_source = Some(arguments.next().ok_or_else(usage)?.as_str()),
             "-p" => push = true,
             "-n" => preview = true,
             "-A" => approval_token = Some(arguments.next().ok_or_else(usage)?.as_str()),
@@ -60,7 +60,7 @@ pub(super) fn run_submit(
             }
             "-b" => expected_binding = Some(arguments.next().ok_or_else(usage)?.to_owned()),
             "-0" => nul_delimited = true,
-            "-o" => default_only = true,
+            "-x" => default_only = true,
             "-i" => ignore_unopened = true,
             "--" => {
                 file_arguments.extend(arguments);
@@ -72,7 +72,7 @@ pub(super) fn run_submit(
     }
     if nul_delimited && path_list_source.is_none() {
         return Err(CliCommandError::Invalid(
-            "-0 requires -f <file|->".to_owned(),
+            "-0 requires -T <file|->".to_owned(),
         ));
     }
     let strict = preview || approval_token.is_some();
@@ -88,7 +88,7 @@ pub(super) fn run_submit(
             || changelist != DEFAULT_CHANGELIST
             || (preview && approval_token.is_some()))
     {
-        return Err(CliCommandError::Invalid("use submit -p -f <file|-> with either -n or -A <token> and no positional paths or named changelist".to_owned()));
+        return Err(CliCommandError::Invalid("use submit -p -T <file|-> with either -n or -A <token> and no positional paths or named changelist".to_owned()));
     }
     if expected_source.is_some() && !push {
         return Err(CliCommandError::Invalid("-s requires -p".to_owned()));

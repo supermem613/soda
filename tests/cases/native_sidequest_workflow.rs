@@ -281,7 +281,7 @@ fn assert_refreshed_sidequest_submits(diverged: bool, conflict: bool) {
         );
     }
     fixture.base = origin_tip;
-    successful(&fixture.child, &["shelf", "restore", shelf_id, "-k"]);
+    successful(&fixture.child, &["shelf", "restore", shelf_id, "-p"]);
     let submitted = successful(
         &fixture.child,
         &["submit", "-d", "Commit reviewed content after refresh"],
@@ -462,7 +462,7 @@ fn shelf_round_trip_selects_sidequest_stream_and_preserves_the_submitted_content
         .expect("explicit recovery shelf id");
     assert_eq!(fixture.status()["data"]["summary"]["clean"], true);
     successful(&fixture.child, &["stream", "switch", NAME]);
-    successful(&fixture.child, &["shelf", "restore", shelf_id, "-k"]);
+    successful(&fixture.child, &["shelf", "restore", shelf_id, "-p"]);
     fixture.assert_pending_content();
     assert_eq!(fixture.status()["data"]["summary"]["stream"], NAME);
     assert_eq!(

@@ -765,7 +765,7 @@ mod p5 {
         local
             .config()?
             .set_str("url.other.git.pushInsteadOf", url)?;
-        for args in [&["push", "-n"][..], &["history", "-o", "-b", "origin/main"]] {
+        for args in [&["push", "-n"][..], &["history", "-u", "-b", "origin/main"]] {
             let (code, out, _) = fixture.raw(args);
             assert!(code == 1 && out.contains("push endpoint changed"), "{out}");
         }
@@ -789,7 +789,7 @@ mod p5 {
             .as_str()
             .ok_or("missing endpoint ID")?;
         assert!(preview["data"][0].get("remoteTip").is_none());
-        assert_ne!(fixture.raw(&["history", "-o", "-l"]).0, 0);
+        assert_ne!(fixture.raw(&["history", "-u", "-l"]).0, 0);
         fs::write(fixture.root.join("tracked.txt"), PENDING_BYTES)?;
         let (code, out, err) = fixture.raw(&[
             "submit",
@@ -852,7 +852,7 @@ mod p5 {
         assert_eq!(code, 0, "{out} {err}");
         let head = local.refname_to_id("HEAD")?;
         assert!(local.find_commit(sibling).is_err());
-        let auto = ["history", "-o", "-a", "-b", "origin/main"];
+        let auto = ["history", "-u", "-t", "-b", "origin/main"];
         let (code, out, err) = fixture.raw(&auto);
         assert_eq!(code, 0, "{out} {err}");
         let absent: Value = serde_json::from_str(&out)?;
@@ -862,7 +862,7 @@ mod p5 {
         assert!(absent["pushEndpointId"].is_string());
         assert_eq!(absent.get("base"), Some(&Value::Null));
         assert!(local.find_reference("refs/remotes/origin/sibling").is_err());
-        let (code, out, err) = fixture.raw(&["history", "-o", "-x"]);
+        let (code, out, err) = fixture.raw(&["history", "-u", "-x"]);
         assert_eq!(code, 0, "{out} {err}");
         let result: Value = serde_json::from_str(&out)?;
         let data = &result["data"];
@@ -880,9 +880,9 @@ mod p5 {
         assert_eq!(shared["data"]["destinationExists"], false);
         assert!(local.find_reference("refs/remotes/origin/sibling").is_err());
         for (args, count) in [
-            (vec!["history", "-o", "-x", "tracked.txt"], 0),
-            (vec!["history", "-o", "tracked.txt"], 1),
-            (vec!["history", "-o", "-r", "none", "tracked.txt"], 1),
+            (vec!["history", "-u", "-x", "tracked.txt"], 0),
+            (vec!["history", "-u", "tracked.txt"], 1),
+            (vec!["history", "-u", "-r", "none", "tracked.txt"], 1),
         ] {
             let (code, out, err) = fixture.raw(&args);
             assert_eq!(code, 0, "{out} {err}");
@@ -902,7 +902,7 @@ mod p5 {
         assert_eq!(present["base"], unrelated.to_string());
         assert_eq!(present["head"], head.to_string());
         assert_eq!(present["pushEndpointId"], absent["pushEndpointId"]);
-        let (code, out, err) = fixture.raw(&["history", "-o"]);
+        let (code, out, err) = fixture.raw(&["history", "-u"]);
         assert_eq!(code, 0, "{out} {err}");
         let plain: Value = serde_json::from_str(&out)?;
         assert!(plain["data"].get("destinationExists").is_none());
@@ -912,7 +912,7 @@ mod p5 {
             .ok_or("commits")?
             .iter()
             .any(|row| row["commit"] == parent.id().to_string()));
-        let (code, out, err) = fixture.raw(&["history", "-o", "-x"]);
+        let (code, out, err) = fixture.raw(&["history", "-u", "-x"]);
         assert_eq!(code, 1, "{out} {err}");
         assert!(out.contains("requires an absent remote branch"), "{out}");
         Ok(())
@@ -1004,6 +1004,26 @@ mod p5 {
         Ok(())
     }
 
+    /// `-b` is a guard, so a plain branch on an unbound stream stops and names the full form.
+    #[test]
+    fn p5_plain_branch_guard_needs_a_bound_remote() -> TestResult {
+        let fixture = OracleFixture::new("p5-plain-branch-guard")?;
+        for args in [
+            &["push", "-b", "main"][..],
+            &["history", "-u", "-b", "main"],
+            &["files", "-s", "-p", "-b", "main", "tracked.txt"],
+            &["submit", "-p", "-d", "guarded", "-b", "main", "tracked.txt"],
+        ] {
+            let (code, out, err) = fixture.raw(args);
+            assert_eq!(code, 1, "{args:?}: {out} {err}");
+            assert!(
+                out.contains("-b main needs a bound remote; use -b <remote>/main"),
+                "{args:?}: {out} {err}"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn p5_files_push_status_requires_status_mode_and_a_path() -> TestResult {
         let fixture = OracleFixture::new("p5-files-push-status-usage")?;
@@ -1011,7 +1031,7 @@ mod p5 {
             (&["files", "-p", "tracked.txt"][..], "-p requires -s"),
             (
                 &["files", "-s", "-p"][..],
-                "files -s requires at least one path/pattern or -f",
+                "files -s requires at least one path/pattern or -T",
             ),
         ] {
             let (code, out, err) = fixture.raw(args);
@@ -1062,7 +1082,7 @@ mod p5 {
     fn p5_endpoint_lease_checks_the_rewritten_address_before_contact() -> TestResult {
         let fixture = OracleFixture::new("p5-endpoint-guard")?;
         let local = Repository::open(&fixture.root)?;
-        let (code, out, err) = fixture.raw(&["history", "-o"]);
+        let (code, out, err) = fixture.raw(&["history", "-u"]);
         assert_eq!(code, 0, "{out} {err}");
         let history: Value = serde_json::from_str(&out)?;
         let id = history["data"]["pushEndpointId"]
@@ -1126,8 +1146,8 @@ mod p5 {
             .to_string();
         assert_eq!(remote_tip, expected);
         for args in [
-            &["history", "-o", "-l"][..],
-            &["history", "-o", "-r", "none"],
+            &["history", "-u", "-l"][..],
+            &["history", "-u", "-r", "none"],
         ] {
             let (code, out, err) = fixture.raw(args);
             assert_eq!(code, 0, "{out} {err}");
@@ -1305,13 +1325,13 @@ mod p5 {
         assert_eq!(code, 0, "{out} {err}");
         let list = fixture.root.join("paths.txt");
         fs::write(&list, "TRACKED.txt\n")?;
-        let (code, out, err) = fixture.raw(&["submit", "-p", "-n", "-f", "paths.txt"]);
+        let (code, out, err) = fixture.raw(&["submit", "-p", "-n", "-T", "paths.txt"]);
         assert_eq!(code, 0, "{out} {err}");
         let partial: Value = serde_json::from_str(&out)?;
         assert_eq!(partial["data"]["files"][0]["status"], "refused");
         assert_eq!(partial["data"]["files"][0]["source"], "tracked.txt");
         fs::write(&list, "tracked.txt\nTRACKED.txt\n")?;
-        let (code, out, err) = fixture.raw(&["submit", "-p", "-n", "-f", "paths.txt"]);
+        let (code, out, err) = fixture.raw(&["submit", "-p", "-n", "-T", "paths.txt"]);
         assert_eq!(code, 0, "{out} {err}");
         let complete: Value = serde_json::from_str(&out)?;
         assert_eq!(complete["data"]["files"][0]["destination"], "TRACKED.txt");
@@ -1334,7 +1354,7 @@ mod p5 {
             &tip.to_string(),
             "-e",
             &tip.to_string(),
-            "-f",
+            "-T",
             "paths.txt",
             "-A",
             token,
@@ -1759,7 +1779,7 @@ mod p6 {
                         let result = match action {
                             P6Action::ShelfShow => self.fixture.raw(&["shelf", "show", id]),
                             P6Action::ShelfRestore => {
-                                self.fixture.raw(&["shelf", "restore", id, "-k"])
+                                self.fixture.raw(&["shelf", "restore", id, "-p"])
                             }
                             _ => self.fixture.raw(&["shelf", "delete", id]),
                         };
@@ -1979,7 +1999,7 @@ mod p6 {
     fn p6_branch_pack_refuses_keep_local_removals() -> TestResult {
         let fixture = OracleFixture::new("p6-untrack")?;
         fs::write(fixture.root.join(".gitignore"), b"tracked.txt\n")?;
-        let (code, out, err) = fixture.raw(&["remove", "-k", "tracked.txt"]);
+        let (code, out, err) = fixture.raw(&["remove", "-u", "tracked.txt"]);
         assert_eq!(code, 0, "{out} {err}");
         let output = fixture.base.join("untrack.dpk");
         let (code, out, err) = fixture.raw(&[
@@ -3080,7 +3100,7 @@ mod p8 {
             "sidequest",
             "start",
             "old",
-            "-r",
+            "-l",
             &children,
             "-s",
             "off",
@@ -3095,7 +3115,7 @@ mod p8 {
             "sidequest",
             "start",
             "sparse",
-            "-r",
+            "-l",
             &children,
             "-s",
             "off",
@@ -3127,20 +3147,41 @@ mod p8 {
             (&["clone", "-d", "1", "missing", "copy"], "-d", "-m"),
             (&["config", "get", "user.name", "-g"], "-g", "-s"),
             (&["conflicts", "-c"], "-c", "-l"),
-            (&["history", "-o", "-n"], "-n", "-x"),
+            (&["history", "-u", "-n"], "-n", "-x"),
             (&["journal", "-c", "submit"], "-c", "-v"),
             (&["resolve", "tracked.txt", "-c", "id", "-u"], "-c", "-l"),
             (&["sidequest", "start", "child", "-m", "a=b"], "-m", "-p"),
+            (&["assign", "-f", "list"], "-f", "-T"),
+            (&["assign", "-o", "tracked.txt"], "-o", "-x"),
+            (&["diff", "-i", "HEAD"], "-i", "-r"),
+            (&["files", "-s", "-f", "list"], "-f", "-T"),
+            (&["history", "-a"], "-a", "-t"),
+            (&["history", "-f", "list"], "-f", "-T"),
+            (&["history", "-o"], "-o", "-u"),
+            (&["materialize", "tracked.txt", "-r", "1"], "-r", "-s"),
+            (&["pull", "-r", "origin"], "-r", "-R"),
+            (&["push", "-r", "origin"], "-r", "-R"),
+            (&["remove", "-k", "tracked.txt"], "-k", "-u"),
+            (&["resolve", "tracked.txt", "-a", "main"], "-a", "-r"),
+            (&["resolve", "tracked.txt", "-b"], "-b", "-r base"),
+            (&["shelf", "restore", "-k"], "-k", "-p"),
+            (&["sidequest", "list", "-o", "me"], "-o", "-O"),
+            (&["sidequest", "start", "child", "-r", "dir"], "-r", "-l"),
+            (&["stream", "compact", "-b", "HEAD"], "-b", "-r"),
+            (&["submit", "-f", "list"], "-f", "-T"),
+            (&["submit", "-o"], "-o", "-x"),
+            (&["sync", "-r", "origin"], "-r", "-R"),
+            (&["vdiff", "-r"], "-r", "-t"),
         ] {
             let (code, stdout, _) = fixture.raw(args);
             assert_ne!(code, 0, "{args:?}\n{stdout}");
-            let expected = format!("{} {old} is now {new}. Use {new}.", args[0]);
+            let expected = format!("{old} is now {new}. Use {new}.");
             assert!(stdout.contains(&expected), "{args:?}\n{stdout}");
         }
         // The value of another switch and a path after `--` are not switches.
         for args in [
             &["journal", "-v", "-c"][..],
-            &["history", "-o", "-r", "none", "--", "-n"],
+            &["history", "-u", "-r", "none", "--", "-n"],
         ] {
             let (_, stdout, _) = fixture.raw(args);
             assert!(!stdout.contains("is now"), "{args:?}\n{stdout}");
@@ -3155,7 +3196,7 @@ mod p8 {
             "sidequest",
             "start",
             "child",
-            "-r",
+            "-l",
             &children,
             "-s",
             "off",
@@ -3170,6 +3211,34 @@ mod p8 {
             envelope["data"][0]["metadata"]["run.host"], "test",
             "{envelope}"
         );
+        Ok(())
+    }
+
+    /// Every command must refuse a switch that the catalog does not publish. Before 1.29.0 some
+    /// parsers took it as a name, so `sd init -j` created a directory.
+    #[test]
+    fn p8_every_command_refuses_an_unpublished_switch() -> TestResult {
+        let fixture = OracleFixture::new("p8-unpublished-switch")?;
+        let (code, stdout, stderr) = fixture.raw(&["schema"]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        let schema: Value = serde_json::from_str(&stdout)?;
+        let commands = schema["commands"].as_array().expect("commands");
+        assert!(commands.len() > 50, "{}", commands.len());
+        for command in commands {
+            let path: Vec<_> = command["path"]
+                .as_array()
+                .expect("path")
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            let mut args = path.clone();
+            args.push("-j");
+            let (code, stdout, stderr) = fixture.raw(&args);
+            // `help` writes its errors to stderr.
+            let output = stdout + &stderr;
+            assert_ne!(code, 0, "{args:?}\n{output}");
+            assert!(output.contains("unknown switch -j"), "{args:?}\n{output}");
+        }
         Ok(())
     }
 
@@ -3194,7 +3263,7 @@ mod p8 {
                 "sidequest",
                 "start",
                 name,
-                "-r",
+                "-l",
                 &children,
                 "-s",
                 "off",
@@ -3260,7 +3329,7 @@ mod p8 {
             "sidequest",
             "start",
             "guarded-finish",
-            "-r",
+            "-l",
             children.to_str().ok_or("UTF-8 sidequest root")?,
             "-s",
             "off",

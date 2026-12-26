@@ -531,7 +531,7 @@ pub(super) fn run_assign_with_repository(
 ) -> Result<Value, CliCommandError> {
     let usage = || {
         CliCommandError::Invalid(
-            "usage: assign -c <changelist> [-d <description>] [-f <file|->] [-0] [-o] [-i] [files...]"
+            "usage: assign -c <changelist> [-d <text>] [-T <file|->] [-0] [-x] [-i] [files...]"
                 .to_owned(),
         )
     };
@@ -547,9 +547,9 @@ pub(super) fn run_assign_with_repository(
         match argument.as_str() {
             "-c" => target = Some(arguments.next().ok_or_else(usage)?),
             "-d" => description = Some(arguments.next().ok_or_else(usage)?.as_str()),
-            "-f" => path_list_source = Some(arguments.next().ok_or_else(usage)?.as_str()),
+            "-T" => path_list_source = Some(arguments.next().ok_or_else(usage)?.as_str()),
             "-0" => nul_delimited = true,
-            "-o" => default_only = true,
+            "-x" => default_only = true,
             "-i" => ignore_unopened = true,
             "--" => {
                 file_arguments.extend(arguments);
@@ -561,7 +561,7 @@ pub(super) fn run_assign_with_repository(
     }
     if nul_delimited && path_list_source.is_none() {
         return Err(CliCommandError::Invalid(
-            "-0 requires -f <file|->".to_owned(),
+            "-0 requires -T <file|->".to_owned(),
         ));
     }
     let target = target.ok_or_else(usage)?;

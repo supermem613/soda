@@ -189,13 +189,13 @@ fn commit_block_allows_compact_preview_but_refuses_forced_execution(
     crate::workspace_init::initialize(&fixture.path, "compact-policy")?;
     crate::config::run_cli(&fixture.path, &strings(&["set", "commit.blocked", "true"]))
         .required("enable compact commit policy");
-    let preview = fixture.stream(&strings(&["compact", "-n", "-b", &base.to_string()]))?;
+    let preview = fixture.stream(&strings(&["compact", "-n", "-r", &base.to_string()]))?;
     assert_eq!(preview["dryRun"], true);
     assert_eq!(preview["oldTip"], old_tip.to_string());
     let repository = Repository::open(&fixture.path)?;
     let index = fs::read(repository.path().join("index"))?;
     let contents = fs::read(fixture.path.join("file.txt"))?;
-    let refusal = match fixture.stream(&strings(&["compact", "-f", "-b", &base.to_string()])) {
+    let refusal = match fixture.stream(&strings(&["compact", "-f", "-r", &base.to_string()])) {
         Err(error) => error,
         Ok(value) => panic!("blocked compact succeeded: {value}"),
     };
@@ -205,7 +205,7 @@ fn commit_block_allows_compact_preview_but_refuses_forced_execution(
     assert_eq!(fs::read(fixture.path.join("file.txt"))?, contents);
     crate::config::run_cli(&fixture.path, &strings(&["set", "commit.blocked", "false"]))
         .required("disable compact commit policy");
-    let compacted = fixture.stream(&strings(&["compact", "-f", "-b", &base.to_string()]))?;
+    let compacted = fixture.stream(&strings(&["compact", "-f", "-r", &base.to_string()]))?;
     assert_eq!(compacted["dryRun"], false);
     assert_eq!(compacted["oldTip"], old_tip.to_string());
     assert_eq!(compacted["newTip"], fixture.head().to_string());
@@ -221,7 +221,7 @@ fn compact_preview_reports_threshold_hits_and_force_preserves_old_tip() {
     let preview_args = vec![
         "compact".to_owned(),
         "-n".to_owned(),
-        "-b".to_owned(),
+        "-r".to_owned(),
         base.to_string(),
         "-t".to_owned(),
         "4".to_owned(),
@@ -249,7 +249,7 @@ fn compact_preview_reports_threshold_hits_and_force_preserves_old_tip() {
     assert_eq!(file_object["severity"], "warn");
     assert_eq!(fixture.head(), old_tip);
 
-    let refusal = match fixture.stream(&strings(&["compact", "-b", &base.to_string()])) {
+    let refusal = match fixture.stream(&strings(&["compact", "-r", &base.to_string()])) {
         Err(error) => error,
         Ok(value) => panic!("compact without reason or force succeeded: {value}"),
     };
@@ -260,7 +260,7 @@ fn compact_preview_reports_threshold_hits_and_force_preserves_old_tip() {
         .stream(&strings(&[
             "compact",
             "-f",
-            "-b",
+            "-r",
             &base.to_string(),
             "-t",
             "4",

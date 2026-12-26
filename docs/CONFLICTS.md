@@ -80,7 +80,7 @@ The `branch-divergence` finalizer owns this pending pull transaction.
 sd pull                                     # argumentless bound-branch pull
 sd pull main                                # exact recorded PR target from the bound remote
 sd conflicts -l
-sd resolve <path> -u                 # or -i / -b
+sd resolve <path> -u                 # or -i / -r base
 sd continue                                 # only after resolving reported conflicts
 sd push                                     # argumentless push to the preserved review binding
 ```
@@ -127,7 +127,7 @@ conflict records.
 ```text
 <operation>
 sd conflicts -l
-sd resolve <file> [-l <id>] -u|-i|-b
+sd resolve <file> [-l <id>] -u|-i|-r base
 sd continue
 ```
 
@@ -207,7 +207,7 @@ Prefer role flags in automation because they stay stable across operation types:
 ```text
 sd resolve src/file.ts -u
 sd resolve src/file.ts -i
-sd resolve src/file.ts -b
+sd resolve src/file.ts -r base
 ```
 
 ## Resolving a whole file
@@ -217,7 +217,7 @@ Use a role flag when one side is correct:
 ```text
 sd resolve src/file.ts -u
 sd resolve src/file.ts -i
-sd resolve src/file.ts -b
+sd resolve src/file.ts -r base
 ```
 
 Use bare `sd resolve <file>` only after editing the file yourself and removing
@@ -252,7 +252,7 @@ modes, links and directories are rejected without accepting or deleting them.
 sd conflicts -l
 sd resolve src/file.ts -l <chunk-id> -u
 sd resolve src/file.ts -l <chunk-id> -i
-sd resolve src/file.ts -l <chunk-id> -b
+sd resolve src/file.ts -l <chunk-id> -r base
 ```
 
 The file remains conflicted until every conflict chunk is decided. Once the last
@@ -320,7 +320,7 @@ Resolve every reported path or chunk, then retry `sd continue`.
 ### `sd resolve` says a role is not a side
 
 Use `sd conflicts -l` and inspect the role data. `-u`,
-`-i`, and `-b` are the role flags. `candidate` and `union` are
+`-i`, and `-r base` are the role flags. `candidate` and `union` are
 inspection fields, not accepted resolve flags.
 
 ### A file still shows markers after resolving one chunk

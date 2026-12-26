@@ -70,7 +70,7 @@
           {
             "name": "-o",
             "type": "string",
-            "value": "<backup>",
+            "value": "<file>",
             "summary": "New external verified hook-recovery backup; requires fix and -p."
           }
         ]
@@ -433,7 +433,7 @@
           {
             "name": "-f",
             "type": "boolean",
-            "summary": "Overwrite an existing destination file."
+            "summary": "Force the move over an existing destination file."
           },
           {
             "name": "-n",
@@ -544,9 +544,9 @@
         ],
         "flags": [
           {
-            "name": "-k",
+            "name": "-u",
             "type": "boolean",
-            "summary": "Preserve bytes, require an ignore rule, and stage no Git change."
+            "summary": "Untrack only: preserve bytes, require an ignore rule, and stage no Git change."
           },
           {
             "name": "-n",
@@ -570,9 +570,9 @@
         "remove Scratchpad/",
         "remove Scratchpad/...",
         "remove src/*",
-        "remove -k generated.log",
-        "remove -k dir/",
-        "remove -n -k build/output.bin",
+        "remove -u generated.log",
+        "remove -u dir/",
+        "remove -n -u build/output.bin",
         "remove -c fixup src/old.rs"
       ],
       "arguments": [
@@ -582,7 +582,7 @@
         }
       ],
       "aliases": [],
-      "description": "Remove tracked files or recursively select tracked descendants from the worktree and Soda pending state. `Scratchpad/...` or `dir/...` selects all tracked descendants with `-k` or plain mode. Plain mode refuses changed or shared work, has no forced deletion, no recursive deletion of untracked bytes, and no immediate commit. `-k` preserves bytes, requires an ignore rule, and stages no Git change.",
+      "description": "Remove tracked files or recursively select tracked descendants from the worktree and Soda pending state. `Scratchpad/...` or `dir/...` selects all tracked descendants with `-u` or plain mode. Plain mode refuses changed or shared work, has no forced deletion, no recursive deletion of untracked bytes, and no immediate commit. `-u` preserves bytes, requires an ignore rule, and stages no Git change.",
       "labeledExamples": [
         {
           "label": "Remove a clean tracked file",
@@ -596,17 +596,17 @@
         },
         {
           "label": "Keep local bytes",
-          "command": "remove -k generated.log",
+          "command": "remove -u generated.log",
           "explanation": "Preserve the file bytes, require an ignore rule, and stop tracking the file."
         },
         {
           "label": "Keep local directory bytes",
-          "command": "remove -k dir/",
+          "command": "remove -u dir/",
           "explanation": "Select all tracked descendants under dir/ and preserve their local bytes."
         },
         {
           "label": "Dry run",
-          "command": "remove -n -k build/output.bin",
+          "command": "remove -n -u build/output.bin",
           "explanation": "Preview keep-local removal without modifying disk or pending state."
         },
         {
@@ -616,9 +616,9 @@
         }
       ],
       "criticalCases": [
-        "`Scratchpad/...` or `dir/...` selects all tracked descendants with `-k` or plain mode.",
+        "`Scratchpad/...` or `dir/...` selects all tracked descendants with `-u` or plain mode.",
         "Plain mode refuses changed or shared work, with no forced deletion and no recursive deletion of untracked bytes.",
-        "`-k` preserves bytes, requires an ignore rule, and stages no Git change.",
+        "`-u` preserves bytes, requires an ignore rule, and stages no Git change.",
         "Removal changes Soda pending state but creates no immediate commit.",
         "eventId is returned only for mutations and is omitted for dry runs."
       ],
@@ -657,7 +657,7 @@
           "git": "git rm --cached -- <path...>",
           "intent": "Keep local bytes while removing tracked state, with an existing ignore rule required.",
           "coverage": "partial",
-          "sd": "sd remove -k <path...>"
+          "sd": "sd remove -u <path...>"
         }
       ]
     },
@@ -785,7 +785,7 @@
             "summary": "Set or update the target changelist description when files are assigned."
           },
           {
-            "name": "-f",
+            "name": "-T",
             "type": "string",
             "value": "<file|->",
             "summary": "Read literal paths from a batch file, or from stdin with -."
@@ -793,12 +793,12 @@
           {
             "name": "-0",
             "type": "boolean",
-            "summary": "Read NUL-separated paths from -f."
+            "summary": "Read NUL-separated paths from -T."
           },
           {
-            "name": "-o",
+            "name": "-x",
             "type": "boolean",
-            "summary": "Only move files owned by the default changelist."
+            "summary": "Exclude files that a named changelist owns."
           },
           {
             "name": "-i",
@@ -816,7 +816,7 @@
         "assign -c 1234.5 .",
         "assign -c 1234.5 src/...",
         "assign -c 1234.5 src/*",
-        "assign -c 1234.5 -f batch.txt"
+        "assign -c 1234.5 -T batch.txt"
       ],
       "arguments": [
         {
@@ -1099,16 +1099,16 @@
         ],
         "flags": [
           {
-            "name": "-a",
+            "name": "-r",
             "type": "string",
-            "value": "<ref>",
-            "summary": "Accept one side of the conflict by ref (a stream, origin/<branch>, or 'base')."
+            "value": "<rev>",
+            "summary": "Accept one side of the conflict by revision: a stream, origin/<branch>, or base for the common ancestor."
           },
           {
             "name": "-l",
             "type": "string",
             "value": "<id>",
-            "summary": "Accept just one conflict chunk by id (from 'sd conflicts -l'); requires -a, -u, -i, or -b."
+            "summary": "Accept just one conflict chunk by id (from 'sd conflicts -l'); requires -u, -i, or -r."
           },
           {
             "name": "-u",
@@ -1119,11 +1119,6 @@
             "name": "-i",
             "type": "boolean",
             "summary": "Accept the incoming side of the conflict."
-          },
-          {
-            "name": "-b",
-            "type": "boolean",
-            "summary": "Accept the base side of the conflict."
           }
         ]
       },
@@ -2004,16 +1999,21 @@
             "summary": "Required reason recorded in the replacement commit (omit only with -n)."
           },
           {
-            "name": "-b",
+            "name": "-r",
             "type": "string",
             "value": "<rev>",
-            "summary": "Tip to collapse onto (default: upstream / lastPushedTip)."
+            "summary": "Revision to collapse onto (default: upstream / lastPushedTip)."
           },
           {
             "name": "-t",
             "type": "string",
             "value": "<bytes>",
             "summary": "Oversized blob scan threshold in bytes."
+          },
+          {
+            "name": "-f",
+            "type": "boolean",
+            "summary": "Force the compact without a recorded reason."
           }
         ]
       },
@@ -2023,7 +2023,7 @@
       },
       "examples": [
         "stream compact -n",
-        "stream compact -d 'drop oversized intermediate blobs' -b origin/main"
+        "stream compact -d 'drop oversized intermediate blobs' -r origin/main"
       ],
       "aliases": [],
       "description": "Collapse unpushed commits on the current stream onto a verified base tip while keeping the tip tree.",
@@ -2035,7 +2035,7 @@
         },
         {
           "label": "Example 2",
-          "command": "stream compact -d 'drop oversized intermediate blobs' -b origin/main",
+          "command": "stream compact -d 'drop oversized intermediate blobs' -r origin/main",
           "explanation": "Collapse unpushed commits on the current stream onto a verified base tip while keeping the tip tree."
         }
       ],
@@ -2089,7 +2089,7 @@
             "summary": "Show the aggregate stream base-to-tip bundle as a read-only preview; use . for the current stream."
           },
           {
-            "name": "-i",
+            "name": "-r",
             "type": "string",
             "value": "<rev>",
             "summary": "Diff the committed range from this revision (read-only)."
@@ -2098,7 +2098,7 @@
             "name": "-t",
             "type": "string",
             "value": "<rev>",
-            "summary": "End revision for the -i range diff; defaults to HEAD."
+            "summary": "End revision for the -r range diff; defaults to HEAD."
           },
           {
             "name": "-p",
@@ -2125,8 +2125,8 @@
         "diff src/*",
         "diff -s feature-x",
         "diff -s .",
-        "diff -i HEAD~3 -t HEAD",
-        "diff -i main -t feature -- src/...",
+        "diff -r HEAD~3 -t HEAD",
+        "diff -r main -t feature -- src/...",
         "diff -p change.dpk",
         "diff -v stat",
         "diff -v patch"
@@ -2167,12 +2167,12 @@
         },
         {
           "label": "Example 6",
-          "command": "diff -i HEAD~3 -t HEAD",
+          "command": "diff -r HEAD~3 -t HEAD",
           "explanation": "Diff opened files against have-revision."
         },
         {
           "label": "Example 7",
-          "command": "diff -i main -t feature -- src/...",
+          "command": "diff -r main -t feature -- src/...",
           "explanation": "Diff opened files against have-revision."
         },
         {
@@ -2223,13 +2223,13 @@
           "git": "git diff <a> <b>",
           "intent": "Diff the committed delta between two revisions.",
           "coverage": "full",
-          "sd": "sd diff -i <a> -t <b>"
+          "sd": "sd diff -r <a> -t <b>"
         },
         {
           "git": "git diff <a>..<b>",
           "intent": "Diff the committed delta across a revision range.",
           "coverage": "full",
-          "sd": "sd diff -i <a> -t <b>"
+          "sd": "sd diff -r <a> -t <b>"
         },
         {
           "git": "git diff --stat",
@@ -2391,9 +2391,9 @@
             "summary": "Return live source metadata without opening a native viewer."
           },
           {
-            "name": "-r",
+            "name": "-t",
             "type": "boolean",
-            "summary": "Register sd vdiff as the per-user Windows handler for .dpk files."
+            "summary": "Register sd vdiff as the per-user Windows handler for the .dpk file type."
           },
           {
             "name": "-u",
@@ -2412,7 +2412,7 @@
         "vdiff -p diff.json",
         "vdiff change.dpk",
         "diff | sd vdiff -i",
-        "vdiff -r",
+        "vdiff -t",
         "vdiff -u"
       ],
       "arguments": [
@@ -2447,7 +2447,7 @@
         "A positional target cannot be combined with -s, -c, -i, or -p; -s cannot be combined with -c.",
         "Bare vdiff presents the working set before optional history enumeration and preserves its selection when the catalogue arrives.",
         "Explicit source selectors, including ... and ., remain supported deep links rather than redundant aliases.",
-        "Windows .dpk registration flags -r and -u are mutually exclusive and cannot be combined with other options or targets."
+        "Windows .dpk registration flags -t and -u are mutually exclusive and cannot be combined with other options or targets."
       ],
       "pitfalls": [
         "Bare names prefer an existing stream. Use -c to force commit-ish or pending-changelist interpretation."
@@ -2498,7 +2498,7 @@
             "summary": "Description override."
           },
           {
-            "name": "-f",
+            "name": "-T",
             "type": "string",
             "value": "<file|->",
             "summary": "Read literal repo-relative paths from a file or stdin."
@@ -2506,12 +2506,12 @@
           {
             "name": "-0",
             "type": "boolean",
-            "summary": "Read NUL-separated paths from -f."
+            "summary": "Read NUL-separated paths from -T."
           },
           {
-            "name": "-o",
+            "name": "-x",
             "type": "boolean",
-            "summary": "Only submit files owned by the default or selected changelist."
+            "summary": "Exclude files that another changelist owns."
           },
           {
             "name": "-i",
@@ -2526,13 +2526,13 @@
           {
             "name": "-n",
             "type": "boolean",
-            "summary": "With -p -f, preview literal default changes and their bound destination without submitting."
+            "summary": "With -p -T, preview literal default changes and their bound destination without submitting."
           },
           {
             "name": "-A",
             "type": "string",
             "value": "<token>",
-            "summary": "With -p -f, require the reviewed approvalToken from submit -n before committing."
+            "summary": "With -p -T, require the reviewed approvalToken from submit -n before committing."
           },
           {
             "name": "-e",
@@ -2543,8 +2543,8 @@
           {
             "name": "-b",
             "type": "string",
-            "value": "<remote>/<branch>",
-            "summary": "Require the push binding to match this remote and branch."
+            "value": "<branch>",
+            "summary": "Require the push binding to match this branch, given as <branch> or <remote>/<branch>."
           },
           {
             "name": "-s",
@@ -2556,7 +2556,7 @@
             "name": "-E",
             "type": "string",
             "value": "<id>",
-            "summary": "With -p, require the pushEndpointId from live push -n or history -o to match the Git push address."
+            "summary": "With -p, require the pushEndpointId from live push -n or history -u to match the Git push address."
           }
         ]
       },
@@ -2568,7 +2568,7 @@
         "submit -d 'fix'"
       ],
       "aliases": [],
-      "description": "Submit all or selected opened files. Positional selectors support patterns. -f reads literal paths. Use -p -s <oid> to require the exact parent and verify the committed scope before pushing.",
+      "description": "Submit all or selected opened files. Positional selectors support patterns. -T reads literal paths. Use -p -s <oid> to require the exact parent and verify the committed scope before pushing.",
       "labeledExamples": [
         {
           "label": "Run",
@@ -2585,7 +2585,7 @@
         "alreadyAbsent means the path is missing from HEAD and the worktree, not necessarily the remote. It does not prevent approval of other eligible paths.",
         "Publication inspections and refusals use detail.code: unbound, unborn, refused, or inspectionFailed.",
         "-E checks the Git address after URL rewrites. By default, it blocks HTTP(S) redirects to other hosts, not path or port changes on the same host. Set soda.noRedirects=true in Git configuration to reject all publication redirects. Inspect again after a policy change.",
-        "Positional files use opened-file selectors. -f reads literal paths. remainingOpened is limited to committed paths still open in any changelist. With -p -s, require the expected parent, exact selected path set and no remaining opens in scope before publishing the new commit. On post-commit push failure, ok is false and detail.submit is the local receipt. Verify the remote before retrying.",
+        "Positional files use opened-file selectors. -T reads literal paths. remainingOpened is limited to committed paths still open in any changelist. With -p -s, require the expected parent, exact selected path set and no remaining opens in scope before publishing the new commit. On post-commit push failure, ok is false and detail.submit is the local receipt. Verify the remote before retrying.",
         "With -s or -E, submit -p refuses active merges. Run sd merge continue and review the result before pushing."
       ],
       "pitfalls": [
@@ -2611,7 +2611,7 @@
       "arguments": [
         {
           "name": "files",
-          "summary": "Opened paths or selectors: dir/... (recursive), dir/* (direct children), . (under the current directory), *, or ?. Use -f for literal paths. Bare directories are rejected."
+          "summary": "Opened paths or selectors: dir/... (recursive), dir/* (direct children), . (under the current directory), *, or ?. Use -T for literal paths. Bare directories are rejected."
         }
       ]
     },
@@ -2629,7 +2629,7 @@
           {
             "name": "-a",
             "type": "boolean",
-            "summary": "Unsubmit the complete verified unpublished range to the derived authoritative merge base; no positional base or long alias is accepted."
+            "summary": "Unsubmit all commits of the verified unpublished range to the derived authoritative merge base; no positional base or long alias is accepted."
           },
           {
             "name": "-n",
@@ -2938,7 +2938,7 @@
         ],
         "flags": [
           {
-            "name": "-r",
+            "name": "-R",
             "type": "string",
             "value": "<remote>",
             "summary": "Remote to reconcile against (default: origin)."
@@ -2951,7 +2951,7 @@
           {
             "name": "-f",
             "type": "boolean",
-            "summary": "Back up local commits, staged content, edits, and untracked files, then replace the current stream with its bound remote tip."
+            "summary": "Force replacement: back up local commits, staged content, edits, and untracked files, then replace the current stream with its bound remote tip."
           },
           {
             "name": "-e",
@@ -2973,7 +2973,7 @@
         "pull",
         "pull main",
         "pull review",
-        "pull -r upstream",
+        "pull -R upstream",
         "pull -n",
         "pull -e",
         "pull -f",
@@ -3048,7 +3048,7 @@
         ],
         "flags": [
           {
-            "name": "-r",
+            "name": "-R",
             "type": "string",
             "value": "<remote>",
             "summary": "Remote to publish to (default: origin)."
@@ -3068,13 +3068,13 @@
           {
             "name": "-b",
             "type": "string",
-            "value": "<remote>/<branch>",
-            "summary": "Require the resolved stream remote and branch to match this binding."
+            "value": "<branch>",
+            "summary": "Require the stream binding to match this branch, given as <branch> or <remote>/<branch>."
           },
           {
             "name": "-f",
             "type": "boolean",
-            "summary": "Permit a history rewrite with a fresh remote-tip lease. Refuse if the remote changes before publication."
+            "summary": "Force a history rewrite with a fresh remote-tip lease. Refuse if the remote changes before publication."
           },
           {
             "name": "-n",
@@ -3091,7 +3091,7 @@
             "name": "-E",
             "type": "string",
             "value": "<id>",
-            "summary": "Require the pushEndpointId from live push -n or history -o to match the Git push address."
+            "summary": "Require the pushEndpointId from live push -n or history -u to match the Git push address."
           }
         ]
       },
@@ -3103,7 +3103,7 @@
         "push",
         "push review",
         "push review -t main",
-        "push -r upstream",
+        "push -R upstream",
         "push -e none",
         "push -e 0123456789abcdef0123456789abcdef01234567",
         "push -b origin/main",
@@ -3858,7 +3858,7 @@
         "positionals": [],
         "flags": [
           {
-            "name": "-r",
+            "name": "-R",
             "type": "string",
             "value": "<remote>",
             "summary": "Remote to reconcile against (default: origin)."
@@ -3866,7 +3866,7 @@
           {
             "name": "-f",
             "type": "boolean",
-            "summary": "Force."
+            "summary": "Force the reconcile over local changes."
           },
           {
             "name": "-n",
@@ -3955,7 +3955,7 @@
           {
             "name": "-f",
             "type": "boolean",
-            "summary": "Rewind even when the file is opened."
+            "summary": "Force the rewind even when the file is opened."
           }
         ]
       },
@@ -4021,7 +4021,7 @@
       "path": [
         "change"
       ],
-      "summary": "Create, delete, or protect/unprotect a named pending CL.",
+      "summary": "Create or delete a named pending CL.",
       "effect": "local",
       "input": {
         "positionals": [
@@ -4030,31 +4030,12 @@
             "required": false
           }
         ],
-        "flags": [
-          {
-            "name": "-b",
-            "type": "string",
-            "value": "<cl>",
-            "summary": "Mark a pending CL as protected from submit."
-          },
-          {
-            "name": "-a",
-            "type": "string",
-            "value": "<cl>",
-            "summary": "Remove submit protection from a pending CL."
-          },
-          {
-            "name": "-d",
-            "type": "string",
-            "value": "<text>",
-            "summary": "Optional reason for submit protection."
-          }
-        ]
+        "flags": []
       },
       "arguments": [
         {
           "name": "cl",
-          "summary": "Pending changelist to create or address. Omit to use the default CL with -b/-a."
+          "summary": "Pending changelist to create or address."
         }
       ],
       "output": {
@@ -4063,36 +4044,24 @@
       },
       "examples": [
         "change fix-auth (create named CL)",
-        "change delete 1234.5 (delete CL)",
-        "change -b fix-auth -d 'wip'",
-        "change -a fix-auth"
+        "change delete 1234.5 (delete CL)"
       ],
       "aliases": [],
-      "description": "Create, delete, or protect/unprotect a named pending CL.",
+      "description": "Create or delete a named pending CL.",
       "labeledExamples": [
         {
           "label": "Run",
           "command": "change fix-auth (create named CL)",
-          "explanation": "Create, delete, or protect/unprotect a named pending CL."
+          "explanation": "Create or delete a named pending CL."
         },
         {
           "label": "Example 2",
           "command": "change delete 1234.5 (delete CL)",
-          "explanation": "Create, delete, or protect/unprotect a named pending CL."
-        },
-        {
-          "label": "Example 3",
-          "command": "change -b fix-auth -d 'wip'",
-          "explanation": "Create, delete, or protect/unprotect a named pending CL."
-        },
-        {
-          "label": "Example 4",
-          "command": "change -a fix-auth",
-          "explanation": "Create, delete, or protect/unprotect a named pending CL."
+          "explanation": "Create or delete a named pending CL."
         }
       ],
       "criticalCases": [
-        "Create, delete, or protect/unprotect a named pending CL."
+        "Create or delete a named pending CL."
       ],
       "pitfalls": [
         "Use `sd help` for command-specific guidance."
@@ -4195,7 +4164,7 @@
             "summary": "Return batch tracked, ignored, opened, changelist, remoteExists, and matchesRemoteTip status."
           },
           {
-            "name": "-f",
+            "name": "-T",
             "type": "string",
             "value": "<file|->",
             "summary": "Read repo-relative literal paths from a file or stdin."
@@ -4203,7 +4172,7 @@
           {
             "name": "-0",
             "type": "boolean",
-            "summary": "Read NUL-separated paths from -f."
+            "summary": "Read NUL-separated paths from -T."
           },
           {
             "name": "-r",
@@ -4219,7 +4188,7 @@
           {
             "name": "-p",
             "type": "boolean",
-            "summary": "With -s and paths or -f, return file owners, HEAD, binding, tip, divergence, and endpoint identity in one live push inspection."
+            "summary": "With -s and paths or -T, return file owners, HEAD, binding, tip, divergence, and endpoint identity in one live push inspection."
           },
           {
             "name": "-B",
@@ -4234,8 +4203,8 @@
           {
             "name": "-b",
             "type": "string",
-            "value": "<remote>/<branch>",
-            "summary": "Validate or select the remote binding used by -r, -u, or -p."
+            "value": "<branch>",
+            "summary": "Require the remote binding used by -r, -u, or -p to match this branch, given as <branch> or <remote>/<branch>."
           }
         ]
       },
@@ -4250,8 +4219,8 @@
         "files README.md",
         "files ...@HEAD~1",
         "files -s README.md",
-        "files -s -f -",
-        "files -s -0 -f paths.txt",
+        "files -s -T -",
+        "files -s -0 -T paths.txt",
         "files -s -r HEAD~1 src/...",
         "files -s -u -b origin/main README.md",
         "files -s -p -b origin/main README.md",
@@ -4260,11 +4229,11 @@
       "arguments": [
         {
           "name": "patterns",
-          "summary": "Optional tracked file paths or selectors; in -s mode paths may include literal paths or selectors, and -f supplies a literal path list."
+          "summary": "Optional tracked file paths or selectors; in -s mode paths may include literal paths or selectors, and -T supplies a literal path list."
         }
       ],
       "aliases": [],
-      "description": "List tracked files matching pattern(s). With -s, return one deduplicated status object per repo-relative path from positional selectors or -f <file|->, including tracked, ignored, opened, changelist, remoteExists, and matchesRemoteTip. Positional wildcards, ., trailing /, and existing directories expand tracked HEAD and opened workspace paths; other positional values are literal paths.",
+      "description": "List tracked files matching pattern(s). With -s, return one deduplicated status object per repo-relative path from positional selectors or -T <file|->, including tracked, ignored, opened, changelist, remoteExists, and matchesRemoteTip. Positional wildcards, ., trailing /, and existing directories expand tracked HEAD and opened workspace paths; other positional values are literal paths.",
       "labeledExamples": [
         {
           "label": "Run",
@@ -4288,7 +4257,7 @@
         },
         {
           "label": "Batch status",
-          "command": "files -s -f -",
+          "command": "files -s -T -",
           "explanation": "Read newline-delimited literal repo-relative paths from stdin and return batch status."
         },
         {
@@ -4304,8 +4273,8 @@
       ],
       "criticalCases": [
         "List tracked files matching pattern(s).",
-        "With -s, require at least one positional path/pattern or -f.",
-        "With -s, -0 requires -f; -u and -p are mutually exclusive and neither can be combined with -r.",
+        "With -s, require at least one positional path/pattern or -T.",
+        "With -s, -0 requires -T; -u and -p are mutually exclusive and neither can be combined with -r.",
         "With -s, remoteExists is null without comparison, false for an absent file or tip, and true for a file at the comparison tip even if local bytes differ or are missing. matchesRemoteTip still compares content.",
         "With -p, each file lists its changelist memberships in owners. Use head, remote/remoteBranch, remoteTip, and pushEndpointId together for guarded submit -p. If the branch is absent, remoteTip is null, ahead counts all local commits, and behind is zero.",
         "With -B, publication binding is required and may not be inferred. With -H, require -B and add fullHistory=true with commits from the same live observation, filtered to requested paths with sibling ancestry reduction.",
@@ -4314,7 +4283,7 @@
       ],
       "pitfalls": [
         "Use `sd help` for command-specific guidance.",
-        "-f, -0, -r, -u, -p, and -b require -s; -0 requires -f.",
+        "-T, -0, -r, -u, -p, and -b require -s; -0 requires -T.",
         "Without -p, status output remains `FileStatusEntry[]`; matchesRemoteTip is null without -r/-u and false for -r none.",
         "-u compares with the fetch/upstream tip; -p compares with the live push endpoint and does not update tracking refs."
       ],
@@ -4435,7 +4404,7 @@
             "summary": "Changelist that owns the file (default: default)."
           },
           {
-            "name": "-r",
+            "name": "-s",
             "type": "string",
             "value": "<sequence>",
             "summary": "Select a DPK archive record by its unsigned decimal sequence number."
@@ -4449,7 +4418,7 @@
       "examples": [
         "materialize src/main.ts -c default",
         "materialize src/main.ts -c feat",
-        "materialize package.dpk -r 100"
+        "materialize package.dpk -s 100"
       ],
       "arguments": [
         {
@@ -4472,7 +4441,7 @@
         },
         {
           "label": "Select DPK record",
-          "command": "materialize package.dpk -r 100",
+          "command": "materialize package.dpk -s 100",
           "explanation": "Return the base and post-image content for sequence 100 in a DPK archive."
         }
       ],
@@ -4651,7 +4620,7 @@
       "path": [
         "history"
       ],
-      "summary": "Consolidated code history: streams plus a bounded submitted tail, or full-history outgoing commit inspection with -o.",
+      "summary": "Consolidated code history: streams plus a bounded submitted tail, or full-history outgoing commit inspection with -u.",
       "effect": "read",
       "input": {
         "positionals": [
@@ -4669,19 +4638,19 @@
             "summary": "Max submitted changes, applied after outgoing path filtering."
           },
           {
-            "name": "-o",
+            "name": "-u",
             "type": "boolean",
-            "summary": "Inspect full-history outgoing commits."
+            "summary": "Inspect unpushed commits: the full outgoing history of the current stream."
           },
           {
-            "name": "-a",
+            "name": "-t",
             "type": "boolean",
-            "summary": "With live -o, use the destination tip if present. Otherwise exclude commits reachable from any advertised branch."
+            "summary": "With live -u, use the destination tip if present. Otherwise exclude commits reachable from any advertised branch."
           },
           {
             "name": "-x",
             "type": "boolean",
-            "summary": "With live -o and an absent branch, exclude commits reachable from any advertised branch at the push destination."
+            "summary": "With live -u and an absent branch, exclude commits reachable from any advertised branch at the push destination."
           },
           {
             "name": "-r",
@@ -4697,16 +4666,16 @@
           {
             "name": "-b",
             "type": "string",
-            "value": "<remote>/<branch>",
-            "summary": "Require the resolved outgoing remote and branch binding."
+            "value": "<branch>",
+            "summary": "Require the outgoing binding to match this branch, given as <branch> or <remote>/<branch>."
           },
           {
             "name": "-B",
             "type": "boolean",
-            "summary": "Require a stored or tracked binding. Do not infer a destination. Live only; supports -x or -a, not -r or -l."
+            "summary": "Require a stored or tracked binding. Do not infer a destination. Live only; supports -x or -t, not -r or -l."
           },
           {
-            "name": "-f",
+            "name": "-T",
             "type": "string",
             "value": "<file|->",
             "summary": "Read literal repository path filters from a file or stdin."
@@ -4714,7 +4683,7 @@
           {
             "name": "-0",
             "type": "boolean",
-            "summary": "Read NUL-separated paths from -f."
+            "summary": "Read NUL-separated paths from -T."
           }
         ]
       },
@@ -4725,18 +4694,18 @@
       "examples": [
         "history",
         "history -m 10",
-        "history -o",
-        "history -o -a",
-        "history -o -x",
-        "history -o -l",
-        "history -o -r none",
-        "history -o -b origin/main",
-        "history -o -B -a",
-        "history -o -f - -0",
-        "history -o src/... pkg/*.rs"
+        "history -u",
+        "history -u -t",
+        "history -u -x",
+        "history -u -l",
+        "history -u -r none",
+        "history -u -b origin/main",
+        "history -u -B -t",
+        "history -u -T - -0",
+        "history -u src/... pkg/*.rs"
       ],
       "aliases": [],
-      "description": "Consolidated code history: streams plus a bounded submitted tail in the legacy form. With -o, return full outgoing commit inspection: live by default, or local-only with -l, with an optional explicit base from -r, a binding guard from -b, literal path-list filtering from -f/-0, and positional literal or selector path filtering.",
+      "description": "Consolidated code history: streams plus a bounded submitted tail in the legacy form. With -u, return full outgoing commit inspection: live by default, or local-only with -l, with an optional explicit base from -r, a binding guard from -b, literal path-list filtering from -T/-0, and positional literal or selector path filtering.",
       "labeledExamples": [
         {
           "label": "Run",
@@ -4750,19 +4719,19 @@
         }
       ],
       "criticalCases": [
-        "Legacy history without -o preserves the streams and bounded submitted-tail output.",
-        "-o returns full outgoing history, including merge commits, with per-file blobOid, sha256, and optional crlfSha256.",
-        "-o -a reports destinationExists from the same live snapshot as base. Do not combine -a with -x, -r or -l.",
-        "-o -x requires an absent destination branch and cannot use -r or -l. Plain -o includes all local history for an absent branch.",
-        "-o -B requires an actual stored or tracked publication binding and uses live observation only. It supports -x or -a, not -r or -l, and never infers a destination.",
+        "Legacy history without -u preserves the streams and bounded submitted-tail output.",
+        "-u returns full outgoing history, including merge commits, with per-file blobOid, sha256, and optional crlfSha256.",
+        "-u -t reports destinationExists from the same live snapshot as base. Do not combine -t with -x, -r or -l.",
+        "-u -x requires an absent destination branch and cannot use -r or -l. Plain -u includes all local history for an absent branch.",
+        "-u -B requires an actual stored or tracked publication binding and uses live observation only. It supports -x or -t, not -r or -l, and never infers a destination.",
         "Bound history returns headState (unborn or present), nullable head, and destinationExists from the same observation.",
         "Publication inspections and refusals use detail.code: unbound, unborn, refused, or inspectionFailed.",
         "-r <rev|none> selects the outgoing base; none means no base, while -l disables live fetching.",
-        "-l cannot be combined with -r, and -0 requires -f.",
+        "-l cannot be combined with -r, and -0 requires -T.",
         "-b <remote>/<branch> validates the resolved outgoing binding.",
-        "-f reads literal repository paths and positional paths support normalized literals and selectors.",
+        "-T reads literal repository paths and positional paths support normalized literals and selectors.",
         "-m is applied after outgoing path filtering.",
-        "Live -o and -o -b use the single effective pushEndpoint without updating tracking refs. -l rejects split fetch and push URLs. With an explicit -r base, pushEndpoint is null.",
+        "Live -u and -u -b use the single effective pushEndpoint without updating tracking refs. -l rejects split fetch and push URLs. With an explicit -r base, pushEndpoint is null.",
         "Pass pushEndpointId to push -E or submit -p -E to guard the Git address before server redirects. It is null with -l, with -r, or if the address cannot be identified without credentials.",
         "Renames match either oldPath or path before -m is applied. Hashes describe the destination."
       ],
@@ -4796,7 +4765,7 @@
       "arguments": [
         {
           "name": "paths",
-          "summary": "With -o, filter by paths or selectors. Either end of a rename matches."
+          "summary": "With -u, filter by paths or selectors. Either end of a rename matches."
         }
       ]
     },
@@ -5198,7 +5167,7 @@
         "shelf",
         "restore"
       ],
-      "summary": "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -k is passed. Omitted id uses the sole shelf when exactly one exists.",
+      "summary": "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -p is passed. Omitted id uses the sole shelf when exactly one exists.",
       "effect": "local",
       "input": {
         "positionals": [
@@ -5215,14 +5184,14 @@
             "summary": "Target changelist (default: default)."
           },
           {
-            "name": "-k",
+            "name": "-p",
             "type": "boolean",
-            "summary": "Keep the shelf after restoring instead of consuming it."
+            "summary": "Preserve the shelf after restoring instead of consuming it."
           },
           {
             "name": "-f",
             "type": "boolean",
-            "summary": "Take shelved WIP whole-file instead of 3-way merging onto current HEAD."
+            "summary": "Force shelved WIP whole-file instead of 3-way merging onto current HEAD."
           },
           {
             "name": "-n",
@@ -5245,7 +5214,7 @@
         "shelf restore",
         "shelf restore s-abcdef0123",
         "shelf restore s-abcdef0123 -c review",
-        "shelf restore s-abcdef0123 -k",
+        "shelf restore s-abcdef0123 -p",
         "shelf restore s-abcdef0123 -n -d 'show plan'",
         "shelf restore s-abcdef0123 -f"
       ],
@@ -5256,41 +5225,41 @@
         }
       ],
       "aliases": [],
-      "description": "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -k is passed. Omitted id uses the sole shelf when exactly one exists.",
+      "description": "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -p is passed. Omitted id uses the sole shelf when exactly one exists.",
       "labeledExamples": [
         {
           "label": "Run",
           "command": "shelf restore",
-          "explanation": "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -k is passed. Omitted id uses the sole shelf when exactly one exists."
+          "explanation": "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -p is passed. Omitted id uses the sole shelf when exactly one exists."
         },
         {
           "label": "Example 2",
           "command": "shelf restore s-abcdef0123",
-          "explanation": "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -k is passed. Omitted id uses the sole shelf when exactly one exists."
+          "explanation": "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -p is passed. Omitted id uses the sole shelf when exactly one exists."
         },
         {
           "label": "Example 3",
           "command": "shelf restore s-abcdef0123 -c review",
-          "explanation": "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -k is passed. Omitted id uses the sole shelf when exactly one exists."
+          "explanation": "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -p is passed. Omitted id uses the sole shelf when exactly one exists."
         },
         {
           "label": "Example 4",
-          "command": "shelf restore s-abcdef0123 -k",
-          "explanation": "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -k is passed. Omitted id uses the sole shelf when exactly one exists."
+          "command": "shelf restore s-abcdef0123 -p",
+          "explanation": "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -p is passed. Omitted id uses the sole shelf when exactly one exists."
         },
         {
           "label": "Example 5",
           "command": "shelf restore s-abcdef0123 -n -d 'show plan'",
-          "explanation": "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -k is passed. Omitted id uses the sole shelf when exactly one exists."
+          "explanation": "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -p is passed. Omitted id uses the sole shelf when exactly one exists."
         },
         {
           "label": "Example 6",
           "command": "shelf restore s-abcdef0123 -f",
-          "explanation": "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -k is passed. Omitted id uses the sole shelf when exactly one exists."
+          "explanation": "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -p is passed. Omitted id uses the sole shelf when exactly one exists."
         }
       ],
       "criticalCases": [
-        "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -k is passed. Omitted id uses the sole shelf when exactly one exists."
+        "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -p is passed. Omitted id uses the sole shelf when exactly one exists."
       ],
       "pitfalls": [
         "Use `sd help` for command-specific guidance."
@@ -5752,7 +5721,7 @@
           {
             "name": "-f",
             "type": "boolean",
-            "summary": "Bypass base-revision mismatch and overwrite working files."
+            "summary": "Force past a base-revision mismatch and overwrite working files."
           },
           {
             "name": "-c",
@@ -6196,13 +6165,13 @@
         ],
         "flags": [
           {
-            "name": "-r",
+            "name": "-l",
             "type": "string",
             "value": "<dir>",
             "summary": "Directory to create the sidequest worktree under (default: config sidequest.root, else the global ~/.sd/sidequests dir)."
           },
           {
-            "name": "-o",
+            "name": "-O",
             "type": "string",
             "value": "<id>",
             "summary": "Start: assign an owner id to the sidequest. List: filter sidequests by owner. Abandon/Finish: target only sidequests owned by this id."
@@ -6257,7 +6226,7 @@
           {
             "name": "-a",
             "type": "boolean",
-            "summary": "Finish: fold every sidequest in this repo in one batch."
+            "summary": "Finish: fold all sidequests in this repo in one batch."
           },
           {
             "name": "-d",
@@ -6298,7 +6267,7 @@
         "sidequest finish feature-x -t <existing-fold>",
         "sidequest finish feature-x",
         "sidequest finish feature-x -f",
-        "sidequest finish -o alice",
+        "sidequest finish -O alice",
         "sidequest finish -a",
         "sidequest refresh feature-x",
         "pull",
@@ -6612,7 +6581,7 @@
           {
             "name": "-o",
             "type": "string",
-            "value": "<backup>",
+            "value": "<file>",
             "summary": "Create a new backup file outside both repositories and Git metadata."
           }
         ]

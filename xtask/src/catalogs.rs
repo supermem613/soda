@@ -29,6 +29,7 @@ struct Contract {
     help: String,
     arguments: Vec<Argument>,
     value_flags: Vec<String>,
+    flags: Vec<String>,
 }
 
 struct Argument {
@@ -130,6 +131,7 @@ fn parse_contracts(value: &Value) -> Result<Contracts> {
                 .ok_or("contract command missing `help` string")?
                 .to_owned();
             let value_flags = parse_string_vec(entry, "valueFlags")?;
+            let flags = parse_string_vec(entry, "flags")?;
             let arguments = entry
                 .get("arguments")
                 .and_then(Value::as_array)
@@ -158,6 +160,7 @@ fn parse_contracts(value: &Value) -> Result<Contracts> {
                 help,
                 arguments,
                 value_flags,
+                flags,
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -177,6 +180,28 @@ pub(crate) fn check(root: &Path) -> Result<usize> {
         let full = root.join(rel);
         let text = fs::read_to_string(&full)?;
         validate_rust_help_source(rel, &text)?;
+    }
+    let mut documents = vec![root.join("README.md"), root.join("AGENTS.md")];
+    for directory in ["docs", ".claude/skills/sd"] {
+        collect_files(&root.join(directory), "md", &mut documents)?;
+    }
+    // Runtime advice also names commands, so production string literals follow the same rule.
+    collect_files(&source, "rs", &mut documents)?;
+    let mut problems = Vec::new();
+    for document in documents {
+        let mut text = fs::read_to_string(&document)?;
+        let mut label = document.display().to_string();
+        if document
+            .extension()
+            .is_some_and(|extension| extension == "rs")
+        {
+            text = extract_rust_string_literals(&text);
+            label.push_str(" string literal");
+        }
+        problems.extend(document_switch_problems(&label, &text, &schema));
+    }
+    if !problems.is_empty() {
+        return Err(problems.join("\n").into());
     }
     Ok(count)
 }
@@ -235,6 +260,110 @@ fn validate_help_switches(command_name: &str, help: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Switches that the options table of one help text declares.
+fn declared_switches(help: &str) -> BTreeSet<String> {
+    help.lines()
+        .filter_map(|line| line.strip_prefix("  ").or_else(|| line.strip_prefix("- ")))
+        .filter_map(|line| line.split([' ', ':']).next())
+        .filter(|token| is_single_letter_switch(token) && *token != "-h")
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The runtime refuses each switch that the contract does not list, so the contract, the schema,
+/// and the help text must publish the same set.
+fn validate_switch_parity(command: &SchemaCommand, contract: &Contract) -> Result<()> {
+    let name = command.path.join(" ");
+    let published: BTreeSet<_> = command.flags.iter().cloned().collect();
+    let values: BTreeSet<_> = command.value_flags.iter().cloned().collect();
+    let booleans: BTreeSet<_> = published.difference(&values).cloned().collect();
+    let accepted: BTreeSet<_> = contract.flags.iter().cloned().collect();
+    if accepted != booleans {
+        return Err(format!(
+            "flags mismatch for `{name}`: schema {booleans:?}, contract {accepted:?}"
+        )
+        .into());
+    }
+    let declared = declared_switches(&contract.help);
+    if declared != published {
+        return Err(
+            format!("help mismatch for `{name}`: schema {published:?}, help {declared:?}").into(),
+        );
+    }
+    Ok(())
+}
+
+fn collect_files(directory: &Path, wanted: &str, out: &mut Vec<std::path::PathBuf>) -> Result<()> {
+    for entry in fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            collect_files(&path, wanted, out)?;
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension == wanted)
+        {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// Finds each `sd <command>` in a document that uses a switch the command does not publish.
+fn document_switch_problems(label: &str, text: &str, schema: &Schema) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        for (start, _) in line.match_indices("sd ") {
+            if line[..start].ends_with(|ch: char| ch.is_alphanumeric() || "-_./".contains(ch)) {
+                continue;
+            }
+            let mut invocation = &line[start + 3..];
+            for end in ["`", "#", ";", "&&", " | ", " -- "] {
+                invocation = invocation.split(end).next().unwrap_or(invocation);
+            }
+            let mut plain = String::new();
+            let mut closing = None;
+            for ch in invocation.chars() {
+                match (closing, ch) {
+                    (Some(end), _) if ch == end => closing = None,
+                    (Some(_), _) => {}
+                    (None, '<') => closing = Some('>'),
+                    (None, '"' | '\'') => closing = Some(ch),
+                    (None, _) => plain.push(ch),
+                }
+            }
+            let tokens: Vec<_> = plain
+                .split(|ch: char| ch.is_whitespace() || "[]()|/,\\".contains(ch))
+                .filter(|token| !token.is_empty())
+                .collect();
+            let Some(command) = schema
+                .commands
+                .iter()
+                .filter(|command| {
+                    tokens.len() >= command.path.len()
+                        && command.path.iter().zip(&tokens).all(|(a, b)| a == b)
+                })
+                .max_by_key(|command| command.path.len())
+            else {
+                continue;
+            };
+            for token in &tokens[command.path.len()..] {
+                let token = token.trim_end_matches(['.', ':']);
+                if is_single_letter_switch(token)
+                    && !command.flags.iter().any(|flag| flag == token)
+                    && !schema.global_flags.iter().any(|flag| flag == token)
+                {
+                    problems.push(format!(
+                        "{label}:{}: `sd {}` has no switch `{token}`",
+                        index + 1,
+                        command.path.join(" ")
+                    ));
+                }
+            }
+        }
+    }
+    problems
 }
 
 fn extract_rust_string_literals(source: &str) -> String {
@@ -341,6 +470,11 @@ fn validate(schema: &Schema, contracts: &Contracts) -> Result<usize> {
         }
         schema_value_flags.insert(command.path.clone(), expected_vf);
     }
+    let schema_commands: std::collections::BTreeMap<_, _> = schema
+        .commands
+        .iter()
+        .map(|command| (&command.path, command))
+        .collect();
     let mut contract_paths = BTreeSet::new();
     for command in &contracts.commands {
         if !contract_paths.insert(command.path.clone()) {
@@ -372,6 +506,9 @@ fn validate(schema: &Schema, contracts: &Contracts) -> Result<usize> {
             return Err(format!("invalid help for {}", command.path.join(" ")).into());
         }
         validate_help_switches(&command.path.join(" "), &command.help)?;
+        if let Some(schema_command) = schema_commands.get(&command.path) {
+            validate_switch_parity(schema_command, command)?;
+        }
         for argument in &command.arguments {
             let name = if argument.variadic {
                 format!("{}...", argument.name)
@@ -430,6 +567,7 @@ mod tests {
                     variadic: true,
                 }],
                 value_flags: vec![],
+                flags: vec![],
             }],
         };
         assert_eq!(
@@ -445,7 +583,8 @@ mod tests {
                 "path": ["update"],
                 "help": "Usage: sd update [options]\n\nOptions:\n  -h  display help for command\n",
                 "arguments": [],
-                "valueFlags": []
+                "valueFlags": [],
+                "flags": []
             }]
         }))
         .expect("parse valid contracts");
@@ -490,7 +629,8 @@ mod tests {
                     "path": ["update"],
                     "help": bad_help,
                     "arguments": [],
-                    "valueFlags": []
+                    "valueFlags": [],
+                "flags": []
                 }]
             }))
             .expect("parse contracts with invalid help");
@@ -505,7 +645,8 @@ mod tests {
                 "path": ["update"],
                 "help": "Usage: sd update [options]\n\nOptions:\n  -h  display help for command\n",
                 "arguments": [],
-                "valueFlags": ["-x"]
+                "valueFlags": ["-x"],
+                "flags": ["-n"]
             }]
         }))
         .expect("parse contracts with drifted valueFlags");
@@ -513,6 +654,77 @@ mod tests {
             super::validate(&schema_ok, &drifted_vf_contracts).is_err(),
             "contract valueFlags must match schema non-boolean flags"
         );
+    }
+
+    fn parity(flags: serde_json::Value, help: &str) -> crate::Result<usize> {
+        let schema = super::parse_schema(&json!({
+            "globalFlags": [{ "name": "-h", "type": "boolean" }],
+            "commands": [{ "path": ["sample"], "input": { "flags": [
+                { "name": "-n", "type": "boolean" },
+                { "name": "-c", "type": "string" }
+            ] } }]
+        }))?;
+        let contracts = super::parse_contracts(&json!({ "commands": [{
+            "path": ["sample"],
+            "help": help,
+            "arguments": [],
+            "valueFlags": ["-c"],
+            "flags": flags
+        }] }))?;
+        super::validate(&schema, &contracts)
+    }
+
+    #[test]
+    fn requires_the_schema_contract_and_help_to_publish_the_same_switches() {
+        let help = "Usage: sd sample\n\nOptions:\n  -n       preview\n  -c <cl>  changelist\n  -h       help\n";
+        assert_eq!(parity(json!(["-n"]), help).expect("equal switches"), 1);
+        for flags in [json!([]), json!(["-n", "-x"])] {
+            let error = parity(flags, help).expect_err("contract drift").to_string();
+            assert!(error.contains("flags mismatch"), "{error}");
+        }
+        for help in [
+            help.replace("  -n       preview\n", ""),
+            help.replace("  -h ", "  -x       extra\n  -h "),
+        ] {
+            let error = parity(json!(["-n"]), &help)
+                .expect_err("help drift")
+                .to_string();
+            assert!(error.contains("help mismatch"), "{error}");
+        }
+    }
+
+    #[test]
+    fn documents_use_only_published_switches() {
+        let schema = super::parse_schema(&json!({
+            "globalFlags": [{ "name": "-z", "type": "boolean" }],
+            "commands": [
+                { "path": ["shelf"], "input": { "flags": [] } },
+                { "path": ["shelf", "restore"], "input": { "flags": [
+                    { "name": "-p", "type": "boolean" },
+                    { "name": "-c", "type": "string" }
+                ] } }
+            ]
+        }))
+        .expect("schema");
+        for good in [
+            "Run `sd shelf restore -p -c <-x> -z`, not `tool -k`.",
+            "sd shelf restore [-p] -c \"-x\" | jq -r .data # -k",
+            "sd shelf restore -- -k",
+            "The word sd alone, -k",
+        ] {
+            let problems = super::document_switch_problems("sample.md", good, &schema);
+            assert!(problems.is_empty(), "{problems:?}");
+        }
+        for bad in [
+            "text\n`sd shelf restore <id> -k`",
+            "\n| `sd shelf restore [-p/-k]` |",
+        ] {
+            let problems = super::document_switch_problems("sample.md", bad, &schema);
+            assert_eq!(
+                problems,
+                ["sample.md:2: `sd shelf restore` has no switch `-k`"]
+            );
+        }
     }
 
     #[test]

@@ -156,13 +156,12 @@ impl ReviewApp {
         let flag = match reference {
             "current" => Some("-u"),
             "incoming" => Some("-i"),
-            "base" => Some("-b"),
             _ => None,
         };
         if let Some(flag) = flag {
             command.push(flag.to_owned());
         } else {
-            command.extend(["-a".to_owned(), reference.to_owned()]);
+            command.extend(["-r".to_owned(), reference.to_owned()]);
         }
         self.run_native(command)?;
         Ok(())

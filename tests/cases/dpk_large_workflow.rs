@@ -154,7 +154,7 @@ fn public_pack_apply_and_materialize_support_wide_record_ids() {
     let materialized = source.successful(&[
         "materialize".to_owned(),
         archive_name.clone(),
-        "-r".to_owned(),
+        "-s".to_owned(),
         "100".to_owned(),
     ]);
     assert_eq!(materialized["data"]["path"], record_path(100));

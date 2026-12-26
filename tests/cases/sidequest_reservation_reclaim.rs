@@ -125,7 +125,7 @@ fn sidequest_start_concurrent_same_name_reserves_once_and_assigns_entry_id() {
                 "shared-sq".to_owned(),
                 "-s".to_owned(),
                 "off".to_owned(),
-                "-r".to_owned(),
+                "-l".to_owned(),
                 custom_root.to_string_lossy().into_owned(),
             ];
             barrier.wait();

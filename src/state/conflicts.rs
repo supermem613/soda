@@ -1026,7 +1026,7 @@ fn render_chunk_conflicts(
                 "incoming": theirs.as_deref().map(encode_base64),
                 "advice": [
                     format!("Inspect current, incoming, and base before resolving {}.", conflict.path),
-                    format!("Resolve with: sd resolve {} -l {} -u|-i|-b.", conflict.path, id),
+                    format!("Resolve with: sd resolve {} -l {} -u|-i|-r base.", conflict.path, id),
                 ],
                 "status": if decision.is_some() { "resolved" } else { "unresolved" },
             });

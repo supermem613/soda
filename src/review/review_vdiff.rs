@@ -1060,10 +1060,10 @@ pub fn run(
         if !after_double_dash && argument == "--" {
             after_double_dash = true;
             live_args.push(argument.clone());
-        } else if !after_double_dash && argument == "-r" {
+        } else if !after_double_dash && argument == "-t" {
             if register_dpk {
                 return Err(ReviewVdiffError::Invalid(
-                    "soda: vdiff -r may be specified only once.".to_owned(),
+                    "soda: vdiff -t may be specified only once.".to_owned(),
                 ));
             }
             register_dpk = true;
@@ -1087,12 +1087,12 @@ pub fn run(
     }
     if register_dpk && unregister_dpk {
         return Err(ReviewVdiffError::Invalid(
-            "soda: vdiff -r and -u cannot be combined.".to_owned(),
+            "soda: vdiff -t and -u cannot be combined.".to_owned(),
         ));
     }
     if register_dpk || unregister_dpk {
         if no_window || !live_args.is_empty() {
-            let flag = if register_dpk { "-r" } else { "-u" };
+            let flag = if register_dpk { "-t" } else { "-u" };
             return Err(ReviewVdiffError::Invalid(format!(
                 "soda: vdiff {flag} cannot be combined with other options or targets."
             )));

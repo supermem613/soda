@@ -337,12 +337,12 @@ fn vdiff_accepts_dash_prefixed_dpk_after_end_of_options() {
 fn vdiff_register_and_unregister_reject_invalid_combinations() {
     let cwd = std::env::current_dir().expect("current directory");
     let cases: &[(&[&str], &str)] = &[
-        (&["vdiff", "-r", "-u"], "cannot be combined"),
-        (&["vdiff", "-r", "-r"], "may be specified only once"),
+        (&["vdiff", "-t", "-u"], "cannot be combined"),
+        (&["vdiff", "-t", "-t"], "may be specified only once"),
         (&["vdiff", "-u", "-u"], "may be specified only once"),
-        (&["vdiff", "-r", "review.dpk"], "cannot be combined"),
+        (&["vdiff", "-t", "review.dpk"], "cannot be combined"),
         (&["vdiff", "-u", "-w"], "cannot be combined"),
-        (&["vdiff", "-r", "--", "review.dpk"], "cannot be combined"),
+        (&["vdiff", "-t", "--", "review.dpk"], "cannot be combined"),
     ];
     for (args, expected_error) in cases {
         let run = crate::support::native_cli::run_in_process_output(&cwd, &cwd, *args);

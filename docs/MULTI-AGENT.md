@@ -165,7 +165,7 @@ sd pull                                     # bound source/review branch
 sd sync                                     # ordinary bound pull + push
 sd pull main                                # separate exact recorded PR target
 sd conflicts -l                       # if branch divergence is reported
-sd resolve <path> -u                 # or -i / -b
+sd resolve <path> -u                 # or -i / -r base
 sd continue                                 # only after resolving reported conflicts
 sd push                                     # argumentless push to the bound review binding
 ```
@@ -249,7 +249,7 @@ credential layer.
 ## Sidequest ownership and liveness
 
 Shipped behavior: each sidequest records an **`owner`** — a short id supplied at
-`sd sidequest start -o <id>`. A driver can use it to group sidequests by
+`sd sidequest start -O <id>`. A driver can use it to group sidequests by
 worker, attempt, or run. soda stores and reports it; it never interprets it. This
 is written **once** at start (the registry is already written then), so it adds
 **no per-command writes**.
@@ -271,7 +271,7 @@ a slow-but-alive worker (a long test run, a paused step) from a dead one, and
 `abandon` *discards* a line — so auto-firing it on a timer risks throwing away
 live work. The process runner, human operator, or external supervisor has the
 definitive signal; it calls the existing `abandon` / `finish` to reclaim,
-optionally scoped by `-o`. soda supplies the facts (`owner`, derived
+optionally scoped by `-O`. soda supplies the facts (`owner`, derived
 `lastActivity`); the driver owns the trigger.
 
 ---
@@ -367,13 +367,13 @@ Nobody typed `git worktree`, `git merge`, `git rebase`, or `git push`.
 The multi-agent version-control layer is ready with the shipped sidequest
 ownership and liveness behavior:
 
-1. **Sidequest `owner`.** `sd sidequest start -o <id>` stores it once on the
+1. **Sidequest `owner`.** `sd sidequest start -O <id>` stores it once on the
    sidequest entry and reports it from `sd sidequest list`; soda stores and reports
    the id but never interprets it.
 2. **Derived `lastActivity` in `sd sidequest list`.** A read-time projection from
    the sidequest stream tip's committer time, optionally enriched by the latest
    journal event `ts`. No new stored state, no heartbeat.
-3. **`-o` scope on `sd sidequest list` / `abandon`.** So a driver can
+3. **`-O` scope on `sd sidequest list` / `abandon`.** So a driver can
    find and bulk-reclaim a dead agent's lines without introducing any soda timer
    or auto-expiry.
 

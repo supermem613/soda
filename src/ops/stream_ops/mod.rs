@@ -376,9 +376,9 @@ fn parse_compact_options(args: &[String]) -> Result<CompactOptions, StreamOpsErr
                 index += 1;
                 options.reason = Some(required_arg(args, index, "-d")?);
             }
-            "-b" => {
+            "-r" => {
                 index += 1;
-                options.base = Some(required_arg(args, index, "-b")?);
+                options.base = Some(required_arg(args, index, "-r")?);
             }
             "-t" => {
                 index += 1;
@@ -444,7 +444,7 @@ fn resolve_compact_base(
     }
     let branch = state.default_branch.as_deref().ok_or_else(|| {
         StreamOpsError::Failed(
-            "stream compact needs a base tip (upstream, lastPushedTip, or -b)".to_owned(),
+            "stream compact needs a base tip (upstream, lastPushedTip, or -r)".to_owned(),
         )
     })?;
     context
@@ -452,7 +452,7 @@ fn resolve_compact_base(
         .resolve_commitish(&format!("refs/remotes/origin/{branch}"))
         .map_err(|error| {
             StreamOpsError::Failed(format!(
-                "stream compact needs a base tip (upstream, lastPushedTip, or -b): {error}"
+                "stream compact needs a base tip (upstream, lastPushedTip, or -r): {error}"
             ))
         })
 }

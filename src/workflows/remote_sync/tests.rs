@@ -735,7 +735,6 @@ fn push_block_refuses_all_publishing_commands_before_mutation(
     for args in [
         vec!["push"],
         vec!["push", "-n"],
-        vec!["push", "-k"],
         vec!["sync"],
         vec!["sync", "-f"],
         vec!["sync", "-f", "-k"],
@@ -3036,7 +3035,7 @@ fn native_sync_uses_https_transport_end_to_end(
 
 #[test]
 fn remote_command_parsers_reject_missing_values() {
-    assert!(parse_pull(&["-r".to_owned()]).is_err());
+    assert!(parse_pull(&["-R".to_owned()]).is_err());
     assert!(parse_push(&["-t".to_owned()]).is_err());
     assert!(parse_sync(&["file.txt".to_owned()]).is_err());
 }
@@ -3104,7 +3103,7 @@ fn pull_preview_preserves_preview_for_changed_and_missing_upstream() {
         .classified("configure missing remote");
     let missing = super::run(
         "pull",
-        &["-n".to_owned(), "-r".to_owned(), "missing".to_owned()],
+        &["-n".to_owned(), "-R".to_owned(), "missing".to_owned()],
         &client_path,
     )
     .classified("preview missing upstream branch");
@@ -3153,7 +3152,7 @@ fn unbound_named_stream_pull_honors_explicit_remote() {
 
     let _pull = super::run(
         "pull",
-        &["-r".to_owned(), "backup".to_owned()],
+        &["-R".to_owned(), "backup".to_owned()],
         &client_path,
     )
     .classified("pull explicit backup remote");

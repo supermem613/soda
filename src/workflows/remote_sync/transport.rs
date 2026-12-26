@@ -106,19 +106,19 @@ pub(crate) fn resolve_remote_tip_with_context(
     bound_only: bool,
 ) -> Result<ResolvedRemoteTip, RemoteSyncError> {
     let options = PushOptions {
-        expected_binding: expected_binding
-            .map(parse_expected_binding_value)
-            .transpose()?,
+        expected_binding: expected_binding.map(str::to_owned),
         ..Default::default()
     };
     let target = if bound_only {
+        let expected = expected_binding
+            .map(|value| resolve_expected_binding(context, timestamp, value))
+            .transpose()?;
         bound_target(
             context,
             timestamp,
-            options
-                .expected_binding
+            expected
                 .as_ref()
-                .map(|(r, b)| (r.as_str(), b.as_str())),
+                .map(|(remote, branch)| (remote.as_str(), branch.as_str())),
         )?
     } else {
         resolve_push_target(context, timestamp, &options)?.into()
@@ -144,7 +144,7 @@ pub(crate) fn resolve_remote_tip_with_context(
                 match heads.iter().find(|(branch, _)| branch == &target.branch) {
                     Some(_) if matches!(source, TipSource::NewBranch) => {
                         return Err(RemoteSyncError::Failed(
-                            "history -o -x requires an absent remote branch; use history -o"
+                            "history -u -x requires an absent remote branch; use history -u"
                                 .to_owned(),
                         ));
                     }
@@ -805,8 +805,10 @@ pub(super) fn push_core(
         )?,
     };
     check_source(options.expected_source, target.ours)?;
-    if let Some((ref expected_remote, ref expected_branch)) = options.expected_binding {
-        if target.remote != *expected_remote || target.branch != *expected_branch {
+    if let Some(value) = &options.expected_binding {
+        let (expected_remote, expected_branch) =
+            resolve_expected_binding(context, timestamp, value)?;
+        if target.remote != expected_remote || target.branch != expected_branch {
             return Err(RemoteSyncError::Failed(format!(
                 "push binding mismatch: expected {expected_remote}/{expected_branch}, actual {}/{}",
                 target.remote, target.branch
@@ -1140,8 +1142,10 @@ pub(super) fn resolve_push_target(
         options.branch.is_some(),
         false,
     )?;
-    if let Some((ref expected_remote, ref expected_branch)) = options.expected_binding {
-        if target.remote != *expected_remote || target.branch != *expected_branch {
+    if let Some(value) = &options.expected_binding {
+        let (expected_remote, expected_branch) =
+            resolve_expected_binding(context, timestamp, value)?;
+        if target.remote != expected_remote || target.branch != expected_branch {
             return Err(RemoteSyncError::Failed(format!(
                 "push binding mismatch: expected {expected_remote}/{expected_branch}, actual {}/{}",
                 target.remote, target.branch
@@ -1741,19 +1745,34 @@ pub(super) fn parse_expected_tip_value(value: &str) -> Result<ExpectedTip, Remot
     }
 }
 
-pub(super) fn parse_expected_binding_value(
+/// Reads `-b` as `<remote>/<branch>` or `<branch>`.
+///
+/// A branch name can contain `/`, so the text before the first `/` is a remote only if that remote
+/// is configured. A plain branch uses the remote that the stream is bound to. Publication relies on
+/// this value as a guard, so an unbound stream is refused and no destination is inferred.
+pub(super) fn resolve_expected_binding(
+    context: &WorkspaceContext,
+    timestamp: &str,
     value: &str,
 ) -> Result<(String, String), RemoteSyncError> {
-    let (remote, branch) = value
-        .split_once('/')
-        .ok_or_else(|| RemoteSyncError::Invalid("-b requires <remote>/<branch>".to_owned()))?;
-    if remote.trim().is_empty() {
-        return Err(RemoteSyncError::Invalid(
-            "-b requires <remote>/<branch> with a non-empty remote".to_owned(),
-        ));
+    if let Some((remote, branch)) = value.split_once('/') {
+        if context.repository.has_remote(remote).map_err(git_error)? {
+            validate_branch(branch)?;
+            return Ok((remote.to_owned(), branch.to_owned()));
+        }
     }
-    validate_branch(branch)?;
-    Ok((remote.to_owned(), branch.to_owned()))
+    validate_branch(value)?;
+    let remote = stream::read_binding(context, timestamp, false)
+        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?
+        .remote
+        .filter(|remote| !remote.is_empty())
+        .ok_or_else(|| {
+            RemoteSyncError::Publication(
+                "unbound",
+                format!("-b {value} needs a bound remote; use -b <remote>/{value}"),
+            )
+        })?;
+    Ok((remote, value.to_owned()))
 }
 
 pub(crate) fn validate_push_preconditions(
@@ -1767,7 +1786,7 @@ pub(crate) fn validate_push_preconditions(
 ) -> Result<(PrefetchedRemoteTip, Option<Oid>, Option<String>), RemoteSyncError> {
     let expected_tip = expected_tip.map(parse_expected_tip_value).transpose()?;
     let expected_binding = expected_binding
-        .map(parse_expected_binding_value)
+        .map(|value| resolve_expected_binding(context, timestamp, value))
         .transpose()?;
     let target = if bound_only {
         bound_target(context, timestamp, None)?
@@ -1851,11 +1870,11 @@ pub(super) fn parse_pull(args: &[String]) -> Result<PullOptions, RemoteSyncError
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
-            "-r" => {
+            "-R" => {
                 index += 1;
                 options.remote = Some(
                     args.get(index)
-                        .ok_or_else(|| missing_value("-r"))?
+                        .ok_or_else(|| missing_value("-R"))?
                         .to_owned(),
                 );
             }
@@ -1881,11 +1900,11 @@ pub(super) fn parse_push(args: &[String]) -> Result<PushOptions, RemoteSyncError
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
-            "-r" => {
+            "-R" => {
                 index += 1;
                 options.remote = Some(
                     args.get(index)
-                        .ok_or_else(|| missing_value("-r"))?
+                        .ok_or_else(|| missing_value("-R"))?
                         .to_owned(),
                 );
             }
@@ -1909,7 +1928,7 @@ pub(super) fn parse_push(args: &[String]) -> Result<PushOptions, RemoteSyncError
             "-b" => {
                 index += 1;
                 let binding = args.get(index).ok_or_else(|| missing_value("-b"))?;
-                options.expected_binding = Some(parse_expected_binding_value(binding)?);
+                options.expected_binding = Some(binding.to_owned());
             }
             "-n" => options.preview = true,
             "-t" => {
@@ -1940,11 +1959,11 @@ pub(super) fn parse_sync(args: &[String]) -> Result<SyncOptions, RemoteSyncError
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
-            "-r" => {
+            "-R" => {
                 index += 1;
                 options.remote = Some(
                     args.get(index)
-                        .ok_or_else(|| missing_value("-r"))?
+                        .ok_or_else(|| missing_value("-R"))?
                         .to_owned(),
                 );
             }

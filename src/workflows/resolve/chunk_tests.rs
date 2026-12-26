@@ -52,7 +52,7 @@ fn conflict_marker_scan_requires_marker_lines() {
 
 #[test]
 fn chunk_cli_request_names_a_chunk_and_ref_identity() {
-    let args = ["tracked.txt", "-l", "chunk-id", "-a", "refs/heads/main"].map(str::to_owned);
+    let args = ["tracked.txt", "-l", "chunk-id", "-r", "refs/heads/main"].map(str::to_owned);
     let request = parse_request(&args).test_value("valid chunk request");
     assert_eq!(request.file, "tracked.txt");
     match request.choice {

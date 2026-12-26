@@ -992,16 +992,19 @@ fn resolve_current_index_conflict_selects_ours_and_clears_conflict() {
 
 #[test]
 fn resolve_index_conflict_selects_incoming_and_base() {
-    for (flag, accepted, expected) in [
-        ("-i", "incoming", b"theirs\n".as_slice()),
-        ("-b", "base", b"base\n".as_slice()),
+    for (flags, accepted, expected) in [
+        (&["-i"][..], "incoming", b"theirs\n".as_slice()),
+        (&["-r", "base"], "base", b"base\n".as_slice()),
     ] {
         let repository = TestRepository::new();
         let (base, _ours, theirs) = seed_index_conflict(&repository);
-        let selected = if flag == "-i" { theirs } else { base };
+        let selected = if accepted == "incoming" { theirs } else { base };
 
         let value = assert_success(
-            &render_at(repository.path.as_path(), ["resolve", "conflict.txt", flag]),
+            &render_at(
+                repository.path.as_path(),
+                ["resolve", "conflict.txt"].iter().chain(flags).copied(),
+            ),
             "resolve",
         );
         assert_eq!(

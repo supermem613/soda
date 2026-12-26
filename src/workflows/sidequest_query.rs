@@ -668,14 +668,14 @@ fn parse_list_owner(args: &[String]) -> Result<Option<String>, SidequestQueryErr
     let mut owner = None;
     let mut index = 0;
     while index < args.len() {
-        if args[index] != "-o" {
+        if args[index] != "-O" {
             return Err(SidequestQueryError::Invalid(
                 "list does not accept positional arguments".to_owned(),
             ));
         }
         let value = args
             .get(index + 1)
-            .ok_or_else(|| SidequestQueryError::Invalid("-o requires a value".to_owned()))?;
+            .ok_or_else(|| SidequestQueryError::Invalid("-O requires a value".to_owned()))?;
         if value.is_empty() {
             return Err(SidequestQueryError::Invalid(
                 "owner must not be empty".to_owned(),
@@ -933,7 +933,7 @@ mod tests {
         let output = run(
             &[
                 String::from("list"),
-                String::from("-o"),
+                String::from("-O"),
                 String::from("alice"),
             ],
             None,
@@ -948,7 +948,7 @@ mod tests {
         let empty = run(
             &[
                 String::from("list"),
-                String::from("-o"),
+                String::from("-O"),
                 String::from("bob"),
             ],
             None,

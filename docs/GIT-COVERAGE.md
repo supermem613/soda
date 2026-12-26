@@ -76,15 +76,15 @@ parity with `src/command_contract_catalog.json` and `sd schema`.
 | `git clean -fd` | Remove untracked files and directories from the working tree. | `sd clean` | ✅ full |
 | `git clean -fdx` | Also remove ignored files and directories. | `sd clean -x` | ✅ full |
 | `git diff` | Inspect working-tree changes as a structured per-file record. | `sd diff` | ✅ full |
-| `git diff <a> <b>` | Diff the committed delta between two revisions. | `sd diff -i <a> -t <b>` | ✅ full |
-| `git diff <a>..<b>` | Diff the committed delta across a revision range. | `sd diff -i <a> -t <b>` | ✅ full |
+| `git diff <a> <b>` | Diff the committed delta between two revisions. | `sd diff -r <a> -t <b>` | ✅ full |
+| `git diff <a>..<b>` | Diff the committed delta across a revision range. | `sd diff -r <a> -t <b>` | ✅ full |
 | `git fetch` | Update remote-tracking refs without changing HEAD or the working tree. | `sd pull -e` | ✅ full |
 | `git log` | Read commit history for the current stream. | `sd history` | ✅ full |
 | `git log -L <start>,<end>:<path>` | Trace how an evolving line range changed across revisions. | `sd filelog -l <start>,<end> <path>` | ✅ full |
 | `git log -S <text> -- <path>` | Find file revisions where a literal text occurrence count changes. | `sd filelog -s <text> <path>` | ✅ full |
 | `git mv <source> <destination>` | Move or rename files or directories across disk and pending state, including case-only renames. | `sd move <source...> <destination>` | ✅ full |
 | `git rm -- <path...>` | Remove clean regular tracked files; Soda does not stage or submit immediately. | `sd remove <path...>` | 🟡 partial |
-| `git rm --cached -- <path...>` | Keep local bytes while removing tracked state, with an existing ignore rule required. | `sd remove -k <path...>` | 🟡 partial |
+| `git rm --cached -- <path...>` | Keep local bytes while removing tracked state, with an existing ignore rule required. | `sd remove -u <path...>` | 🟡 partial |
 | `git reset HEAD^` | Move a clean, unpublished, single-parent local tip to its parent while preserving its tree delta as pending work; dirty trees, merges, published tips, and unknown publication state are refused. | `sd unsubmit` | 🟡 partial |
 | `git rev-parse --abbrev-ref HEAD` | Read the current branch name via data.summary.branch. | `sd status` | ✅ full |
 | `git rev-parse --show-toplevel` | Find the repository root path via data.summary.repoRoot. | `sd status` | ✅ full |
@@ -152,7 +152,7 @@ into named changelists with `sd assign` when you want more than one in flight.
 | `git add <f>` (stage an edit) | (just edit the file) | ✅ Auto-discovered into the `default` changelist on the next `sd` command. No mark step. |
 | `git add <new-file>` | (just create the file) | ✅ Auto-discovered as an add. |
 | `git rm <f>` | `sd remove <path...>` | 🟡 Removes clean regular tracked files (or recursive `dir/` / `dir/...` selectors) from disk and opens pending deletes without immediate commit (`-n` dry-run, `-c <cl>` target CL). Plain disk deletion also remains auto-discovered. |
-| `git rm --cached <f>` | `sd remove -k <path...>` | 🟡 Keeps local bytes on disk while opening a pending keep-local delete (`keepLocal: true`). Requires an existing `.gitignore` / ignore rule, stages no Git change, and untracks the path on `sd submit`. |
+| `git rm --cached <f>` | `sd remove -u <path...>` | 🟡 Keeps local bytes on disk while opening a pending keep-local delete (`keepLocal: true`). Requires an existing `.gitignore` / ignore rule, stages no Git change, and untracks the path on `sd submit`. |
 | `git mv <a> <b>` | `sd move <a> <b>` | ✅ Moves files or directories across disk and Soda pending state (`-f` overwrite, `-n` dry-run, `-c <cl>` target CL), preserves changelist and chunk ownership, handles case-only renames on Windows/macOS cleanly, and supports `sd undo`/`sd redo`/`sd revert`. |
 | `git restore <f>` / `git checkout -- <f>` | `sd rewind <pathspec>` | ✅ Byte-exact restore from the have-revision (HEAD) or from a past `@<rev>`; supports files, `./...`, directories, and globs. |
 | `git reset <f>` (unstage, keep edits) | `sd assign -c <other-cl> <f>` | 🟡 `sd` has no unstaged tier; move the file to a different pending CL, or `sd revert` to drop the edit entirely. |
@@ -210,7 +210,7 @@ working-tree merge cannot express without false conflicts.
 | `git fetch` | `sd pull -e` | ✅ Updates remote-tracking refs only, leaving HEAD and the working tree untouched. Plain `sd pull` / `sd sync` still fold the fetch into their reconcile step. |
 | `git pull` (catch up / reconcile) | `sd pull` | ✅ Union append-only and disjoint-path divergence, fast-forward the workspace, no push. Reports local commits ahead for `sd push` to land. |
 | `git fetch` then `git reset --hard @{u}` | `sd pull -f` | ✅ Backs up local commits, staged and unstaged content, untracked files, and pending metadata before taking the exact bound remote tip. Recover with the returned `sd recovery import -i <backup>` command in the same repository and worktree. |
-| `git push` (publish) | `sd push` | ✅ Fast-forward publish for an unrewritten stream. `-e <oid\|none>` checks the remote tip. `-b <remote>/<branch>` checks the binding. `-E <id>` checks the Git push address against `pushEndpointId` from `sd push -n` or live `sd history -o`. It blocks HTTP(S) redirects to another host, not changes of path or port on the same host. The same guards apply to `sd submit -p`. Raw `git push` is blocked by the managed interlock in sd-powered repos. |
+| `git push` (publish) | `sd push` | ✅ Fast-forward publish for an unrewritten stream. `-e <oid\|none>` checks the remote tip. `-b <remote>/<branch>` checks the binding. `-E <id>` checks the Git push address against `pushEndpointId` from `sd push -n` or live `sd history -u`. It blocks HTTP(S) redirects to another host, not changes of path or port on the same host. The same guards apply to `sd submit -p`. Raw `git push` is blocked by the managed interlock in sd-powered repos. |
 | `git push --force-with-lease` | `sd push -f` | ✅ Permits a deliberate history rewrite with a freshly fetched remote-tip lease. Remote movement or concurrent branch creation stops publication. |
 | `git pull && git push` (sync a shared branch) | `sd sync` | ✅ Reconciles and publishes the attached default stream in one step, with a contention-retried compare-and-swap. |
 
@@ -262,7 +262,7 @@ no longer carries any revspec form. See the design note at the end of this file.
 | `git reset --hard` | `git reset --hard` | 🔁 raw git. Destructive ref/worktree rewrites are left to git on purpose. |
 | unpushed history collapse (tip tree kept) | `sd stream compact` | ✨ soda-native. Collapses `base..HEAD` onto one commit with the current tip tree, writes a recovery ref, and reports oversized blobs in the ahead range. Opt-in with required `-d`; not a path-preserving filter-repo. |
 | `git stash` | `sd shelf save [cl]` | ✅ One-way transform: archives the changelist's files into a shelf, then restores the working tree to have-rev and drains the pending CL, so the workspace is left clean like `git stash`. Prints an immutable shelf id (`s-…`) to address the shelf later. Omitted `cl` uses the non-empty default changelist, else the sole non-empty pending changelist; multiple non-empty CLs refuse with candidates. |
-| `git stash pop` | `sd shelf restore [id] [-c <target>] [-n] [-d <text>] [-f]` | ✅ Restores the shelf by id and pops it (the shelf is consumed once the content is safely reopened), matching `git stash pop`. Omitted `id` uses the sole shelf when exactly one exists; zero or multiple shelves refuse with candidates. Shelved WIP is 3-way merged onto current HEAD (base=orig at save) so a moved base does not resurrect removed lines; conflicts land as durable carry conflicts. Pass `--keep` to apply without consuming, matching `git stash apply`. `-n`/`-d` preview the merge plan; `-f` takes shelved WIP whole-file instead of merging. |
+| `git stash pop` | `sd shelf restore [id] [-c <target>] [-n] [-d <text>] [-f]` | ✅ Restores the shelf by id and pops it (the shelf is consumed once the content is safely reopened), matching `git stash pop`. Omitted `id` uses the sole shelf when exactly one exists; zero or multiple shelves refuse with candidates. Shelved WIP is 3-way merged onto current HEAD (base=orig at save) so a moved base does not resurrect removed lines; conflicts land as durable carry conflicts. Pass `-p` to apply without consuming, matching `git stash apply`. `-n`/`-d` preview the merge plan; `-f` takes shelved WIP whole-file instead of merging. |
 | `git clean -fdx` | `sd clean -x` | ✅ Removes untracked and ignored files and empty directories, reporting `planned`, `plannedDirs`, `removed`, and `removedDirs`; a recovery `.dpk` is written first for files and `sd clean -n` previews. Plain `sd clean` skips ignored paths. |
 | Checkpoint / rewind a work step | `sd pack` / `sd apply` | ✨ soda-native. A `.dpk` snapshots a changelist outside the branch, so rewinding never rewrites git history. See [`AGENTIC.md`](./AGENTIC.md) and [`PACK-FORMAT.md`](./PACK-FORMAT.md). |
 

@@ -142,7 +142,7 @@ git pull/push produces false conflicts on append-only files — the eidos
 sd pull               # reconcile inbound: union divergence, fast-forward the workspace
 sd push               # publish the current stream, safely leasing a rewritten published stream
 sd sync               # reconcile and publish the attached default stream in one step
-sd sync -r upstream
+sd sync -R upstream
 ```
 
 `sd pull` and `sd sync` are divergence reconcilers, not the integrate-style
@@ -225,7 +225,7 @@ sd pull                                     # bound source/review branch
 sd sync                                     # ordinary bound pull + push
 sd pull main                                # separate exact recorded PR target
 sd conflicts -l                       # if branch divergence is reported
-sd resolve <path> -u                 # or -i / -b
+sd resolve <path> -u                 # or -i / -r base
 sd continue                                 # only after resolving reported conflicts
 sd push                                     # argumentless push to the bound review binding
 ```
@@ -262,7 +262,7 @@ content conflict produces.) You resolve, then continue; nothing lands half-merge
 ```bash
 # After the operation reports a conflicted status:
 sd conflicts -l                       # one record per conflict region
-sd resolve <path> -u                 # or -i | -b
+sd resolve <path> -u                 # or -i | -r base
 sd resolve <path> -l <id> -i   # take just one region
 sd continue                                 # finalizes once everything is resolved
 ```
@@ -412,7 +412,7 @@ Repair is preview-first: use `sd repair -n` to inspect the plan, then run `sd re
 | Publish the current branch | `sd push` |
 | Undo a submitted step | `sd revert <change>` |
 | Isolate a contained task in its own worktree | `sd sidequest start <name>` … `sd sidequest finish <name>` |
-| Resolve a conflict (any operation) | `sd conflicts -l`, `sd resolve <path> -u/-i/-b`, `sd continue` |
+| Resolve a conflict (any operation) | `sd conflicts -l`, `sd resolve <path> -u/-i/-r base`, `sd continue` |
 | Discard a conflicting operation | `sd abort` |
 | Land the finished work | `sd submit -d "<summary>"` |
 

@@ -46,11 +46,11 @@ Finish a whole batch in one call, for unattended multi-agent operation:
 
 ```text
 sd sidequest finish -a
-sd sidequest finish -o <id>
+sd sidequest finish -O <id>
 sd sidequest finish <name> -d "<merge description>"
 ```
 
-- `-a` finishes every sidequest in this repo; `-o <id>` restricts to that owner.
+- `-a` finishes every sidequest in this repo; `-O <id>` restricts to that owner.
   A `<name>` always targets one sidequest and overrides batch flags.
 - `-d "<text>"` sets a custom merge commit description on finish.
 - The batch is deterministic (entries ordered by name) and self-heals co-based
@@ -99,7 +99,7 @@ sd config unset sidequest.finishCheck
 sd sidequest finish <name> -n
 sd sidequest refresh <name>
 sd conflicts -l
-sd resolve <path> [-l <id>] -u|-i|-b
+sd resolve <path> [-l <id>] -u|-i|-r base
 sd continue
 sd sidequest finish <name>
 ```

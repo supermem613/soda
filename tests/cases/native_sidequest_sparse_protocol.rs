@@ -54,7 +54,7 @@ fn sidequest_sparse_cone_public_consumers_preserve_selection(
                 "sidequest".into(),
                 "start".into(),
                 "sparse".into(),
-                "-r".into(),
+                "-l".into(),
                 root.to_string_lossy().into_owned(),
                 "-s".into(),
                 "off".into(),

@@ -7,9 +7,9 @@ Soda uses one uniform conflict transaction loop across `sd pull`, `sd sync`,
 <operation>                             # stops on conflict and opens a transaction
 sd conflicts                            # list conflicted files and active transaction
 sd conflicts -l                         # include per-chunk IDs, sides, and previews
-sd resolve <path> -u|-i|-b              # resolve whole file by role
-sd resolve <path> -l <id> -u|-i|-b      # resolve one chunk by role
-sd resolve <path> -l <id> -a <ref>      # resolve one chunk by ref
+sd resolve <path> -u|-i|-r base              # resolve whole file by role
+sd resolve <path> -l <id> -u|-i|-r base      # resolve one chunk by role
+sd resolve <path> -l <id> -r <ref>      # resolve one chunk by ref
 sd resolve <dependent-path>             # accept reviewed edits in another merge-touched file
 sd continue                             # finalize the active transaction
 ```
@@ -43,9 +43,9 @@ Always prefer role flags over positional side names:
 | --- | --- | --- |
 | `current` | `-u` | Active worktree / stream / sidequest receiving the change |
 | `incoming` | `-i` | Source branch, stream, origin, PR target, or shelf being merged in |
-| `base` | `-b` | Common ancestor |
+| `base` | `-r base` | Common ancestor |
 
-Only `current`, `incoming`, and `base` are resolvable roles. `-a <ref>` resolves
+Only `current`, `incoming`, and `base` are resolvable roles. `-r <ref>` resolves
 a conflict by explicit ref (whole file or with `-c <id>` for a single chunk).
 `sd resolve` takes one concrete repository file path (no globs or `...`).
 Bare `sd resolve <path>` can also accept a reviewed non-conflict file touched by

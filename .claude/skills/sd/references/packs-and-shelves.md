@@ -7,7 +7,7 @@ Soda provides two `.dpk`-backed snapshot mechanisms outside Git history:
 - **Shelves (`sd shelf`)**: local repo-managed snapshots under
   `.sd/shelves/<id>.dpk` for quick context switching.
 
-Keep-local pending entries from `sd remove -k` cannot be packed into `.dpk`
+Keep-local pending entries from `sd remove -u` cannot be packed into `.dpk`
 archives or saved to shelves.
 
 ## Portable packs (`sd pack`)
@@ -63,7 +63,7 @@ Keep provisional agent turns outside branch history:
 | --- | --- |
 | Checkpoint current step | `sd pack default -o ~/.sd/steps/<proj>/01-step.dpk` |
 | Inspect a pack | `sd pack -i <step.dpk>` or `sd diff -p <step.dpk>` |
-| Inspect one record's base/post bytes | `sd materialize <path> -r <sequence>` |
+| Inspect one record's base/post bytes | `sd materialize <path> -s <sequence>` |
 | Apply a snapshot on another machine | `sd apply <step.dpk>` (or `-f` if `HEAD` moved) |
 | Rewind to an earlier step | `sd revert -a && sd apply -f <step.dpk>` |
 
@@ -92,7 +92,7 @@ sd shelf delete <id>      # discard a shelf without restoring (explicit ID alway
 | Flag | Effect |
 | --- | --- |
 | `-c <cl>` | Restore into target pending CL (default: `default`) |
-| `-k` | Keep the shelf after restoring instead of consuming it |
+| `-p` | Keep the shelf after restoring instead of consuming it |
 | `-f` | Take shelved WIP whole-file instead of 3-way merging onto `HEAD` |
 | `-n` | Preview the restore merge plan without mutating the workspace |
 | `-d <text>` | Describe planned restore actions (requires `-n`) |

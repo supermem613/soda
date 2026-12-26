@@ -209,7 +209,7 @@ fn named_finish_refuses_an_owner_mismatch() -> Result<(), Box<dyn std::error::Er
         &[
             "finish".to_owned(),
             fixture.name.clone(),
-            "-o".to_owned(),
+            "-O".to_owned(),
             "bob".to_owned(),
         ],
         Some(&fixture.repo),
@@ -241,7 +241,7 @@ fn batch_finish_folds_only_the_matching_owner() -> Result<(), Box<dyn std::error
     .required("scope");
 
     let result = run(
-        &["finish".to_owned(), "-o".to_owned(), "alice".to_owned()],
+        &["finish".to_owned(), "-O".to_owned(), "alice".to_owned()],
         Some(&fixture.repo),
         &fixture.home,
     )?;

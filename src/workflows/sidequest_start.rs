@@ -560,7 +560,7 @@ fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
                 }
                 sparse_paths.push(value.to_owned());
             }
-            "-o" => {
+            "-O" => {
                 if value.is_empty() {
                     return Err(SidequestStartError::Invalid(
                         "owner must not be empty".to_owned(),
@@ -568,11 +568,11 @@ fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
                 }
                 if owner.replace(value.to_owned()).is_some() {
                     return Err(SidequestStartError::Invalid(
-                        "-o may be specified only once".to_owned(),
+                        "-O may be specified only once".to_owned(),
                     ));
                 }
             }
-            "-r" => {
+            "-l" => {
                 root = Some(value.to_owned());
             }
             "-s" => {
@@ -1068,7 +1068,7 @@ mod tests {
             .join("external-sidequests");
         let mut absolute_args = args("absolute");
         absolute_args.extend([
-            "-r".to_owned(),
+            "-l".to_owned(),
             absolute_root.to_string_lossy().into_owned(),
         ]);
         let absolute_result = run(
@@ -1095,7 +1095,7 @@ mod tests {
         let relative_root =
             resolve_repo_worktree_path(&relative_fixture.repo, Path::new(relative_value));
         let mut relative_args = args("relative");
-        relative_args.extend(["-r".to_owned(), relative_value.to_owned()]);
+        relative_args.extend(["-l".to_owned(), relative_value.to_owned()]);
         let relative_result = run(
             &relative_args,
             &relative_fixture.repo,
@@ -1127,7 +1127,7 @@ mod tests {
         )?;
 
         let mut empty_args = args("empty-root");
-        empty_args.extend(["-r".to_owned(), String::new()]);
+        empty_args.extend(["-l".to_owned(), String::new()]);
         let empty_result = run(&empty_args, &default_fixture.repo, &default_fixture.home)?;
         assert_started_at_root(&default_fixture, "empty-root", &empty_result, &default_root)?;
 
@@ -1143,9 +1143,9 @@ mod tests {
             .join("last-root");
         let mut duplicate_args = args("duplicate-root");
         duplicate_args.extend([
-            "-r".to_owned(),
+            "-l".to_owned(),
             first_root.to_string_lossy().into_owned(),
-            "-r".to_owned(),
+            "-l".to_owned(),
             last_root.to_string_lossy().into_owned(),
         ]);
         let duplicate_result = run(
@@ -1175,7 +1175,7 @@ mod tests {
         fs::write(&file_root, file_bytes)?;
         let before_file = start_snapshot(&file_fixture)?;
         let mut file_args = args("file-root-child");
-        file_args.extend(["-r".to_owned(), file_root.to_string_lossy().into_owned()]);
+        file_args.extend(["-l".to_owned(), file_root.to_string_lossy().into_owned()]);
         let file_error = run(&file_args, &file_fixture.repo, &file_fixture.home)
             .expect_err("refuse regular-file root");
         assert!(matches!(file_error, SidequestStartError::Invalid(_)));
@@ -1199,7 +1199,7 @@ mod tests {
         let before_occupied = start_snapshot(&occupied_fixture)?;
         let mut occupied_args = args("occupied-child");
         occupied_args.extend([
-            "-r".to_owned(),
+            "-l".to_owned(),
             occupied_root.to_string_lossy().into_owned(),
         ]);
         let occupied_error = run(
@@ -1447,7 +1447,7 @@ mod tests {
     fn start_records_the_requested_owner() -> Result<(), Box<dyn std::error::Error>> {
         let fixture = Fixture::new("owner")?;
         let mut start_args = args("owner");
-        start_args.extend(["-o".to_owned(), "alice".to_owned()]);
+        start_args.extend(["-O".to_owned(), "alice".to_owned()]);
 
         let result = run(&start_args, &fixture.repo, &fixture.home)?;
 
@@ -1492,7 +1492,7 @@ mod tests {
 
         let mut override_args = args("from-flag");
         override_args.extend([
-            "-r".to_owned(),
+            "-l".to_owned(),
             override_root.to_string_lossy().into_owned(),
         ]);
         let from_flag = run(&override_args, &fixture.repo, &fixture.home)?;

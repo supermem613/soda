@@ -584,7 +584,7 @@ fn committed_range_uses_selected_endpoints_instead_of_head_or_worktree() -> Test
 
     let status_before = status_summary(&fixture.cli(&["status"])?)?;
     let before = fixture.snapshot()?;
-    let args = ["diff", "-i", &base, "-t", &tip];
+    let args = ["diff", "-r", &base, "-t", &tip];
     let output = fixture.output(&args)?;
     assert_eq!(
         output.status.code(),
@@ -674,18 +674,18 @@ fn committed_range_supports_default_tip_revision_names_and_selectors() -> TestRe
         ("docs/CONFIG.md", "old config\n", "new config\n"),
     ];
     let cases: Vec<(Vec<&str>, ExpectedRangeFiles<'_>)> = vec![
-        (vec!["diff", "-i", &base], &expected_all),
-        (vec!["diff", "-i", "HEAD~1", "-t", &tip], &expected_all),
-        (vec!["diff", "-i", "range-base", "-t", &tip], &expected_all),
-        (vec!["diff", "-t", &tip, "-i", &base], &expected_all),
+        (vec!["diff", "-r", &base], &expected_all),
+        (vec!["diff", "-r", "HEAD~1", "-t", &tip], &expected_all),
+        (vec!["diff", "-r", "range-base", "-t", &tip], &expected_all),
+        (vec!["diff", "-t", &tip, "-r", &base], &expected_all),
         (
-            vec!["diff", "-i", &base, "-t", &tip, "Cargo.lock"],
+            vec!["diff", "-r", &base, "-t", &tip, "Cargo.lock"],
             &expected_lock,
         ),
         (
             vec![
                 "diff",
-                "-i",
+                "-r",
                 &base,
                 "-t",
                 &tip,
@@ -695,23 +695,23 @@ fn committed_range_supports_default_tip_revision_names_and_selectors() -> TestRe
             &expected_lock_and_docs,
         ),
         (
-            vec!["diff", "-i", &base, "-t", &tip, "docs/..."],
+            vec!["diff", "-r", &base, "-t", &tip, "docs/..."],
             &expected_docs,
         ),
         (
-            vec!["diff", "-i", &base, "-t", &tip, "docs\\..."],
+            vec!["diff", "-r", &base, "-t", &tip, "docs\\..."],
             &expected_docs,
         ),
         (
-            vec!["diff", "-i", &base, "-t", &tip, "docs/*.md"],
+            vec!["diff", "-r", &base, "-t", &tip, "docs/*.md"],
             &expected_docs,
         ),
         (
-            vec!["diff", "-i", &base, "-t", &tip, "docs/??????.md"],
+            vec!["diff", "-r", &base, "-t", &tip, "docs/??????.md"],
             &expected_docs,
         ),
         (
-            vec!["diff", "-i", &base, "-t", &tip, "--", "Cargo.lock"],
+            vec!["diff", "-r", &base, "-t", &tip, "--", "Cargo.lock"],
             &expected_lock,
         ),
     ];
@@ -722,7 +722,7 @@ fn committed_range_supports_default_tip_revision_names_and_selectors() -> TestRe
         assert_range_files(&records, expected)?;
     }
 
-    let nested_args = ["diff", "-i", &base, "-t", &tip, "."];
+    let nested_args = ["diff", "-r", &base, "-t", &tip, "."];
     let nested_output = fixture.output_from(&fixture.root.join("docs"), &nested_args)?;
     assert_eq!(
         nested_output.status.code(),
@@ -763,7 +763,7 @@ fn committed_range_preserves_add_delete_and_binary_images() -> TestResult {
     let tip = fixture.commit("Delete text and add binary file")?;
 
     let before = fixture.snapshot()?;
-    let records = fixture.cli(&["diff", "-i", &base, "-t", &tip])?;
+    let records = fixture.cli(&["diff", "-r", &base, "-t", &tip])?;
     assert_range_meta(&records, &base, &tip)?;
     let rows = records
         .as_array()
@@ -791,7 +791,7 @@ fn committed_range_preserves_add_delete_and_binary_images() -> TestResult {
         .collect();
     assert_eq!(added["changed"]["sha256"], expected_sha256);
 
-    let reverse = fixture.cli(&["diff", "-i", &tip, "-t", &base])?;
+    let reverse = fixture.cli(&["diff", "-r", &tip, "-t", &base])?;
     assert_range_meta(&reverse, &tip, &base)?;
     let reverse_rows = reverse
         .as_array()
@@ -810,7 +810,7 @@ fn committed_range_preserves_add_delete_and_binary_images() -> TestResult {
     assert_eq!(removed_binary["orig"]["encoding"], "base64");
     assert_eq!(removed_binary["orig"]["content"], "AAECAP8=");
 
-    let equal = fixture.cli(&["diff", "-i", &tip, "-t", &tip])?;
+    let equal = fixture.cli(&["diff", "-r", &tip, "-t", &tip])?;
     assert_eq!(
         equal,
         json!([{
@@ -858,46 +858,49 @@ fn committed_range_reports_invalid_inputs_without_mutation() -> TestResult {
     let before = fixture.snapshot()?;
 
     let invalid: Vec<(Vec<&str>, &str)> = vec![
-        (vec!["diff", "-t", &tip], "requires -i"),
-        (vec!["diff", "-i"], "requires a revision"),
+        (vec!["diff", "-t", &tip], "requires -r"),
+        (vec!["diff", "-r"], "requires a revision"),
         (vec!["diff", "-t"], "requires a revision"),
-        (vec!["diff", "-i", ""], "requires a revision"),
+        (vec!["diff", "-r", ""], "requires a revision"),
         (vec!["diff", "-t", ""], "requires a revision"),
         (
-            vec!["diff", "-i", &base, "-i", &tip, "-t", &tip],
+            vec!["diff", "-r", &base, "-r", &tip, "-t", &tip],
             "usage: diff",
         ),
         (
-            vec!["diff", "-i", &base, "-t", &tip, "-t", &base],
+            vec!["diff", "-r", &base, "-t", &tip, "-t", &base],
             "usage: diff",
         ),
         (
-            vec!["diff", "-i", "missing-range-revision", "-t", &tip],
+            vec!["diff", "-r", "missing-range-revision", "-t", &tip],
             "cannot resolve revision",
         ),
         (
-            vec!["diff", "-i", &blob, "-t", &tip],
+            vec!["diff", "-r", &blob, "-t", &tip],
             "cannot resolve revision",
         ),
         (
-            vec!["diff", "-i", &base, "-t", &tip, "-c", "named"],
+            vec!["diff", "-r", &base, "-t", &tip, "-c", "named"],
             "cannot be combined",
         ),
         (
-            vec!["diff", "-i", &base, "-t", &tip, "-s", "default"],
+            vec!["diff", "-r", &base, "-t", &tip, "-s", "default"],
             "cannot be combined",
         ),
         (
-            vec!["diff", "-i", &base, "-t", &tip, "-p", "capture.dpk"],
+            vec!["diff", "-r", &base, "-t", &tip, "-p", "capture.dpk"],
             "cannot be combined",
         ),
-        (vec!["diff", "-i", &base, "-t", &tip, "-k"], "usage: diff"),
         (
-            vec!["diff", "-i", &base, "-t", &tip, "docs"],
+            vec!["diff", "-r", &base, "-t", &tip, "-k"],
+            "unknown switch -k",
+        ),
+        (
+            vec!["diff", "-r", &base, "-t", &tip, "docs"],
             "bare directory",
         ),
         (
-            vec!["diff", "-i", &base, "-t", &tip, &outside],
+            vec!["diff", "-r", &base, "-t", &tip, &outside],
             "must stay inside the repository",
         ),
     ];

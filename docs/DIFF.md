@@ -102,14 +102,14 @@ sd vdiff                         # canonical entry: working diff now, history af
 sd vdiff -w                      # return source metadata without opening a window
 sd vdiff -p diff.json            # open a captured bundle read-only
 sd vdiff foo.dpk                 # open a portable pack read-only
-sd vdiff -r                      # register sd vdiff as the Windows .dpk handler
+sd vdiff -t                      # register sd vdiff as the Windows .dpk handler
 sd vdiff -u                      # unregister the Windows .dpk handler
 sd vdiff .                       # exact-source deep link: current stream
 sd vdiff ...                     # compatibility deep link: preload history
 sd vdiff ... -m 50               # preload up to 50 history entries (default 25)
 ```
 
-`sd vdiff -o <file>` is unsupported and returns an explicit error. Use `sd diff`
+`sd vdiff` has no static export. The old `-o <file>` returns an error. Use `sd diff`
 to capture JSON, then open it with `sd vdiff -p <file>` or `sd diff | sd vdiff -i`.
 Portable DPK inputs remain supported with `sd vdiff <file.dpk>`.
 
@@ -135,7 +135,7 @@ and no History pane. DPK input opens in the native viewer.
 End-of-line-only differences (CRLF versus LF) are ignored, matching git's
 `--ignore-cr-at-eol`, so a pack differing only in line endings renders as no
 change. The launch command returns after native readiness; closing the viewer
-ends its worker process. On Windows, `sd vdiff -r` registers per-user `.dpk`
+ends its worker process. On Windows, `sd vdiff -t` registers per-user `.dpk`
 shell association under `HKCU\Software\Classes` (`"<sd.exe>" vdiff -- "%1"` and
 embedded `DefaultIcon`) and reports any conflicting Windows `UserChoice`
 override; `sd vdiff -u` removes that registration. Use `--` before a positional
@@ -201,15 +201,15 @@ sd diff -v stat                 # compact per-file counts
 sd diff -v patch                # unified hunks without full file images
 sd diff -v full                 # full-content view (default)
 sd diff -c <cl> -v stat         # compact counts for one CL or commit
-sd diff -i <a> -t <b> -v patch  # patch hunks for a committed range
+sd diff -r <a> -t <b> -v patch  # patch hunks for a committed range
 sd diff -p <file.dpk> -v stat   # compact counts for a portable pack
 sd diff -- <path>
 sd diff -c <cl> -- <path>
 sd diff .          # opened files under the invocation directory
 sd diff src/...    # opened files under src recursively
 sd diff src        # rejected: a bare directory is not a selector, use sd diff src/...
-sd diff -i <a> -t <b>          # committed delta between two revisions (read-only)
-sd diff -i <a> -t <b> src/...  # narrow the range diff to a pathspec
+sd diff -r <a> -t <b>          # committed delta between two revisions (read-only)
+sd diff -r <a> -t <b> src/...  # narrow the range diff to a pathspec
 sd diff -p <file.dpk>          # diff the reconstructed contents of a portable pack (read-only)
 ```
 
@@ -217,13 +217,13 @@ For ordinary diffs and `-c` selections, `--` ends option parsing. One path
 may follow it, including a name that starts with a dash. Omit the path to keep
 the current mode's normal selection.
 
-`-i <rev>` switches `sd diff` into a read-only two-revision mode: it reports
+`-r <rev>` switches `sd diff` into a read-only two-revision mode: it reports
 the committed delta from `<rev>` to `-t <rev>`, defaulting `-t` to `HEAD`.
 This is the structured substitute for `git diff <a> <b>` and `git diff <a>..<b>`.
 Each revision resolves through the same rev parser the rest of soda uses, so
 branch names, tags, and `HEAD~n` all work. A trailing pathspec narrows the
-range to the named files. `-i` cannot be combined with `-c`, `-s`, or
-a DPK source, and `-t` requires `-i`. Because it never inspects the
+range to the named files. `-r` cannot be combined with `-c`, `-s`, or
+a DPK source, and `-t` requires `-r`. Because it never inspects the
 working tree, the current-vs-worktree comparison stays on `sd diff -- <path>`.
 
 The native output identifies the resolved base and tip in its meta record.
@@ -253,7 +253,7 @@ supported selectors are:
 - worktree diffs (`sd diff`);
 - pending path diffs (`sd diff <path>`);
 - changelists or commits (`sd diff -c <cl|sha>`);
-- committed ranges (`sd diff -i <a> -t <b>`);
+- committed ranges (`sd diff -r <a> -t <b>`);
 - portable packs (`sd diff -p <file.dpk>`).
 
 Examples:
@@ -263,7 +263,7 @@ sd diff -v stat                 # compact per-file counts
 sd diff -v patch                # unified hunks without full file images
 sd diff -v full                 # complete full-content view
 sd diff -c <cl> -v stat         # compact counts for one CL or commit
-sd diff -i <a> -t <b> -v patch  # hunks for a committed range
+sd diff -r <a> -t <b> -v patch  # hunks for a committed range
 sd diff -p <file.dpk> -v stat   # compact counts for a portable pack
 ```
 
@@ -457,7 +457,7 @@ same chunk model (e.g. `sd chunks <file>`); the bundle simply folds it into
 2. JOIN by path; align each diff @@ hunk to the chunk covering its + span
 3. RENDER each chunk colored by its owning cl; show CL lanes
 4. User drags chunk (path, worktreeStart..end) onto a CL lane
-5. POST sd chunk -c <cl> <path>:<worktreeStart>-<end>     (or -d to unassign)
+5. POST sd chunk -c <cl> <path>:<worktreeStart>-<end>     (or -u to unassign)
 6. Re-GET sd diff (or sd chunks for just ownership) to repaint; diff text is unchanged
 ```
 

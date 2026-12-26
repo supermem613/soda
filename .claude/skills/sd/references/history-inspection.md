@@ -10,49 +10,49 @@ diff <sha>` never. Output is JSON-only; parse `data`.
 sd history          # streams with { sha, subject } per commit + submitted tail
 sd history -m 1     # latest submitted change (never --limit or -n)
 sd history -m 20    # cap the submitted tail
-sd history -o       # outgoing commits against the live push destination
-sd history -o -a    # choose the range from the live destination branch state
-sd history -o -B -a # same range, but never infer a destination
-sd history -o -x    # absent branch only: omit commits already on other live branches
-sd history -o -b <remote>/<branch>  # live inspection with a binding guard
-sd history -o -r <rev|none> -b <remote>/<branch>
+sd history -u       # outgoing commits against the live push destination
+sd history -u -t    # choose the range from the live destination branch state
+sd history -u -B -t # same range, but never infer a destination
+sd history -u -x    # absent branch only: omit commits already on other live branches
+sd history -u -b <remote>/<branch>  # live inspection with a binding guard
+sd history -u -r <rev|none> -b <remote>/<branch>
                     # base override and binding guard
-sd history -o -l    # local-only outgoing resolution
-sd history -o -f <file|-> [-0] [paths...] # literal/batched plus positional path filters
+sd history -u -l    # local-only outgoing resolution
+sd history -u -T <file|-> [-0] [paths...] # literal/batched plus positional path filters
 ```
 
-Without `-o`, `sd history` groups commits by stream and adds a submitted tail.
+Without `-u`, `sd history` groups commits by stream and adds a submitted tail.
 Use `-m <count>` to limit that tail. Use `sha`, `subject`, and
 `submitted[].description` to select a commit to inspect.
 
-With `-o`, the result is the full outgoing history object:
+With `-u`, the result is the full outgoing history object:
 `{ head, base, remote, remoteBranch, pushEndpoint, pushEndpointId, fullHistory, commits[] }`.
 Live history reads the push destination, even with `-b`. Save `data.pushEndpointId`
 for [guarded publication](streams-and-sync.md#publishing-sd-push). `pushEndpoint`
 is for display only. Both offline forms return a null ID. `-l` refuses a tracking
 ref from a different fetch URL. `-r` also returns a null display endpoint.
-For an absent branch, `-o` walks all local history. `-o -x` excludes commits
+For an absent branch, `-u` walks all local history. `-u -x` excludes commits
 reachable from any advertised branch at the push destination. `base` stays
 null. Do not combine `-x` with `-r` or `-l`.
 
-Use `-o -a` instead of a preliminary `-o` followed by `-o -x`. Both `-a`
-and `-B` add `destinationExists`. With `-a`, if true, inspect `base..head`. If false, `base`
+Use `-u -t` instead of a preliminary `-u` followed by `-u -x`. Both `-t`
+and `-B` add `destinationExists`. With `-t`, if true, inspect `base..head`. If false, `base`
 is null and Soda excludes commits reachable from any advertised branch head.
 Soda uses one snapshot of the push destination. It downloads missing commits
-for all branches without updating tracking refs. Do not combine `-a` with
+for all branches without updating tracking refs. Do not combine `-t` with
 `-x`, `-l`, or `-r`. A failed read does not establish absence.
 
-`-B` requires live `-o` and a stored or tracked binding. It permits `-a` or
+`-B` requires live `-u` and a stored or tracked binding. It permits `-t` or
 `-x`, not `-l` or `-r`. `detail.code: unbound` means no binding, not a
 transport failure. `headState: unborn` means there is no local commit.
-Use `sd files -s -p -B -H -f <file>` for both comparisons and history.
+Use `sd files -s -p -B -H -T <file>` for both comparisons and history.
 
 Each commit carries
 `commit`, `parents`, `subject`, and per-file rows
 `{ path, oldPath?, status, blobOid, sha256, crlfSha256? }`. For a rename, either
 `oldPath` or `path` matches the filter. Hashes describe `path`. The scan includes merge commits;
 `-r <rev|none>` selects the base (`none` walks to root), `-l` disables live fetch,
-`-b` guards the resolved binding, `-f/-0` read literal path filters, and `-m` caps
+`-b` guards the resolved binding, `-T/-0` read literal path filters, and `-m` caps
 the result after outgoing path filtering.
 
 ## Status and revision resolution (rev-parse)
@@ -73,14 +73,14 @@ sha, read `data[].commit` from `sd describe <ref>`.
 ```text
 sd files <pattern...>                   # list tracked files: dir/... (recursive), dir/* (direct children), ., *, ?
 sd files -s <paths...>                  # batch status for repo-relative paths
-sd files -s -f <file|-> [-0]             # literal path list; -0 for NUL separators
+sd files -s -T <file|-> [-0]             # literal path list; -0 for NUL separators
 sd files -s -r <rev|none> <paths...>     # compare against explicit revision/absent remote
 sd files -s -u [-b <remote>/<branch>] <paths...> # compare with live upstream
 sd files -s -p [-b <remote>/<branch>] <paths...> # or -f <file|->; returns owners, guards, and divergence
 sd print "<path>@<sha>"                 # file bytes at a past commit (e.g. sd print "src/foo.ts@550e17c", "src/*@HEAD~1")
 sd print "<path>@HEAD~1"                # relative revs, branches, and tags work too
 sd materialize <path>                   # inspect base/post bytes for an opened file (or -c <cl>)
-sd materialize <path> -r <sequence>     # inspect base/post bytes for a specific DPK/history record
+sd materialize <path> -s <sequence>     # inspect base/post bytes for a specific DPK/history record
 ```
 
 Quote `"<path>@<rev>"` so the shell does not treat `@` specially. `sd files`,
@@ -93,7 +93,7 @@ Quote `"<path>@<rev>"` so the shell does not treat `@` specially. `sd files`,
 Check `remoteExists` to distinguish a remote file from a deletion. A missing
 local file never matches remote content. Both fields are null without
 `-r`/`-u`/`-p` and false for `-r none`; `-u` uses
-a live upstream fetch and `-b` can validate or select the remote binding.
+a live upstream fetch and `-b` requires the binding to match.
 `-u` stays fetch-oriented. `-p` is a separate live push-endpoint comparison and
 returns `{ files, head, remote, remoteBranch, remoteTip, ahead, behind, pushEndpoint, pushEndpointId }`
 instead of the array. Each row in `files` adds `owners`, the pending changelist
@@ -138,7 +138,7 @@ Replaces `git log -- <path>` / `git log --follow <path>` for the per-file view.
 following. `-l` accepts one literal tracked `HEAD` path and a one-based
 inclusive range, returning `data.file` with resolved `startCl`, requested range,
 and Git-ordered revisions carrying parent SHAs and a focused `diff` (native Git
-line-history traversal; `-l` does not combine with `--follow`).
+line-history traversal without rename following).
 
 ## Per-line attribution (`sd annotate`)
 
@@ -160,16 +160,16 @@ sd diff -v patch                 # unified hunks without full file images
 sd diff -v full                  # full-content view (default)
 sd diff -- <path...>             # pending worktree diff scoped to opened paths
 sd diff -c <cl-or-sha>           # diff one pending CL or one committed change (SHA/ref)
-sd diff -i <a> -t <b> [paths...] # committed range diff (<a>..<b>); -t defaults to HEAD
+sd diff -r <a> -t <b> [paths...] # committed range diff (<a>..<b>); -t defaults to HEAD
 sd diff -p <file.dpk>            # inspect the diff inside a .dpk pack file
 ```
 
 `-v <stat|patch|full>` selects the diff projection; omit it or use `full` for
 the complete view. It applies to worktree diffs, pending path diffs,
-`-c <cl|sha>` diffs, `-i/-t` committed ranges, and `-p <file.dpk>` diffs.
+`-c <cl|sha>` diffs, `-r/-t` committed ranges, and `-p <file.dpk>` diffs.
 `-v stat` gives compact stat-only counts. `-v patch` gives unified hunks without
 full file images. `sd diff -c <sha> -v stat` gives compact stat-only counts
-without patch or full-body bloat. `-i` (from revision) is read-only and cannot
+without patch or full-body bloat. `-r` (from revision) is read-only and cannot
 combine with `-c`, `-s`, or `-p`.
 
 ## Interactive viewers for humans (`sd tdiff`, `sd vdiff`)
@@ -184,7 +184,7 @@ sd vdiff [-c <cl|sha>] [-m <sha>] [-s <stream>] [-p <file.dpk>] [-i <rev>] [-w] 
 
 - `-c <cl|sha>`: view one pending CL or commit; `-m <sha>`: view a merge commit
 - `-s <stream>`: view stream diff; `-p <file.dpk>`: view a DPK archive
-- `-i <rev>`: view diff from revision; `-w` (`vdiff` only): stay open and watch
+- `-r <rev>`: view diff from revision; `-w` (`vdiff` only): stay open and watch
 
 ## git → sd inspection map
 
@@ -200,7 +200,7 @@ sd vdiff [-c <cl|sha>] [-m <sha>] [-s <stream>] [-p <file.dpk>] [-i <rev>] [-w] 
 | `git log -L <start>,<end>:<path>` | `sd filelog -l <start>,<end> "<path>"` |
 | `git blame <path>` / `git blame <rev> -- <path>` | `sd annotate "<path>"` / `sd annotate "<path>@<rev>"` |
 | `git diff` / `git diff -- <path>` | `sd diff` / `sd diff -- <path>` |
-| `git diff <a> <b>` / `git diff <a>..<b>` | `sd diff -i <a> -t <b>` |
+| `git diff <a> <b>` / `git diff <a>..<b>` | `sd diff -r <a> -t <b>` |
 | `git rev-parse HEAD` | `sd status` → `data.summary.head` |
 | `git rev-parse --abbrev-ref HEAD` | `sd status` → `data.summary.branch` |
 | `git rev-parse --show-toplevel` | `sd status` → `data.summary.repoRoot` |

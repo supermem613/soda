@@ -262,7 +262,7 @@ fn assign_batch_file_and_stdin_literal_paths() -> Result<(), Box<dyn std::error:
             "assign",
             "-c",
             "rotunda",
-            "-f",
+            "-T",
             newline_list.to_string_lossy().as_ref(),
         ],
         None,
@@ -271,7 +271,7 @@ fn assign_batch_file_and_stdin_literal_paths() -> Result<(), Box<dyn std::error:
 
     let nul_output = run_sd(
         fixture.root(),
-        &["assign", "-c", "rotunda", "-f", "-", "-0"],
+        &["assign", "-c", "rotunda", "-T", "-", "-0"],
         Some(b"skills/plain/two.txt\0"),
     )?;
     let _ = expect_binary_success(&nul_output, "-f stdin -0")?;
@@ -306,7 +306,7 @@ fn assign_default_only_never_steals_named_cl() -> Result<(), Box<dyn std::error:
 
     let rotunda = render_at(
         fixture.root(),
-        ["assign", "-c", "rotunda", "-o", "skills/..."],
+        ["assign", "-c", "rotunda", "-x", "skills/..."],
     );
     let data = expect_success_json(&rotunda, "assign default-only under -o")?;
     assert_ne!(
@@ -332,7 +332,7 @@ fn assign_default_only_never_steals_named_cl() -> Result<(), Box<dyn std::error:
 
     let only_named = render_at(
         fixture.root(),
-        ["assign", "-c", "rotunda", "-o", "skills/b/..."],
+        ["assign", "-c", "rotunda", "-x", "skills/b/..."],
     );
     let only_named_data = expect_success_json(&only_named, "assign -o with only named matches")?;
     assert_eq!(
@@ -374,7 +374,7 @@ fn assign_ignore_unopened_returns_empty_ok() -> Result<(), Box<dyn std::error::E
     assert_eq!(
         no_file_output.status.code(),
         Some(1),
-        "sd assign -c rotunda -0 without -f must exit 1"
+        "sd assign -c rotunda -0 without -T must exit 1"
     );
     Ok(())
 }
@@ -638,7 +638,7 @@ fn submit_scoped_paths_and_stdin_commits_only_selected_files_without_temp_cl(
     let nul_paths = b"skills/a/one.txt\0skills/b/two.txt\0skills/c...d/three.txt\0unmodified.txt\0";
     let scoped = run_sd(
         fixture.root(),
-        &["submit", "-d", "scoped", "-f", "-", "-0", "-o", "-i"],
+        &["submit", "-d", "scoped", "-T", "-", "-0", "-x", "-i"],
         Some(nul_paths),
     )?;
     let scoped_data = expect_binary_success(&scoped, "scoped submit stdin")?;
@@ -692,7 +692,7 @@ fn submit_scoped_paths_and_stdin_commits_only_selected_files_without_temp_cl(
     assert_eq!(
         no_file_output.status.code(),
         Some(1),
-        "sd submit -0 without -f must exit 1"
+        "sd submit -0 without -T must exit 1"
     );
 
     Ok(())
@@ -705,11 +705,11 @@ fn recovery_missing_bound_remote_is_an_inspection_failure() -> Result<(), Box<dy
     let client = fixture.client();
     Repository::open(&client)?.remote_delete("origin")?;
     for args in [
-        &["history", "-o", "-B"][..],
+        &["history", "-u", "-B"][..],
         &["files", "-s", "-p", "-B", "a.txt"],
-        &["submit", "-p", "-n", "-f", "-"],
+        &["submit", "-p", "-n", "-T", "-"],
     ] {
-        let output = run_sd(&client, args, args.contains(&"-f").then_some(b"a.txt\n"))?;
+        let output = run_sd(&client, args, args.contains(&"-T").then_some(b"a.txt\n"))?;
         let error: Value = serde_json::from_slice(&output.stdout)?;
         assert_eq!(
             error["detail"]["code"], "inspectionFailed",
@@ -735,7 +735,7 @@ fn publication_binding_requires_stored_or_tracked_destination(
     let tracked = expect_binary_success(&inspect()?, "branch tracking")?;
     assert_eq!(tracked["remoteTip"], fixture.c0.to_string());
     let history = expect_binary_success(
-        &run_sd(&client, &["history", "-o", "-B", "-a"], None)?,
+        &run_sd(&client, &["history", "-u", "-B", "-t"], None)?,
         "tracked history",
     )?;
     assert_eq!(history["base"], tracked["remoteTip"]);
@@ -750,7 +750,7 @@ fn publication_binding_requires_stored_or_tracked_destination(
         None,
     )?;
     assert!(String::from_utf8(mismatch.stdout)?.contains("binding mismatch"));
-    let failed = run_sd(&client, &["history", "-o", "-B"], None)?;
+    let failed = run_sd(&client, &["history", "-u", "-B"], None)?;
     assert_eq!(
         serde_json::from_slice::<Value>(&failed.stdout)?["detail"]["code"],
         "inspectionFailed"
@@ -760,10 +760,10 @@ fn publication_binding_requires_stored_or_tracked_destination(
     config.remove("branch.main.merge")?;
     let preview = run_sd(
         &client,
-        &["submit", "-p", "-n", "-f", "-"],
+        &["submit", "-p", "-n", "-T", "-"],
         Some(b"a.txt\n"),
     )?;
-    let history = run_sd(&client, &["history", "-o", "-B", "-a"], None)?;
+    let history = run_sd(&client, &["history", "-u", "-B", "-t"], None)?;
     for output in [history, inspect()?, preview] {
         assert_eq!(output.status.code(), Some(1));
         let message = String::from_utf8(output.stdout)?;
@@ -841,7 +841,7 @@ fn recovery_first_publish() -> Result<(), Box<dyn std::error::Error>> {
     remote.find_reference("refs/heads/main")?.delete()?;
     fs::write(client.join("new.txt"), b"first\n")?;
     let paths = Some(b"new.txt\0".as_slice());
-    let unguarded = run_sd(&client, &["submit", "-p", "-n", "-f", "-", "-0"], paths)?;
+    let unguarded = run_sd(&client, &["submit", "-p", "-n", "-T", "-", "-0"], paths)?;
     assert_eq!(
         serde_json::from_slice::<Value>(&unguarded.stdout)?["detail"]["code"],
         "unborn"
@@ -854,7 +854,7 @@ fn recovery_first_publish() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(recovery["commits"], serde_json::json!([]));
     assert_eq!(recovery["files"][0]["tracked"], false);
     let review = [
-        "submit", "-p", "-n", "-s", "none", "-e", "none", "-f", "-", "-0",
+        "submit", "-p", "-n", "-s", "none", "-e", "none", "-T", "-", "-0",
     ];
     let view = expect_binary_success(&run_sd(&client, &review, paths)?, "unborn preview")?;
     assert_eq!(view["headState"], "unborn");
@@ -865,7 +865,7 @@ fn recovery_first_publish() -> Result<(), Box<dyn std::error::Error>> {
         run_sd(
             &client,
             &[
-                "submit", "-p", "-A", token, "-s", "none", "-e", "none", "-f", "-", "-0", "-d",
+                "submit", "-p", "-A", token, "-s", "none", "-e", "none", "-T", "-", "-0", "-d",
                 "first",
             ],
             paths,
@@ -936,7 +936,7 @@ fn recovery_mixed_split_retry_keeps_rename_source() -> Result<(), Box<dyn std::e
     let history = expect_binary_success(
         &run_sd(
             &client,
-            &["history", "-o", "-B", "-a", "-0", "-f", "-"],
+            &["history", "-u", "-B", "-t", "-0", "-T", "-"],
             paths,
         )?,
         "rename history",
@@ -944,7 +944,7 @@ fn recovery_mixed_split_retry_keeps_rename_source() -> Result<(), Box<dyn std::e
     let view = expect_binary_success(
         &run_sd(
             &client,
-            &["files", "-s", "-p", "-B", "-H", "-0", "-f", "-"],
+            &["files", "-s", "-p", "-B", "-H", "-0", "-T", "-"],
             paths,
         )?,
         "mixed recovery",
@@ -997,7 +997,7 @@ fn recovery_remote_restored_deletion() -> Result<(), Box<dyn std::error::Error>>
     let scope = expect_binary_success(
         &run_sd(
             &client,
-            &["submit", "-p", "-n", "-f", "-"],
+            &["submit", "-p", "-n", "-T", "-"],
             Some(b"a.txt\n"),
         )?,
         "local absence",
@@ -1038,7 +1038,7 @@ fn recovery_already_absent() -> Result<(), Box<dyn std::error::Error>> {
     fs::write(client.join("new.txt"), b"new\n")?;
     let paths = Some(b"absent.txt\0new.txt\0a.txt\0".as_slice());
     let view = expect_binary_success(
-        &run_sd(&client, &["submit", "-p", "-n", "-0", "-f", "-"], paths)?,
+        &run_sd(&client, &["submit", "-p", "-n", "-0", "-T", "-"], paths)?,
         "mixed preview",
     )?;
     assert_eq!(view["files"][1]["status"], "alreadyAbsent");
@@ -1051,7 +1051,7 @@ fn recovery_already_absent() -> Result<(), Box<dyn std::error::Error>> {
     let submit = || {
         run_sd(
             &client,
-            &["submit", "-p", "-A", token, "-0", "-f", "-", "-d", "mixed"],
+            &["submit", "-p", "-A", token, "-0", "-T", "-", "-d", "mixed"],
             paths,
         )
     };
@@ -1075,7 +1075,7 @@ fn approved_submit_requires_both_move_names_and_default_ownership(
         expect_binary_success(
             &run_sd(
                 &client,
-                &["submit", "-p", "-n", "-f", "-", "-0"],
+                &["submit", "-p", "-n", "-T", "-", "-0"],
                 Some(paths),
             )?,
             "move preview",
@@ -1096,7 +1096,7 @@ fn approved_submit_requires_both_move_names_and_default_ownership(
     )?;
     let rejected = run_sd(
         &client,
-        &["submit", "-p", "-A", token, "-f", "-", "-0", "-d", "move"],
+        &["submit", "-p", "-A", token, "-T", "-", "-0", "-d", "move"],
         Some(paths),
     )?;
     assert!(String::from_utf8(rejected.stdout)?.contains("approval mismatch"));
@@ -1126,7 +1126,7 @@ fn approved_submit_binds_deletion_to_parent_tip_and_endpoint(
     expect_success_json(&render_at(&client, ["status"]), "discover deletion")?;
     let paths = Some(b"a.txt\n".as_slice());
     let preview = expect_binary_success(
-        &run_sd(&client, &["submit", "-p", "-n", "-f", "-"], paths)?,
+        &run_sd(&client, &["submit", "-p", "-n", "-T", "-"], paths)?,
         "review deletion",
     )?;
     assert_eq!(preview["files"][0]["action"], "delete");
@@ -1134,7 +1134,7 @@ fn approved_submit_binds_deletion_to_parent_tip_and_endpoint(
     let reject = |head, remote| -> Result<(), Box<dyn std::error::Error>> {
         let result = run_sd(
             &client,
-            &["submit", "-p", "-A", token, "-f", "-", "-d", "delete"],
+            &["submit", "-p", "-A", token, "-T", "-", "-d", "delete"],
             paths,
         )?;
         let error = String::from_utf8(result.stdout)?;
@@ -1177,14 +1177,14 @@ fn guarded_batch_persists_only_the_approved_tree() -> Result<(), Box<dyn std::er
     fs::remove_file(client.join("a.txt"))?;
     let paths = Some(b"a.txt\0nested/sub/new.txt".as_slice());
     let preview = expect_binary_success(
-        &run_sd(&client, &["submit", "-p", "-n", "-f", "-", "-0"], paths)?,
+        &run_sd(&client, &["submit", "-p", "-n", "-T", "-", "-0"], paths)?,
         "preview batch",
     )?;
     let token = preview["approvalToken"].as_str().ok_or("batch approval")?;
     let publish = || {
         run_sd(
             &client,
-            &["submit", "-p", "-A", token, "-f", "-", "-0", "-d", "batch"],
+            &["submit", "-p", "-A", token, "-T", "-", "-0", "-d", "batch"],
             paths,
         )
     };
@@ -1239,7 +1239,7 @@ fn approved_submit_rejects_same_path_rewrite() -> Result<(), Box<dyn std::error:
     let preview = expect_binary_success(
         &run_sd(
             &client,
-            &["submit", "-p", "-n", "-f", "-", "-0"],
+            &["submit", "-p", "-n", "-T", "-", "-0"],
             Some(paths),
         )?,
         "literal submit preflight",
@@ -1258,7 +1258,7 @@ fn approved_submit_rejects_same_path_rewrite() -> Result<(), Box<dyn std::error:
         run_sd(
             &client,
             &[
-                "submit", "-p", "-A", token, "-f", "-", "-0", "-d", "reviewed",
+                "submit", "-p", "-A", token, "-T", "-", "-0", "-d", "reviewed",
             ],
             Some(paths),
         )
@@ -1304,7 +1304,7 @@ fn files_push_preview_supplies_scoped_submit_leases() -> Result<(), Box<dyn std:
     let preview = expect_binary_success(
         &run_sd(
             &client,
-            &["files", "-s", "-p", "-f", "-", "-0"],
+            &["files", "-s", "-p", "-T", "-", "-0"],
             Some(paths),
         )?,
         "literal publication preview",
@@ -1329,7 +1329,7 @@ fn files_push_preview_supplies_scoped_submit_leases() -> Result<(), Box<dyn std:
             "-d",
             "publish literal",
             "-p",
-            "-f",
+            "-T",
             "-",
             "-0",
             "-s",
@@ -1609,7 +1609,7 @@ fn check_equal_tip_redirect(submit: bool) -> Result<(), Box<dyn std::error::Erro
             "create unpublished commit",
         )?;
     }
-    let history = expect_success_json(&render_at(&client, ["history", "-o"]), "inspect A")?;
+    let history = expect_success_json(&render_at(&client, ["history", "-u"]), "inspect A")?;
     let id = history["pushEndpointId"]
         .as_str()
         .ok_or("missing live endpoint ID")?;
@@ -1774,12 +1774,12 @@ fn relay_publish_endpoint_uses_push_endpoint() -> Result<(), Box<dyn std::error:
         .and_then(|items| items.first())
         .ok_or_else(|| io::Error::other("push endpoint preview missing its record"))?;
 
-    let history = render_at(&client, ["history", "-o", "-b", "origin/main"]);
+    let history = render_at(&client, ["history", "-u", "-b", "origin/main"]);
     let history_data = expect_success_json(&history, "push endpoint history")?;
     let recovery = expect_binary_success(
         &run_sd(
             &client,
-            &["files", "-s", "-p", "-B", "-H", "-f", "-", "-0"],
+            &["files", "-s", "-p", "-B", "-H", "-T", "-", "-0"],
             Some(b"a.txt\0b.txt\0"),
         )?,
         "combined recovery",
@@ -1825,7 +1825,7 @@ fn relay_publish_endpoint_uses_push_endpoint() -> Result<(), Box<dyn std::error:
     drop(configured_repository);
 
     let preview_ambiguous = run_sd(&client, &["push", "-n", "-b", "origin/main"], None)?;
-    let history_ambiguous = run_sd(&client, &["history", "-o", "-b", "origin/main"], None)?;
+    let history_ambiguous = run_sd(&client, &["history", "-u", "-b", "origin/main"], None)?;
     let preview_error = format!(
         "{}{}",
         String::from_utf8_lossy(&preview_ambiguous.stdout),
@@ -1938,7 +1938,7 @@ fn history_outgoing_full_history_includes_merge_side_branch_and_content_hashes(
     drop(merge_commit);
     drop(client_repository);
 
-    let history = render_at(&client, ["history", "-o"]);
+    let history = render_at(&client, ["history", "-u"]);
     let data = expect_success_json(&history, "full outgoing history")?;
     assert_eq!(data["head"], serde_json::json!(merge_oid.to_string()));
     assert_eq!(data["base"], serde_json::json!(fixture.c0.to_string()));
@@ -2012,7 +2012,7 @@ fn history_outgoing_full_history_includes_merge_side_branch_and_content_hashes(
     );
     assert!(binary.get("crlfSha256").is_none());
 
-    let line_history = render_at(&client, ["history", "-o", "-l"]);
+    let line_history = render_at(&client, ["history", "-u", "-l"]);
     let line_data = expect_success_json(&line_history, "line-history outgoing history")?;
     let line_commits = line_data["commits"]
         .as_array()
@@ -2020,7 +2020,7 @@ fn history_outgoing_full_history_includes_merge_side_branch_and_content_hashes(
 
     let range_history = render_at(
         &client,
-        ["history", "-o", "-r", fixture.c0.to_string().as_str()],
+        ["history", "-u", "-r", fixture.c0.to_string().as_str()],
     );
     let range_data = expect_success_json(&range_history, "range outgoing history")?;
     let range_commits = range_data["commits"]
@@ -2058,7 +2058,7 @@ fn history_outgoing_supports_path_list_stdin_binding_guard_and_none_base(
 
     let filtered = render_at_with_stdin(
         &client,
-        &["history", "-o", "-f", "-", "-0"],
+        &["history", "-u", "-T", "-", "-0"],
         b"docs/[v1].md\0",
     )?;
     let filtered_data = expect_success_json(&filtered, "literal history path filter")?;
@@ -2072,7 +2072,7 @@ fn history_outgoing_supports_path_list_stdin_binding_guard_and_none_base(
     assert_eq!(filtered_files.len(), 1);
     assert_eq!(filtered_files[0]["path"], serde_json::json!("docs/[v1].md"));
 
-    let none_history = render_at(&client, ["history", "-o", "-r", "none"]);
+    let none_history = render_at(&client, ["history", "-u", "-r", "none"]);
     let none_data = expect_success_json(&none_history, "history with no base")?;
     assert_eq!(none_data["base"], Value::Null);
     let none_commits = none_data["commits"]
@@ -2083,7 +2083,7 @@ fn history_outgoing_supports_path_list_stdin_binding_guard_and_none_base(
         "none base must include the initial root and both submit commits"
     );
 
-    let wrong_binding = run_sd(&client, &["history", "-o", "-b", "origin/wrong"], None)?;
+    let wrong_binding = run_sd(&client, &["history", "-u", "-b", "origin/wrong"], None)?;
     assert_ne!(
         wrong_binding.status.code(),
         Some(SUCCESS_EXIT_CODE as i32),
@@ -2137,7 +2137,7 @@ fn files_status_reports_tracked_ignored_opened_changelist_and_stdin_literals(
 
     let status = render_at_with_stdin(
         &client,
-        &["files", "-s", "-f", "-", "-0"],
+        &["files", "-s", "-T", "-", "-0"],
         b"docs/[v1].md\0debug.log\0new.txt\0a.txt\0missing.txt\0",
     )?;
     let data = expect_success_json(&status, "files status literal stdin paths")?;

@@ -1062,14 +1062,14 @@ fn parse_finish_args(args: &[String]) -> Result<FinishOptions, SidequestFoldErro
                 dry_run = true;
                 index += 1;
             }
-            "-o" => {
+            "-O" => {
                 index += 1;
                 let value = args.get(index).ok_or_else(|| {
-                    SidequestFoldError::InvalidInput("finish -o needs an owner".to_owned())
+                    SidequestFoldError::InvalidInput("finish -O needs an owner".to_owned())
                 })?;
                 if value.is_empty() || owner.replace(value.clone()).is_some() {
                     return Err(SidequestFoldError::InvalidInput(
-                        "finish -o needs one owner".to_owned(),
+                        "finish -O needs one owner".to_owned(),
                     ));
                 }
                 index += 1;

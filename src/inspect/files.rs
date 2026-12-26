@@ -51,7 +51,7 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, FilesError> 
             }
             if matches!(
                 argument.as_str(),
-                "-f" | "-0" | "-r" | "-u" | "-p" | "-b" | "-B" | "-H"
+                "-T" | "-0" | "-r" | "-u" | "-p" | "-b" | "-B" | "-H"
             ) {
                 return Err(FilesError::Invalid(format!("{argument} requires -s")));
             }
@@ -128,14 +128,14 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
             match argument {
                 "--" => positional_only = true,
                 "-s" => parsed.status = true,
-                "-f" => {
+                "-T" => {
                     index += 1;
                     let value = args
                         .get(index)
                         .ok_or_else(|| FilesError::Invalid("-f requires <file|->".to_owned()))?;
                     if parsed.path_source.replace(value.to_owned()).is_some() {
                         return Err(FilesError::Invalid(
-                            "files -s accepts at most one -f".to_owned(),
+                            "files -s accepts at most one -T".to_owned(),
                         ));
                     }
                 }
@@ -158,7 +158,7 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
                 "-b" => {
                     index += 1;
                     let value = args.get(index).ok_or_else(|| {
-                        FilesError::Invalid("-b requires <remote>/<branch>".to_owned())
+                        FilesError::Invalid("-b requires <branch> or <remote>/<branch>".to_owned())
                     })?;
                     if parsed.binding.replace(value.to_owned()).is_some() {
                         return Err(FilesError::Invalid(
@@ -168,7 +168,7 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
                 }
                 value if value.starts_with('-') => {
                     return Err(FilesError::Invalid(
-                        "usage: files -s [-f <file|->] [-0] [-r <rev|none>] [-u|-p] [-b <remote>/<branch>] [--] [pattern...]"
+                        "usage: files -s [-T <file|->] [-0] [-r <rev|none>] [-u|-p] [-b <branch>] [--] [pattern...]"
                             .to_owned(),
                     ));
                 }
@@ -185,7 +185,7 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
         return Err(FilesError::Invalid("-B requires -p".to_owned()));
     }
     if parsed.nul_delimited && parsed.path_source.is_none() {
-        return Err(FilesError::Invalid("-0 requires -f <file|->".to_owned()));
+        return Err(FilesError::Invalid("-0 requires -T <file|->".to_owned()));
     }
     if (parsed.live_upstream || parsed.live_push) && parsed.revision.is_some() {
         return Err(FilesError::Invalid(
@@ -199,7 +199,7 @@ fn run_status(args: &[String], requested_root: &Path) -> Result<Value, FilesErro
     }
     if parsed.paths.is_empty() && parsed.path_source.is_none() {
         return Err(FilesError::Invalid(
-            "files -s requires at least one path/pattern or -f".to_owned(),
+            "files -s requires at least one path/pattern or -T".to_owned(),
         ));
     }
 

@@ -77,7 +77,7 @@ preserving the exact tip tree bytes:
 ```text
 sd stream compact -n                               # preview without rewriting
 sd stream compact -d "<reason>"                    # collapse onto upstream / lastPushedTip
-sd stream compact -d "<reason>" -b <rev>           # collapse onto an explicit verified base tip
+sd stream compact -d "<reason>" -r <rev>           # collapse onto an explicit verified base tip
 sd stream compact -d "<reason>" -t <bytes>         # override oversized-blob scan threshold
 ```
 
@@ -89,7 +89,7 @@ sd stream compact -d "<reason>" -t <bytes>         # override oversized-blob sca
 sd pull                        # reconcile current stream against its bound remote branch
 sd pull -e                     # fetch remote-tracking refs only; leave HEAD and worktree untouched
 sd pull -n                     # preview without applying or creating a backup
-sd pull -r <remote>            # select remote (default: origin)
+sd pull -R <remote>            # select remote (default: origin)
 sd pull -k                     # skip lifecycle hooks (post-merge), never backups or safety checks
 sd pull <branch>               # named stream only (or exact recorded PR target on a bound sidequest)
 ```
@@ -119,18 +119,19 @@ sd pull -f                     # back up local work, then adopt the exact bound 
 sd push                                 # publish current stream using its stored bind
 sd push -n                              # preview without pushing
                                         # live returns remoteTip; absent remote branch omits it
-sd push -r <remote>                     # select remote (default: origin)
+sd push -R <remote>                     # select remote (default: origin)
 sd push <branch>                        # bind and publish a named stream (refused on default)
 sd push <branch> -t <target>            # publish named stream with explicit PR target provenance
 sd push -f                              # leased force push (freshly fetched remote-tip lease)
 sd push -e <oid|none>                   # caller-verified expected remote-tip lease
 sd push -s <oid> -e <oid|none>          # pin both local HEAD and remote tip
-sd push -b <remote>/<branch>            # verify the stream binding before fetch/push
+sd push -b <branch>                     # verify the stream binding before fetch/push
+sd push -b <remote>/<branch>            # same guard, with the remote named
 sd push -E <id>                         # require the inspected push destination
 sd submit -p [-s <oid>] [-e <oid|none>] [-b <remote>/<branch>] [-E <id>]
 ```
 
-For a scoped submit, `sd files -s -p -f <file|-> [-0]` can replace separate
+For a scoped submit, `sd files -s -p -T <file|-> [-0]` can replace separate
 status and push preview calls. Review `files[].owners` and use `sd chunks`
 for shared files. Pass the same literal list to `sd submit -p` with
 `-s <head> -b <remote>/<remoteBranch> -e <remoteTip> -E <pushEndpointId>`.
@@ -139,7 +140,7 @@ lock file contents or ownership. Add `-B` to `files -s -p` to require a stored
 binding or configured branch tracking instead of inferring `origin`. To guard
 the edits themselves, use the [submit preview and approval token](changelists-and-commits.md).
 
-For a mixed retry, run `sd files -s -p -B -H -f <file|-> [-0]`. Compare
+For a mixed retry, run `sd files -s -p -B -H -T <file|-> [-0]`. Compare
 `files` and filtered `commits` from one live read. Do not clear a deletion
 if `remoteExists` is true, even if preview reports `alreadyAbsent`. Omit
 `-H` if you do not need history. `unbound` and `inspectionFailed` in
@@ -147,7 +148,7 @@ if `remoteExists` is true, even if preview reports `alreadyAbsent`. Omit
 
 To publish only to the destination you reviewed:
 
-1. Inspect `sd push -n` (`data[0]`) or live `sd history -o` (`data`). Check
+1. Inspect `sd push -n` (`data[0]`) or live `sd history -u` (`data`). Check
    `pushEndpoint` for display. Save `pushEndpointId` from the same result as
    the source and tip. If the ID is missing or null, stop. Do not substitute
    the URL or omit the guard. An SSH path relative to a user's home directory
@@ -157,7 +158,7 @@ To publish only to the destination you reviewed:
    `sd push -s <head> -e <tip|none> -b <remote>/<branch> -E <id>`.
    For pending edits, pass the same guards to `sd submit -p` instead.
    Preview calls the source `commit` and the tip `remoteTip`. History uses
-   `head` and `base`. Use `sd history -o -a -b <remote>/<branch>` to inspect
+   `head` and `base`. Use `sd history -u -t -b <remote>/<branch>` to inspect
    either branch state in one call. If `destinationExists` is true, use
    `-e <base>`. If false, use `-e none`.
 3. On an endpoint mismatch, inspect the destination again and verify the change
@@ -181,7 +182,7 @@ To publish only to the destination you reviewed:
   Guarded writes (`-s`, `-e`, `-b`, `-E`, or `push -f`) require Git on `PATH`
   and run the destination's receive hooks. Unguarded local writes use
   libgit2 and do not run those hooks. Do not drop a guard to retry.
-- `sd push -n` and `sd history -o` inspect the same single push destination.
+- `sd push -n` and `sd history -u` inspect the same single push destination.
   They report `pushEndpoint` without credentials and do not update tracking
   refs or `FETCH_HEAD`. Preview omits `remoteTip` for an absent branch.
   Multiple push destinations are rejected. Pull and `files -s -u` still use
@@ -204,7 +205,7 @@ To publish only to the destination you reviewed:
 ```text
 sd sync                 # pull then push current bound stream
 sd sync -n              # preview without applying
-sd sync -r <remote>     # select remote (default: origin)
+sd sync -R <remote>     # select remote (default: origin)
 sd sync -f              # force overwrite of local changes
 sd sync -k              # skip lifecycle hooks for this run
 ```

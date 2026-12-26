@@ -832,14 +832,14 @@ fn parse_abandon_args(args: &[String]) -> Result<AbandonOptions, SidequestLifecy
     while index < args.len() {
         match args[index].as_str() {
             "-f" => index += 1,
-            "-o" => {
+            "-O" => {
                 index += 1;
                 let value = args.get(index).ok_or_else(|| {
-                    SidequestLifecycleError::InvalidInput("abandon -o needs an owner".to_owned())
+                    SidequestLifecycleError::InvalidInput("abandon -O needs an owner".to_owned())
                 })?;
                 if value.is_empty() || owner.replace(value.clone()).is_some() {
                     return Err(SidequestLifecycleError::InvalidInput(
-                        "abandon -o needs one owner".to_owned(),
+                        "abandon -O needs one owner".to_owned(),
                     ));
                 }
                 index += 1;
@@ -1325,7 +1325,7 @@ mod tests {
         owned.owner = Some("alice".to_owned());
         seed(&home, vec![owned])?;
 
-        let error = match run(&args(&["abandon", "alpha", "-o", "bob"]), None, &home) {
+        let error = match run(&args(&["abandon", "alpha", "-O", "bob"]), None, &home) {
             Ok(_) => {
                 return Err(std::io::Error::other("owner mismatch unexpectedly succeeded").into())
             }
@@ -1348,7 +1348,7 @@ mod tests {
         bob.owner = Some("bob".to_owned());
         seed(&home, vec![alice, bob])?;
 
-        let result = run(&args(&["abandon", "-o", "alice"]), None, &home)?;
+        let result = run(&args(&["abandon", "-O", "alice"]), None, &home)?;
 
         let records = result
             .as_array()

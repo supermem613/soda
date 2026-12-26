@@ -131,7 +131,7 @@ pub struct CommandPathPolicy {
     pub family: PathPolicyFamily,
 }
 
-pub const COMMAND_PATH_POLICIES: [CommandPathPolicy; 53] = [
+pub const COMMAND_PATH_POLICIES: [CommandPathPolicy; 51] = [
     CommandPathPolicy {
         command: &["schema"],
         argument: "path",
@@ -268,16 +268,6 @@ pub const COMMAND_PATH_POLICIES: [CommandPathPolicy; 53] = [
         family: PathPolicyFamily::Identifier,
     },
     CommandPathPolicy {
-        command: &["change"],
-        argument: "-b",
-        family: PathPolicyFamily::Identifier,
-    },
-    CommandPathPolicy {
-        command: &["change"],
-        argument: "-a",
-        family: PathPolicyFamily::Identifier,
-    },
-    CommandPathPolicy {
         command: &["files"],
         argument: "patterns",
         family: PathPolicyFamily::TrackedFileSet,
@@ -359,12 +349,12 @@ pub const COMMAND_PATH_POLICIES: [CommandPathPolicy; 53] = [
     },
     CommandPathPolicy {
         command: &["sidequest"],
-        argument: "-r",
+        argument: "-l",
         family: PathPolicyFamily::RepoWorktreePath,
     },
     CommandPathPolicy {
         command: &["sidequest"],
-        argument: "-o",
+        argument: "-O",
         family: PathPolicyFamily::Identifier,
     },
     CommandPathPolicy {
@@ -1077,7 +1067,7 @@ mod path_policy_tests {
 
     #[test]
     fn command_path_policy_table_matches_typescript_rows() {
-        assert_eq!(COMMAND_PATH_POLICIES.len(), 53);
+        assert_eq!(COMMAND_PATH_POLICIES.len(), 51);
         assert_eq!(COMMAND_PATH_POLICIES[0].command, ["schema"]);
         assert_eq!(COMMAND_PATH_POLICIES[0].argument, "path");
         assert_eq!(
@@ -1090,9 +1080,24 @@ mod path_policy_tests {
             COMMAND_PATH_POLICIES[8].family,
             PathPolicyFamily::Identifier
         );
-        assert_eq!(COMMAND_PATH_POLICIES[52].command, ["shelf", "delete"]);
-        assert_eq!(COMMAND_PATH_POLICIES[52].argument, "id");
-        assert_eq!(COMMAND_PATH_POLICIES[52].family, PathPolicyFamily::ShelfId);
+        assert_eq!(COMMAND_PATH_POLICIES[50].command, ["shelf", "delete"]);
+        assert_eq!(COMMAND_PATH_POLICIES[50].argument, "id");
+        assert_eq!(COMMAND_PATH_POLICIES[50].family, PathPolicyFamily::ShelfId);
+    }
+
+    #[test]
+    fn command_path_policy_switches_are_published() {
+        for policy in COMMAND_PATH_POLICIES
+            .iter()
+            .filter(|policy| policy.argument.starts_with('-'))
+        {
+            assert!(
+                crate::command_contract::accepts_switch(policy.command, policy.argument),
+                "{:?} has no switch {}",
+                policy.command,
+                policy.argument
+            );
+        }
     }
 
     #[test]

@@ -309,7 +309,7 @@ fn sidequest_setup_preserves_managed_hooks_path() {
             "sidequest",
             "start",
             "husky-setup",
-            "-r",
+            "-l",
             sidequests_root_arg.as_str(),
         ],
     );
@@ -357,7 +357,7 @@ fn diverged_baselines_allow_hooks_status_doctor_and_finish() {
             "sidequest",
             "start",
             "diverged",
-            "-r",
+            "-l",
             sidequests_root_arg.as_str(),
             "-s",
             "off",

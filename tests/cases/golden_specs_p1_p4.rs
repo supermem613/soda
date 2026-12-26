@@ -1886,7 +1886,7 @@ fn p3_files_push_preview_preserves_split_owners() -> TestResult {
     fixture.sd_json(&["assign", "-c", "named", "unrelated.txt"])?;
     fs::remove_file(fixture.root.join("unrelated.txt"))?;
     let before = P3Snapshot::capture(&fixture)?;
-    let scope = fixture.sd_json(&["submit", "-p", "-n", "-f", "paths.txt"])?;
+    let scope = fixture.sd_json(&["submit", "-p", "-n", "-T", "paths.txt"])?;
     assert_eq!(scope["files"][0]["status"], "refused");
     assert_eq!(scope["files"][0]["code"], "namedOwnership");
     assert_eq!(
@@ -1903,7 +1903,7 @@ fn p3_files_push_preview_preserves_split_owners() -> TestResult {
     assert_eq!(preview.get("remoteTip"), Some(&Value::Null));
     assert_eq!(preview["destinationExists"], false);
     assert!(preview.get("commits").is_none());
-    let bound = fixture.sd_json(&["history", "-o", "-B", "-a"])?;
+    let bound = fixture.sd_json(&["history", "-u", "-B", "-t"])?;
     assert_eq!(bound["head"], preview["head"]);
     assert_eq!(bound["pushEndpointId"], preview["pushEndpointId"]);
     before.check_unchanged(&P3Snapshot::capture(&fixture)?, &fixture)?;
@@ -2437,20 +2437,20 @@ fn p3_history_auto_requires_live_outgoing_only() -> TestResult {
     let fixture = GoldenFixture::new(&[("tracked.txt", "seed\n")])?;
     fixture.sd_json(&["init"])?;
     for args in [
-        &["history", "-a"][..],
-        &["history", "-o", "-a", "-l"],
-        &["history", "-o", "-a", "-r", "none"],
-        &["history", "-o", "-x", "-a"],
-        &["history", "-o", "-B", "-l"],
-        &["history", "-o", "-B", "-r", "none"],
+        &["history", "-t"][..],
+        &["history", "-u", "-t", "-l"],
+        &["history", "-u", "-t", "-r", "none"],
+        &["history", "-u", "-x", "-t"],
+        &["history", "-u", "-B", "-l"],
+        &["history", "-u", "-B", "-r", "none"],
     ] {
         let (code, out, err) = fixture.sd_raw(args);
         assert_eq!(code, 1, "{args:?}: {out} {err}");
         assert!(
             out.contains(if args.contains(&"-B") {
-                "-B requires live -o without -l or -r"
+                "-B requires live -u without -l or -r"
             } else {
-                "-a requires live -o without -x, -l or -r"
+                "-t requires live -u without -x, -l or -r"
             }),
             "{out}"
         );
@@ -2465,7 +2465,7 @@ fn p3_history_outgoing_full_history_includes_file_hashes() -> TestResult {
     fixture.write("tracked.txt", "outgoing\nline two\n")?;
     fixture.sd_json(&["submit", "-d", "P3 outgoing full history"])?;
 
-    let result = fixture.sd_json(&["history", "-o", "-l", "-m", "10"])?;
+    let result = fixture.sd_json(&["history", "-u", "-l", "-m", "10"])?;
     assert_eq!(result["fullHistory"], true);
     assert_eq!(result.get("pushEndpoint"), Some(&serde_json::Value::Null));
     assert_eq!(result.get("pushEndpointId"), Some(&serde_json::Value::Null));
@@ -2486,7 +2486,7 @@ fn p3_history_outgoing_full_history_includes_file_hashes() -> TestResult {
     assert!(file["sha256"].is_string());
     assert!(file["crlfSha256"].is_string());
 
-    let filtered = fixture.sd_json(&["history", "-o", "-l", "-m", "1", "tracked.txt"])?;
+    let filtered = fixture.sd_json(&["history", "-u", "-l", "-m", "1", "tracked.txt"])?;
     let filtered_commits = filtered["commits"]
         .as_array()
         .ok_or("filtered history commits array")?;
@@ -2498,13 +2498,13 @@ fn p3_history_outgoing_full_history_includes_file_hashes() -> TestResult {
         file["crlfSha256"]
     );
 
-    let repeat = fixture.sd_json(&["history", "-o", "-l", "-m", "1", "tracked.txt"])?;
+    let repeat = fixture.sd_json(&["history", "-u", "-l", "-m", "1", "tracked.txt"])?;
     assert_eq!(repeat["commits"], filtered["commits"]);
 
     fixture.sd_json(&["move", "tracked.txt", "renamed.txt"])?;
     fixture.sd_json(&["submit", "-d", "rename tracked file"])?;
     for selector in ["tracked.txt", "renamed.txt"] {
-        let history = fixture.sd_json(&["history", "-o", "-l", "-m", "1", selector])?;
+        let history = fixture.sd_json(&["history", "-u", "-l", "-m", "1", selector])?;
         let renamed = &history["commits"][0]["files"][0];
         assert_eq!(renamed["oldPath"], "tracked.txt");
         assert_eq!(renamed["path"], "renamed.txt");

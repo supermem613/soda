@@ -24,7 +24,7 @@ use crate::workspace_init::{
 };
 use crate::workspace_paths::WorkspacePaths;
 
-const USAGE: &str = "usage: shelf restore [id] [-c <target-cl>] [-k] [-n] [-d <text>] [-f]";
+const USAGE: &str = "usage: shelf restore [id] [-c <target-cl>] [-p] [-n] [-d <text>] [-f]";
 
 #[derive(Debug)]
 pub enum ShelfRestoreError {
@@ -211,9 +211,9 @@ fn parse_options(args: &[String]) -> Result<RestoreOptions, ShelfRestoreError> {
                 };
                 options.description = Some(value.clone());
             }
-            "-k" => {
+            "-p" => {
                 if options.keep {
-                    return invalid("duplicate -k option");
+                    return invalid("duplicate -p option");
                 }
                 options.keep = true;
             }
@@ -1218,7 +1218,7 @@ mod tests {
             "s-0123456789".to_owned(),
             "-c".to_owned(),
             "feature".to_owned(),
-            "-k".to_owned(),
+            "-p".to_owned(),
             "-n".to_owned(),
             "-d".to_owned(),
             "restore".to_owned(),
@@ -1235,7 +1235,7 @@ mod tests {
 
     #[test]
     fn shelf_restore_options_reject_duplicate_and_unknown_flags() {
-        assert!(parse_options(&["-k".to_owned(), "-k".to_owned()]).is_err());
+        assert!(parse_options(&["-p".to_owned(), "-p".to_owned()]).is_err());
         assert!(parse_options(&["--unknown".to_owned()]).is_err());
         assert!(parse_options(&["s-0123456789".to_owned(), "other".to_owned()]).is_err());
     }
@@ -1293,7 +1293,7 @@ mod tests {
         );
 
         fs::write(root.join("file.txt"), b"head\n").required("restore clean test file");
-        let kept = run(&[shelf_id.to_owned(), "-k".to_owned()], root)
+        let kept = run(&[shelf_id.to_owned(), "-p".to_owned()], root)
             .required("keep restore should succeed");
         assert_eq!(kept[0]["kept"], true);
         assert_eq!(
@@ -1365,7 +1365,7 @@ mod tests {
         )
         .required("hold repo shelves lock");
         let error =
-            super::run_with_lock_options(&[shelf_id.to_owned(), "-k".to_owned()], root, fast)
+            super::run_with_lock_options(&[shelf_id.to_owned(), "-p".to_owned()], root, fast)
                 .required_err("shelf restore must contend on repo shelves lock");
         assert!(matches!(error, super::ShelfRestoreError::Failed(_)));
         held.release().required("release repo shelves lock");

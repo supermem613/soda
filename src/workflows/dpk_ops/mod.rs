@@ -872,9 +872,9 @@ fn parse_materialize_options(args: &[String]) -> Result<MaterializeOptions, DpkO
                 index += 1;
                 changelist = Some(option_value(args, index, "-c")?.to_owned());
             }
-            "-r" => {
+            "-s" => {
                 index += 1;
-                let value = option_value(args, index, "-r")?;
+                let value = option_value(args, index, "-s")?;
                 record = Some(value.parse().map_err(|_| {
                     DpkOpsError::Invalid("materialize record must be a decimal sequence".to_owned())
                 })?);
@@ -1450,7 +1450,7 @@ fn materialize_record(archive: &DpkArchive, requested: Option<u32>) -> Result<Va
         None if archive.manifest.records.len() == 1 => &archive.manifest.records[0],
         None => {
             return Err(DpkOpsError::Invalid(
-                "materialize of a DPK archive requires -r when it has multiple records".to_owned(),
+                "materialize of a DPK archive requires -s when it has multiple records".to_owned(),
             ))
         }
     };

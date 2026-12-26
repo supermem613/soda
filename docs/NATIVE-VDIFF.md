@@ -26,11 +26,11 @@ Extract the archive into a writable directory. From that directory:
 .\sd.exe schema
 .\sd.exe vdiff -p 'C:\reviews\captured-diff.json'
 .\sd.exe vdiff 'C:\reviews\change.dpk'
-.\sd.exe vdiff -r
+.\sd.exe vdiff -t
 .\sd.exe vdiff -u
 ```
 
-On Windows, `sd vdiff -r` registers per-user `.dpk` double-click association
+On Windows, `sd vdiff -t` registers per-user `.dpk` double-click association
 under `HKCU\Software\Classes` (`Soda.Dpk` with `"<sd.exe>" vdiff -- "%1"` and
 the embedded executable icon resource) and notifies Explorer with
 `SHChangeNotify`. When Windows `UserChoice` already binds `.dpk` to another

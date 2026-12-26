@@ -188,6 +188,15 @@ shared("-c", "<cl>", "\\bCL\\b|\\b[Cc]hangelist\\b").
 shared("-0", "none", "\\bNUL\\b").
 shared("-E", "<id>", "\\bpushEndpointId\\b").
 shared("-B", "none", "\\bstored or tracked\\b").
+shared("-f", "none", "(?i)\\bforce\\b").
+shared("-T", "<file|->", "(?i)\\bread\\b.*\\bpath").
+shared("-k", "none", "(?i)\\bskip lifecycle hooks\\b").
+shared("-o", "<file>", "(?i)\\b(output|export|backup)\\b").
+shared("-a", "none", "(?i)\\ball\\b").
+shared("-b", "<branch>", "(?i)\\bbranch\\b").
+shared("-r", "<rev>", "(?i)\\brevision\\b").
+shared("-r", "<rev|none>", "(?i)\\brevision\\b").
+shared("-R", "<remote>", "(?i)\\bremote\\b").
 command_switch(File, Line, Item, Name) :-
     data_field(File, Line, Item, "name", NamePath, _),
     File = "src/schema_catalog.json",

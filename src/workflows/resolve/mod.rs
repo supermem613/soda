@@ -1501,70 +1501,40 @@ enum Choice {
 }
 
 fn parse_request(args: &[String]) -> Result<ResolveRequest, ResolveError> {
-    let usage = "usage: resolve <file> [-u|-i|-b|-a <ref>] [-l <id>]";
-    let Some(file) = args.first() else {
-        return Err(ResolveError::Invalid(usage.to_owned()));
+    let usage = || {
+        ResolveError::Invalid("usage: resolve <file> [-u|-i|-r <rev>|-r base] [-l <id>]".to_owned())
     };
-    let choice = match args {
-        [_] => Choice::Worktree,
-        [_, flag] => match flag.as_str() {
-            "-u" => Choice::Current,
-            "-i" => Choice::Incoming,
-            "-b" => Choice::Base,
-            _ => return Err(ResolveError::Invalid(usage.to_owned())),
-        },
-        [_, flag, value] if flag == "-a" && !value.trim().is_empty() => {
-            Choice::Reference(value.clone())
+    let (file, options) = args.split_first().ok_or_else(usage)?;
+    let mut side = None;
+    let mut chunk = None;
+    let mut options = options.iter();
+    while let Some(option) = options.next() {
+        let (slot, value) = match option.as_str() {
+            "-u" => (&mut side, "current"),
+            "-i" => (&mut side, "incoming"),
+            "-r" => (&mut side, options.next().ok_or_else(usage)?.as_str()),
+            "-l" => (&mut chunk, options.next().ok_or_else(usage)?.as_str()),
+            _ => return Err(usage()),
+        };
+        if value.trim().is_empty() || slot.replace(value.to_owned()).is_some() {
+            return Err(usage());
         }
-        [_, chunk_flag, id, accept_flag, reference]
-            if chunk_flag == "-l"
-                && accept_flag == "-a"
-                && !id.trim().is_empty()
-                && !reference.trim().is_empty() =>
-        {
-            Choice::Chunk {
-                id: id.clone(),
-                reference: reference.clone(),
-            }
-        }
-        [_, accept_flag, reference, chunk_flag, id]
-            if accept_flag == "-a"
-                && chunk_flag == "-l"
-                && !id.trim().is_empty()
-                && !reference.trim().is_empty() =>
-        {
-            Choice::Chunk {
-                id: id.clone(),
-                reference: reference.clone(),
-            }
-        }
-        [_, chunk_flag, id, role] if chunk_flag == "-l" && !id.trim().is_empty() => Choice::Chunk {
-            id: id.clone(),
-            reference: role_reference(role)
-                .ok_or_else(|| ResolveError::Invalid(usage.to_owned()))?
-                .to_owned(),
+    }
+    let choice = match (chunk, side) {
+        (Some(id), Some(reference)) => Choice::Chunk { id, reference },
+        (Some(_), None) => return Err(usage()),
+        (None, None) => Choice::Worktree,
+        (None, Some(side)) => match side.as_str() {
+            "current" if args.iter().any(|arg| arg == "-u") => Choice::Current,
+            "incoming" if args.iter().any(|arg| arg == "-i") => Choice::Incoming,
+            "base" => Choice::Base,
+            _ => Choice::Reference(side),
         },
-        [_, role, chunk_flag, id] if chunk_flag == "-l" && !id.trim().is_empty() => Choice::Chunk {
-            id: id.clone(),
-            reference: role_reference(role)
-                .ok_or_else(|| ResolveError::Invalid(usage.to_owned()))?
-                .to_owned(),
-        },
-        _ => return Err(ResolveError::Invalid(usage.to_owned())),
     };
     Ok(ResolveRequest {
         file: file.clone(),
         choice,
     })
-}
-
-fn role_reference(flag: &str) -> Option<&'static str> {
-    match flag {
-        "-u" => Some("current"),
-        "-i" => Some("incoming"),
-        "-b" => Some("base"),
-        _ => None,
-    }
 }
 
 fn choice_name(choice: &Choice, record: Option<&CarriedConflict>) -> String {

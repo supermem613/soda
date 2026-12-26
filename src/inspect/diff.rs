@@ -68,7 +68,7 @@ fn extract_projection(args: &[String]) -> Result<(DiffProjection, Vec<String>), 
             cleaned.extend(args[index..].iter().cloned());
             break;
         }
-        if matches!(argument, "-c" | "-s" | "-i" | "-t" | "-p") {
+        if matches!(argument, "-c" | "-s" | "-r" | "-t" | "-p") {
             cleaned.push(args[index].clone());
             if let Some(value) = args.get(index + 1) {
                 cleaned.push(value.clone());
@@ -236,7 +236,7 @@ fn parse_revision_range(args: &[String]) -> Result<Option<RevisionRange>, DiffEr
     let has_range_option = args
         .iter()
         .take_while(|argument| argument.as_str() != "--")
-        .any(|argument| matches!(argument.as_str(), "-i" | "-t"));
+        .any(|argument| matches!(argument.as_str(), "-r" | "-t"));
     if !has_range_option {
         return Ok(None);
     }
@@ -252,8 +252,8 @@ fn parse_revision_range(args: &[String]) -> Result<Option<RevisionRange>, DiffEr
             break;
         }
         match argument {
-            "-i" | "-t" => {
-                let is_base = argument == "-i";
+            "-r" | "-t" => {
+                let is_base = argument == "-r";
                 let endpoint = if is_base { &mut base } else { &mut tip };
                 if endpoint.is_some() {
                     return Err(DiffError::Invalid("usage: diff".to_owned()));
@@ -279,7 +279,7 @@ fn parse_revision_range(args: &[String]) -> Result<Option<RevisionRange>, DiffEr
     }
 
     let Some(base) = base else {
-        return Err(DiffError::Invalid("-t requires -i".to_owned()));
+        return Err(DiffError::Invalid("-t requires -r".to_owned()));
     };
     Ok(Some(RevisionRange {
         base,
@@ -1333,7 +1333,7 @@ fn parse_dpk_path(args: &[String]) -> Result<Option<PathBuf>, DiffError> {
                     })?;
                 dpk_path = Some(PathBuf::from(path));
             }
-            "-c" | "-s" | "-i" | "-t" => {
+            "-c" | "-s" | "-r" | "-t" => {
                 if dpk_path.is_some() {
                     return Err(DiffError::Invalid(
                         "-p cannot be combined with other diff source selectors".to_owned(),

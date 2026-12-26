@@ -96,7 +96,7 @@ sd pull                                     # pull the bound source/review branc
 sd sync                                     # pull that bound source, then push it
 sd pull main                                # separate: exact recorded PR target
 sd conflicts -l                       # if branch divergence is reported
-sd resolve <path> -u                 # or -i / -b
+sd resolve <path> -u                 # or -i / -r base
 sd continue                                 # only after resolving reported conflicts
 sd push                                     # publish to the bound review branch
 ```
@@ -363,7 +363,7 @@ This creates the repository root commit; `sd sidequest start` then works normall
 
 ```bash
 # On main (the default stream). Fork a sidequest at the current HEAD.
-sd sidequest start feature-x -o worker-a
+sd sidequest start feature-x -O worker-a
 # -> creates refs/sd/streams/feature-x at HEAD,
 #    git worktree add --detach <root>/feature-x,
 #    registers the sidequest. The JSON "path" is where it lives.
@@ -393,7 +393,7 @@ sd sidequest finish feature-x -n
 sd sidequest refresh feature-x
 cd "$(sd sidequest path feature-x | jq -r .data[0].path)"
 sd conflicts -l
-sd resolve app.txt -u     # or -i / -b / manual edit + bare resolve
+sd resolve app.txt -u     # or -i / -r base / manual edit + bare resolve
 sd continue
 
 # Fold the refreshed work back into the origin LOCAL repo.
@@ -479,11 +479,11 @@ in the origin worktree. Commit or shelve work you want in the sidequest first.
 
 The sidequest directory is `<root>/<name>`, where `<root>` is, in precedence order:
 
-1. the `-r <dir>` flag on `sd sidequest start`;
+1. the `-l <dir>` flag on `sd sidequest start`;
 2. the `sidequest.root` config key (see [`CONFIG.md`](./CONFIG.md));
 3. the global default `~/.sd/sidequests/<name>`.
 
-Native `sd` resolves a relative `-r` from the discovered origin worktree root,
+Native `sd` resolves a relative `-l` from the discovered origin worktree root,
 including when start runs from a subdirectory.
 
 The default is the global sidequests root, a sibling of the global registry, so a
@@ -492,7 +492,7 @@ sidequests gather in one well-known place.
 
 On Windows, if the resolved root would make the longest tracked repo path exceed
 legacy `MAX_PATH`, `sd sidequest start` automatically uses the short root
-`<drive>:\s` when that path fits. An explicit `-r` is treated as an exact
+`<drive>:\s` when that path fits. An explicit `-l` is treated as an exact
 placement request; if it is too long, start fails with the measured path length
 and a shorter-root hint.
 
@@ -505,7 +505,7 @@ matching tracked regular files via ReFS block cloning
 Files smaller than one ReFS cluster are copied directly to stay metadata-resident,
 and any dirty, filtered, symlink, submodule, or failed file falls back to normal
 Git checkout. To use ReFS CoW when your repo is on a Dev Drive, place the
-sidequest root on the same volume with `sidequest.root` or `-r`.
+sidequest root on the same volume with `sidequest.root` or `-l`.
 
 `sd sidequest start` returns a `cow` object (`active`, `reason`, `clonedFiles`,
 `residentFiles`, `emptyFiles`, `fallbackFiles`, optional `clusterSizeBytes`,
@@ -549,11 +549,11 @@ the entry's `repoRoot` so you can tell which repo a sidequest belongs to.
   sidequest's fork point. A non-zero `originAhead` tells an agent the origin has
   moved on, so refresh is required before finish can mutate the origin. It is derived on demand from
   `git rev-list <fork-base>..<origin-tip> --count`; no stored state. `owner` is
-  assigned once at `sd sidequest start -o <id>`; `lastActivity` is derived on
+  assigned once at `sd sidequest start -O <id>`; `lastActivity` is derived on
   read from the sidequest stream tip's committer time (optionally enriched by the
   latest journal event timestamp), with no heartbeat and no stored liveness state.
-  Use `sd sidequest list -o <id>` to scope the view or `sd sidequest abandon
-  <name> -o <id>` for coordinator-driven reclamation. Run inside a repo it
+  Use `sd sidequest list -O <id>` to scope the view or `sd sidequest abandon
+  <name> -O <id>` for coordinator-driven reclamation. Run inside a repo it
   scopes to that repo; run outside any repo it lists every sidequest. Bare `sd
   sidequest` with no subcommand prints the subcommand help instead of listing; use
   `sd sidequest list` for the JSON list.
@@ -675,7 +675,7 @@ finish refuses instead of selecting another checkout.
 - A **clean** merge finalizes immediately and prunes the sidequest.
 - `-d <text>` sets the merge commit subject and body, and the
   `Sidequest-*` trailers stay below a blank line as the durable machine receipt.
-  It is refused together with a batch finish (`-o` or `-a`) because one
+  It is refused together with a batch finish (`-O` or `-a`) because one
   authored description cannot describe several independent folds.
 - A finish leaves no empty directories behind: the origin worktree keeps only the
   directories the fold's tree still contains. If a fold removes the last file in a
@@ -699,12 +699,12 @@ finish refuses instead of selecting another checkout.
   configured process-requiring check, native execution remains unsupported;
   `-f` records a bypass and never represents the check as passed.
 
-### Finishing many at once: `-o` and `-a`
+### Finishing many at once: `-O` and `-a`
 
 For unattended multi-agent operation, `finish` folds a whole batch in one call:
 
 - `sd sidequest finish -a` finishes **every** sidequest in this repo.
-- `sd sidequest finish -o <id>` finishes only that owner's sidequests.
+- `sd sidequest finish -O <id>` finishes only that owner's sidequests.
 
 Batch finish is deterministic (entries ordered by name) and self-heals co-based
 staleness: when folding one sidequest advances the origin, a later sidequest
@@ -883,9 +883,9 @@ healthy `false` defaults. Check the error before finish or recovery.
 
 | Command | What it does |
 | --- | --- |
-| `sd sidequest start <name> [-r <dir>] [-e <stream>]` | Fork a local stream off the current state, or reuse a PR-bound stream with `-e`, and check it out as a linked worktree. Returns the worktree `path`. |
+| `sd sidequest start <name> [-l <dir>] [-e <stream>]` | Fork a local stream off the current state, or reuse a PR-bound stream with `-e`, and check it out as a linked worktree. Returns the worktree `path`. |
 | `sd sidequest list` | List sidequests (name, path, stream, origin stream, state, tip, originAhead, repoRoot, scope). Runs from anywhere; outside a repo it lists all. |
-| `sd sidequest finish [<name>] [-n] [-f] [-o <id>] [-a] [-d <text>]` | Preview or finish a local-only sidequest from its origin worktree or from inside the sidequest. Published PR-backed sidequests cannot finish locally. Bare finish refuses stale sidequests until refresh has updated the sidequest base, and runs the `sidequest.finishCheck` gate (if configured) before folding. `-f` skips the gate and records the bypass on the merge commit. `-d <text>` sets the merge subject and body; the `Sidequest-*` trailers remain below a blank line as the durable machine receipt, and it is refused with a batch finish. `-o <id>` / `-a` finish a whole batch, auto-refreshing co-based sidequests. |
+| `sd sidequest finish [<name>] [-n] [-f] [-O <id>] [-a] [-d <text>]` | Preview or finish a local-only sidequest from its origin worktree or from inside the sidequest. Published PR-backed sidequests cannot finish locally. Bare finish refuses stale sidequests until refresh has updated the sidequest base, and runs the `sidequest.finishCheck` gate (if configured) before folding. `-f` skips the gate and records the bypass on the merge commit. `-d <text>` sets the merge subject and body; the `Sidequest-*` trailers remain below a blank line as the durable machine receipt, and it is refused with a batch finish. `-o <id>` / `-a` finish a whole batch, auto-refreshing co-based sidequests. |
 | `sd sidequest refresh [<name>]` | Bring origin changes into the sidequest. Conflicts are recorded inside the sidequest worktree for `sd conflicts`, `sd resolve`, and `sd continue`. |
 | `sd sidequest status <name>` | Show whether the sidequest is PR-backed plus its local tip, remote tip, drift, remote binding, and PR anchors. |
 | `sd sync` (inside a bound PR-backed sidequest) | Pull only the bound source branch and then publish the bound review branch; explicit recorded-target pulls remain separate. |
@@ -922,7 +922,7 @@ Run conflict commands from the sidequest path:
 sd sidequest path <name>
 cd <that-path>
 sd conflicts -l
-sd resolve <path> [-l <id>] -u|-i|-b
+sd resolve <path> [-l <id>] -u|-i|-r base
 sd continue
 ```
 
