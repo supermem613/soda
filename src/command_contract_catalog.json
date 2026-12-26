@@ -675,7 +675,7 @@
       "path": [
         "journal"
       ],
-      "help": "Usage: sd journal [options] [op]\n\nInspect, export, or import the local journal operation history\n\nOptions:\n  -m <count>     maximum operations for list/undoable/redoable (default: 50)\n  -s <iso>       filter records at or after an ISO timestamp\n  -v <name>      filter by command name\n  -t <ok|error>  filter by end status\n  -o <file>      export: write the journal archive\n  -i <file>      import: read the journal archive\n  -h             display help for command\n",
+      "help": "Usage: sd journal [options] [op]\n\nInspect the local journal operation history\n\nOptions:\n  -m <count>     maximum operations for list/undoable/redoable (default: 50)\n  -s <iso>       filter records at or after an ISO timestamp\n  -v <name>      filter by command name\n  -t <ok|error>  filter by end status\n  -h             display help for command\n",
       "arguments": [
         {
           "name": "op",
@@ -687,9 +687,7 @@
         "-m",
         "-s",
         "-v",
-        "-t",
-        "-o",
-        "-i"
+        "-t"
       ],
       "flags": []
     },

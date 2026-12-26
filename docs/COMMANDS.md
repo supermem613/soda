@@ -146,7 +146,7 @@ See [`PACK-FORMAT.md`](./PACK-FORMAT.md) and [`AGENTIC.md`](./AGENTIC.md) for pa
 
 | Command | Summary |
 | --- | --- |
-| `sd journal` | Inspect, export, or import local journal operation history. |
+| `sd journal` | Inspect local journal operation history. Use `sd report create` to package journal evidence. |
 | `sd undo <event-id>` | Undo a captured local `sd` operation by journal event ID. |
 | `sd redo <event-id>` | Redo an operation previously undone with `sd undo`. |
 | `sd recovery` | Inspect, export, import, or repair explicit Soda recovery artifacts. |

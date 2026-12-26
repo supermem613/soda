@@ -3495,7 +3495,7 @@
       "path": [
         "journal"
       ],
-      "summary": "Inspect, export, or import the local journal operation history.",
+      "summary": "Inspect the local journal operation history.",
       "effect": "read",
       "input": {
         "positionals": [
@@ -3528,75 +3528,51 @@
             "type": "string",
             "value": "<ok|error>",
             "summary": "Filter by end status: ok or error."
-          },
-          {
-            "name": "-o",
-            "type": "string",
-            "value": "<file>",
-            "summary": "Export the journal archive."
-          },
-          {
-            "name": "-i",
-            "type": "string",
-            "value": "<file>",
-            "summary": "Import the journal archive."
           }
         ]
       },
       "output": {
         "documented": true,
-        "schema": "list/undoable/redoable: { count, operations: { eventId, command, argv, worktree, status, recordedAt, startedAt, endedAt, exitCode, durationMs, errorMessage?, recovery?, undoable, undoReason?, redoable }[] }; detail: { eventId, operation } ; export: { file, entries, records }; import: { importedDir, entries, records }"
+        "schema": "list/undoable/redoable: { count, operations: { eventId, command, argv, worktree, status, recordedAt, startedAt, endedAt, exitCode, durationMs, errorMessage?, recovery?, undoable, undoReason?, redoable }[] }; detail: { eventId, operation }"
       },
       "examples": [
         "journal",
         "journal 123",
         "journal undoable",
-        "journal redoable",
-        "journal export -o journal.zip",
-        "journal import -i journal.zip"
+        "journal redoable"
       ],
       "arguments": [
         {
           "name": "op|eventId",
-          "summary": "Journal verb (list, undoable, redoable, export, import) or a specific event ID. Omit for list."
+          "summary": "Journal query (undoable, redoable) or a specific event ID. Omit for list."
         }
       ],
       "aliases": [],
-      "description": "Inspect, export, or import the local journal operation history.",
+      "description": "Inspect the local journal operation history.",
       "labeledExamples": [
         {
           "label": "Run",
           "command": "journal",
-          "explanation": "Inspect, export, or import the local journal operation history."
+          "explanation": "Inspect the local journal operation history."
         },
         {
           "label": "Example 2",
           "command": "journal 123",
-          "explanation": "Inspect, export, or import the local journal operation history."
+          "explanation": "Inspect the local journal operation history."
         },
         {
           "label": "Example 3",
           "command": "journal undoable",
-          "explanation": "Inspect, export, or import the local journal operation history."
+          "explanation": "Inspect the local journal operation history."
         },
         {
           "label": "Example 4",
           "command": "journal redoable",
-          "explanation": "Inspect, export, or import the local journal operation history."
-        },
-        {
-          "label": "Example 5",
-          "command": "journal export -o journal.zip",
-          "explanation": "Inspect, export, or import the local journal operation history."
-        },
-        {
-          "label": "Example 6",
-          "command": "journal import -i journal.zip",
-          "explanation": "Inspect, export, or import the local journal operation history."
+          "explanation": "Inspect the local journal operation history."
         }
       ],
       "criticalCases": [
-        "Inspect, export, or import the local journal operation history."
+        "Inspect the local journal operation history."
       ],
       "pitfalls": [
         "Use `sd help` for command-specific guidance."

@@ -60,7 +60,11 @@ sd config repo-defaults list -p
 sd config repo-defaults set -p <match> <key> <value>
 sd config repo-defaults unset -p <match> <key>
 sd config repo-defaults remove -p <match>
+sd config repo-defaults apply [-n]            # copy matching defaults into this workspace
 ```
+
+`apply` matches the `origin` URL and writes only missing workspace values. `init`,
+`clone`, and `connect` do not copy the defaults.
 
 ### All 21 configuration keys
 

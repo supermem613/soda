@@ -821,7 +821,7 @@ fn config_get_usage_envelope_matches_typescript() {
             "ok": false,
             "command": "config",
             "schemaVersion": 2,
-            "error": "Usage: config get <key> [-p|-e] [-g]",
+            "error": "Usage: config get <key> [-p|-e] [-s]",
         }),
         "config get usage envelope must match TypeScript"
     );

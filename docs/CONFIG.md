@@ -199,9 +199,9 @@ This differs from the TypeScript fallback.
 
 ## Profile repo defaults
 
-Profile config can define `repoDefaults` templates keyed by repository URI. During
-`sd init`, `sd clone`, and `sd connect`, matching defaults are copied into the
-new workspace config only when that workspace key is missing.
+Profile config can define `repoDefaults` templates keyed by repository URI. Run
+`sd config repo-defaults apply` in a repository to copy the matching defaults into
+its workspace config. `sd init`, `sd clone`, and `sd connect` do not copy them.
 
 Use `sd config repo-defaults` to manage these templates without editing
 `~/.sd/config.json` directly:
@@ -215,8 +215,8 @@ sd config repo-defaults apply -n
 sd config repo-defaults apply
 ```
 
-`apply` uses the current repo's remote URI, merges every matching profile
-template, and writes only missing workspace values. Existing workspace values are
+`apply` uses the URL of the `origin` remote, merges every matching profile
+template, and writes only missing workspace values as `applied`. Existing workspace values are
 reported as `skip-existing` and are never overwritten. `-n` reports
 `would-apply` and `skip-existing` records without writing workspace config.
 
@@ -242,7 +242,7 @@ reported as `skip-existing` and are never overwritten. `-n` reports
 ```
 
 Matching normalizes HTTPS, SSH, and Azure DevOps Git URLs by stripping protocol
-and trailing `.git`. A `*` matches exactly one path segment, so
+user name, port, and trailing `.git`, and it ignores case. A `*` matches exactly one path segment, so
 `github.com/supermem613/*` matches `github.com/supermem613/soda` but not deeper
 paths. All matching entries are merged in order, with later entries overriding
 earlier entries before missing values are written to the workspace.

@@ -131,7 +131,7 @@ pub struct CommandPathPolicy {
     pub family: PathPolicyFamily,
 }
 
-pub const COMMAND_PATH_POLICIES: [CommandPathPolicy; 51] = [
+pub const COMMAND_PATH_POLICIES: [CommandPathPolicy; 49] = [
     CommandPathPolicy {
         command: &["schema"],
         argument: "path",
@@ -221,16 +221,6 @@ pub const COMMAND_PATH_POLICIES: [CommandPathPolicy; 51] = [
         command: &["journal"],
         argument: "eventId",
         family: PathPolicyFamily::Identifier,
-    },
-    CommandPathPolicy {
-        command: &["journal"],
-        argument: "-o",
-        family: PathPolicyFamily::FilesystemArtifact,
-    },
-    CommandPathPolicy {
-        command: &["journal"],
-        argument: "-i",
-        family: PathPolicyFamily::FilesystemArtifact,
     },
     CommandPathPolicy {
         command: &["init"],
@@ -1067,7 +1057,7 @@ mod path_policy_tests {
 
     #[test]
     fn command_path_policy_table_matches_typescript_rows() {
-        assert_eq!(COMMAND_PATH_POLICIES.len(), 51);
+        assert_eq!(COMMAND_PATH_POLICIES.len(), 49);
         assert_eq!(COMMAND_PATH_POLICIES[0].command, ["schema"]);
         assert_eq!(COMMAND_PATH_POLICIES[0].argument, "path");
         assert_eq!(
@@ -1080,9 +1070,9 @@ mod path_policy_tests {
             COMMAND_PATH_POLICIES[8].family,
             PathPolicyFamily::Identifier
         );
-        assert_eq!(COMMAND_PATH_POLICIES[50].command, ["shelf", "delete"]);
-        assert_eq!(COMMAND_PATH_POLICIES[50].argument, "id");
-        assert_eq!(COMMAND_PATH_POLICIES[50].family, PathPolicyFamily::ShelfId);
+        assert_eq!(COMMAND_PATH_POLICIES[48].command, ["shelf", "delete"]);
+        assert_eq!(COMMAND_PATH_POLICIES[48].argument, "id");
+        assert_eq!(COMMAND_PATH_POLICIES[48].family, PathPolicyFamily::ShelfId);
     }
 
     #[test]

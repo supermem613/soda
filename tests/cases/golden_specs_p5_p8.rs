@@ -3214,6 +3214,83 @@ mod p8 {
         Ok(())
     }
 
+    /// `set` only saves a profile template. `apply` is the step that gives it an effect.
+    #[test]
+    fn p8_repo_defaults_apply_writes_only_missing_workspace_values() -> TestResult {
+        let fixture = OracleFixture::new("p8-repo-defaults")?;
+        let run = |args: &[&str], wanted: i32| -> TestResult<Value> {
+            let (code, out, err) = fixture.raw(args);
+            assert_eq!(code, wanted, "{args:?}: {out} {err}");
+            Ok(serde_json::from_str(&out)?)
+        };
+        let actions = |value: &Value| -> Vec<(String, String, String)> {
+            let text =
+                |record: &Value, name: &str| record[name].as_str().unwrap_or_default().to_owned();
+            value["data"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|record| {
+                    (
+                        text(record, "key"),
+                        text(record, "value"),
+                        text(record, "action"),
+                    )
+                })
+                .collect()
+        };
+        let apply = ["config", "repo-defaults", "apply"];
+        let preview = ["config", "repo-defaults", "apply", "-n"];
+        // The fixture starts with an origin.
+        Repository::open(&fixture.root)?.remote_delete("origin")?;
+        let no_origin = run(&apply, 1)?;
+        assert!(no_origin["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("no origin remote")));
+
+        Repository::open(&fixture.root)?.remote("origin", "git@github.com:owner/repo.git")?;
+        assert_eq!(actions(&run(&apply, 0)?), []);
+        for (pattern, key, value) in [
+            ("github.com/owner/*", "sidequest.root", "first"),
+            ("github.com/owner/*", "sidequest.setup", "off"),
+            ("https://github.com/owner/repo", "sidequest.root", "second"),
+            ("github.com/other/*", "sidequest.sparse", "docs"),
+        ] {
+            run(
+                &["config", "repo-defaults", "set", "-p", pattern, key, value],
+                0,
+            )?;
+        }
+        run(&["config", "set", "sidequest.setup", "auto"], 0)?;
+        let config = fixture.root.join(".sd").join("config.json");
+        let before = fs::read(&config)?;
+        let rows = |action: &str| {
+            [
+                ("sidequest.root", "second", action),
+                ("sidequest.setup", "off", "skip-existing"),
+            ]
+            .map(|(key, value, action)| (key.to_owned(), value.to_owned(), action.to_owned()))
+        };
+        assert_eq!(actions(&run(&preview, 0)?), rows("would-apply"));
+        assert_eq!(fs::read(&config)?, before, "preview must not write");
+        assert_eq!(actions(&run(&apply, 0)?), rows("applied"));
+        let read = |key: &str| run(&["config", "get", key, "-e"], 0);
+        assert_eq!(read("sidequest.root")?["data"][0]["value"], "second");
+        assert_eq!(read("sidequest.setup")?["data"][0]["value"], "auto");
+        let applied = fs::read(&config)?;
+        assert_eq!(actions(&run(&apply, 0)?), rows("skip-existing"));
+        assert_eq!(
+            fs::read(&config)?,
+            applied,
+            "a repeated apply must not write"
+        );
+
+        // `-n` must never let another operation write.
+        run(&["config", "set", "sidequest.setup", "off", "-n"], 1)?;
+        assert_eq!(fs::read(&config)?, applied);
+        Ok(())
+    }
+
     /// Every command must refuse a switch that the catalog does not publish. Before 1.29.0 some
     /// parsers took it as a name, so `sd init -j` created a directory.
     #[test]
