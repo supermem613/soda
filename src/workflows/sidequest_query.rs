@@ -6,20 +6,22 @@ use serde_json::{json, Map, Value};
 
 use crate::git_engine::GitRepository;
 use crate::sidequest_registry::{
-    mutate_global_sidequests, read_global_sidequests, SidequestEntry, SidequestRegistry,
-    SidequestStoreError,
+    read_global_sidequests, try_mutate_global_sidequests, SidequestEntry, SidequestMutateError,
+    SidequestRegistry, SidequestStoreError,
 };
 
 #[derive(Debug)]
 pub enum SidequestQueryError {
     Invalid(String),
+    /// The arguments are correct, but the stored metadata does not match an `-i` pair.
+    Conflict(String),
     Registry(SidequestStoreError),
 }
 
 impl fmt::Display for SidequestQueryError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let message = match self {
-            Self::Invalid(message) => message.clone(),
+            Self::Invalid(message) | Self::Conflict(message) => message.clone(),
             Self::Registry(error) => error.to_string(),
         };
         formatter.write_str(message.strip_prefix("soda: ").unwrap_or(&message))
@@ -159,6 +161,7 @@ fn update_sidequest_metadata(
         })?;
     let mut set = Vec::new();
     let mut unset = Vec::new();
+    let mut expected = Vec::new();
     let mut clear = false;
     let mut index = 1;
 
@@ -177,6 +180,10 @@ fn update_sidequest_metadata(
                 }
                 unset.push(key.to_owned());
             }
+            "-i" => {
+                let value = next_flag_value(args, &mut index, "-i")?;
+                expected.push(parse_assignment(value)?);
+            }
             "-x" => clear = true,
             flag => {
                 return Err(SidequestQueryError::Invalid(format!(
@@ -193,11 +200,21 @@ fn update_sidequest_metadata(
         ));
     }
 
-    let mut next_metadata = None;
-    mutate_global_sidequests(home_dir, |registry| {
-        let Some(entry) = registry.sidequests.get_mut(name) else {
-            return;
-        };
+    // INVARIANT: The check and the write use one registry lock, so no other writer can come between.
+    let next_metadata = try_mutate_global_sidequests(home_dir, |registry| {
+        let entry = registry
+            .sidequests
+            .get_mut(name)
+            .ok_or_else(|| no_such_sidequest(name))?;
+        for (key, wanted) in &expected {
+            let current = entry.metadata.as_ref().and_then(|pairs| pairs.get(key));
+            if current != Some(wanted) {
+                let current = current.map_or("not set".to_owned(), |value| format!("\"{value}\""));
+                return Err(SidequestQueryError::Conflict(format!(
+                    "metadata {key} is {current}, not \"{wanted}\". Nothing was changed. Read the current value with sd sidequest list."
+                )));
+            }
+        }
         let mut metadata = entry.metadata.take().unwrap_or_default();
         if clear {
             metadata.clear();
@@ -208,17 +225,18 @@ fn update_sidequest_metadata(
         for key in &unset {
             metadata.remove(key);
         }
-        next_metadata = metadata_value(&metadata);
+        let next_metadata = metadata_value(&metadata);
         entry.metadata = if metadata.is_empty() {
             None
         } else {
             Some(metadata)
         };
+        Ok(next_metadata)
+    })
+    .map_err(|error| match error {
+        SidequestMutateError::Store(store) => SidequestQueryError::Registry(store),
+        SidequestMutateError::Rejected(rejected) => rejected,
     })?;
-
-    if next_metadata.is_none() && !entry_exists(home_dir, name)? {
-        return Err(no_such_sidequest(name));
-    }
 
     Ok(json!({
         "name": name,
@@ -712,12 +730,6 @@ fn find_entry<'a>(
     entries.get(name).ok_or_else(|| no_such_sidequest(name))
 }
 
-fn entry_exists(home_dir: &Path, name: &str) -> Result<bool, SidequestQueryError> {
-    Ok(read_global_sidequests(home_dir)?
-        .sidequests
-        .contains_key(name))
-}
-
 fn no_such_sidequest(name: &str) -> SidequestQueryError {
     SidequestQueryError::Invalid(format!("no such sidequest {name}"))
 }
@@ -736,6 +748,7 @@ fn metadata_value(metadata: &BTreeMap<String, String>) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sidequest_registry::mutate_global_sidequests;
     use crate::test_support::Required;
     use std::fs;
     use std::path::PathBuf;
@@ -986,6 +999,43 @@ mod tests {
                 .metadata
                 .is_none()
         );
+    }
+
+    #[test]
+    fn metadata_guard_writes_only_when_every_pair_matches() {
+        let home = temp_home("metadata-guard");
+        write_sample(&home);
+        let metadata = |extra: &[&str]| {
+            let args: Vec<_> = ["metadata", "alpha"]
+                .iter()
+                .chain(extra)
+                .map(|value| (*value).to_owned())
+                .collect();
+            run(&args, None, &home)
+        };
+        let stored = || {
+            read_global_sidequests(&home).required("read").sidequests["alpha"]
+                .metadata
+                .clone()
+                .unwrap_or_default()
+        };
+        metadata(&["-p", "run.ref=old", "-p", "run.host=claude"]).required("seed");
+        let seeded = stored();
+        for guard in [
+            &["-p", "run.ref=new", "-i", "run.ref=other"][..],
+            &["-p", "run.ref=new", "-i", "run.missing=old"],
+            &["-x", "-i", "run.ref=old", "-i", "run.host=codex"],
+        ] {
+            let error = metadata(guard).expect_err("a stale guard must refuse the write");
+            assert!(
+                matches!(error, SidequestQueryError::Conflict(_)),
+                "{error:?}"
+            );
+            assert_eq!(stored(), seeded, "{guard:?}");
+        }
+        let updated = metadata(&["-p", "run.ref=new", "-i", "run.ref=old"]).required("match");
+        assert_eq!(updated["metadata"]["run.ref"], "new");
+        assert_eq!(stored()["run.ref"], "new");
     }
 
     #[test]

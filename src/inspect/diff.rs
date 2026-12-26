@@ -114,6 +114,9 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, DiffError> {
     if let Some(range) = parse_revision_range(args)? {
         return render_committed_range(&range, requested_root, projection);
     }
+    if let Some((stream, selectors)) = parse_stream_selector(args)? {
+        return render_stream_diff(stream, &selectors, requested_root, projection);
+    }
     if let Some(path) = parse_dpk_path(args)? {
         let value = dpk_diff::render(&path, requested_root).map_err(|error| match error {
             dpk_diff::DpkDiffError::Invalid(message) => DiffError::Invalid(message),
@@ -286,6 +289,63 @@ fn parse_revision_range(args: &[String]) -> Result<Option<RevisionRange>, DiffEr
         tip,
         selectors,
     }))
+}
+
+fn parse_stream_selector(args: &[String]) -> Result<Option<(&str, Vec<String>)>, DiffError> {
+    let (options, terminated) = match args.iter().position(|argument| argument == "--") {
+        Some(index) => (&args[..index], &args[index + 1..]),
+        None => (args, &[][..]),
+    };
+    if !options.iter().any(|argument| argument == "-s") {
+        return Ok(None);
+    }
+    let mut stream = None;
+    let mut selectors = Vec::new();
+    let mut options = options.iter();
+    while let Some(argument) = options.next() {
+        if argument == "-s" && stream.is_none() {
+            let name = options
+                .next()
+                .filter(|name| !name.is_empty() && !name.starts_with('-'))
+                .ok_or_else(|| DiffError::Invalid("-s requires a stream name or .".to_owned()))?;
+            stream = Some(name.as_str());
+        } else if argument.starts_with('-') {
+            return Err(DiffError::Invalid(
+                "-s accepts one stream and cannot be combined with -c or -p".to_owned(),
+            ));
+        } else {
+            selectors.push(argument.clone());
+        }
+    }
+    selectors.extend(terminated.iter().cloned());
+    Ok(stream.map(|stream| (stream, selectors)))
+}
+
+fn render_stream_diff(
+    stream: &str,
+    selectors: &[String],
+    requested_root: &Path,
+    projection: DiffProjection,
+) -> Result<Value, DiffError> {
+    let discovered = GitRepository::discover(requested_root)
+        .map_err(|error| DiffError::Failed(error.to_string()))?;
+    let home_dir =
+        crate::config::platform_home_dir().map_err(|error| DiffError::Failed(error.to_string()))?;
+    let range =
+        crate::history::stream_range(&discovered, &home_dir, stream).map_err(
+            |error| match error {
+                crate::history::HistoryError::Invalid(message) => DiffError::Invalid(message),
+                error => DiffError::Failed(error.to_string()),
+            },
+        )?;
+    render_commit_pair(
+        &discovered,
+        (range.base, range.tip),
+        Some(&range.name),
+        selectors,
+        requested_root,
+        projection,
+    )
 }
 
 fn render_worktree_diff(
@@ -598,6 +658,7 @@ enum CommittedDiffMode<'a> {
     Range {
         base: &'a str,
         selectors: &'a [String],
+        stream: Option<&'a str>,
     },
 }
 
@@ -615,16 +676,34 @@ fn render_committed_range(
     let tip = discovered.resolve_commitish(tip_name).map_err(|error| {
         DiffError::Invalid(format!("cannot resolve revision {tip_name}: {error}"))
     })?;
-    let entries = discovered
+    render_commit_pair(
+        &discovered,
+        (base, tip),
+        None,
+        &range.selectors,
+        requested_root,
+        projection,
+    )
+}
+
+fn render_commit_pair(
+    repository: &GitRepository,
+    (base, tip): (Oid, Oid),
+    stream: Option<&str>,
+    requested_selectors: &[String],
+    requested_root: &Path,
+    projection: DiffProjection,
+) -> Result<Value, DiffError> {
+    let entries = repository
         .diff_commits(base, tip)
         .map_err(|error| DiffError::Failed(error.to_string()))?;
-    let base_paths = committed_blob_paths(&discovered, base)?;
-    let tip_paths = committed_blob_paths(&discovered, tip)?;
+    let base_paths = committed_blob_paths(repository, base)?;
+    let tip_paths = committed_blob_paths(repository, tip)?;
     let mut selectors = Vec::new();
-    for selector in &range.selectors {
+    for selector in requested_selectors {
         let pattern = range_selector_pattern(
             selector,
-            &discovered,
+            repository,
             requested_root,
             &base_paths,
             &tip_paths,
@@ -636,12 +715,13 @@ fn render_committed_range(
     let base_name = base.to_string();
     let tip_name = tip.to_string();
     render_committed_entries(
-        &discovered,
+        repository,
         entries,
         &tip_name,
         CommittedDiffMode::Range {
             base: &base_name,
             selectors: &selectors,
+            stream,
         },
         projection,
     )
@@ -753,6 +833,14 @@ fn render_committed_entries(
             "readOnly": true,
         })],
     };
+    if let CommittedDiffMode::Range {
+        stream: Some(stream),
+        ..
+    } = &mode
+    {
+        records[0]["previewKind"] = json!("stream");
+        records[0]["previewStream"] = json!(stream);
+    }
     for (record_index, entry) in entries.iter().enumerate() {
         let path = entry_key(entry);
         let selected = match &mode {

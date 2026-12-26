@@ -61,7 +61,8 @@ sd sidequest metadata <name> -x                                           # clea
 sd sidequest list
 ```
 
-`-i <k=v>` performs a compare-and-swap check before writing.
+`-i <k=v>` writes only if the key already has that value. If the value is different
+or the key is not set, the command fails and changes nothing.
 
 Resume same session when possible (host-specific):
 

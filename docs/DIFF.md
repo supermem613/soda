@@ -233,6 +233,14 @@ can narrow the range. Exact paths, recursive `dir/...` selectors, and
 wildcards follow the existing path rules. `.` and `...` resolve from the
 invocation directory.
 
+`-s <name>` shows all committed work of a stream, from its base to its tip. Use `.`
+for the current stream. The base of a sidequest is its fork point from the origin.
+The base of another named stream is its merge base with the default stream. The base
+of `default` is its upstream, and the command fails if there is no upstream. The meta
+record has `previewKind: "stream"` and `previewStream`. A path narrows the result.
+`-s` cannot be combined with `-c`, `-r`, or `-p`. Pending changes do not enter the
+result, so use `sd diff` for them.
+
 `-p <file.dpk>` reads a portable pack directly and reports the change it
 carries, reconstructing each file's unified diff from the pack's original and
 changed content facets. It is read-only and never touches the working tree or a
@@ -254,6 +262,7 @@ supported selectors are:
 - pending path diffs (`sd diff <path>`);
 - changelists or commits (`sd diff -c <cl|sha>`);
 - committed ranges (`sd diff -r <a> -t <b>`);
+- streams (`sd diff -s <name>`);
 - portable packs (`sd diff -p <file.dpk>`).
 
 Examples:

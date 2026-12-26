@@ -1796,6 +1796,62 @@ fn p3_diff_path_preserves_split_chunk_ownership_and_readonly_snapshot() -> TestR
     Ok(())
 }
 
+/// The help and the sidequest receipts tell the user to run `sd diff -s <name>`.
+#[test]
+fn p3_diff_stream_shows_committed_work_from_base_to_tip() -> TestResult {
+    let fixture = GoldenFixture::new(&[("tracked.txt", "one\n"), ("same.txt", "same\n")])?;
+    fixture.sd_json(&["init"])?;
+    fixture.sd_json(&["stream", "create", "topic"])?;
+    for (path, text) in [("tracked.txt", "two\n"), ("added.txt", "new\n")] {
+        fixture.write(path, text)?;
+        fixture.sd_json(&["status"])?;
+        fixture.sd_json(&["submit", "-d", path])?;
+    }
+    fixture.write("same.txt", "pending\n")?;
+    fixture.sd_json(&["status"])?;
+
+    let paths = |records: &Value| -> Vec<String> {
+        records
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|record| record["kind"] == "file")
+            .filter_map(|record| record["path"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let before = P3Snapshot::capture(&fixture)?;
+    let named = fixture.sd_json(&["diff", "-s", "topic"])?;
+    assert_eq!(paths(&named), ["added.txt", "tracked.txt"]);
+    assert_eq!(named[0]["previewKind"], "stream");
+    assert_eq!(named[0]["previewStream"], "topic");
+    // File records carry the render time, so compare the range and the paths.
+    let current = fixture.sd_json(&["diff", "-s", "."])?;
+    assert_eq!(current[0], named[0]);
+    assert_eq!(paths(&current), paths(&named));
+    let narrowed = fixture.sd_json(&["diff", "-s", "topic", "-v", "stat", "--", "tracked.txt"])?;
+    assert_eq!(paths(&narrowed), ["tracked.txt"]);
+    for (args, reason) in [
+        (&["diff", "-s", "absent"][..], "unknown stream absent"),
+        (&["diff", "-s", "default"], "has no base"),
+        (&["diff", "-s"], "requires a stream name"),
+        (
+            &["diff", "-s", "topic", "-c", "default"],
+            "cannot be combined",
+        ),
+        (
+            &["diff", "-s", "topic", "-p", "x.dpk"],
+            "cannot be combined",
+        ),
+        (&["diff", "-s", "topic", "-r", "HEAD"], "cannot be combined"),
+    ] {
+        let (code, stdout, stderr) = fixture.sd_raw(args);
+        assert_eq!(code, 1, "{args:?}: {stdout}");
+        assert!(stdout.contains(reason), "{args:?}: {stdout} {stderr}");
+    }
+    before.check_unchanged(&P3Snapshot::capture(&fixture)?, &fixture)?;
+    Ok(())
+}
+
 #[test]
 fn p3_live_watch_tracks_pending_ownership_metadata() {
     use soda_rs::review_live_watch::{

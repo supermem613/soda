@@ -17,7 +17,6 @@ use crate::review_conflict_chunks::{chunks_of, ConflictChunk};
 use crate::review_records::VdiffRecord;
 use crate::review_source::{ResolvedReviewSource, ReviewSourceKind};
 use crate::sidecar::{self, OpenedFile, PendingState};
-use crate::sidequest_registry;
 use crate::workspace::{
     classify_workspace_file, default_pending_state, normalize_workspace_path,
     normalize_workspace_path_preserving_case, DEFAULT_CHANGELIST,
@@ -1194,26 +1193,15 @@ impl ReviewProviders {
             return Ok(None);
         }
 
-        let registry = sidequest_registry::read_global_sidequests(&self.options.home_dir)
-            .map_err(|error| ReviewProviderError::Failed(error.to_string()))?;
-        if let Some(entry) = registry
-            .sidequests
-            .values()
-            .find(|entry| entry.stream == stream_name && entry.state != "orphaned")
+        if let Some(base) = crate::history::sidequest_stream_base(
+            repository,
+            &self.options.home_dir,
+            stream_name,
+            tip,
+        )
+        .map_err(|error| ReviewProviderError::Failed(error.to_string()))?
         {
-            if !entry.origin_ref.is_empty() {
-                if let Ok(origin_tip) = repository.resolve_commitish(&entry.origin_ref) {
-                    if let Ok(base) = repository.merge_base(origin_tip, tip) {
-                        return Ok(Some(base));
-                    }
-                }
-            }
-            if !entry.base_sha.is_empty() {
-                return repository
-                    .resolve_commitish(&entry.base_sha)
-                    .map(Some)
-                    .map_err(|error| ReviewProviderError::Failed(error.to_string()));
-            }
+            return Ok(Some(base));
         }
 
         let parsed = self.read_streams_json()?;

@@ -2158,12 +2158,12 @@
         {
           "label": "Example 4",
           "command": "diff -s feature-x",
-          "explanation": "Diff opened files against have-revision."
+          "explanation": "Show all committed work of a stream, from its base to its tip."
         },
         {
           "label": "Example 5",
           "command": "diff -s .",
-          "explanation": "Diff opened files against have-revision."
+          "explanation": "Show all committed work of a stream, from its base to its tip."
         },
         {
           "label": "Example 6",
@@ -6082,7 +6082,7 @@
         "documented": false
       },
       "examples": [
-        "help edit"
+        "help submit"
       ],
       "arguments": [
         {
@@ -6095,7 +6095,7 @@
       "labeledExamples": [
         {
           "label": "Run",
-          "command": "help edit",
+          "command": "help submit",
           "explanation": "Show help for a command or topic."
         }
       ],
