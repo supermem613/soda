@@ -170,16 +170,7 @@ fn ancestry_locked(
             "{opened} opened file(s) block merge ancestry"
         )));
     }
-    if !context
-        .repository
-        .worktree_status()
-        .map_err(|error| MergeError::Failed(error.to_string()))?
-        .is_empty()
-    {
-        return Err(MergeError::Failed(
-            "dirty worktree blocks merge ancestry".to_owned(),
-        ));
-    }
+    refuse_worktree_changes(context, None, "merge ancestry")?;
 
     let (remote, branch) = source.split_once('/').ok_or_else(|| {
         MergeError::Invalid(
@@ -613,6 +604,24 @@ where
     }
 }
 
+fn refuse_worktree_changes(
+    context: &WorkspaceContext,
+    incoming: Option<Oid>,
+    operation: &str,
+) -> Result<(), MergeError> {
+    let changes = context
+        .repository
+        .changes_blocking_update(incoming)
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    if changes.is_empty() {
+        return Ok(());
+    }
+    Err(MergeError::Failed(format!(
+        "dirty worktree blocks {operation}: {}",
+        changes.join(", ")
+    )))
+}
+
 fn start_locked(
     context: &WorkspaceContext,
     source: &str,
@@ -662,15 +671,7 @@ fn start_locked(
                 "{opened} opened file(s) block named stream merge"
             )));
         }
-        let status = context
-            .repository
-            .worktree_status()
-            .map_err(|error| MergeError::Failed(error.to_string()))?;
-        if !status.is_empty() {
-            return Err(MergeError::Failed(
-                "dirty worktree blocks named stream merge".to_owned(),
-            ));
-        }
+        refuse_worktree_changes(context, None, "named stream merge")?;
     }
 
     let streams = read_streams(&paths)?;
@@ -700,7 +701,14 @@ fn start_locked(
     }
 
     let current_ref = format!("{STREAM_REF_PREFIX}{current}");
-    let source_ref = format!("{STREAM_REF_PREFIX}{source}");
+    let source_ref = if source == DEFAULT_STREAM {
+        let branch = streams.default_branch.as_deref().ok_or_else(|| {
+            MergeError::Failed("the default stream has no recorded local branch".to_owned())
+        })?;
+        format!("refs/heads/{branch}")
+    } else {
+        format!("{STREAM_REF_PREFIX}{source}")
+    };
     let current_target = direct_reference_target(&context.repository, &current_ref, current)?;
     let source_target = direct_reference_target(&context.repository, &source_ref, source)?;
     let head = context
@@ -721,6 +729,10 @@ fn start_locked(
         .map_err(|error| MergeError::Failed(error.to_string()))?
     {
         return Ok(status("ahead", current, source, 0));
+    }
+
+    if !force {
+        refuse_worktree_changes(context, Some(source_target), "named stream merge")?;
     }
 
     let base = context
@@ -747,7 +759,13 @@ fn start_locked(
             .collect(),
         resolution_paths: Vec::new(),
         target_ref: current_ref,
-        source_stream: Some(source.to_owned()),
+        // WHY: Recovery reads a value that starts with `refs/` as a full reference. The default
+        // stream is a branch and has no stream reference.
+        source_stream: Some(if source == DEFAULT_STREAM {
+            source_ref.clone()
+        } else {
+            source.to_owned()
+        }),
         touched_paths: result.touched_paths.clone(),
         created_at: timestamp.clone(),
         sidequest_name: None,

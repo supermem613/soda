@@ -207,6 +207,7 @@ pub(super) fn rebase_unbound_stream(
         base,
         action,
     } = request;
+    refuse_nested_repository_overwrite(context, base)?;
     let carried = capture_carried_worktree(context, pending)?;
     let paths = WorkspacePaths::new(context.store.workspace_root());
     let conflict_path = paths.conflicts_path(&context.worktree);
@@ -415,6 +416,27 @@ pub(super) fn rebase_unbound_stream(
     )
 }
 
+/// The rebase writes files without the checkout guard, so it needs its own nested-repository check.
+pub(super) fn refuse_nested_repository_overwrite(
+    context: &WorkspaceContext,
+    incoming: Oid,
+) -> Result<(), RemoteSyncError> {
+    let blocked = context
+        .repository
+        .changes_blocking_update(Some(incoming))
+        .map_err(git_error)?
+        .into_iter()
+        .filter(|path| crate::git_engine::is_nested_repository_entry(path))
+        .collect::<Vec<_>>();
+    if blocked.is_empty() {
+        return Ok(());
+    }
+    Err(RemoteSyncError::Failed(format!(
+        "incoming files would overwrite a separate Git repository: {}",
+        blocked.join(", ")
+    )))
+}
+
 pub(super) fn capture_carried_worktree(
     context: &WorkspaceContext,
     pending: &PendingState,
@@ -422,7 +444,7 @@ pub(super) fn capture_carried_worktree(
     crate::snapshot::assert_native_ownership_supported(pending).map_err(RemoteSyncError::Failed)?;
     let mut carried = Vec::new();
     for entry in context.repository.worktree_status().map_err(git_error)? {
-        if entry.ignored {
+        if entry.ignored || crate::git_engine::is_nested_repository_entry(&entry.path) {
             continue;
         }
         if entry.conflicted {
@@ -1486,7 +1508,7 @@ pub(super) fn merge_remote(
     context.repository.with_index_transaction(|| {
         context
             .repository
-            .ensure_clean_worktree_for_checkout()
+            .ensure_clean_worktree_for_checkout(theirs)
             .map_err(git_error)?;
         let transaction = MergeTransaction {
             version: 2,
@@ -1647,16 +1669,12 @@ pub(super) fn refuse_dirty_worktree(context: &WorkspaceContext) -> Result<(), Re
             repository.worktree_status().map_err(git_error)?
         }
     };
-    let dirty = worktree_entries
-        .into_iter()
-        .filter(|entry| {
-            entry.path != ".sd"
-                && !entry.path.starts_with(".sd/")
-                && !entry.path.starts_with(".sd\\")
-        })
-        .filter(|entry| entry.conflicted || !entry.staged.is_empty() || !entry.worktree.is_empty())
-        .map(|entry| entry.path)
-        .collect::<Vec<_>>();
+    // WHY: The incoming commit is not known before the fetch. The checkout checks nested
+    // repositories against it.
+    let dirty = context
+        .repository
+        .blocking_paths(worktree_entries, None)
+        .map_err(git_error)?;
     if dirty.is_empty() {
         Ok(())
     } else {

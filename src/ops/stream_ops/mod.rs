@@ -216,15 +216,15 @@ fn run_compact(
             "{opened} opened file(s) block stream compact"
         )));
     }
-    if !context
+    let changes = context
         .repository
-        .worktree_status()
-        .map_err(|error| StreamOpsError::Failed(error.to_string()))?
-        .is_empty()
-    {
-        return Err(StreamOpsError::Failed(
-            "dirty worktree blocks stream compact".to_owned(),
-        ));
+        .changes_blocking_update(None)
+        .map_err(|error| StreamOpsError::Failed(error.to_string()))?;
+    if !changes.is_empty() {
+        return Err(StreamOpsError::Failed(format!(
+            "dirty worktree blocks stream compact: {}",
+            changes.join(", ")
+        )));
     }
 
     let (mut state, state_path) = load_streams(context, timestamp)?;

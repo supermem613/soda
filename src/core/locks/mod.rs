@@ -1467,7 +1467,7 @@ impl<E: fmt::Display> fmt::Display for GuardedError<E> {
         match self {
             Self::Acquire(error) => error.fmt(formatter),
             Self::Release(error) => error.fmt(formatter),
-            Self::Operation(error) => write!(formatter, "guarded operation failed: {error}"),
+            Self::Operation(error) => error.fmt(formatter),
             Self::Compromised(error) => error.fmt(formatter),
         }
     }

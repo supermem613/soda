@@ -545,6 +545,104 @@ pub(crate) fn record_submitted_head(
     Ok(())
 }
 
+/// The current named stream, as unsubmit needs it.
+pub(crate) struct UnsubmitStream {
+    pub name: String,
+    pub reference: String,
+    /// The bound remote branch, or the local default branch when the stream has no binding.
+    pub upstream: Option<String>,
+}
+
+/// Returns `None` when the current stream is not a named stream.
+pub(crate) fn unsubmit_stream(
+    paths: &WorkspacePaths,
+    worktree: &str,
+    repository: &GitRepository,
+) -> Result<Option<UnsubmitStream>, StreamError> {
+    let Some(state) =
+        read_streams_state_file(&paths.streams_path()).map_err(StreamError::Failed)?
+    else {
+        return Ok(None);
+    };
+    let name = current_stream(&state, worktree)?;
+    if name == DEFAULT_STREAM {
+        return Ok(None);
+    }
+    let entry = state
+        .streams
+        .get(name)
+        .ok_or_else(|| StreamError::Failed(format!("no such current stream {name}")))?;
+    let head = current_head(repository)?;
+    let target = reference_target(&named_reference(repository, name)?, name)?;
+    let tip = entry.tip.clone().unwrap_or_else(|| target.to_string());
+    if target != head || tip != head.to_string() {
+        return Err(StreamError::Failed(format!(
+            "stream {name} reference or recorded tip does not match HEAD"
+        )));
+    }
+    let upstream = match (&entry.remote, &entry.remote_branch) {
+        (Some(remote), Some(branch)) => Some(format!("refs/remotes/{remote}/{branch}")),
+        _ => state
+            .default_branch
+            .as_ref()
+            .map(|branch| format!("refs/heads/{branch}")),
+    };
+    Ok(Some(UnsubmitStream {
+        name: name.to_owned(),
+        reference: named_ref(name),
+        upstream,
+    }))
+}
+
+/// Moves the detached HEAD and the recorded tip after unsubmit moves the stream reference.
+/// INVARIANT: Each write accepts the old or the new commit, so unsubmit can repeat this step
+/// after an interruption.
+pub(crate) fn record_unsubmitted_head(
+    paths: &WorkspacePaths,
+    worktree: &str,
+    repository: &GitRepository,
+    name: &str,
+    (old_head, new_head): (Oid, Oid),
+) -> Result<(), StreamError> {
+    let path = paths.streams_path();
+    let mut state = read_streams_state_file(&path)
+        .map_err(StreamError::Failed)?
+        .ok_or_else(|| StreamError::Failed("named stream state is missing".to_owned()))?;
+    let current = current_stream(&state, worktree)?;
+    if current != name {
+        return Err(StreamError::Failed(format!(
+            "current stream is {current}, but the unsubmit belongs to {name}"
+        )));
+    }
+    let entry = state
+        .streams
+        .get_mut(name)
+        .ok_or_else(|| StreamError::Failed(format!("no such stream {name}")))?;
+    let expected = [old_head.to_string(), new_head.to_string()];
+    if entry
+        .tip
+        .as_ref()
+        .is_some_and(|tip| !expected.contains(tip))
+    {
+        return Err(StreamError::Failed(format!(
+            "stream {name} recorded tip changed before unsubmit completed"
+        )));
+    }
+    let head = current_head(repository)?;
+    if head != new_head {
+        if head != old_head {
+            return Err(StreamError::Failed(format!(
+                "HEAD changed before stream {name} unsubmit completed"
+            )));
+        }
+        repository
+            .set_head_detached(new_head)
+            .map_err(|error| StreamError::Failed(error.to_string()))?;
+    }
+    entry.tip = Some(new_head.to_string());
+    write_streams_state_file(&path, &state).map_err(StreamError::Failed)
+}
+
 pub(crate) fn record_rebased_head(
     context: &WorkspaceContext,
     timestamp: &str,
@@ -1011,11 +1109,12 @@ fn refuse_opened_switch(
     }
     let changes = context
         .repository
-        .worktree_status()
+        .changes_blocking_update(Some(target))
         .map_err(|error| StreamError::Failed(error.to_string()))?;
-    if changes.iter().any(|entry| !entry.ignored) {
+    if !changes.is_empty() {
         return Err(StreamError::Failed(format!(
-            "uncommitted changes would be left behind switching to {name}"
+            "uncommitted changes would be left behind switching to {name}: {}",
+            changes.join(", ")
         )));
     }
     Ok(())
@@ -1588,7 +1687,7 @@ mod tests {
                 .required_err("dirty different-tip switch must refuse");
             assert_eq!(
                 error.to_string(),
-                "uncommitted changes would be left behind switching to feature"
+                "uncommitted changes would be left behind switching to feature: file.txt"
             );
             assert_eq!(
                 fs::read(fixture.path.join("file.txt")).required("preserved bytes"),

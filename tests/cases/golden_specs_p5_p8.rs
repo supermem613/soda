@@ -699,59 +699,248 @@ mod p5 {
         Ok(())
     }
 
-    /// Commands that change the worktree stop beside an untracked nested repository, because
-    /// incoming files could overwrite its files. The status message tells the user to ignore it,
-    /// so the same commands must work after that.
+    fn run_ok(fixture: &OracleFixture, args: &[&str]) -> TestResult<Value> {
+        let (code, stdout, stderr) = fixture.raw(args);
+        assert_eq!(code, 0, "{args:?}: {stdout}{stderr}");
+        Ok(serde_json::from_str(&stdout)?)
+    }
+
+    fn run_refused(fixture: &OracleFixture, args: &[&str], reason: &str) {
+        let (code, stdout, _) = fixture.raw(args);
+        assert_ne!(code, 0, "{args:?}: {stdout}");
+        assert!(stdout.contains(reason), "{args:?}: {stdout}");
+        assert!(!stdout.contains("guarded operation"), "{args:?}: {stdout}");
+    }
+
+    fn submit_file(fixture: &OracleFixture, path: &str, text: &str) -> TestResult {
+        let full = fixture.root.join(path);
+        fs::create_dir_all(full.parent().ok_or("fixture file has no parent")?)?;
+        fs::write(full, text)?;
+        run_ok(fixture, &["submit", "-d", path])?;
+        Ok(())
+    }
+
+    fn write_nested_repository(root: &Path) -> TestResult {
+        Repository::init(root.join("nested"))?;
+        fs::write(root.join("nested/own.txt"), "own\n")?;
+        Ok(())
+    }
+
+    fn require_nested_repository(root: &Path, label: &str) -> TestResult {
+        let own = fs::read_to_string(root.join("nested/own.txt"))?;
+        assert_eq!(own, "own\n", "{label}");
+        Repository::open(root.join("nested"))?;
+        Ok(())
+    }
+
+    /// An untracked nested repository must stop an update only when the update would write to it.
     #[test]
     fn p5_pull_keeps_an_untracked_nested_repository() -> TestResult {
-        // Each stream kind supports only one of these two commands.
-        for (stream, other, reason) in [
-            (None, &["unsubmit"][..], "nested/"),
-            (Some("topic"), &["merge", "source"], "dirty worktree"),
-        ] {
-            for (ignored, incoming) in [
-                (false, "incoming.txt"),
-                (false, "nested/own.txt"),
-                (true, "incoming.txt"),
+        for stream in [None, Some("topic")] {
+            for (incoming, allowed) in [
+                ("incoming.txt", true),
+                ("nested/own.txt", false),
+                ("NESTED/other.txt", false),
+                ("nested", false),
             ] {
-                let label = format!("{stream:?} ignored={ignored} {incoming}");
-                let fixture = OracleFixture::new("p5-pull-nested")?;
-                let run = |args: &[&str]| -> TestResult {
-                    let (code, stdout, stderr) = fixture.raw(args);
-                    assert_eq!(code, 0, "{label}: {stdout}{stderr}");
-                    Ok(())
-                };
-                run(&["pull"])?;
-                if let Some(stream) = stream {
-                    run(&["stream", "create", "source"])?;
-                    run(&["stream", "create", stream])?;
-                }
-                fs::write(fixture.root.join("local.txt"), "local\n")?;
-                run(&["submit", "-d", "local"])?;
-                publish_remote_file(&fixture, incoming)?;
-                Repository::init(fixture.root.join("nested"))?;
-                fs::write(fixture.root.join("nested/own.txt"), "own\n")?;
-                if ignored {
-                    let exclude = fixture.root.join(".git/info/exclude");
-                    fs::create_dir_all(fixture.root.join(".git/info"))?;
-                    fs::write(exclude, ".sd/\nnested/\n")?;
-                    run(&["pull"])?;
-                    assert!(fixture.root.join("incoming.txt").is_file(), "{label}");
-                    fs::write(fixture.root.join("last.txt"), "last\n")?;
-                    run(&["submit", "-d", "last"])?;
-                    run(other)?;
-                } else {
-                    for (args, reason) in [(&["pull"][..], "nested/"), (other, reason)] {
-                        let (code, stdout, _) = fixture.raw(args);
-                        assert_ne!(code, 0, "{label} {args:?}: {stdout}");
-                        assert!(stdout.contains(reason), "{label} {args:?}: {stdout}");
+                for diverged in [false, true] {
+                    let label = format!("{stream:?} {incoming} diverged={diverged}");
+                    let fixture = OracleFixture::new("p5-pull-nested")?;
+                    run_ok(&fixture, &["pull"])?;
+                    if let Some(stream) = stream {
+                        run_ok(&fixture, &["stream", "create", stream])?;
                     }
-                    assert!(!fixture.root.join("incoming.txt").exists(), "{label}");
+                    if diverged {
+                        submit_file(&fixture, "local.txt", "local\n")?;
+                    }
+                    publish_remote_file(&fixture, incoming)?;
+                    write_nested_repository(&fixture.root)?;
+                    if allowed {
+                        run_ok(&fixture, &["pull"])?;
+                        assert!(fixture.root.join(incoming).is_file(), "{label}");
+                    } else {
+                        run_refused(&fixture, &["pull"], "nested/");
+                    }
+                    require_nested_repository(&fixture.root, &label)?;
                 }
-                let own = fs::read_to_string(fixture.root.join("nested/own.txt"))?;
-                assert_eq!(own, "own\n", "{label}");
-                Repository::open(fixture.root.join("nested"))?;
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn p5_stream_commands_work_beside_a_nested_repository() -> TestResult {
+        for (path, allowed) in [("source.txt", true), ("nested/own.txt", false)] {
+            let fixture = OracleFixture::new("p5-streams-nested")?;
+            run_ok(&fixture, &["stream", "create", "source"])?;
+            submit_file(&fixture, path, "source\n")?;
+            run_ok(&fixture, &["stream", "switch", "default"])?;
+            run_ok(&fixture, &["stream", "create", "topic"])?;
+            submit_file(&fixture, "topic.txt", "topic\n")?;
+            submit_file(&fixture, "last.txt", "last\n")?;
+            let _ = fs::remove_dir(fixture.root.join("nested"));
+            write_nested_repository(&fixture.root)?;
+
+            let undone = run_ok(&fixture, &["unsubmit"])?;
+            let changelist = undone["data"]["changelist"].as_str().ok_or("changelist")?;
+            run_refused(&fixture, &["merge", "source"], "opened file(s)");
+            run_ok(&fixture, &["submit", "-c", changelist, "-d", "last"])?;
+            if allowed {
+                run_ok(&fixture, &["stream", "switch", "source"])?;
+                run_ok(&fixture, &["stream", "switch", "topic"])?;
+                run_ok(&fixture, &["merge", "source"])?;
+                run_ok(&fixture, &["continue"])?;
+                assert!(fixture.root.join(path).is_file());
+            } else {
+                run_refused(&fixture, &["stream", "switch", "source"], "nested/");
+                run_refused(&fixture, &["merge", "source"], "nested/");
+            }
+            require_nested_repository(&fixture.root, path)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn p5_sidequest_finish_keeps_a_nested_repository_in_the_origin() -> TestResult {
+        for (path, allowed) in [("side.txt", true), ("nested/own.txt", false)] {
+            let fixture = OracleFixture::new("p5-finish-nested")?;
+            let started = run_ok(&fixture, &["sidequest", "start", "side"])?;
+            let side = started["data"][0]["path"]
+                .as_str()
+                .ok_or_else(|| format!("sidequest path: {started}"))?;
+            let side = Path::new(side);
+            let file = side.join(path);
+            fs::create_dir_all(file.parent().ok_or("sidequest file has no parent")?)?;
+            fs::write(file, "side\n")?;
+            let (code, stdout, stderr) =
+                run_in_process_cli(side, &fixture.home, ["submit", "-d", "side"]);
+            assert_eq!(code, 0, "{stdout}{stderr}");
+            write_nested_repository(&fixture.root)?;
+            let finish = ["sidequest", "finish", "side", "-d", "done"];
+            if allowed {
+                run_ok(&fixture, &finish)?;
+                assert!(fixture.root.join(path).is_file());
+            } else {
+                run_refused(&fixture, &finish, "nested/");
+            }
+            require_nested_repository(&fixture.root, path)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn p5_merge_accepts_the_default_stream() -> TestResult {
+        let fixture = OracleFixture::new("p5-merge-default")?;
+        run_ok(&fixture, &["stream", "create", "topic"])?;
+        submit_file(&fixture, "topic.txt", "topic\n")?;
+        run_ok(&fixture, &["stream", "switch", "default"])?;
+        submit_file(&fixture, "main.txt", "main\n")?;
+        run_ok(&fixture, &["stream", "switch", "topic"])?;
+        run_ok(&fixture, &["merge", "default"])?;
+        run_ok(&fixture, &["continue"])?;
+        assert!(fixture.root.join("main.txt").is_file());
+        let repository = Repository::open(&fixture.root)?;
+        let head = repository.head()?.peel_to_commit()?;
+        let main = repository.find_reference("refs/heads/main")?.target();
+        assert_eq!(Some(head.parent_id(1)?), main);
+        assert_eq!(
+            run_ok(&fixture, &["merge", "default"])?["data"][0]["status"],
+            "ahead"
+        );
+        Ok(())
+    }
+
+    fn stream_heads(fixture: &OracleFixture) -> TestResult<[String; 3]> {
+        let repository = Repository::open(&fixture.root)?;
+        assert!(repository.head_detached()?);
+        let head = repository.head()?.target().ok_or("detached HEAD")?;
+        let reference = repository.find_reference("refs/sd/streams/topic")?;
+        let reference = reference.target().ok_or("stream reference")?;
+        let state: Value = serde_json::from_str(&fs::read_to_string(fixture.root.join(STREAMS))?)?;
+        let tip = state["streams"]["topic"]["tip"]
+            .as_str()
+            .unwrap_or_default();
+        Ok([head.to_string(), reference.to_string(), tip.to_owned()])
+    }
+
+    #[test]
+    fn p5_unsubmit_works_on_a_named_stream() -> TestResult {
+        let fixture = OracleFixture::new("p5-unsubmit-named")?;
+        run_ok(&fixture, &["stream", "create", "topic"])?;
+        let base = stream_heads(&fixture)?;
+        submit_file(&fixture, "one.txt", "one\n")?;
+        let one = stream_heads(&fixture)?;
+        submit_file(&fixture, "two.txt", "two\n")?;
+        let result = run_ok(&fixture, &["unsubmit"])?;
+        assert_eq!(stream_heads(&fixture)?, one);
+        assert_eq!(result["data"]["reopened"]["total"], 1);
+        let changelist = result["data"]["changelist"].as_str().ok_or("changelist")?;
+        run_ok(&fixture, &["submit", "-c", changelist, "-d", "again"])?;
+        assert_ne!(stream_heads(&fixture)?, one);
+
+        let preview = run_ok(&fixture, &["unsubmit", "-a", "-n"])?;
+        assert_eq!(preview["data"]["removedCommits"], 2);
+        run_ok(&fixture, &["unsubmit", "-a"])?;
+        assert_eq!(stream_heads(&fixture)?, base);
+        for path in ["one.txt", "two.txt"] {
+            assert!(fixture.root.join(path).is_file(), "{path}");
+        }
+        Ok(())
+    }
+
+    /// A stop between the reference, HEAD, and stream-tip writes must be recoverable.
+    #[test]
+    fn p5_unsubmit_resumes_on_a_named_stream_after_each_partial_write() -> TestResult {
+        for moved in 0..=3 {
+            let fixture = OracleFixture::new("p5-unsubmit-resume")?;
+            run_ok(&fixture, &["stream", "create", "topic"])?;
+            let parent = stream_heads(&fixture)?;
+            submit_file(&fixture, "one.txt", "one\n")?;
+            let old = stream_heads(&fixture)?;
+            let repository = Repository::open(&fixture.root)?;
+            let old_oid = git2::Oid::from_str(&old[0])?;
+            let parent_oid = git2::Oid::from_str(&parent[0])?;
+            let blob = repository
+                .find_commit(old_oid)?
+                .tree()?
+                .get_name("one.txt")
+                .ok_or("submitted file")?
+                .id();
+            let operation = Uuid::new_v4().to_string();
+            let recovery = format!("refs/sd/recovery/unsubmit/{operation}");
+            repository.reference(&recovery, old_oid, false, "test")?;
+            let transaction = serde_json::json!({
+                "version": 1, "operationId": operation,
+                "targetRef": "refs/sd/streams/topic", "stream": "topic",
+                "oldTip": old[0], "parent": parent[0],
+                "expected": [{
+                    "path": "one.txt", "action": "add", "oldBlob": blob.to_string(),
+                    "parentBlob": null, "type": "text",
+                }],
+                "changelist": format!("unsubmit-{operation}"),
+                "recoveryRef": recovery, "phase": "prepared",
+                "createdAt": "1700000000", "updatedAt": "1700000000",
+            });
+            if moved > 0 {
+                repository.reference("refs/sd/streams/topic", parent_oid, true, "test")?;
+            }
+            if moved > 1 {
+                repository.set_head_detached(parent_oid)?;
+            }
+            if moved > 2 {
+                let path = fixture.root.join(STREAMS);
+                let mut state: Value = serde_json::from_str(&fs::read_to_string(&path)?)?;
+                state["streams"]["topic"]["tip"] = serde_json::json!(parent[0]);
+                fs::write(path, state.to_string())?;
+            }
+            let path = fixture
+                .root
+                .join(".sd/worktrees/main/unsubmit-transaction.json");
+            fs::write(path, transaction.to_string())?;
+            run_ok(&fixture, &["unsubmit"])?;
+            assert_eq!(stream_heads(&fixture)?, parent, "moved={moved}");
+            let opened = run_ok(&fixture, &["opened"])?;
+            assert!(opened.to_string().contains("one.txt"), "{opened}");
         }
         Ok(())
     }

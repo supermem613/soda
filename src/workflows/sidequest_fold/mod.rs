@@ -943,8 +943,19 @@ fn ensure_origin_fold_is_clean(
 }
 
 fn paths_collide(left: &str, right: &str) -> bool {
-    let left = left.replace('\\', "/");
-    let right = right.replace('\\', "/");
+    // WHY: Git lists a nested repository as `dir/`. The slash would hide a collision with its files.
+    // Windows and macOS write `Dir/a` into `dir/`.
+    let normalize = |path: &str| {
+        let path = path.replace('\\', "/");
+        let path = path.trim_end_matches('/');
+        if cfg!(any(windows, target_os = "macos")) {
+            path.to_lowercase()
+        } else {
+            path.to_owned()
+        }
+    };
+    let left = normalize(left);
+    let right = normalize(right);
     left == right
         || left.starts_with(&(right.clone() + "/"))
         || right.starts_with(&(left.clone() + "/"))

@@ -540,6 +540,7 @@ a commit, inspect the destination and retry only the push.
   `sd submit` finalizes a 2-parent commit. Merging through a branch also still
   works: publish stream B to its branch `b`, switch to stream A, then `sd pull b`
   to integrate B's commits into A through the union engine.
+  Use `sd merge default` to merge the local default branch.
 
 `sd pull <branch>` refuses if the current worktree has opened files (the same
 guard as a stream switch): submit or revert first, so an integrate never strands

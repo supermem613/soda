@@ -68,7 +68,7 @@ Soda tracks multiple named, stackable changelists over one working tree with chu
 | `sd remove [-u] [-n] [-c <cl>] <path...>` | Remove tracked files from disk and tracking, or keep local bytes (`-u`, ignore rule required) until submit. |
 | `sd chunk -c <cl> <file:start-end>` | Assign changed line ranges of a file to a changelist. |
 | `sd submit [files...] [-c <cl>] [-d "<msg>"] [-T <file\|->] [-0] [-x] [-i] [-p] [-s <oid>] [-e <oid\|none>] [-b <remote>/<branch>] [-E <id>]` | Positional paths use opened-file selectors. `-T` reads literal paths. `-p` also pushes. With `-p`, use `-s` for the expected parent, `-e` for the remote tip, `-b` for the binding, and `-E` for the inspected push destination. With `-p -s`, Soda publishes only the new commit if its paths match the selection and none remain open. |
-| `sd unsubmit` | Reopen the last local submit, or the verified unpublished range, back into a pending changelist. |
+| `sd unsubmit` | Reopen the last local submit, or the verified unpublished range, back into a pending changelist. Works on the default stream and on named streams. |
 | `sd reword` | Reword a pending changelist description or rewrite the current `HEAD` commit message. |
 | `sd revert [paths...]` | Discard pending changes (`-c <cl>` / `-a`) or revert a submitted change into a new pending changelist. |
 | `sd rewind <selectors@rev>` | Rewind tracked files to a past revision while leaving `HEAD` unmoved. |

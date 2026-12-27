@@ -47,6 +47,12 @@ struct UnsubmitContext {
     worktree: String,
 }
 
+/// `stream` is set only for a named stream, which has a detached HEAD.
+struct UnsubmitTarget {
+    reference: String,
+    stream: Option<crate::stream::UnsubmitStream>,
+}
+
 #[derive(Debug)]
 struct RangePlan {
     base: Oid,
@@ -167,20 +173,29 @@ fn run_locked(
         UnsubmitTransactionState::Complete | UnsubmitTransactionState::Missing => {}
     }
 
-    if repository.info().detached {
-        return Err(UnsubmitError::Failed(
-            "cannot unsubmit detached HEAD outside a named Soda stream".to_owned(),
-        ));
-    }
+    let stream = if repository.info().detached {
+        let stream =
+            crate::stream::unsubmit_stream(&context.workspace, &context.worktree, repository)
+                .map_err(|error| UnsubmitError::Failed(error.to_string()))?;
+        Some(stream.ok_or_else(|| {
+            UnsubmitError::Failed(
+                "cannot unsubmit detached HEAD outside a named Soda stream".to_owned(),
+            )
+        })?)
+    } else {
+        None
+    };
     if repository.info().state != crate::git_engine::RepositoryState::Clean {
         return Err(UnsubmitError::Failed(
             "a repository operation is in progress; unsubmit is blocked".to_owned(),
         ));
     }
-    let target_ref =
-        repository.info().head_name.clone().ok_or_else(|| {
+    let target_ref = match &stream {
+        Some(stream) => stream.reference.clone(),
+        None => repository.info().head_name.clone().ok_or_else(|| {
             UnsubmitError::Failed("cannot identify the active branch ref".to_owned())
-        })?;
+        })?,
+    };
     // Target ref is only known after inspecting HEAD under the Worktree lock.
     // Acquiring RepoRef here preserves strict ascending scope order.
     let ref_lock = locks::LockResource::repo_ref(context.workspace.root(), &target_ref);
@@ -193,7 +208,10 @@ fn run_locked(
             mode,
             dry_run,
             &transaction_path,
-            target_ref,
+            UnsubmitTarget {
+                reference: target_ref,
+                stream,
+            },
         )
     })
     .map_err(|error: GuardedError<UnsubmitError>| UnsubmitError::Failed(error.to_string()))
@@ -206,8 +224,13 @@ fn run_locked_for_ref(
     mode: UnsubmitMode,
     dry_run: bool,
     transaction_path: &Path,
-    target_ref: String,
+    target: UnsubmitTarget,
 ) -> Result<Value, UnsubmitError> {
+    let UnsubmitTarget {
+        reference: target_ref,
+        stream,
+    } = target;
+    let stream_name = stream.as_ref().map(|stream| stream.name.clone());
     let old_tip = repository.head_commit().map_err(git_error)?;
     let active_target = repository
         .resolve_reference(&target_ref)
@@ -243,7 +266,8 @@ fn run_locked_for_ref(
                 .as_deref()
                 .or(entry.old_path.as_deref())
                 .unwrap_or_default();
-            !is_workspace_artifact(path)
+            // Unsubmit writes no worktree files, so a nested repository is safe.
+            !is_workspace_artifact(path) && !crate::git_engine::is_nested_repository_entry(path)
         })
         .collect::<Vec<_>>();
     if let Some(entry) = dirty.first() {
@@ -258,7 +282,7 @@ fn run_locked_for_ref(
     }
 
     if mode == UnsubmitMode::Range {
-        let plan = prepare_range_plan(repository, old_tip)?;
+        let plan = prepare_range_plan(repository, old_tip, stream.as_ref())?;
         let operation_id = Uuid::new_v4().to_string();
         if dry_run {
             return Ok(range_result(&plan, &operation_id, true, None, None));
@@ -274,7 +298,7 @@ fn run_locked_for_ref(
             mode: Some(mode),
             operation_id,
             target_ref,
-            stream: None,
+            stream: stream_name,
             old_tip: old_tip.to_string(),
             parent: None,
             base: Some(plan.base.to_string()),
@@ -327,7 +351,7 @@ fn run_locked_for_ref(
         mode: None,
         operation_id,
         target_ref,
-        stream: None,
+        stream: stream_name,
         old_tip: old_tip.to_string(),
         parent: Some(parent.to_string()),
         base: None,
@@ -346,17 +370,19 @@ fn run_locked_for_ref(
 fn prepare_range_plan(
     repository: &GitRepository,
     old_tip: Oid,
+    stream: Option<&crate::stream::UnsubmitStream>,
 ) -> Result<RangePlan, UnsubmitError> {
     let _sample = crate::perf::sample("unsubmit:plan");
-    let upstream = repository
-        .upstream_reference()
-        .map_err(git_error)?
-        .ok_or_else(|| {
-            UnsubmitError::Failed(
-                "cannot unsubmit range because the active branch has no authoritative upstream"
-                    .to_owned(),
-            )
-        })?;
+    let upstream = match stream {
+        Some(stream) => stream.upstream.clone(),
+        None => repository.upstream_reference().map_err(git_error)?,
+    }
+    .ok_or_else(|| {
+        UnsubmitError::Failed(
+            "cannot unsubmit range because the active branch has no authoritative upstream"
+                .to_owned(),
+        )
+    })?;
     if let Some(remote_branch) = upstream.strip_prefix("refs/remotes/") {
         let (remote_name, branch_name) = remote_branch.split_once('/').ok_or_else(|| {
             UnsubmitError::Failed(format!(
@@ -483,6 +509,16 @@ fn resume_transaction(
                     transaction.target_ref
                 )));
             }
+        }
+        if let Some(name) = transaction.stream.as_deref() {
+            crate::stream::record_unsubmitted_head(
+                &context.workspace,
+                &context.worktree,
+                repository,
+                name,
+                (old_tip, parent),
+            )
+            .map_err(|error| UnsubmitError::Failed(error.to_string()))?;
         }
         transaction.phase = TransactionPhase::RefMoved;
         transaction.updated_at = current_timestamp()?;
@@ -676,6 +712,7 @@ fn assert_worktree_matches_old_tip(
     }
     for entry in repository.worktree_status().map_err(git_error)? {
         if is_workspace_artifact(&entry.path)
+            || crate::git_engine::is_nested_repository_entry(&entry.path)
             || transaction
                 .expected
                 .iter()

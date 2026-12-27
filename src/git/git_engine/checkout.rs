@@ -923,21 +923,12 @@ impl GitRepository {
         Ok(())
     }
 
-    pub(crate) fn ensure_clean_worktree_for_checkout(&self) -> Result<(), GitRepositoryError> {
-        let dirty = self
-            .worktree_status_for_checkout_admission()?
-            .into_iter()
-            .filter(|entry| {
-                !entry.ignored
-                    && entry.path != ".sd"
-                    && !entry.path.starts_with(".sd/")
-                    && !entry.path.starts_with(".sd\\")
-            })
-            .filter(|entry| {
-                entry.conflicted || !entry.staged.is_empty() || !entry.worktree.is_empty()
-            })
-            .map(|entry| entry.path)
-            .collect::<Vec<_>>();
+    pub(crate) fn ensure_clean_worktree_for_checkout(
+        &self,
+        target: Oid,
+    ) -> Result<(), GitRepositoryError> {
+        let entries = self.worktree_status_for_checkout_admission()?;
+        let dirty = self.blocking_paths(entries, Some(target))?;
         if dirty.is_empty() {
             Ok(())
         } else {
@@ -1621,7 +1612,7 @@ impl GitRepository {
         let mut materialized_worktree = false;
         let index_publish = self.with_index_transaction(|| {
             // WHY: Validates clean-filter admission and dirty worktree state in one pass.
-            self.ensure_clean_worktree_for_checkout()?;
+            self.ensure_clean_worktree_for_checkout(target)?;
             self.materialize_checkout_locked(target, Path::new(""), Some(target), None, true)?;
             materialized_worktree = true;
             Ok::<(), GitRepositoryError>(())

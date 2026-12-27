@@ -206,6 +206,29 @@ impl<'a> WorktreeStatusNormalizer<'a> {
     }
 }
 
+/// Matches names without letter case, because Windows and macOS write `Name/a` into `name/`.
+fn tree_occupies(
+    repository: &Repository,
+    tree: &git2::Tree<'_>,
+    parts: &[String],
+) -> Result<bool, git2::Error> {
+    let Some((first, rest)) = parts.split_first() else {
+        return Ok(true);
+    };
+    for entry in tree {
+        if String::from_utf8_lossy(entry.name_bytes()).to_lowercase() != *first {
+            continue;
+        }
+        if rest.is_empty() || entry.kind() != Some(git2::ObjectType::Tree) {
+            return Ok(true);
+        }
+        if tree_occupies(repository, &repository.find_tree(entry.id())?, rest)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl GitRepository {
     pub fn worktree_status(&self) -> Result<Vec<WorktreeEntry>, GitRepositoryError> {
         self.worktree_status_with_normalization(true)
@@ -378,6 +401,63 @@ impl GitRepository {
     ) -> Result<Vec<WorktreeEntry>, GitRepositoryError> {
         let raw_entries = self.raw_worktree_status_entries()?;
         self.normalize_raw_worktree_status(raw_entries, normalize, false)
+    }
+
+    /// Returns the paths that must stop a command from replacing the worktree with `incoming`.
+    /// An untracked nested repository counts only when `incoming` would write to its directory.
+    /// Pass `None` for a command that writes no worktree files.
+    pub(crate) fn changes_blocking_update(
+        &self,
+        incoming: Option<Oid>,
+    ) -> Result<Vec<String>, GitRepositoryError> {
+        self.blocking_paths(self.worktree_status()?, incoming)
+    }
+
+    pub(crate) fn blocking_paths(
+        &self,
+        entries: Vec<WorktreeEntry>,
+        incoming: Option<Oid>,
+    ) -> Result<Vec<String>, GitRepositoryError> {
+        let mut paths = Vec::new();
+        for entry in entries {
+            let sidecar = entry.path == ".sd"
+                || entry.path.starts_with(".sd/")
+                || entry.path.starts_with(".sd\\");
+            let changed =
+                entry.conflicted || !entry.staged.is_empty() || !entry.worktree.is_empty();
+            if entry.ignored || sidecar || !changed {
+                continue;
+            }
+            if super::is_nested_repository_entry(&entry.path)
+                && !incoming
+                    .map(|commit| self.commit_occupies_directory(commit, &entry.path))
+                    .transpose()?
+                    .unwrap_or(false)
+            {
+                continue;
+            }
+            paths.push(entry.path);
+        }
+        Ok(paths)
+    }
+
+    fn commit_occupies_directory(
+        &self,
+        commit: Oid,
+        directory: &str,
+    ) -> Result<bool, GitRepositoryError> {
+        let tree = self
+            ._repository
+            .find_commit(commit)
+            .and_then(|commit| commit.tree())
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let parts = directory
+            .trim_end_matches('/')
+            .split('/')
+            .map(str::to_lowercase)
+            .collect::<Vec<_>>();
+        tree_occupies(&self._repository, &tree, &parts)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))
     }
 
     pub(super) fn worktree_status_for_checkout_admission(

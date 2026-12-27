@@ -1893,6 +1893,12 @@ fn p2_nested_repositories_do_not_stop_work_on_other_files() -> TestResult {
     fixture.sd_json(&["materialize", "tracked.txt", "-c", "default"])?;
     fixture.sd_json(&["change", "all"])?;
     fixture.sd_json(&["assign", "-c", "all", "."])?;
+    let (code, stdout, _) = fixture.sd_raw(&["assign", "-c", "all", "plain/inner/own.txt"]);
+    assert_ne!(code, 0, "{stdout}");
+    assert!(
+        stdout.contains("plain/inner/ is a separate Git repository"),
+        "{stdout}"
+    );
     let status = fixture.sd_json(&["status"])?;
     assert_eq!(paths(&status["files"]), expected);
     fixture.sd_json(&["submit", "-c", "all", "-d", "work"])?;

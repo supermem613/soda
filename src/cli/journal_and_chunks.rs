@@ -1047,6 +1047,24 @@ pub(super) fn auto_open_for_assign<'repo>(
     Ok(())
 }
 
+fn uninspectable_path_error(
+    context: &WorkspaceContext,
+    requested_path: &str,
+    error: &git2::Error,
+) -> CliCommandError {
+    let nested = Path::new(requested_path)
+        .ancestors()
+        .filter(|ancestor| !ancestor.as_os_str().is_empty())
+        .find(|ancestor| context.repo_root.join(ancestor).join(".git").exists());
+    CliCommandError::Failed(match nested {
+        Some(nested) => format!(
+            "cannot open {requested_path}: {}/ is a separate Git repository",
+            nested.display().to_string().replace('\\', "/")
+        ),
+        None => format!("could not inspect {requested_path}: {error}"),
+    })
+}
+
 fn prepare_auto_open_for_assign<'repo>(
     context: &'repo WorkspaceContext,
     snapshot: &mut Option<AssignStatusSnapshot>,
@@ -1056,16 +1074,54 @@ fn prepare_auto_open_for_assign<'repo>(
     timestamp: &str,
 ) -> Result<(Option<OpenedFile>, Option<String>), CliCommandError> {
     let requested_normalized = normalize_workspace_path(requested_path);
-    let (status, canonical_requested, moved_from, native_move) = if let Some(snap) =
-        snapshot.as_ref()
-    {
-        if let Some(entry) = snap.entries.get(&requested_normalized) {
-            (
-                entry.status,
-                entry.canonical_path.clone(),
-                entry.moved_from.clone(),
-                snap.native_moves.get(&requested_normalized).cloned(),
-            )
+    let (status, canonical_requested, moved_from, native_move) =
+        if let Some(snap) = snapshot.as_ref() {
+            if let Some(entry) = snap.entries.get(&requested_normalized) {
+                (
+                    entry.status,
+                    entry.canonical_path.clone(),
+                    entry.moved_from.clone(),
+                    snap.native_moves.get(&requested_normalized).cloned(),
+                )
+            } else {
+                #[cfg(test)]
+                record_test_assign_status_file();
+                let status_file_status = context
+                    .repository
+                    .native_repository()
+                    .status_file(Path::new(requested_path))
+                    .map_err(|error| uninspectable_path_error(context, requested_path, &error))?;
+                if status_file_status.is_empty() {
+                    return Ok((None, None));
+                }
+                if status_file_status.intersects(Status::WT_NEW | Status::INDEX_NEW)
+                    && repo_may_have_deleted_tracked_files(may_have_deleted_tracked, context)
+                {
+                    let snap = ensure_assign_status_snapshot(snapshot, context)?;
+                    if let Some(entry) = snap.entries.get(&requested_normalized) {
+                        (
+                            entry.status,
+                            entry.canonical_path.clone(),
+                            entry.moved_from.clone(),
+                            snap.native_moves.get(&requested_normalized).cloned(),
+                        )
+                    } else {
+                        (
+                            status_file_status,
+                            normalize_workspace_path_preserving_case(requested_path),
+                            None,
+                            snap.native_moves.get(&requested_normalized).cloned(),
+                        )
+                    }
+                } else {
+                    (
+                        status_file_status,
+                        normalize_workspace_path_preserving_case(requested_path),
+                        None,
+                        snap.native_moves.get(&requested_normalized).cloned(),
+                    )
+                }
+            }
         } else {
             #[cfg(test)]
             record_test_assign_status_file();
@@ -1073,9 +1129,7 @@ fn prepare_auto_open_for_assign<'repo>(
                 .repository
                 .native_repository()
                 .status_file(Path::new(requested_path))
-                .map_err(|error| {
-                    CliCommandError::Failed(format!("could not inspect {requested_path}: {error}"))
-                })?;
+                .map_err(|error| uninspectable_path_error(context, requested_path, &error))?;
             if status_file_status.is_empty() {
                 return Ok((None, None));
             }
@@ -1103,51 +1157,10 @@ fn prepare_auto_open_for_assign<'repo>(
                     status_file_status,
                     normalize_workspace_path_preserving_case(requested_path),
                     None,
-                    snap.native_moves.get(&requested_normalized).cloned(),
-                )
-            }
-        }
-    } else {
-        #[cfg(test)]
-        record_test_assign_status_file();
-        let status_file_status = context
-            .repository
-            .native_repository()
-            .status_file(Path::new(requested_path))
-            .map_err(|error| {
-                CliCommandError::Failed(format!("could not inspect {requested_path}: {error}"))
-            })?;
-        if status_file_status.is_empty() {
-            return Ok((None, None));
-        }
-        if status_file_status.intersects(Status::WT_NEW | Status::INDEX_NEW)
-            && repo_may_have_deleted_tracked_files(may_have_deleted_tracked, context)
-        {
-            let snap = ensure_assign_status_snapshot(snapshot, context)?;
-            if let Some(entry) = snap.entries.get(&requested_normalized) {
-                (
-                    entry.status,
-                    entry.canonical_path.clone(),
-                    entry.moved_from.clone(),
-                    snap.native_moves.get(&requested_normalized).cloned(),
-                )
-            } else {
-                (
-                    status_file_status,
-                    normalize_workspace_path_preserving_case(requested_path),
                     None,
-                    snap.native_moves.get(&requested_normalized).cloned(),
                 )
             }
-        } else {
-            (
-                status_file_status,
-                normalize_workspace_path_preserving_case(requested_path),
-                None,
-                None,
-            )
-        }
-    };
+        };
     let action = if status.intersects(Status::INDEX_RENAMED | Status::WT_RENAMED) {
         "move"
     } else if status.intersects(Status::INDEX_NEW | Status::WT_NEW) {

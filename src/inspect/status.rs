@@ -724,7 +724,7 @@ fn read_native_files(
         }
         if crate::git_engine::is_nested_repository_entry(&path) {
             diagnostics.push(format!(
-                "{path} is a separate Git repository. Soda does not track its files. Pull, merge, and unsubmit stop until .gitignore lists it."
+                "{path} is a separate Git repository. Soda does not track its files. Add it to .gitignore to hide this message."
             ));
             continue;
         }

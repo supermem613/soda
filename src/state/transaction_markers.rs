@@ -452,12 +452,13 @@ pub(crate) fn validate_unsubmit_transaction(
     parent: Oid,
 ) -> Result<(), String> {
     validate_unsubmit_transaction_shape(transaction)?;
-    if transaction.stream.is_some() {
+    let named = transaction.stream.is_some();
+    if named && !repository.info().detached {
         return Err(
-            "named-stream unsubmit recovery is not implemented in this native slice".to_owned(),
+            "unsubmit transaction belongs to a named stream, but HEAD is on a branch".to_owned(),
         );
     }
-    if repository.info().detached {
+    if !named && repository.info().detached {
         return Err(
             "cannot resume unsubmit on detached HEAD outside a named Soda stream".to_owned(),
         );
@@ -467,17 +468,22 @@ pub(crate) fn validate_unsubmit_transaction(
             "a repository operation is in progress; unsubmit recovery is blocked".to_owned(),
         );
     }
-    let target_ref = repository
-        .info()
-        .head_name
-        .clone()
-        .ok_or_else(|| "cannot identify the active branch ref".to_owned())?;
-    if target_ref != transaction.target_ref {
-        return Err(format!(
-            "unsubmit transaction targets {}, but HEAD is on {target_ref}",
-            transaction.target_ref
-        ));
+    if !named {
+        let target_ref = repository
+            .info()
+            .head_name
+            .clone()
+            .ok_or_else(|| "cannot identify the active branch ref".to_owned())?;
+        if target_ref != transaction.target_ref {
+            return Err(format!(
+                "unsubmit transaction targets {}, but HEAD is on {target_ref}",
+                transaction.target_ref
+            ));
+        }
     }
+    // WHY: A named stream moves its reference before its detached HEAD, so an interruption can
+    // leave them on different commits. A branch reference moves HEAD with it.
+    let between_writes = named && transaction.phase == TransactionPhase::Prepared;
     let head = repository
         .head_commit()
         .map_err(|error| error.to_string())?;
@@ -487,7 +493,7 @@ pub(crate) fn validate_unsubmit_transaction(
         .target;
     if !matches!(active_target, Some(target) if target == old_tip || target == parent)
         || !matches!(head, current if current == old_tip || current == parent)
-        || active_target != Some(head)
+        || (active_target != Some(head) && !between_writes)
     {
         return Err(format!(
             "unsubmit transaction target {} drifted from {} or {}",
@@ -577,7 +583,12 @@ pub(crate) fn validate_unsubmit_transaction_shape(
 ) -> Result<(), String> {
     if transaction.operation_id.trim().is_empty()
         || transaction.target_ref.trim().is_empty()
-        || !transaction.target_ref.starts_with("refs/heads/")
+        || !match transaction.stream.as_deref() {
+            Some(name) => {
+                !name.is_empty() && transaction.target_ref == format!("{STREAM_REF_PREFIX}{name}")
+            }
+            None => transaction.target_ref.starts_with("refs/heads/"),
+        }
         || transaction.recovery_ref.trim().is_empty()
         || !transaction
             .recovery_ref

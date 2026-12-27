@@ -682,11 +682,10 @@ fn force_pull_locked(
                 .update_reference_no_deref(&stash_ref, stash, None)
                 .map_err(git_error)?;
         }
-        if repository
-            .worktree_status()
+        if !repository
+            .changes_blocking_update(Some(theirs))
             .map_err(git_error)?
-            .iter()
-            .any(|entry| !entry.ignored)
+            .is_empty()
         {
             return Err(RemoteSyncError::Failed(
                 "local work remains after backup; force pull stopped before replacement".to_owned(),

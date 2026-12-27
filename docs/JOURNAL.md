@@ -125,6 +125,11 @@ Unsubmit recovery records have two compatible versions:
   merge-containing ranges, proves every removed commit is unpublished, and
   preserves the aggregate base-to-tip tree delta.
 
+On a named stream, both versions record the stream name and target
+`refs/sd/streams/<name>`. Resume then also moves the detached HEAD and the
+stream tip in `streams.json`. For `-a`, the base comes from the bound remote
+branch, or from the local default branch when the stream has no binding.
+
 The v2 transaction accepts no positional base or long alias. Its dry-run form is
 exactly `sd unsubmit -a -n`; `-n` requires `-a`. The transaction's
 `changelist` is nullable only when the expected aggregate delta is empty. A
