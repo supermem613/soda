@@ -47,10 +47,7 @@ impl Fixture {
         conflicted: bool,
         mode: i32,
     ) -> TestResult<(Self, MergeFixture)> {
-        let root = std::env::current_dir()?
-            .join(".sd")
-            .join("relay-56f3-fixtures")
-            .join(Uuid::new_v4().to_string());
+        let root = std::env::temp_dir().join(format!("soda-relay-56f3-{}", Uuid::new_v4()));
         fs::create_dir_all(&root)?;
         let home = root.join("home");
         fs::create_dir_all(&home)?;
