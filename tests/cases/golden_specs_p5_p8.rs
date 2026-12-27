@@ -3291,6 +3291,198 @@ mod p8 {
         Ok(())
     }
 
+    /// Calls for the published switches that no help example uses. Each switch must be in an
+    /// example or in this list, so a switch with no code cannot be published.
+    const SWITCH_CALLS: &[&str] = &[
+        "repair -p",
+        "opened -a",
+        "move -f tracked.txt moved.txt",
+        "revert -c default",
+        "revert -f tracked.txt",
+        "assign -c default -d text tracked.txt",
+        "assign -c default -x -i -T paths.txt -0",
+        "resolve tracked.txt -r base",
+        "merge -f topic",
+        "stream bind origin/main -k",
+        "stream compact -t 100 -f",
+        "diff -c default",
+        "tdiff -c HEAD",
+        "tdiff ... -m 1",
+        "submit -c default -d text",
+        "submit -d text -x -i -T paths.txt -0",
+        "submit -n -p -T paths.txt -e none -s none -b main -d text",
+        "submit -p -T paths.txt -A token -E id -d text",
+        "push -s HEAD -E id",
+        "status -s",
+        "config list -e",
+        "journal -m 1 -s 2025-01-01T00:00:00Z -v submit -t ok",
+        "sync -R origin -f",
+        "rewind -f tracked.txt@HEAD",
+        "filelog -m 1 tracked.txt",
+        "sidequest start other -l quests -s off",
+        "sidequest metadata other -u key",
+        "sidequest finish other -d text",
+    ];
+
+    /// `update` replaces the installed binary from the network. `vdiff` opens a window, and the
+    /// window tests cover it.
+    const NOT_RUN: &[&str] = &["update", "vdiff"];
+
+    /// Splits an example into arguments. A comment in parentheses or a pipe ends the command.
+    fn example_args(example: &str) -> Vec<String> {
+        let mut args = Vec::new();
+        let mut current = String::new();
+        let mut quote = None;
+        for character in example.chars() {
+            match (quote, character) {
+                (Some(open), _) if open == character => quote = None,
+                (None, '\'' | '"') => quote = Some(character),
+                (None, ' ') => {
+                    if !current.is_empty() {
+                        args.push(std::mem::take(&mut current));
+                    }
+                }
+                (None, '(' | '|') if current.is_empty() => return args,
+                _ => current.push(character),
+            }
+        }
+        if !current.is_empty() {
+            args.push(current);
+        }
+        args
+    }
+
+    /// An example can fail because its file or stream does not exist. It must not fail because
+    /// the command does not know its own documented form.
+    fn has_no_code(output: &str) -> bool {
+        let output = output.to_lowercase();
+        output.contains("\"soda: usage:")
+            || output.contains("\"usage:")
+            || output.contains("unexpected argument")
+            || output.split("unknown ").skip(1).any(|rest| {
+                let mut words = rest.split(|character: char| !character.is_ascii_alphabetic());
+                // Some messages name the command first, for example "unknown metadata flag".
+                words.by_ref().take(5).any(|word| {
+                    matches!(
+                        word,
+                        "switch"
+                            | "flag"
+                            | "option"
+                            | "argument"
+                            | "operation"
+                            | "command"
+                            | "subcommand"
+                            | "topic"
+                    )
+                })
+            })
+    }
+
+    #[test]
+    fn p8_no_code_rule_finds_the_known_cases() {
+        for output in [
+            r#"{"error":"soda: usage: diff [<path>...]"}"#,
+            r#"{"error":"soda: unknown metadata flag -i"}"#,
+            r#"{"error":"soda: unknown repo-defaults operation \"apply\"."}"#,
+            r#"{"error":"soda: unknown 'sd sidequest' subcommand 'x'."}"#,
+            "unknown topic: edit",
+        ] {
+            assert!(has_no_code(output), "{output}");
+        }
+        for output in [
+            r#"{"error":"soda: unknown stream feature-x"}"#,
+            r#"{"error":"soda: unknown changelist <cl>"}"#,
+        ] {
+            assert!(!has_no_code(output), "{output}");
+        }
+    }
+
+    /// The help showed four features that had no code. Run each documented call to prevent that.
+    #[test]
+    fn p8_every_documented_call_and_switch_has_code() -> TestResult {
+        let fixture = OracleFixture::new("p8-documented-schema")?;
+        let (_, schema, _) = fixture.raw(&["schema"]);
+        let schema: Value = serde_json::from_str(&schema)?;
+        let mut failures = Vec::new();
+        let mut calls = 0;
+        for command in schema["commands"].as_array().expect("commands") {
+            let path = command["path"]
+                .as_array()
+                .expect("path")
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" ");
+            if NOT_RUN.contains(&path.as_str()) {
+                continue;
+            }
+            let belongs = |call: &str| {
+                call.strip_prefix(&path)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+            };
+            let strings = |value: &Value| -> Vec<String> {
+                value.as_str().map(str::to_owned).into_iter().collect()
+            };
+            let mut documented: Vec<String> = Vec::new();
+            for example in command["examples"].as_array().into_iter().flatten() {
+                documented.extend(strings(example));
+            }
+            for example in command["labeledExamples"].as_array().into_iter().flatten() {
+                documented.extend(strings(&example["command"]));
+            }
+            assert!(!documented.is_empty(), "{path} has no example");
+            documented.extend(
+                SWITCH_CALLS
+                    .iter()
+                    .filter(|call| belongs(call))
+                    .map(|call| (*call).to_owned()),
+            );
+            let mut parsed: Vec<Vec<String>> = documented
+                .iter()
+                .map(|call| example_args(call.strip_prefix("sd ").unwrap_or(call)))
+                .collect();
+            parsed.sort();
+            parsed.dedup();
+            for flag in command["input"]["flags"].as_array().into_iter().flatten() {
+                let name = flag["name"].as_str().expect("flag name");
+                // The `tdiff -i` example reads a pipe. tests/cases/review_tdiff_captured.rs runs it.
+                let piped = path == "tdiff" && name == "-i";
+                if !piped && !parsed.iter().any(|args| args.iter().any(|arg| arg == name)) {
+                    failures.push(format!("{path} {name}: no example or SWITCH_CALLS entry"));
+                }
+            }
+
+            // One example must not change the result of an example of another command.
+            let fixture = OracleFixture::new("p8-documented")?;
+            fs::write(fixture.root.join("paths.txt"), "tracked.txt\0")?;
+            for args in &mut parsed {
+                // `-T -` reads the standard input of the test program.
+                if let Some(index) = args.iter().position(|arg| arg == "-T") {
+                    args[index + 1] = "paths.txt".to_owned();
+                }
+                // The in-process CLI resolves a relative `-o` against the test program's directory,
+                // so an example would write into this repository.
+                if let Some(index) = args.iter().position(|arg| arg == "-o") {
+                    let name = args[index + 1]
+                        .rsplit(['/', '\\'])
+                        .next()
+                        .unwrap_or("output");
+                    args[index + 1] = fixture.base.join(name).to_string_lossy().into_owned();
+                }
+                let args: Vec<_> = args.iter().map(String::as_str).collect();
+                let (code, stdout, stderr) = fixture.raw(&args);
+                calls += 1;
+                let output = stdout + &stderr;
+                if code != 0 && has_no_code(&output) {
+                    failures.push(format!("sd {}: {}", args.join(" "), output.trim()));
+                }
+            }
+        }
+        assert!(calls > 200, "only {calls} calls");
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        Ok(())
+    }
+
     /// Every command must refuse a switch that the catalog does not publish. Before 1.29.0 some
     /// parsers took it as a name, so `sd init -j` created a directory.
     #[test]

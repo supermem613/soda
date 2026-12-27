@@ -68,14 +68,23 @@ pub fn init(invocation_root: &Path, args: &[String]) -> Result<Value, LifecycleE
 }
 
 pub fn connect(invocation_root: &Path, args: &[String]) -> Result<Value, LifecycleError> {
-    let repository = GitRepository::discover(invocation_root)
-        .map_err(|error| failed(format!("could not discover repository: {error}")))?;
-    let (repository_root, _) = extract_worktree_and_branch(&repository)?;
-    let remote = match args {
-        [] => None,
-        [source] => Some(resolve_remote_source(invocation_root, source)?),
-        _ => return Err(usage("connect [repository-or-url]")),
+    let (source, path) = match args {
+        [] => (None, None),
+        [source] => (Some(source), None),
+        [source, path] => (Some(source), Some(path)),
+        _ => return Err(usage("connect <remote> [path]")),
     };
+    // An explicit path does not search the parent directories. A wrong path must not connect the
+    // repository that contains it.
+    let repository = match path {
+        Some(path) => GitRepository::open(invocation_root.join(path)),
+        None => GitRepository::discover(invocation_root),
+    }
+    .map_err(|error| failed(format!("could not discover repository: {error}")))?;
+    let (repository_root, _) = extract_worktree_and_branch(&repository)?;
+    let remote = source
+        .map(|source| resolve_remote_source(invocation_root, source))
+        .transpose()?;
 
     let rollback = existing_repo_init_rollback(&repository, &repository_root);
     let metadata = match initialize(&repository_root) {

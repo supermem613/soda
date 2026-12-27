@@ -30,7 +30,7 @@ These commands create or remove the `.sd/` workspace through the shared `initial
 | --- | --- |
 | `sd init` | Adopt a directory or existing Git repository and create `.sd/`. |
 | `sd clone [-b <branch>] [-m <count>] <remote> [dir]` | Clone a remote repository and adopt it in one step. Omitting `dir` derives the target folder name from the remote URL. |
-| `sd connect <remote>` | Connect an existing repository to a local or bare remote and adopt it. |
+| `sd connect <remote> [path]` | Connect an existing repository to a local or bare remote and adopt it. |
 | `sd uninit` | Remove managed Git interlock hooks and the repo `.sd/` workspace, restoring the prior `core.hooksPath` when valid. |
 
 ## Status, history, and inspection

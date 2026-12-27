@@ -1796,6 +1796,32 @@ fn p3_diff_path_preserves_split_chunk_ownership_and_readonly_snapshot() -> TestR
     Ok(())
 }
 
+/// A wrong path must not connect the repository that contains it.
+#[test]
+fn p1_connect_uses_only_the_repository_at_an_explicit_path() -> TestResult {
+    let fixture = GoldenFixture::new(&[("tracked.txt", "one\n")])?;
+    let child = fixture.root.join("child");
+    git2::Repository::init(&child)?;
+    fs::create_dir(fixture.root.join("plain"))?;
+    let source = "https://example.invalid/team/repository.git";
+    let origin = |root: &Path| -> TestResult<Option<String>> {
+        let repository = git2::Repository::open(root)?;
+        let remote = repository.find_remote("origin").ok();
+        Ok(remote.and_then(|remote| remote.url().ok().map(str::to_owned)))
+    };
+    let parent_origin = origin(&fixture.root)?;
+
+    for path in ["plain", "missing"] {
+        let (code, stdout, _) = fixture.sd_raw(&["connect", source, path]);
+        assert_ne!(code, 0, "{path}: {stdout}");
+        assert_eq!(origin(&fixture.root)?, parent_origin, "{path}");
+    }
+    fixture.sd_json(&["connect", source, "child"])?;
+    assert_eq!(origin(&child)?.as_deref(), Some(source));
+    assert_eq!(origin(&fixture.root)?, parent_origin);
+    Ok(())
+}
+
 /// The help and the sidequest receipts tell the user to run `sd diff -s <name>`.
 #[test]
 fn p3_diff_stream_shows_committed_work_from_base_to_tip() -> TestResult {
