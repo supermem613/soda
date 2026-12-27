@@ -3443,6 +3443,33 @@ fn p2_undo_of_a_submit_refuses_published_commits() -> TestResult {
     Ok(())
 }
 
+/// A repository that is empty at init has no first commit to record.
+#[test]
+fn p1_doctor_accepts_the_first_submit_of_an_empty_repository() -> TestResult {
+    let fixture = GoldenFixture::new(&[])?;
+    fs::remove_dir_all(fixture.root.join(".git"))?;
+    let repository = Repository::init(&fixture.root)?;
+    let mut config = repository.config()?;
+    config.set_str("user.name", "Soda Oracle")?;
+    config.set_str("user.email", "oracle@example.invalid")?;
+    fixture.sd_json(&["init"])?;
+    fixture.write("a.txt", "1\n")?;
+    fixture.sd_json(&["submit", "-d", "one"])?;
+    assert_eq!(fixture.sd_json(&["doctor"])?, serde_json::json!([]));
+
+    // The next change records it, and a wrong value is still a problem.
+    fixture.write("a.txt", "2\n")?;
+    fixture.sd_json(&["submit", "-d", "two"])?;
+    let path = fixture.root.join(".sd/meta.json");
+    let mut meta: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path)?)?;
+    assert!(meta["firstCommitSha"].is_string(), "{meta}");
+    meta["firstCommitSha"] = "0".repeat(40).into();
+    fs::write(&path, serde_json::to_string_pretty(&meta)?)?;
+    let (_, stdout, _) = fixture.sd_raw(&["doctor"]);
+    assert!(stdout.contains("firstCommitSha"), "{stdout}");
+    Ok(())
+}
+
 /// Line endings that differ from the checkout form are not local work.
 #[test]
 fn p6_shelf_restore_ignores_line_endings_of_unchanged_files() -> TestResult {

@@ -360,7 +360,8 @@ pub(super) fn repo_meta_check(repo_root: &Path, fix: bool) -> Check {
             if meta.origin_url != origin {
                 issues.push("repo meta originUrl does not match the live originUrl".to_owned());
             }
-            if meta.first_commit_sha != first_commit {
+            // A repository that was empty at init has no value until the next change records it.
+            if meta.first_commit_sha.is_some() && meta.first_commit_sha != first_commit {
                 issues.push(
                     "repo meta firstCommitSha does not match the live first commit".to_owned(),
                 );
