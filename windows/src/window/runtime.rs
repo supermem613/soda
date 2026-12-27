@@ -814,6 +814,7 @@ pub(super) fn run_inner(
             conflict_draft: RefCell::new(None),
             review,
             last_normal_rect: Cell::new(initial_normal_rect),
+            focus_before_deactivation: Cell::new(pane),
             placement_saver,
         });
         let pointer = &*state as *const State as isize;

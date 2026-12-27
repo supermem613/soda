@@ -812,6 +812,7 @@ fn recovery_fixture_visibility(name: PCWSTR, show: bool) -> windows::core::Resul
                 }
             },
             last_normal_rect: Cell::new(None),
+            focus_before_deactivation: Cell::new(pane),
             placement_saver: None,
         });
         SetWindowLongPtrW(pane, GWLP_USERDATA, &*state as *const State as isize);

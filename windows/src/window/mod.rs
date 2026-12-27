@@ -958,6 +958,7 @@ struct State {
     conflict_draft: RefCell<Option<crate::conflict_draft::ConflictDraft>>,
     review: ReviewPanel,
     last_normal_rect: Cell<Option<RECT>>,
+    focus_before_deactivation: Cell<HWND>,
     placement_saver: Option<WindowPlacementSaver>,
 }
 

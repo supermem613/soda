@@ -356,6 +356,33 @@ fn change_navigation_uses_the_selected_file_row_not_the_first_duplicate() -> Res
     })
 }
 
+/// Windows gives the focus to the frame when the user switches back to the viewer.
+#[test]
+fn renderer_returns_the_focus_to_the_control_that_had_it() -> Result<(), String> {
+    use windows::Win32::UI::WindowsAndMessaging::{WA_ACTIVE, WA_INACTIVE, WM_ACTIVATE};
+    with_renderer(|state| {
+        // SAFETY: The fixture owns the frame and its controls on this thread.
+        unsafe {
+            let switch_away_and_back = || {
+                let away = WPARAM(WA_INACTIVE as usize);
+                SendMessageW(state.frame, WM_ACTIVATE, Some(away), None);
+                let _ = SetFocus(None);
+                let back = WPARAM(WA_ACTIVE as usize);
+                SendMessageW(state.frame, WM_ACTIVATE, Some(back), None);
+                let _ = SetFocus(Some(state.frame));
+                GetFocus()
+            };
+            assert_eq!(switch_away_and_back(), state.pane);
+            for control in [state.chrome.search, state.pane] {
+                let _ = SetFocus(Some(control));
+                assert_eq!(GetFocus(), control);
+                assert_eq!(switch_away_and_back(), control);
+            }
+        }
+        Ok(())
+    })
+}
+
 #[test]
 fn renderer_native_context_input_reveals_exact_source_and_retains_theme_state() -> Result<(), String>
 {

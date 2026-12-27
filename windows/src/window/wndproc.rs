@@ -838,6 +838,25 @@ pub(super) unsafe extern "system" fn procedure(
                         state.record_normal_rect();
                         Ok(())
                     }
+                    WM_ACTIVATE if hwnd == state.frame => {
+                        if (wparam.0 & 0xffff) as u32 == WA_INACTIVE {
+                            state.focus_before_deactivation.set(GetFocus());
+                        }
+                        return DefWindowProcW(hwnd, message, wparam, lparam);
+                    }
+                    // Windows gives the focus to the frame on activation, but the frame handles no
+                    // keys. Without this, the keyboard does nothing until the user clicks.
+                    WM_SETFOCUS if hwnd == state.frame => {
+                        let previous = state.focus_before_deactivation.get();
+                        let usable = IsChild(state.frame, previous).as_bool()
+                            && IsWindowVisible(previous).as_bool()
+                            && windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(
+                                previous,
+                            )
+                            .as_bool();
+                        let _ = SetFocus(Some(if usable { previous } else { state.pane }));
+                        Ok(())
+                    }
                     WM_VSCROLL if hwnd == state.pane => state.scroll_command(wparam.0 as u16),
                     WM_MOUSEWHEEL => state.wheel((wparam.0 >> 16) as u16 as i16 as i32),
                     WM_LBUTTONDOWN if hwnd == state.pane => {
