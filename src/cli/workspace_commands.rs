@@ -1035,7 +1035,20 @@ pub(super) fn run_history_move(
     direction: HistoryDirection,
 ) -> Result<Value, CliCommandError> {
     let (event_id, dry_run) = parse_history_move_args(args, direction)?;
-    let context = workspace_context(repo_root)?;
+    let (context, unfinished) =
+        crate::workspace_init::cli_workspace_for_history_move(repo_root, timestamp_now()?)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    if let Some(record) = &unfinished {
+        let same = record.direction == direction && record.operation.event_id == event_id;
+        // Another worktree of this repository has the files that are in a mixed state.
+        if !same || dry_run || record.operation.worktree != context.worktree {
+            return Err(CliCommandError::Failed(format!(
+                "{} in worktree {}",
+                record.refusal(),
+                record.operation.worktree
+            )));
+        }
+    }
     let history_path = context.store.undo_history_path();
     let history =
         read_history(&history_path).map_err(|error| CliCommandError::Failed(error.to_string()))?;
@@ -1050,7 +1063,7 @@ pub(super) fn run_history_move(
     assert_snapshot_ownership_supported(Path::new(&source_snapshot.file), &manifest)
         .map_err(CliCommandError::Failed)?;
     let timestamp = timestamp_now()?;
-    let pending = context
+    let mut pending = context
         .store
         .read(timestamp.clone())
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
@@ -1075,6 +1088,16 @@ pub(super) fn run_history_move(
     source_worktree_paths.sort();
     source_worktree_paths.dedup();
     let preserve_unscoped_worktree = preserves_unscoped_revert_worktree(&plan.operation);
+    // Set aside every file that the repeated restore can replace.
+    let mut captured_paths = source_worktree_paths.clone();
+    if let Some(record) = &unfinished {
+        captured_paths.extend(record.kept.iter().filter_map(|file| {
+            let path = file.path.strip_prefix(&context.repo_root).ok()?;
+            Some(path.to_string_lossy().replace('\\', "/"))
+        }));
+        captured_paths.sort();
+        captured_paths.dedup();
+    }
     let current_snapshot_dir = if dry_run {
         std::env::temp_dir().join(format!("soda-rs-history-preview-{}", Uuid::new_v4()))
     } else {
@@ -1090,9 +1113,9 @@ pub(super) fn run_history_move(
         &pending,
         &current_snapshot_dir,
         &timestamp,
-        preserve_unscoped_worktree.then_some(source_worktree_paths.as_slice()),
+        preserve_unscoped_worktree.then_some(captured_paths.as_slice()),
         &crate::snapshot::CaptureReuse {
-            also: &source_worktree_paths,
+            also: &captured_paths,
             ..Default::default()
         },
     ) {
@@ -1119,18 +1142,37 @@ pub(super) fn run_history_move(
         ));
     }
 
-    if !drifted {
+    let resumed = unfinished.is_some();
+    if !drifted && !resumed {
         cleanup_history_snapshot(&current_snapshot_path).map_err(CliCommandError::Failed)?;
     }
-    let current_snapshot = drifted.then_some(current_snapshot);
-    let transaction = match begin_history_restore_with_drift(
-        &history_path,
-        context.store.undo_lock_path(),
-        direction,
-        &event_id,
-        &current_state_hash,
-        current_snapshot,
-    ) {
+    let started = match unfinished {
+        Some(record) => {
+            pending = record.pending.clone();
+            let set_aside = UndoStashEntry {
+                event_id: format!("{event_id}-interrupted-{}", Uuid::new_v4()),
+                command: plan.operation.command.clone(),
+                recorded_at: plan.operation.recorded_at.clone(),
+                discarded_at: timestamp.clone(),
+                stash: current_snapshot,
+            };
+            resume_history_restore(
+                &history_path,
+                context.store.undo_lock_path(),
+                record,
+                set_aside,
+            )
+        }
+        None => begin_history_restore_with_drift(
+            &history_path,
+            context.store.undo_lock_path(),
+            direction,
+            &event_id,
+            &current_state_hash,
+            drifted.then_some(current_snapshot),
+        ),
+    };
+    let transaction = match started {
         Ok(transaction) => transaction,
         Err(error) => {
             let error = error.to_string();
@@ -1189,7 +1231,12 @@ pub(super) fn run_history_move(
 
     let (_, operation) =
         restore_history_transaction_with_options(transaction, &input, preserve_unscoped_worktree)
-            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            .map_err(|error| {
+            CliCommandError::Failed(match read_restore_record(&history_path) {
+                Ok(Some(record)) => format!("{error}. {}", record.refusal()),
+                _ => error.to_string(),
+            })
+        })?;
     Ok(history_move_output(
         direction,
         &operation,

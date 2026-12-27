@@ -2686,6 +2686,42 @@ mod p7 {
         Ok(())
     }
 
+    /// A stopped undo leaves files in a mixed state, so the scan must name the command that ends it.
+    #[test]
+    fn p7_recovery_scan_reports_a_stopped_undo_until_it_finishes() -> TestResult {
+        let fixture = OracleFixture::new("p7-stopped-undo")?;
+        let sd = |args: &[&str], expected: i32| -> TestResult<Value> {
+            let (code, stdout, stderr) = fixture.raw(args);
+            assert_eq!(code, expected, "{args:?}: {stdout} {stderr}");
+            Ok(serde_json::from_str(&stdout)?)
+        };
+        fs::write(fixture.root.join("tracked.txt"), "next\n")?;
+        sd(&["submit", "-d", "next"], 0)?;
+        let history: Value = serde_json::from_str(&fs::read_to_string(
+            fixture.root.join(".sd/journal/undo/history.json"),
+        )?)?;
+        let event = history["undo"][0]["eventId"].as_str().ok_or("event")?;
+        let lock = fixture.root.join(".git/index.lock");
+        fs::write(&lock, b"")?;
+        sd(&["undo", event], 1)?;
+        fs::remove_file(&lock)?;
+
+        let scan = sd(&["recovery", "scan"], 0)?;
+        assert_eq!(scan["data"]["count"], 1, "{scan}");
+        let entry = &scan["data"]["restores"][0];
+        assert_eq!(entry["eventId"], event, "{scan}");
+        assert_eq!(entry["recoveryCommand"], format!("sd undo {event}"));
+
+        sd(&["undo", event], 0)?;
+        let scan = sd(&["recovery", "scan"], 0)?;
+        assert_eq!(scan["data"]["restores"], serde_json::json!([]), "{scan}");
+        assert_eq!(scan["data"]["count"], 0, "{scan}");
+        // Undo of a submit makes the submitted edit open work again.
+        let opened = sd(&["opened"], 0)?;
+        assert!(opened.to_string().contains("tracked.txt"), "{opened}");
+        Ok(())
+    }
+
     /// An export has no undo data, so an import must not change the format version of the repository.
     #[test]
     fn p7_recovery_import_keeps_the_format_version_of_the_repository() -> TestResult {

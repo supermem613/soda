@@ -12,11 +12,10 @@ use crate::snapshot::{
     assert_snapshot_ownership_supported, read_scoped_sidequests, SnapshotCaptureInput,
 };
 use crate::undo::{
-    begin_history_restore_with_drift, history_restore_journal_path, prepare_history_restore,
-    read_history, read_snapshot_manifest, read_undo_retention,
-    record_successful_mutation_with_retention, recover_history_restore,
-    recover_redo_retaining_stashes_with_lock, redo_retention_journal_path, snapshot_path,
-    validate_event_id, HistoryDirection, SnapshotLabel, UndoOperation, UndoSnapshotRef, UndoStatus,
+    begin_history_restore_with_drift, prepare_history_restore, read_history, read_restore_record,
+    read_snapshot_manifest, read_undo_retention, record_successful_mutation_with_retention,
+    resume_history_restore, snapshot_path, validate_event_id, HistoryDirection, SnapshotLabel,
+    UndoOperation, UndoSnapshotRef, UndoStashEntry, UndoStatus,
 };
 use crate::workspace::{
     classify_workspace_file, find_opened_file, normalize_workspace_path,

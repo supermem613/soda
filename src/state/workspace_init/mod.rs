@@ -24,10 +24,6 @@ use uuid::Uuid;
 use crate::git_engine::{GitErrorDetails, GitRepository, GitRepositoryError};
 use crate::locks::{self, GuardedError, LockError, LockReleaseError};
 use crate::sidecar::{self, SidecarError};
-use crate::undo::{
-    history_restore_journal_path, recover_history_restore,
-    recover_redo_retaining_stashes_with_lock, redo_retention_journal_path,
-};
 use crate::workspace_paths::WorkspacePaths;
 use crate::workspace_store::WorkspaceStore;
 
@@ -609,13 +605,7 @@ pub(crate) fn readonly_workspace(
     let worktree = worktree_name(&repository)?;
     let store = WorkspaceStore::new(paths, &worktree).with_repository(&repo_root);
     let profile_dir = read_optional_profile_dir(store.workspace_root());
-    if history_restore_journal_path(store.undo_history_path()).exists()
-        || redo_retention_journal_path(store.undo_history_path()).exists()
-    {
-        return Err(WorkspaceInitError::Recovery(
-            "workspace recovery is in progress; complete it before packing".to_owned(),
-        ));
-    }
+    reject_unfinished_restore(recover_workspace_transactions(&store)?)?;
     let context = WorkspaceContext {
         repository,
         repo_root,
@@ -650,6 +640,17 @@ pub(crate) fn cli_workspace_from_repository_with_transaction_barrier(
     let context = cli_workspace_from_repository(repository, timestamp)?;
     reject_incomplete_transactions(&context)?;
     Ok(context)
+}
+
+/// Opens the workspace for undo and redo. They alone may run while a restore is unfinished.
+pub(crate) fn cli_workspace_for_history_move(
+    repo_root: impl AsRef<Path>,
+    timestamp: impl Into<String>,
+) -> Result<(WorkspaceContext, Option<crate::undo::RestoreRecord>), WorkspaceInitError> {
+    let repository = GitRepository::discover(repo_root).map_err(WorkspaceInitError::Discovery)?;
+    let (context, unfinished) = open_cli_workspace(repository, timestamp)?;
+    reject_incomplete_transactions(&context)?;
+    Ok((context, unfinished))
 }
 
 pub fn transaction_barrier(
@@ -690,6 +691,24 @@ pub(crate) fn cli_workspace_from_repository(
     repository: GitRepository,
     timestamp: impl Into<String>,
 ) -> Result<WorkspaceContext, WorkspaceInitError> {
+    let (context, unfinished) = open_cli_workspace(repository, timestamp)?;
+    reject_unfinished_restore(unfinished)?;
+    Ok(context)
+}
+
+fn reject_unfinished_restore(
+    unfinished: Option<crate::undo::RestoreRecord>,
+) -> Result<(), WorkspaceInitError> {
+    match unfinished {
+        Some(record) => Err(WorkspaceInitError::Recovery(record.refusal())),
+        None => Ok(()),
+    }
+}
+
+fn open_cli_workspace(
+    repository: GitRepository,
+    timestamp: impl Into<String>,
+) -> Result<(WorkspaceContext, Option<crate::undo::RestoreRecord>), WorkspaceInitError> {
     let timestamp = timestamp.into();
     let repo_root = repository.info().worktree.clone().ok_or_else(|| {
         WorkspaceInitError::Discovery(GitRepositoryError::InvalidInput(GitErrorDetails {
@@ -710,18 +729,21 @@ pub(crate) fn cli_workspace_from_repository(
         repair_profile_sidequest_identities(profile_dir, &identity)?;
     }
     phases.next("context:recover");
-    recover_workspace_transactions(&store)?;
+    let unfinished = recover_workspace_transactions(&store)?;
     let unsubmit_state = crate::transaction_markers::inspect_unsubmit_transaction(
         &store.unsubmit_transaction_path(),
     )
     .map_err(WorkspaceInitError::Reconcile)?;
-    if matches!(
-        unsubmit_state,
-        crate::transaction_markers::UnsubmitTransactionState::Missing
-            | crate::transaction_markers::UnsubmitTransactionState::Complete
-    ) && !WorkspacePaths::new(store.workspace_root())
-        .merge_transaction_path(&worktree)
-        .exists()
+    // A mixed state must not change the list of opened files.
+    if unfinished.is_none()
+        && matches!(
+            unsubmit_state,
+            crate::transaction_markers::UnsubmitTransactionState::Missing
+                | crate::transaction_markers::UnsubmitTransactionState::Complete
+        )
+        && !WorkspacePaths::new(store.workspace_root())
+            .merge_transaction_path(&worktree)
+            .exists()
     {
         phases.next("context:reconcile-pending");
         // cli_workspace_from_repository discards the returned report, so skip
@@ -734,13 +756,14 @@ pub(crate) fn cli_workspace_from_repository(
     crate::interlock::ensure_git_interlock_with_repository(&repository, &repo_root).map_err(
         |error| WorkspaceInitError::Reconcile(format!("could not repair git interlock: {error}")),
     )?;
-    Ok(WorkspaceContext {
+    let context = WorkspaceContext {
         repository,
         repo_root,
         store,
         worktree,
         profile_dir,
-    })
+    };
+    Ok((context, unfinished))
 }
 
 fn repair_profile_sidequest_identities(
@@ -926,24 +949,12 @@ fn reject_incomplete_transactions(context: &WorkspaceContext) -> Result<(), Work
     Ok(())
 }
 
-fn recover_workspace_transactions(store: &WorkspaceStore) -> Result<(), WorkspaceInitError> {
-    let history_path = store.undo_history_path();
-    if history_restore_journal_path(&history_path).exists() {
-        recover_history_restore(&history_path, store.undo_lock_path()).map_err(|error| {
-            WorkspaceInitError::Undo(format!("undo history recovery failed: {error}"))
-        })?;
-    }
-    if redo_retention_journal_path(&history_path).exists() {
-        recover_redo_retaining_stashes_with_lock(
-            &history_path,
-            store.undo_lock_path(),
-            store.undo_snapshot_root(),
-        )
-        .map_err(|error| {
-            WorkspaceInitError::Undo(format!("redo retention recovery failed: {error}"))
-        })?;
-    }
-    Ok(())
+/// Returns an undo or redo that must finish before any other change.
+fn recover_workspace_transactions(
+    store: &WorkspaceStore,
+) -> Result<Option<crate::undo::RestoreRecord>, WorkspaceInitError> {
+    crate::undo::settle_restore_record(store.undo_history_path(), store.undo_lock_path())
+        .map_err(|error| WorkspaceInitError::Undo(format!("undo recovery failed: {error}")))
 }
 
 pub fn read_repo_identity(

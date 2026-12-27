@@ -93,14 +93,6 @@ pub(crate) fn upgrade_undo_storage(
         // Only a complete staging folder is ever reached by the first rename.
         fs::rename(&staging, &root).map_err(|error| io_text(&staging, &error))?;
     }
-    // An interrupted undo or redo names snapshots in the old format. Finish it first.
-    if history_restore_journal_path(&history_path).exists() {
-        recover_history_restore(&history_path, &undo_dir).map_err(text)?;
-    }
-    if redo_retention_journal_path(&history_path).exists() {
-        recover_redo_retaining_stashes_with_lock(&history_path, &undo_dir, &root).map_err(text)?;
-    }
-    migrate_legacy_undo_snapshot_manifests_for_doctor(paths).map_err(text)?;
     guards.push(LockGuard::acquire(&undo_dir).map_err(text)?);
 
     if staging.exists() {
@@ -109,6 +101,7 @@ pub(crate) fn upgrade_undo_storage(
     let before = read_history(&history_path).map_err(text)?;
     let mut change = UndoStorageChange::default();
     let mut history = before.clone();
+    let unfinished = interrupted_v1::settle(&history_path, &mut history).map_err(text)?;
     let has_folders = match fs::read_dir(&root) {
         Ok(entries) => entries.flatten().any(|entry| entry.path().is_dir()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => false,
@@ -159,6 +152,18 @@ pub(crate) fn upgrade_undo_storage(
             fs::copy(&history_path, &copy).map_err(|error| io_text(&copy, &error))?;
         }
         write_history(&history_path, &history).map_err(text)?;
+    }
+    // Replace the old transaction files only after the history has what they knew.
+    let recorded = match &unfinished {
+        Some(unfinished) => unfinished.write_record(&history_path, &root, &history)?,
+        None => read_restore_record(&history_path).is_ok_and(|record| record.is_some()),
+    };
+    if !recorded {
+        remove_restore_record(&history_path).map_err(text)?;
+    }
+    let retention = interrupted_v1::retention_journal_path(&history_path);
+    if retention.exists() {
+        fs::remove_file(&retention).map_err(|error| io_text(&retention, &error))?;
     }
     change.converted =
         history.undo.len() + history.redo.len() + history.stashes.as_ref().map_or(0, Vec::len);
@@ -275,7 +280,7 @@ impl Converter<'_> {
 
     /// Returns the commit of a saved state when Git still has it.
     fn head(&self, snapshot: &Path) -> Result<Option<git2::Oid>, String> {
-        Ok(read_snapshot_manifest(snapshot)
+        Ok(read_folder_manifest(snapshot)
             .map_err(text)?
             .head
             .and_then(|head| head.parse::<git2::Oid>().ok())
@@ -314,7 +319,7 @@ impl Converter<'_> {
         if !source.is_dir() {
             return Err(format!("{} is missing", source.display()));
         }
-        let manifest = read_snapshot_manifest(source).map_err(text)?;
+        let manifest = read_folder_manifest(source).map_err(text)?;
         let payload = RecoveryPayload::open(source).map_err(text)?;
         let files = manifest
             .workspace_files

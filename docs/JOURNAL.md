@@ -178,6 +178,29 @@ unsaved work that an undo set aside.
 - Every read checks the content hash. Undo and redo check all saved data before
   they change a file or a ref.
 
+`history.json` is the list of operations. A command replaces it in one atomic write
+and then deletes the files that no operation uses. A file that cannot be deleted
+does not fail the command. `sd doctor fix` removes it later.
+
+### Stopped undo or redo
+
+Undo and redo change many files, so a stop can leave a mixed state. All checks
+run before the first change. Then sd writes `restore-transaction.json`, and it
+removes that file when the history is written.
+
+While the file exists:
+
+- Every command that changes the workspace refuses and shows the exact
+  `sd undo <event-id>` or `sd redo <event-id>` to run.
+- `sd doctor` and `sd recovery scan` report the same command.
+- That command sets the current files aside in the `stashes` of `history.json`
+  and then does the whole restore again.
+
+Files that sd no longer tracks but that must stay in place are copied to
+`restore-kept` first, so a stop cannot lose them.
+
+### Undo format upgrade
+
 The `version` in `.sd/meta.json` is `2` for this format. In a repository with
 version `1`, commands stop with `"reason":"repo-upgrade-required"` and change
 nothing. `doctor`, `help`, `schema`, `report`, and `update` still work.
@@ -206,7 +229,7 @@ refs and transactions, and other durable workspace state) remain the
 authoritative state that can be restored. Journal records help you discover the
 right recovery artifact and the event that produced it. `sd recovery scan`
 reports incomplete unsubmit records with `sd unsubmit` as the exact resume
-command.
+command, and a stopped undo or redo with the command that finishes it.
 
 `sd recovery scan` includes registered sidequests for the current repository
 identity. It reads each Soda stream ref from the registered origin repository

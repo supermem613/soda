@@ -19,11 +19,8 @@ use crate::sidecar::{
 };
 use crate::test_support::{Required, RequiredErr};
 use crate::undo::{
-    read_history, read_snapshot_manifest, write_history, write_history_restore_journal,
-    write_redo_retention_journal, HistoryDirection, HistoryRestoreJournal,
-    HistoryRestoreJournalPhase, RedoRetentionJournal, RedoRetentionJournalPhase, UndoHistory,
-    UndoOperation, UndoSnapshotRef, UndoStatus, HISTORY_RESTORE_JOURNAL_VERSION,
-    REDO_RETENTION_JOURNAL_VERSION, UNDO_VERSION,
+    read_history, read_snapshot_manifest, write_history, UndoHistory, UndoOperation,
+    UndoSnapshotRef, UndoStatus, UNDO_VERSION,
 };
 use crate::workspace::{default_pending_state, DEFAULT_CHANGELIST};
 use crate::workspace_init::cli_workspace;

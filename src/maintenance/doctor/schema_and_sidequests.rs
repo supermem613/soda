@@ -84,14 +84,6 @@ pub(super) fn persistent_state_schema_check(repo_root: &Path, fix: bool) -> Chec
             error,
         )),
     }
-    match undo_snapshot_schema_records(&context.workspace, fix) {
-        Ok(undo_records) => records.extend(undo_records),
-        Err(error) => problems.push((
-            "undo-snapshot-manifest".to_owned(),
-            context.workspace.journal_undo_snapshots_root(),
-            error,
-        )),
-    }
     if problems.is_empty() && records.is_empty() {
         return Check::ok(
             "persistent-state-schema",
@@ -308,51 +300,6 @@ pub(super) fn shelf_manifest_schema_record(
         Some(&path),
         "migrated",
     )))
-}
-
-pub(super) fn undo_snapshot_schema_records(
-    workspace: &WorkspacePaths,
-    fix: bool,
-) -> Result<Vec<Value>, String> {
-    let legacy = crate::undo::inspect_legacy_undo_snapshot_manifests(workspace)
-        .map_err(|error| error.to_string())?;
-    if legacy.is_empty() {
-        return Ok(Vec::new());
-    }
-    if !fix {
-        return Ok(legacy
-            .into_iter()
-            .map(|path| {
-                record(
-                    "issue",
-                    "persistent-state-schema",
-                    false,
-                    Some("undo-snapshot-manifest"),
-                    &format!(
-                        "{} uses the retired array-format undo snapshot manifest",
-                        path.display()
-                    ),
-                    "run sd doctor fix",
-                    Some(&path),
-                )
-            })
-            .collect());
-    }
-    let migrated = crate::undo::migrate_legacy_undo_snapshot_manifests_for_doctor(workspace)
-        .map_err(|error| error.to_string())?;
-    Ok(migrated
-        .into_iter()
-        .map(|path| {
-            fixed_record(
-                "persistent-state-schema",
-                Some("undo-snapshot-manifest"),
-                "migrated legacy undo snapshot manifest to the current count schema",
-                "migrated",
-                Some(&path),
-                "migrated",
-            )
-        })
-        .collect())
 }
 
 pub(super) fn inspect_version_file(

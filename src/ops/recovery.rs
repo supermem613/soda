@@ -92,12 +92,25 @@ fn scan(repo_root: &Path) -> Result<Value, RecoveryError> {
     let stale_checkouts = read_stale_checkouts(&paths, &worktree_names)?;
     let lock_compromises = read_lock_compromises(&paths)?;
     let unsubmits = read_unsubmits(&paths, &worktree_names)?;
+    let restores = crate::undo::read_restore_record(&paths.journal_undo_history_path())
+        .map_err(|error| RecoveryError::Failed(format!("soda: {error}")))?
+        .map(|record| {
+            json!({
+                "kind": "restore",
+                "eventId": record.operation.event_id,
+                "worktree": record.operation.worktree,
+                "recoveryCommand": record.command(),
+            })
+        })
+        .into_iter()
+        .collect::<Vec<_>>();
     let count = sidequests.len()
         + shelves.len()
         + carry_journals.len()
         + stale_checkouts.len()
         + lock_compromises.len()
-        + unsubmits.len();
+        + unsubmits.len()
+        + restores.len();
 
     let _ = repository;
     let _ = worktree;
@@ -108,6 +121,7 @@ fn scan(repo_root: &Path) -> Result<Value, RecoveryError> {
         "staleCheckouts": stale_checkouts,
         "lockCompromises": lock_compromises,
         "unsubmits": unsubmits,
+        "restores": restores,
         "count": count,
     }))
 }

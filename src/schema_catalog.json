@@ -5817,7 +5817,7 @@
       },
       "output": {
         "documented": true,
-        "schema": "scan: { sidequests, shelves, carryJournals, staleCheckouts, lockCompromises, unsubmits, count }; export: { file, workspaceFiles, sidequests }; import: { workspaceFiles, worktreeFiles, sidequests }; fix: { op, worktree, refreshed, from?, to?, action }"
+        "schema": "scan: { sidequests, shelves, carryJournals, staleCheckouts, lockCompromises, unsubmits, restores, count }; export: { file, workspaceFiles, sidequests }; import: { workspaceFiles, worktreeFiles, sidequests }; fix: { op, worktree, refreshed, from?, to?, action }"
       },
       "examples": [
         "recovery scan",

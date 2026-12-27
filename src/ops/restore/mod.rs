@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -284,15 +285,17 @@ fn restore_snapshot_payload_with_manifest(
     manifest: &crate::undo::SnapshotManifest,
     preserve_unscoped_worktree: bool,
 ) -> Result<SnapshotRestoreReport, SnapshotRestoreError> {
-    restore_checked_payload(input, manifest, preserve_unscoped_worktree, &mut false)
+    restore_checked_payload(input, manifest, preserve_unscoped_worktree, &[], |_| Ok(()))
 }
 
-/// Checks everything first, then sets `started` and changes the repository.
+/// Checks everything first, then calls `start` with the kept files and changes the repository.
+/// `saved_files` are the kept files of an interrupted run, which replace what is on disk now.
 fn restore_checked_payload(
     input: &SnapshotRestoreInput<'_>,
     manifest: &crate::undo::SnapshotManifest,
     preserve_unscoped_worktree: bool,
-    started: &mut bool,
+    saved_files: &[(PathBuf, Vec<u8>)],
+    start: impl FnOnce(&[(PathBuf, Vec<u8>)]) -> Result<(), UndoError>,
 ) -> Result<SnapshotRestoreReport, SnapshotRestoreError> {
     let _sample = crate::perf::sample("undo:restore-payload");
     if manifest.head.is_none()
@@ -368,13 +371,17 @@ fn restore_checked_payload(
                 }
             }
         }
+        for (path, bytes) in saved_files {
+            keep_local_paths.remove(path);
+            preserved_keep_local.push((path.clone(), bytes.clone()));
+        }
         for path in keep_local_paths {
             if let Ok(bytes) = fs::read(&path) {
                 preserved_keep_local.push((path, bytes));
             }
         }
     }
-    *started = true;
+    start(&preserved_keep_local)?;
     let git_state_restored = match (manifest.head.as_deref(), manifest.ref_name.as_deref()) {
         (Some(head), ref_name) => {
             let repository =
@@ -453,8 +460,18 @@ fn restore_checked_payload(
             .map_err(SnapshotRestoreError::Git)?,
         None => 0,
     };
+    // Stat data only saves work for the next status, so a failure must not fail the restore.
+    let mut index_stats = git_repository
+        .as_ref()
+        .and_then(|repository| repository.rewritten_index_stats().ok());
     for copy in &plan.worktree_copies {
-        copy_payload(&payload, copy)?;
+        let (bytes, metadata) = copy_payload(&payload, copy)?;
+        if let (Some(stats), Some(path)) = (&mut index_stats, copy.rel.strip_prefix("worktree/")) {
+            stats.add(path, &bytes, &metadata);
+        }
+    }
+    if let Some(stats) = index_stats {
+        let _ = stats.write();
     }
 
     let deleted_worktree_files =
@@ -516,24 +533,14 @@ pub fn restore_history_transaction_with_options(
             .attach_drift_snapshot(current_snapshot)
             .map_err(HistoryRestoreExecutionError::History)?;
     }
-    let mut started = false;
-    let report = match restore_checked_payload(
+    let report = restore_checked_payload(
         input,
         &transaction.plan().manifest,
         preserve_unscoped_worktree,
-        &mut started,
-    ) {
-        Ok(report) => report,
-        Err(error) => {
-            // A record of a restore that changed nothing would block every later command.
-            if !started {
-                transaction
-                    .abandon()
-                    .map_err(HistoryRestoreExecutionError::History)?;
-            }
-            return Err(HistoryRestoreExecutionError::Snapshot(error));
-        }
-    };
+        transaction.saved_files(),
+        |kept| transaction.start(input.pending, kept),
+    )
+    .map_err(HistoryRestoreExecutionError::Snapshot)?;
     let operation = transaction
         .complete_after_restore()
         .map_err(HistoryRestoreExecutionError::History)?;
@@ -804,7 +811,10 @@ fn stream_refs_from_bytes(
     Ok(refs)
 }
 
-fn copy_payload(payload: &RecoveryPayload, copy: &PlannedCopy) -> Result<(), SnapshotRestoreError> {
+fn copy_payload(
+    payload: &RecoveryPayload,
+    copy: &PlannedCopy,
+) -> Result<(Vec<u8>, fs::Metadata), SnapshotRestoreError> {
     let _sample = crate::perf::sample("undo:copy-file");
     let destination = &copy.destination;
     let bytes = payload
@@ -813,8 +823,15 @@ fn copy_payload(payload: &RecoveryPayload, copy: &PlannedCopy) -> Result<(), Sna
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
     }
-    fs::write(destination, bytes).map_err(|error| io_error(destination, error))?;
-    Ok(())
+    // INVARIANT: The metadata comes from the handle that wrote the bytes, so an edit by another
+    // program after the write still shows as a change.
+    let metadata = fs::File::create(destination)
+        .and_then(|mut file| {
+            file.write_all(&bytes)?;
+            file.metadata()
+        })
+        .map_err(|error| io_error(destination, error))?;
+    Ok((bytes, metadata))
 }
 
 fn remove_pending_deletes(

@@ -17,10 +17,9 @@ use soda_rs::sidecar::{
 };
 use soda_rs::snapshot::{capture_snapshot, SnapshotCaptureInput};
 use soda_rs::undo::{
-    begin_history_restore, begin_history_restore_with_drift, history_restore_journal_path,
-    move_history_entry, prepare_history_restore, recover_history_restore, undo_history_path,
-    write_history, write_history_restore_journal, HistoryDirection, HistoryRestoreJournal,
-    HistoryRestoreJournalPhase, UndoHistory, UndoOperation, UndoSnapshotRef, UndoStatus,
+    begin_history_restore, begin_history_restore_with_drift, prepare_history_restore,
+    undo_history_path, write_history, HistoryDirection, UndoHistory, UndoOperation,
+    UndoSnapshotRef, UndoStatus,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -1675,38 +1674,6 @@ fn history_restore_refuses_typed_snapshot_or_workspace_before_preparing_transact
                         "history preview must reject typed target: {result:?}"
                     );
                 }
-                let mut history_after = history.clone();
-                move_history_entry(&mut history_after, direction, "ownership-event")
-                    .expect("prepare history recovery destination");
-                let journal_path = history_restore_journal_path(&history_path);
-                write_history_restore_journal(
-                    &journal_path,
-                    &HistoryRestoreJournal {
-                        version: 1,
-                        direction,
-                        event_id: "ownership-event".to_owned(),
-                        history_path: history_path.to_string_lossy().into_owned(),
-                        snapshot_dir: snapshot.to_string_lossy().into_owned(),
-                        phase: HistoryRestoreJournalPhase::PayloadApplied,
-                        history_before: history.clone(),
-                        history_after,
-                    },
-                )
-                .expect("write pending history recovery");
-                let before = fixture.snapshot_origin();
-                let result = recover_history_restore(&history_path, &lock);
-                assert!(
-                    result.as_ref().is_err_and(|error| error
-                        .to_string()
-                        .contains("native typed ownership support is required")),
-                    "history recovery must preserve typed {location}: {result:?}"
-                );
-                assert_eq!(
-                    fixture.snapshot_origin(),
-                    before,
-                    "history recovery changed typed {location} bytes"
-                );
-                fs::remove_file(journal_path).expect("reset refused history recovery fixture");
             }
         }
     }

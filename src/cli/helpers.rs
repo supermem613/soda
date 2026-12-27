@@ -2,9 +2,7 @@ use super::*;
 
 pub(super) fn workspace_context(repo_root: &Path) -> Result<WorkspaceContext, CliCommandError> {
     let timestamp = timestamp_now()?;
-    let context = cli_workspace(repo_root, timestamp)
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    finish_workspace_context_recovery(context)
+    cli_workspace(repo_root, timestamp).map_err(|error| CliCommandError::Failed(error.to_string()))
 }
 
 pub(super) fn workspace_context_with_repository_and_barrier(
@@ -12,7 +10,7 @@ pub(super) fn workspace_context_with_repository_and_barrier(
     discovered_repository: Option<GitRepository>,
 ) -> Result<WorkspaceContext, CliCommandError> {
     let timestamp = timestamp_now()?;
-    let context = match discovered_repository {
+    match discovered_repository {
         Some(repository) => {
             crate::workspace_init::cli_workspace_from_repository_with_transaction_barrier(
                 repository, timestamp,
@@ -20,32 +18,7 @@ pub(super) fn workspace_context_with_repository_and_barrier(
         }
         None => crate::workspace_init::cli_workspace_with_transaction_barrier(repo_root, timestamp),
     }
-    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    finish_workspace_context_recovery(context)
-}
-
-fn finish_workspace_context_recovery(
-    context: WorkspaceContext,
-) -> Result<WorkspaceContext, CliCommandError> {
-    let history_path = context.store.undo_history_path();
-    let journal_path = history_restore_journal_path(&history_path);
-    if journal_path.exists() {
-        recover_history_restore(&history_path, context.store.undo_lock_path()).map_err(
-            |error| CliCommandError::Failed(format!("undo history recovery failed: {error}")),
-        )?;
-    }
-    let redo_journal_path = redo_retention_journal_path(&history_path);
-    if redo_journal_path.exists() {
-        recover_redo_retaining_stashes_with_lock(
-            &history_path,
-            context.store.undo_lock_path(),
-            context.store.undo_snapshot_root(),
-        )
-        .map_err(|error| {
-            CliCommandError::Failed(format!("redo retention recovery failed: {error}"))
-        })?;
-    }
-    Ok(context)
+    .map_err(|error| CliCommandError::Failed(error.to_string()))
 }
 
 pub(super) fn timestamp_now() -> Result<String, CliCommandError> {

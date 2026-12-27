@@ -590,8 +590,14 @@ pub(super) fn run_workspace_command(
     discovered_repository: &mut Option<crate::git_engine::GitRepository>,
 ) -> Result<Value, CliCommandError> {
     if !skips_transaction_barrier(command) {
-        crate::workspace_init::transaction_barrier(repo_root, timestamp_now()?)
-            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        let timestamp = timestamp_now()?;
+        if matches!(command, "undo" | "redo") {
+            // These two can finish an interrupted restore. They check the record themselves.
+            crate::workspace_init::cli_workspace_for_history_move(repo_root, timestamp).map(drop)
+        } else {
+            crate::workspace_init::transaction_barrier(repo_root, timestamp)
+        }
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     }
     match command {
         "change" => run_change(args, repo_root),

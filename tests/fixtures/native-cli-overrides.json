@@ -1216,6 +1216,10 @@
     {
       "before": "  - remove [-k] [-n] [-c <cl>] <path...>",
       "after": "  - remove [-u] [-n] [-c <cl>] <path...>"
+    },
+    {
+      "before": "staleCheckouts, lockCompromises, unsubmits, count }",
+      "after": "staleCheckouts, lockCompromises, unsubmits, restores, count }"
     }
   ],
   "help": [

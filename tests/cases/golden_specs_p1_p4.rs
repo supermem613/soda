@@ -2940,23 +2940,26 @@ fn downgrade_to_version_1(fixture: &GoldenFixture) -> TestResult {
         let manifest = soda_rs::undo::read_snapshot_manifest(&image)?;
         folders.push((image.clone(), manifest, image_payloads(fixture, &image)?));
     }
-    for (path, mut manifest, payloads) in folders {
+    for (path, manifest, payloads) in folders {
         fs::remove_file(&path)?;
         for (rel, bytes) in payloads {
             let target = path.join(rel);
             fs::create_dir_all(target.parent().ok_or("payload parent")?)?;
             fs::write(target, bytes)?;
         }
-        for group in [
-            &mut manifest.workspace_files,
-            &mut manifest.worktree_files,
-            &mut manifest.sidequests,
-        ] {
-            for reference in group {
-                reference.file = path.join(&reference.rel).to_string_lossy().into_owned();
-            }
+        // A version 1 manifest holds the number of files, not their names.
+        let mut value = serde_json::to_value(&manifest)?;
+        for group in ["workspaceFiles", "worktreeFiles", "sidequests"] {
+            value[group] = value[group].as_array().map_or(0, Vec::len).into();
         }
-        soda_rs::undo::write_snapshot_manifest(&path, &manifest)?;
+        if value["sidequests"] != 0 {
+            let registry: Value = serde_json::from_slice(&fs::read(path.join("sidequests.json"))?)?;
+            value["sidequests"] = registry["sidequests"]
+                .as_object()
+                .map_or(0, serde_json::Map::len)
+                .into();
+        }
+        fs::write(path.join("manifest.json"), serde_json::to_vec(&value)?)?;
     }
     set_format_version(fixture, 1)
 }
@@ -3131,6 +3134,217 @@ fn p1_upgrade_completes_after_a_stop_at_each_step() -> TestResult {
         fixture.sd_json(&["redo", &event])?;
         assert_eq!(fixture.read("tracked.txt")?, "unsaved\r\n", "{step}");
     }
+    Ok(())
+}
+
+/// Writes the version 1 transaction file of an undo or redo that stopped while it changed files.
+fn write_version_1_restore(
+    fixture: &GoldenFixture,
+    direction: &str,
+    restore: &Value,
+    before: &Value,
+    after: &Value,
+    phase: &str,
+) -> TestResult {
+    let stack = if direction == "undo" { "redo" } else { "undo" };
+    let moved = after[stack].as_array().and_then(|list| list.last());
+    let journal = serde_json::json!({
+        "version": 1,
+        "direction": direction,
+        "eventId": moved.ok_or("moved operation")?["eventId"],
+        "historyPath": undo_dir(fixture).join("history.json"),
+        "snapshotDir": restore["file"],
+        "phase": phase,
+        "historyBefore": before,
+        "historyAfter": after,
+    });
+    fs::write(
+        undo_dir(fixture).join("restore-transaction.json"),
+        serde_json::to_vec(&journal)?,
+    )?;
+    Ok(())
+}
+
+/// Version 1 could not continue after a stopped undo. The upgrade must make it possible to finish,
+/// and must keep the set-aside work that only the transaction file names.
+#[test]
+fn p1_upgrade_lets_a_stopped_version_1_undo_or_redo_finish() -> TestResult {
+    for phase in ["prepared", "payload-applied"] {
+        let fixture = upgrade_fixture()?;
+        downgrade_to_version_1(&fixture)?;
+        let after = undo_history(&fixture)?;
+        let mut before = after.clone();
+        let mut operation = before["redo"]
+            .as_array_mut()
+            .and_then(Vec::pop)
+            .ok_or("undone operation")?;
+        let event = operation["eventId"].as_str().ok_or("event")?.to_owned();
+        operation
+            .as_object_mut()
+            .ok_or("operation")?
+            .remove("stash");
+        let restore = operation["before"].clone();
+        before["undo"].as_array_mut().ok_or("undo")?.push(operation);
+        fs::write(
+            undo_dir(&fixture).join("history.json"),
+            serde_json::to_vec(&before)?,
+        )?;
+        write_version_1_restore(&fixture, "undo", &restore, &before, &after, phase)?;
+        let (code, stdout, _) = fixture.sd_raw(&["doctor", "fix"]);
+        assert!(stdout.contains("\"converted\":3"), "{stdout}");
+        // An unfinished undo stays a problem until the user finishes it.
+        assert_eq!(code, i32::from(phase == "prepared"), "{stdout}");
+        if phase == "prepared" {
+            fixture.write("tracked.txt", "mixed\r\n")?;
+            assert_eq!(fixture.sd_raw(&["submit", "-d", "blocked"]).0, 1);
+            fixture.sd_json(&["undo", &event])?;
+        }
+        assert_eq!(fixture.read("tracked.txt")?, "3\r\n", "{phase}");
+        fixture.sd_json(&["redo", &event])?;
+        assert_eq!(fixture.read("tracked.txt")?, "unsaved\r\n", "{phase}");
+        fixture.sd_json(&["doctor"])?;
+    }
+
+    let fixture = upgrade_fixture()?;
+    downgrade_to_version_1(&fixture)?;
+    let before = undo_history(&fixture)?;
+    let mut after = before.clone();
+    let mut operation = after["redo"]
+        .as_array_mut()
+        .and_then(Vec::pop)
+        .ok_or("undone operation")?;
+    let event = operation["eventId"].as_str().ok_or("event")?.to_owned();
+    let restore = operation
+        .as_object_mut()
+        .and_then(|operation| operation.remove("stash"))
+        .ok_or("set-aside work")?;
+    after["undo"].as_array_mut().ok_or("undo")?.push(operation);
+    write_version_1_restore(&fixture, "redo", &restore, &before, &after, "prepared")?;
+    let (code, stdout, _) = fixture.sd_raw(&["doctor", "fix"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains(&format!("sd redo {event}")), "{stdout}");
+    assert_eq!(fixture.sd_raw(&["submit", "-d", "blocked"]).0, 1);
+    fixture.sd_json(&["redo", &event])?;
+    assert_eq!(fixture.read("tracked.txt")?, "unsaved\r\n");
+    fixture.sd_json(&["doctor"])?;
+    Ok(())
+}
+
+/// An undo or redo that stops after its first change must not block the repository for good. The
+/// same command must finish it and keep every byte that was written in the meantime.
+#[test]
+fn p2_stopped_undo_and_redo_finish_when_the_command_runs_again() -> TestResult {
+    for direction in ["undo", "redo"] {
+        let fixture = GoldenFixture::new(&[("a.txt", "0\n")])?;
+        fixture.sd_json(&["init"])?;
+        fixture.write("a.txt", "1\n")?;
+        fixture.write("added.txt", "added\n")?;
+        fixture.sd_json(&["submit", "-d", "one"])?;
+        let event = top_event(&fixture, "undo")?;
+        if direction == "redo" {
+            fixture.sd_json(&["undo", &event])?;
+        }
+        // Another Git program holds the index, so the restore fails after it started.
+        let lock = fixture.root.join(".git/index.lock");
+        fs::write(&lock, "")?;
+        let (code, stdout, _) = fixture.sd_raw(&[direction, &event]);
+        assert_eq!(code, 1, "{stdout}");
+        let command = format!("sd {direction} {event}");
+        assert!(stdout.contains(&command), "{stdout}");
+        fs::remove_file(&lock)?;
+
+        // The user changed a file after the stop.
+        fixture.write("a.txt", "written later\n")?;
+        let other = if direction == "undo" { "redo" } else { "undo" };
+        for args in [
+            vec!["submit", "-d", "blocked"],
+            vec!["change", "new"],
+            vec![other, event.as_str()],
+            vec![direction, event.as_str(), "-n"],
+        ] {
+            let (code, stdout, _) = fixture.sd_raw(&args);
+            assert_eq!(code, 1, "{args:?}: {stdout}");
+            assert!(stdout.contains(&command), "{args:?}: {stdout}");
+        }
+        for args in [
+            vec!["doctor"],
+            vec!["doctor", "fix"],
+            vec!["recovery", "scan"],
+        ] {
+            let (_, stdout, _) = fixture.sd_raw(&args);
+            assert!(stdout.contains(&command), "{args:?}: {stdout}");
+        }
+
+        fixture.sd_json(&[direction, &event])?;
+        // The state before a submit has the same content as opened files.
+        let done = "1\n";
+        assert_eq!(fixture.read("a.txt")?, done, "{direction}");
+        assert_eq!(fixture.read("added.txt")?, "added\n");
+        let history = undo_history(&fixture)?;
+        let kept = history["stashes"][0]["stash"]["file"]
+            .as_str()
+            .ok_or("later work must be set aside")?;
+        assert_eq!(
+            image_payloads(&fixture, Path::new(kept))?["worktree/a.txt"],
+            b"written later\n"
+        );
+        assert!(!undo_dir(&fixture).join("restore-transaction.json").exists());
+        fixture.sd_json(&["doctor"])?;
+        fixture.sd_json(&[other, &event])?;
+        fixture.sd_json(&[direction, &event])?;
+        assert_eq!(fixture.read("a.txt")?, done, "{direction}");
+    }
+    Ok(())
+}
+
+/// Undo and redo write the exact saved bytes, so a file can have LF where a checkout writes CRLF.
+/// Such a file equals its commit. A false edit counts as new work and blocks the next redo.
+#[test]
+fn p2_restored_lf_file_is_unchanged_when_git_converts_line_endings() -> TestResult {
+    let fixture = GoldenFixture::new(&[("a.txt", "0\n"), ("b.txt", "0\n")])?;
+    Repository::open(&fixture.root)?
+        .config()?
+        .set_str("core.autocrlf", "true")?;
+    fixture.sd_json(&["init"])?;
+    let mut events = Vec::new();
+    for text in ["1\n", "2\n", "3\n"] {
+        fixture.write("a.txt", text)?;
+        fixture.sd_json(&["submit", "-d", text.trim()])?;
+        events.push(top_event(&fixture, "undo")?);
+    }
+    for _ in 0..2 {
+        for event in events.iter().rev() {
+            fixture.sd_json(&["undo", event])?;
+        }
+        for event in &events {
+            fixture.sd_json(&["redo", event])?;
+        }
+        assert_eq!(fixture.read("a.txt")?, "3\n");
+        let status = fixture.sd_json(&["status"])?;
+        assert_eq!(status["files"], serde_json::json!([]), "{status}");
+        assert_eq!(status["diagnostics"], serde_json::json!([]), "{status}");
+    }
+    Ok(())
+}
+
+/// Undo takes kept files away while it moves HEAD. A stop at that moment must not lose them.
+#[test]
+fn p2_stopped_undo_keeps_files_that_are_no_longer_tracked() -> TestResult {
+    let fixture = GoldenFixture::new(&[("kept.log", "tracked\n")])?;
+    fixture.write(".gitignore", "kept.log\n")?;
+    fixture.sd_json(&["init"])?;
+    fixture.sd_json(&["remove", "-u", "kept.log"])?;
+    fixture.write("kept.log", "local work\n")?;
+    fixture.sd_json(&["submit", "-d", "untrack"])?;
+    let event = top_event(&fixture, "undo")?;
+    let lock = fixture.root.join(".git/index.lock");
+    fs::write(&lock, "")?;
+    assert_eq!(fixture.sd_raw(&["undo", &event]).0, 1);
+    fs::remove_file(&lock)?;
+    fs::remove_file(fixture.root.join("kept.log"))?;
+    fixture.sd_json(&["undo", &event])?;
+    assert_eq!(fixture.read("kept.log")?, "local work\n");
+    assert!(!undo_dir(&fixture).join("restore-kept").exists());
     Ok(())
 }
 

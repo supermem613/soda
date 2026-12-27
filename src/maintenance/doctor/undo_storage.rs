@@ -95,6 +95,19 @@ pub(super) fn undo_storage_check(repo_root: &Path, fix: bool) -> Check {
         Ok(scan) => scan,
         Err(error) => return error_check(STORAGE, error),
     };
+    let unfinished = match undo::read_restore_record(&paths.journal_undo_history_path()) {
+        Ok(record) => record,
+        Err(error) => return error_check(STORAGE, error),
+    };
+    if let Some(record) = unfinished {
+        // Only the user can decide to change the files, so `fix` reports this too.
+        return failed(
+            STORAGE,
+            &record.refusal(),
+            &format!("run `{}`", record.command()),
+            Some(&paths.journal_undo_dir()),
+        );
+    }
     let refs = scan.missing_refs.len() + scan.unused_refs.len();
     let old_folders = scan.old_folders.len();
     if scan.unreadable.is_empty() && refs == 0 && old_folders == 0 {

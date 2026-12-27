@@ -54,6 +54,54 @@ fn is_fast_clean_candidate_mismatched(
     Some(disk_len)
 }
 
+/// Index stat data for files that a restore writes. Line-ending conversion lets a file that equals
+/// its blob have another size, and Git then reports it as modified.
+pub(crate) struct RewrittenIndexStats<'a> {
+    repo: &'a GitRepository,
+    index: git2::Index,
+    clean: trees_and_blobs::WorktreeCleanSession<'a>,
+    entries: Vec<git2::IndexEntry>,
+}
+
+impl RewrittenIndexStats<'_> {
+    /// WHY: The caller still has the bytes. Reading 1,000 new files again took 3.3 to 5.7 s.
+    pub(crate) fn add(&mut self, path: &str, bytes: &[u8], metadata: &std::fs::Metadata) {
+        let Some(mut entry) = self.index.get_path(Path::new(path), 0) else {
+            return;
+        };
+        if entry.file_size == bytes.len() as u32 || metadata.len() != bytes.len() as u64 {
+            return;
+        }
+        let unchanged = self
+            .clean
+            .clean_worktree_form(Path::new(path), bytes)
+            .ok()
+            .and_then(|clean| Oid::hash_object(git2::ObjectType::Blob, &clean).ok())
+            .is_some_and(|oid| oid == entry.id);
+        if unchanged {
+            index_and_commit::populate_index_entry_stat(&mut entry, metadata);
+            self.entries.push(entry);
+        }
+    }
+
+    pub(crate) fn write(self) -> Result<(), GitRepositoryError> {
+        let _sample = crate::perf::sample("git:refresh-index");
+        self.clean.finish()?;
+        if self.entries.is_empty() {
+            return Ok(());
+        }
+        let repo = self.repo;
+        repo.with_index_transaction(|| {
+            let index_error = |error| GitRepositoryError::Index(error_details(error));
+            let mut index = repo._repository.index().map_err(index_error)?;
+            for entry in &self.entries {
+                index.add(entry).map_err(index_error)?;
+            }
+            index.write().map_err(index_error)
+        })
+    }
+}
+
 pub(crate) struct WorktreeStatusNormalizer<'a> {
     repo: &'a GitRepository,
     index: Option<git2::Index>,
@@ -182,15 +230,15 @@ impl<'a> WorktreeStatusNormalizer<'a> {
             return Ok(status);
         }
 
-        // WHY: Line-ending conversion only removes bytes. A file that is not larger than its blob is a
-        // real edit, and skipping its read keeps a submit of 1,000 edited files fast.
+        // WHY: Line-ending conversion only removes bytes, so a file that is smaller than its blob is a
+        // real edit. A file of the same size can still be equal, because it can already have LF.
         if only_line_endings && !enforce_clean_admission {
             let (blob_size, _) = repo
                 ._repository
                 .odb()
                 .and_then(|odb| odb.read_header(entry.id))
                 .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-            if metadata.len() <= blob_size as u64 {
+            if metadata.len() < blob_size as u64 {
                 return Ok(status);
             }
         }
@@ -343,6 +391,20 @@ impl GitRepository {
                 ));
             }
             Ok((paths.len() - remaining.len(), remaining.len()))
+        })
+    }
+
+    pub(crate) fn rewritten_index_stats(
+        &self,
+    ) -> Result<RewrittenIndexStats<'_>, GitRepositoryError> {
+        Ok(RewrittenIndexStats {
+            repo: self,
+            index: self
+                ._repository
+                .index()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?,
+            clean: trees_and_blobs::WorktreeCleanSession::new_read_only(self),
+            entries: Vec::new(),
         })
     }
 
