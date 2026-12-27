@@ -2652,7 +2652,7 @@
         "Range unsubmit requires a clean workspace and current stream identity, refreshes the authoritative upstream, derives its merge base with HEAD without accepting a caller-selected base, and refuses if either tip is unreadable, no common ancestor exists, or HEAD has no unpublished commits after that base.",
         "Range publication checks cover every removed commit against the freshly fetched authoritative tip, recorded publication anchors, and all remote-tracking refs; positive reachability and unknown checks are refused with no override.",
         "Range expected paths come from the aggregate base-to-tip tree delta, so merge side changes are preserved in one changelist and an empty aggregate delta creates no changelist.",
-        "Recovery uses the existing durable transaction phases; rerun sd unsubmit to resume an incomplete operation."
+        "Recovery uses the existing durable transaction phases; rerun sd unsubmit to resume an incomplete operation. sd undo restores the removed commits, and sd redo repeats the publication checks."
       ],
       "pitfalls": [
         "Use sd revert -c <cl> -a to discard the reopened changelist after review."

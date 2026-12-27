@@ -1220,6 +1220,10 @@
     {
       "before": "staleCheckouts, lockCompromises, unsubmits, count }",
       "after": "staleCheckouts, lockCompromises, unsubmits, restores, count }"
+    },
+    {
+      "before": "Recovery uses the existing durable transaction phases; rerun sd unsubmit to resume an incomplete operation.",
+      "after": "Recovery uses the existing durable transaction phases; rerun sd unsubmit to resume an incomplete operation. sd undo restores the removed commits, and sd redo repeats the publication checks."
     }
   ],
   "help": [

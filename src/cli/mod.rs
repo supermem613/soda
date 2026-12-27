@@ -9,7 +9,8 @@ use crate::shelf::{ShelfAction, ShelfArchive, ShelfFileRecord, ShelfFileType, Sh
 use crate::shelf_manifest::ShelfManifestEntry;
 use crate::sidecar::{OpenedFile, PendingState};
 use crate::snapshot::{
-    assert_snapshot_ownership_supported, read_scoped_sidequests, SnapshotCaptureInput,
+    assert_snapshot_ownership_supported, capture_history_snapshot, read_scoped_sidequests,
+    SnapshotCaptureInput,
 };
 use crate::undo::{
     begin_history_restore_with_drift, prepare_history_restore, read_history, read_restore_record,

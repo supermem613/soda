@@ -1529,6 +1529,33 @@ fn non_workspace_json_remains_raw() {
 }
 
 #[test]
+fn undo_hygiene_keeps_the_saved_state_of_an_unfinished_unsubmit() {
+    let root = test_root("undo-hygiene-unsubmit");
+    let worktree = root.join("worktrees").join("main");
+    fs::create_dir_all(&worktree).required("create worktree folder");
+    write_hygiene_snapshot(&root, "stopped-before", "1");
+    write_hygiene_snapshot(&root, "unused-before", "1");
+    let oid = "1".repeat(40);
+    let transaction = serde_json::json!({
+        "version": 1, "operationId": "stopped", "targetRef": "refs/heads/main",
+        "oldTip": oid, "parent": oid, "expected": [], "changelist": "unsubmit-stopped",
+        "recoveryRef": "refs/sd/recovery/unsubmit/stopped", "phase": "prepared",
+        "createdAt": "1", "updatedAt": "1",
+    });
+    fs::write(
+        worktree.join("unsubmit-transaction.json"),
+        transaction.to_string(),
+    )
+    .required("write transaction");
+
+    reclaim_undo_hygiene(&root, root.join("lock"), u128::MAX, 0).required("reclaim");
+
+    assert!(snapshot_root(&root).join("stopped-before").exists());
+    assert!(!snapshot_root(&root).join("unused-before").exists());
+    fs::remove_dir_all(root).required("remove root");
+}
+
+#[test]
 fn undo_hygiene_scan_distinguishes_reachable_orphan_and_in_grace_residue() {
     let root = test_root("undo-hygiene-scan");
     let now_ms = 2_000_000_000_000;

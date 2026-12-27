@@ -592,6 +592,16 @@ pub(super) fn inspect_undo_hygiene(
         }
     }
 
+    // Until an unsubmit finishes, only its transaction names the state from before it.
+    let worktrees = fs::read_dir(workspace_root.join("worktrees"));
+    for worktree in worktrees.into_iter().flatten().flatten() {
+        let path = worktree.path().join("unsubmit-transaction.json");
+        let transaction = crate::transaction_markers::read_unsubmit_transaction(&path);
+        if let Ok(Some(transaction)) = transaction {
+            reachable.insert(format!("{}-before", transaction.operation_id));
+        }
+    }
+
     let snapshot_root = snapshot_root(workspace_root);
     let undo_dir = history_path
         .parent()

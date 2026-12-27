@@ -883,62 +883,6 @@ pub(super) fn parse_history_move_args(
         .ok_or(CliCommandError::Invalid(usage))
 }
 
-pub(super) fn capture_history_snapshot(
-    context: &WorkspaceContext,
-    pending: &PendingState,
-    snapshot_dir: &Path,
-    recorded_at: &str,
-    worktree_paths: Option<&[String]>,
-    reuse: &crate::snapshot::CaptureReuse<'_>,
-) -> Result<UndoSnapshotRef, String> {
-    // The after state of a submit must name the commit that the submit created.
-    let (head, ref_name) = context
-        .repository
-        .current_head()
-        .map_err(|error| error.to_string())?;
-    let sidequests_json = match context
-        .profile_dir
-        .as_ref()
-        .map_err(|error| error.to_string())?
-    {
-        Some(profile_dir) => {
-            let sidequests_path = profile_dir.join("sidequests.json");
-            read_scoped_sidequests(&sidequests_path, &context.repo_root)
-                .map_err(|error| error.to_string())?
-        }
-        None => Vec::new(),
-    };
-    let input = SnapshotCaptureInput {
-        workspace_root: &context.store.workspace_root(),
-        repo_root: &context.repo_root,
-        worktree: &context.worktree,
-        head: head.as_deref(),
-        ref_name: ref_name.as_deref(),
-        created_at: recorded_at,
-        pending,
-        sidequests_json: &sidequests_json,
-        state_info: None,
-    };
-    let manifest =
-        crate::snapshot::capture_snapshot_reusing(snapshot_dir, &input, worktree_paths, reuse)
-            .map_err(|error| error.to_string())?;
-    let rel = snapshot_dir
-        .file_name()
-        .ok_or_else(|| {
-            format!(
-                "undo snapshot path has no event component: {}",
-                snapshot_dir.display()
-            )
-        })?
-        .to_string_lossy()
-        .into_owned();
-    Ok(UndoSnapshotRef {
-        file: snapshot_dir.to_string_lossy().into_owned(),
-        rel,
-        state_hash: manifest.state_hash,
-    })
-}
-
 pub(super) fn cleanup_history_snapshot(snapshot_dir: &Path) -> Result<(), String> {
     let removed = if snapshot_dir.is_file() {
         fs::remove_file(snapshot_dir)
@@ -1054,6 +998,14 @@ pub(super) fn run_history_move(
         read_history(&history_path).map_err(|error| CliCommandError::Failed(error.to_string()))?;
     let plan = prepare_history_restore(&history, direction, &event_id)
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    // An unfinished redo passed this check before it moved the branch.
+    if direction == HistoryDirection::Redo
+        && unfinished.is_none()
+        && plan.operation.command == crate::unsubmit::COMMAND
+    {
+        crate::unsubmit::assert_redo_allowed(&context, &plan.operation)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    }
     let source_snapshot = match direction {
         HistoryDirection::Undo => &plan.operation.after,
         HistoryDirection::Redo => &plan.operation.before,

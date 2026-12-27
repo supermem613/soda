@@ -1278,7 +1278,7 @@ pub(crate) use manifest::write_snapshot_manifest;
 use manifest::*;
 pub use manifest::{read_snapshot_manifest, snapshot_manifest_path};
 pub(crate) use payload::RecoveryPayload;
-pub(crate) use pins::{pin_image, protects, remove_all_pins, unpin_images};
+pub(crate) use pins::{pin_image, protects, remove_all_pins, saved_state_reference, unpin_images};
 use restore_record::*;
 pub use restore_record::{
     read_restore_record, restore_record_path, settle_restore_record, KeptFile, RestoreRecord,

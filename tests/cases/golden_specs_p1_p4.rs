@@ -3327,6 +3327,121 @@ fn p2_restored_lf_file_is_unchanged_when_git_converts_line_endings() -> TestResu
     Ok(())
 }
 
+fn unsubmit_refs(fixture: &GoldenFixture) -> TestResult<usize> {
+    Ok(Repository::open(&fixture.root)?
+        .references_glob("refs/sd/recovery/unsubmit/*")?
+        .count())
+}
+
+#[test]
+fn p2_unsubmit_can_be_undone_and_redone() -> TestResult {
+    let fixture = GoldenFixture::new(&[("edit.txt", "0\n"), ("gone.txt", "gone\n")])?;
+    fixture.sd_json(&["init"])?;
+    let base = fixture.head_id()?;
+    fixture.write("edit.txt", "1\r\n")?;
+    fixture.write("new.txt", "new\n")?;
+    fs::remove_file(fixture.root.join("gone.txt"))?;
+    fixture.sd_json(&["submit", "-d", "one"])?;
+    let tip = fixture.head_id()?;
+
+    let result = fixture.sd_json(&["unsubmit"])?;
+    let event = top_event(&fixture, "undo")?;
+    assert_eq!(result["operationId"], event.as_str(), "{result}");
+    // The saved state protects the old tip now, so no ref stays behind for each unsubmit.
+    assert_eq!(unsubmit_refs(&fixture)?, 0);
+    let recovery = result["recoveryRef"].as_str().ok_or("recovery ref")?;
+    let protected = Repository::open(&fixture.root)?
+        .find_reference(recovery)?
+        .target()
+        .ok_or("recovery target")?;
+    assert_eq!(protected.to_string(), tip.to_string());
+
+    let require = |head: &str, opened: usize| -> TestResult {
+        assert_eq!(fixture.head_id()?.to_string(), head);
+        assert_eq!(fixture.read("edit.txt")?, "1\r\n");
+        assert_eq!(fixture.read("new.txt")?, "new\n");
+        assert!(!fixture.root.join("gone.txt").exists());
+        let status = fixture.sd_json(&["status"])?;
+        let files = status["files"].as_array().ok_or("files")?;
+        assert_eq!(files.len(), opened, "{status}");
+        Ok(())
+    };
+    require(&base.to_string(), 3)?;
+    for _ in 0..2 {
+        fixture.sd_json(&["undo", &event])?;
+        require(&tip.to_string(), 0)?;
+        fixture.sd_json(&["redo", &event])?;
+        require(&base.to_string(), 3)?;
+    }
+    Ok(())
+}
+
+/// Redo of an unsubmit removes commits again, so it needs the same check as the first run.
+#[test]
+fn p2_redo_of_an_unsubmit_refuses_published_commits() -> TestResult {
+    let fixture = GoldenFixture::new(&[("a.txt", "0\n")])?;
+    fixture.sd_json(&["init"])?;
+    fixture.write("a.txt", "1\n")?;
+    fixture.sd_json(&["submit", "-d", "one"])?;
+    let tip = fixture.head_id()?.to_string();
+    fixture.sd_json(&["unsubmit"])?;
+    let event = top_event(&fixture, "undo")?;
+    fixture.sd_json(&["undo", &event])?;
+    let repository = Repository::open(&fixture.root)?;
+    repository.reference(
+        "refs/remotes/origin/main",
+        git2::Oid::from_str(&tip)?,
+        true,
+        "published",
+    )?;
+    for args in [
+        vec!["redo", event.as_str()],
+        vec!["redo", event.as_str(), "-n"],
+    ] {
+        let (code, stdout, _) = fixture.sd_raw(&args);
+        assert_eq!(code, 1, "{stdout}");
+        assert!(stdout.contains("published"), "{stdout}");
+        assert_eq!(fixture.head_id()?.to_string(), tip);
+    }
+    repository
+        .find_reference("refs/remotes/origin/main")?
+        .delete()?;
+    fixture.sd_json(&["redo", &event])?;
+    assert_ne!(fixture.head_id()?.to_string(), tip);
+    Ok(())
+}
+
+/// The state from before the first change is saved first, so a repeated run stays undoable.
+#[test]
+fn p2_stopped_unsubmit_can_be_undone_after_it_finishes() -> TestResult {
+    let fixture = GoldenFixture::new(&[("a.txt", "0\n")])?;
+    fixture.sd_json(&["init"])?;
+    let base = fixture.head_id()?.to_string();
+    fixture.write("a.txt", "1\n")?;
+    fixture.sd_json(&["submit", "-d", "one"])?;
+    let tip = fixture.head_id()?.to_string();
+    let lock = fixture.root.join(".git/index.lock");
+    fs::write(&lock, "")?;
+    let (code, stdout, _) = fixture.sd_raw(&["unsubmit"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert_eq!(
+        fixture.head_id()?.to_string(),
+        base,
+        "stopped after the ref moved"
+    );
+    fs::remove_file(&lock)?;
+    // Doctor must keep the saved state of the unfinished command.
+    fixture.sd_raw(&["doctor", "fix"]);
+    fixture.sd_json(&["unsubmit"])?;
+    assert_eq!(unsubmit_refs(&fixture)?, 0);
+    let event = top_event(&fixture, "undo")?;
+    fixture.sd_json(&["undo", &event])?;
+    assert_eq!(fixture.head_id()?.to_string(), tip);
+    let status = fixture.sd_json(&["status"])?;
+    assert_eq!(status["files"], serde_json::json!([]), "{status}");
+    Ok(())
+}
+
 /// Undo takes kept files away while it moves HEAD. A stop at that moment must not lose them.
 #[test]
 fn p2_stopped_undo_keeps_files_that_are_no_longer_tracked() -> TestResult {

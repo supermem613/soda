@@ -656,6 +656,62 @@ impl CaptureReuse<'_> {
     }
 }
 
+/// Saves the state of the workspace for undo.
+pub(crate) fn capture_history_snapshot(
+    context: &crate::workspace_init::WorkspaceContext,
+    pending: &PendingState,
+    snapshot_dir: &Path,
+    recorded_at: &str,
+    worktree_paths: Option<&[String]>,
+    reuse: &CaptureReuse<'_>,
+) -> Result<crate::undo::UndoSnapshotRef, String> {
+    // The after state of a submit must name the commit that the submit created.
+    let (head, ref_name) = context
+        .repository
+        .current_head()
+        .map_err(|error| error.to_string())?;
+    let sidequests_json = match context
+        .profile_dir
+        .as_ref()
+        .map_err(|error| error.to_string())?
+    {
+        Some(profile_dir) => {
+            let sidequests_path = profile_dir.join("sidequests.json");
+            read_scoped_sidequests(&sidequests_path, &context.repo_root)
+                .map_err(|error| error.to_string())?
+        }
+        None => Vec::new(),
+    };
+    let input = SnapshotCaptureInput {
+        workspace_root: &context.store.workspace_root(),
+        repo_root: &context.repo_root,
+        worktree: &context.worktree,
+        head: head.as_deref(),
+        ref_name: ref_name.as_deref(),
+        created_at: recorded_at,
+        pending,
+        sidequests_json: &sidequests_json,
+        state_info: None,
+    };
+    let manifest = capture_snapshot_reusing(snapshot_dir, &input, worktree_paths, reuse)
+        .map_err(|error| error.to_string())?;
+    let rel = snapshot_dir
+        .file_name()
+        .ok_or_else(|| {
+            format!(
+                "undo snapshot path has no event component: {}",
+                snapshot_dir.display()
+            )
+        })?
+        .to_string_lossy()
+        .into_owned();
+    Ok(crate::undo::UndoSnapshotRef {
+        file: snapshot_dir.to_string_lossy().into_owned(),
+        rel,
+        state_hash: manifest.state_hash,
+    })
+}
+
 /// Marks the entries whose exact bytes a commit holds. Returns the commit that this image must
 /// protect with its own ref.
 ///

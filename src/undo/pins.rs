@@ -8,7 +8,8 @@ fn pin_error(path: &Path, error: &git2::Error) -> UndoError {
     validation(path, "operationRef", error.message().to_owned())
 }
 
-fn pin_name(image: &Path) -> Option<String> {
+/// The ref that protects the commit of a saved state.
+pub(crate) fn saved_state_reference(image: &Path) -> Option<String> {
     let name = image.file_name()?.to_str()?;
     let reference = format!("{OPERATION_REF_PREFIX}{name}");
     git2::Reference::is_valid_name(&reference).then_some(reference)
@@ -30,7 +31,7 @@ pub(crate) fn pin_image(
     commit: git2::Oid,
 ) -> Result<(), UndoError> {
     let _sample = crate::perf::sample("undo:pin-commit");
-    let name = pin_name(image).ok_or_else(|| {
+    let name = saved_state_reference(image).ok_or_else(|| {
         validation(
             image,
             "operationRef",
@@ -54,7 +55,7 @@ pub(crate) fn unpin_images(snapshot_root: &Path, images: &[PathBuf]) -> Result<(
         return Ok(());
     };
     for image in images {
-        let Some(name) = pin_name(image) else {
+        let Some(name) = saved_state_reference(image) else {
             continue;
         };
         match repository.find_reference(&name) {
@@ -92,7 +93,7 @@ pub(super) fn inspect_pins(
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if let Some(name) = pin_name(&path) {
+            if let Some(name) = saved_state_reference(&path) {
                 images.insert(name, path);
             }
         }

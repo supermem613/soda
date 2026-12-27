@@ -877,7 +877,8 @@ mod p5 {
         assert_eq!(result["data"]["reopened"]["total"], 1);
         let changelist = result["data"]["changelist"].as_str().ok_or("changelist")?;
         run_ok(&fixture, &["submit", "-c", changelist, "-d", "again"])?;
-        assert_ne!(stream_heads(&fixture)?, one);
+        let two = stream_heads(&fixture)?;
+        assert_ne!(two, one);
 
         let preview = run_ok(&fixture, &["unsubmit", "-a", "-n"])?;
         assert_eq!(preview["data"]["removedCommits"], 2);
@@ -886,6 +887,17 @@ mod p5 {
         for path in ["one.txt", "two.txt"] {
             assert!(fixture.root.join(path).is_file(), "{path}");
         }
+        let history: Value = serde_json::from_str(&fs::read_to_string(
+            fixture.root.join(".sd/journal/undo/history.json"),
+        )?)?;
+        let last = history["undo"].as_array().and_then(|undo| undo.last());
+        let event = last
+            .and_then(|operation| operation["eventId"].as_str())
+            .ok_or("unsubmit event")?;
+        run_ok(&fixture, &["undo", event])?;
+        assert_eq!(stream_heads(&fixture)?, two);
+        run_ok(&fixture, &["redo", event])?;
+        assert_eq!(stream_heads(&fixture)?, base);
         Ok(())
     }
 

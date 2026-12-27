@@ -107,12 +107,20 @@ any argument or flag it accepts. Each `explicit-exception` entry must declare a 
 command. The human-readable reason is documentation only, so a local mutation
 cannot self-exempt by wording its reason to match a keyword.
 
-`sd unsubmit` is a typed `recovery` exception. It writes a versioned transaction
-and a recovery ref before moving the active ref, and retries that transaction in
-place after interruption. It does not enter the undo stack because restoring an
-undo snapshot captured during an incomplete retry could recreate an incomplete
-history rewrite. `sd undo` remains strict LIFO for operations that do enter the
-stack.
+`sd unsubmit` writes a versioned transaction and a recovery ref before it moves the
+active ref, and `sd unsubmit` finishes that transaction after a stop. It saves the
+state for undo before the first change, so a repeated run never saves an incomplete
+history rewrite. When it finishes, it enters the undo stack:
+
+- `sd undo <event-id>` puts the removed commits back.
+- `sd redo <event-id>` removes them again. It first repeats the check for published
+  commits. For `-a` it also fetches the upstream branch first.
+- The saved state protects the old tip, so the recovery ref is deleted. The
+  `recoveryRef` in the output names the `refs/sd/ops` ref of the saved state. The
+  old tip stays available as long as the undo history keeps the operation.
+
+A transaction that an older sd started finishes without undo and keeps its recovery
+ref. `sd undo` remains strict LIFO.
 
 ### Unsubmit transaction compatibility
 

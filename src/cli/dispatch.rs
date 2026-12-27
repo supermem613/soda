@@ -608,10 +608,14 @@ pub(super) fn run_workspace_command(
         "undo" => run_history_move(args, repo_root, HistoryDirection::Undo),
         "redo" => run_history_move(args, repo_root, HistoryDirection::Redo),
         "submit" => run_submit(args, repo_root, journal_event_id, hook_journal),
-        "unsubmit" => crate::unsubmit::run(args, repo_root).map_err(|error| match error {
-            crate::unsubmit::UnsubmitError::Invalid(message) => CliCommandError::Invalid(message),
-            crate::unsubmit::UnsubmitError::Failed(message) => CliCommandError::Failed(message),
-        }),
+        "unsubmit" => {
+            crate::unsubmit::run(args, repo_root, journal_event_id).map_err(|error| match error {
+                crate::unsubmit::UnsubmitError::Invalid(message) => {
+                    CliCommandError::Invalid(message)
+                }
+                crate::unsubmit::UnsubmitError::Failed(message) => CliCommandError::Failed(message),
+            })
+        }
         "assign" => run_assign(args, repo_root),
         "annotate" => crate::annotate::run(args, repo_root).map_err(|error| match error {
             crate::annotate::AnnotateError::Invalid(message) => CliCommandError::Invalid(message),

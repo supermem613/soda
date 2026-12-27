@@ -8,7 +8,10 @@ use uuid::Uuid;
 
 use crate::git_engine::{GitRepository, GitRepositoryError};
 use crate::locks::{self, GuardedError};
-use crate::sidecar::{self, OpenedFile, PendingChangelist, WorkspaceState, STATE_VERSION};
+use crate::sidecar::{
+    self, OpenedFile, PendingChangelist, PendingState, WorkspaceState, STATE_VERSION,
+};
+use crate::snapshot::{capture_history_snapshot, CaptureReuse};
 #[cfg(test)]
 use crate::transaction_markers::validate_unsubmit_transaction_shape as validate_transaction_shape;
 pub(crate) use crate::transaction_markers::UnsubmitTransactionState;
@@ -21,8 +24,16 @@ use crate::transaction_markers::{
     UNSUBMIT_RECOVERY_REF_PREFIX as RECOVERY_REF_PREFIX,
     UNSUBMIT_TRANSACTION_VERSION as TRANSACTION_VERSION,
 };
+use crate::undo::{
+    read_snapshot_manifest, read_undo_retention, record_successful_mutation_with_retention,
+    saved_state_reference, snapshot_path, SnapshotLabel, UndoOperation, UndoSnapshotRef,
+    UndoStatus,
+};
 use crate::workspace::default_pending_state;
+use crate::workspace_init::WorkspaceContext;
 use crate::workspace_paths::WorkspacePaths;
+
+pub(crate) const COMMAND: &str = "unsubmit";
 
 #[derive(Debug)]
 pub enum UnsubmitError {
@@ -40,11 +51,13 @@ impl fmt::Display for UnsubmitError {
 
 impl std::error::Error for UnsubmitError {}
 
-#[derive(Debug)]
 struct UnsubmitContext {
     repo_root: PathBuf,
     workspace: WorkspacePaths,
     worktree: String,
+    session: WorkspaceContext,
+    /// The id of a new operation. A resumed one keeps its own id.
+    event_id: String,
 }
 
 /// `stream` is set only for a named stream, which has a detached HEAD.
@@ -61,7 +74,11 @@ struct RangePlan {
     expected: Vec<ExpectedPath>,
 }
 
-pub fn run(args: &[String], repo_root: &Path) -> Result<Value, UnsubmitError> {
+pub fn run(
+    args: &[String],
+    repo_root: &Path,
+    journal_event_id: Option<&str>,
+) -> Result<Value, UnsubmitError> {
     let range = args.iter().filter(|arg| arg.as_str() == "-a").count();
     let dry_run = args.iter().filter(|arg| arg.as_str() == "-n").count();
     if args.iter().any(|arg| arg != "-a" && arg != "-n")
@@ -84,9 +101,13 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, UnsubmitError> {
             .map_err(|error| UnsubmitError::Failed(error.to_string()))?;
     let workspace = workspace_paths(&workspace_context.repository)?;
     let context = UnsubmitContext {
-        repo_root: workspace_context.repo_root,
+        repo_root: workspace_context.repo_root.clone(),
         workspace,
-        worktree: workspace_context.worktree,
+        worktree: workspace_context.worktree.clone(),
+        session: workspace_context,
+        event_id: journal_event_id
+            .map(str::to_owned)
+            .unwrap_or_else(|| Uuid::new_v4().to_string()),
     };
     run_unsubmit_guarded(
         &context,
@@ -283,7 +304,7 @@ fn run_locked_for_ref(
 
     if mode == UnsubmitMode::Range {
         let plan = prepare_range_plan(repository, old_tip, stream.as_ref())?;
-        let operation_id = Uuid::new_v4().to_string();
+        let operation_id = context.event_id.clone();
         if dry_run {
             return Ok(range_result(&plan, &operation_id, true, None, None));
         }
@@ -310,6 +331,7 @@ fn run_locked_for_ref(
             created_at: timestamp.to_owned(),
             updated_at: timestamp.to_owned(),
         };
+        save_state_before(context, &transaction, &pending)?;
         write_transaction(transaction_path, &transaction)?;
         return resume_transaction(repository, context, transaction_path, transaction);
     }
@@ -339,7 +361,7 @@ fn run_locked_for_ref(
         }
     };
     let expected = derive_expected_paths(repository, parent, old_tip)?;
-    let operation_id = Uuid::new_v4().to_string();
+    let operation_id = context.event_id.clone();
     let recovery_ref = format!("{RECOVERY_REF_PREFIX}{operation_id}");
     let changelist = format!("unsubmit-{operation_id}");
     repository
@@ -363,16 +385,16 @@ fn run_locked_for_ref(
         created_at: timestamp.to_owned(),
         updated_at: timestamp.to_owned(),
     };
+    save_state_before(context, &transaction, &pending)?;
     write_transaction(transaction_path, &transaction)?;
     resume_transaction(repository, context, transaction_path, transaction)
 }
 
-fn prepare_range_plan(
+/// Fetches the branch that decides which commits are published. Returns its ref.
+fn refresh_upstream(
     repository: &GitRepository,
-    old_tip: Oid,
     stream: Option<&crate::stream::UnsubmitStream>,
-) -> Result<RangePlan, UnsubmitError> {
-    let _sample = crate::perf::sample("unsubmit:plan");
+) -> Result<String, UnsubmitError> {
     let upstream = match stream {
         Some(stream) => stream.upstream.clone(),
         None => repository.upstream_reference().map_err(git_error)?,
@@ -399,6 +421,16 @@ fn prepare_range_plan(
                 ))
             })?;
     }
+    Ok(upstream)
+}
+
+fn prepare_range_plan(
+    repository: &GitRepository,
+    old_tip: Oid,
+    stream: Option<&crate::stream::UnsubmitStream>,
+) -> Result<RangePlan, UnsubmitError> {
+    let _sample = crate::perf::sample("unsubmit:plan");
+    let upstream = refresh_upstream(repository, stream)?;
     let authoritative = repository
         .resolve_reference(&upstream)
         .map_err(git_error)?
@@ -428,17 +460,7 @@ fn prepare_range_plan(
             "cannot unsubmit range because no commits are outside the merge base".to_owned(),
         ));
     }
-    for commit in &commits {
-        if let Some(remote) = repository
-            .remote_branches_containing(*commit)
-            .map_err(git_error)?
-            .first()
-        {
-            return Err(UnsubmitError::Failed(format!(
-                "cannot unsubmit {old_tip}; commit {commit} is published or reachable from {remote}"
-            )));
-        }
-    }
+    assert_unpublished(repository, old_tip, &commits)?;
 
     Ok(RangePlan {
         base,
@@ -608,6 +630,10 @@ fn resume_transaction(
         ))
     })?;
 
+    if let Some(reference) = record_undo(repository, context, &transaction, &pending)? {
+        transaction.recovery_ref = reference;
+    }
+
     let reopened = reopened_counts(&transaction.expected);
     if transaction_mode(&transaction) == UnsubmitMode::Range {
         Ok(json!({
@@ -633,6 +659,170 @@ fn resume_transaction(
             "reopened": reopened,
         }))
     }
+}
+
+fn expected_file_paths(transaction: &UnsubmitTransaction) -> Vec<String> {
+    let paths = transaction.expected.iter();
+    paths.map(|entry| entry.path.clone()).collect()
+}
+
+fn saved_state_path(
+    context: &UnsubmitContext,
+    transaction: &UnsubmitTransaction,
+    label: SnapshotLabel,
+) -> Result<PathBuf, UnsubmitError> {
+    snapshot_path(context.workspace.root(), &transaction.operation_id, label)
+        .map_err(|error| UnsubmitError::Failed(error.to_string()))
+}
+
+/// INVARIANT: This runs before the first change. A resumed run finds an incomplete history
+/// rewrite, so it must never save that state as the one that undo returns to.
+fn save_state_before(
+    context: &UnsubmitContext,
+    transaction: &UnsubmitTransaction,
+    pending: &PendingState,
+) -> Result<(), UnsubmitError> {
+    capture_history_snapshot(
+        &context.session,
+        pending,
+        &saved_state_path(context, transaction, SnapshotLabel::Before)?,
+        &transaction.created_at,
+        Some(&expected_file_paths(transaction)),
+        &CaptureReuse::default(),
+    )
+    .map(drop)
+    .map_err(UnsubmitError::Failed)
+}
+
+/// Adds the finished unsubmit to the undo history. Returns the ref that protects the old tip then.
+/// The transaction file is part of the workspace, so it must be gone before the state is saved.
+fn record_undo(
+    repository: &GitRepository,
+    context: &UnsubmitContext,
+    transaction: &UnsubmitTransaction,
+    pending: &PendingState,
+) -> Result<Option<String>, UnsubmitError> {
+    let _sample = crate::perf::sample("unsubmit:undo-record");
+    let failed = |error: String| {
+        UnsubmitError::Failed(format!(
+            "unsubmitted {}, but recording undo history failed: {error}",
+            transaction.old_tip
+        ))
+    };
+    let before_path = saved_state_path(context, transaction, SnapshotLabel::Before)?;
+    // A transaction of an older sd has no saved state. It finishes without undo.
+    if !before_path.is_file() {
+        return Ok(None);
+    }
+    let before = saved_state_ref(&before_path).map_err(&failed)?;
+    let timestamp = current_timestamp()?;
+    let after = capture_history_snapshot(
+        &context.session,
+        pending,
+        &saved_state_path(context, transaction, SnapshotLabel::After)?,
+        &timestamp,
+        Some(&expected_file_paths(transaction)),
+        &CaptureReuse {
+            base: Some(&before_path),
+            ..Default::default()
+        },
+    )
+    .map_err(&failed)?;
+    let mut argv = vec![COMMAND.to_owned()];
+    if transaction_mode(transaction) == UnsubmitMode::Range {
+        argv.push("-a".to_owned());
+    }
+    let store = &context.session.store;
+    let retention =
+        read_undo_retention(context.workspace.root()).map_err(|error| failed(error.to_string()))?;
+    record_successful_mutation_with_retention(
+        store.undo_history_path(),
+        store.undo_lock_path(),
+        store.undo_snapshot_root(),
+        UndoOperation {
+            extra: Default::default(),
+            event_id: transaction.operation_id.clone(),
+            command: COMMAND.to_owned(),
+            argv,
+            worktree: context.worktree.clone(),
+            status: UndoStatus::Ok,
+            recorded_at: timestamp.clone(),
+            before,
+            after,
+            worktree_extra: None,
+            stash: None,
+        },
+        &timestamp,
+        retention,
+    )
+    .map_err(|error| failed(error.to_string()))?;
+
+    let saved_ref = saved_state_reference(&before_path);
+    let old_tip = parse_transaction_oid(&transaction.old_tip, "old tip")?;
+    let protected = saved_ref.filter(|name| {
+        repository
+            .resolve_reference(name)
+            .is_ok_and(|reference| reference.target == Some(old_tip))
+    });
+    if protected.is_some() {
+        // The unsubmit is complete. A ref that stays here only keeps the old commits longer.
+        let _ = repository.delete_reference(&transaction.recovery_ref, Some(old_tip));
+    }
+    Ok(protected)
+}
+
+fn saved_state_ref(path: &Path) -> Result<UndoSnapshotRef, String> {
+    let manifest = read_snapshot_manifest(path).map_err(|error| error.to_string())?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    Ok(UndoSnapshotRef {
+        file: path.to_string_lossy().into_owned(),
+        rel: name.into_owned(),
+        state_hash: manifest.state_hash,
+    })
+}
+
+/// Repeats the check for published commits before redo removes the commits again.
+pub(crate) fn assert_redo_allowed(
+    context: &WorkspaceContext,
+    operation: &UndoOperation,
+) -> Result<(), UnsubmitError> {
+    let target = read_snapshot_manifest(&operation.after.file)
+        .map_err(|error| UnsubmitError::Failed(error.to_string()))?;
+    let base = parse_transaction_oid(target.head.as_deref().unwrap_or_default(), "base")?;
+    let repository = &context.repository;
+    if operation.argv.iter().any(|arg| arg == "-a") {
+        let workspace = workspace_paths(repository)?;
+        let stream = if repository.info().detached {
+            crate::stream::unsubmit_stream(&workspace, &context.worktree, repository)
+                .map_err(|error| UnsubmitError::Failed(error.to_string()))?
+        } else {
+            None
+        };
+        refresh_upstream(repository, stream.as_ref())?;
+    }
+    // Commits that are newer than the unsubmitted ones would go away too.
+    let tip = repository.head_commit().map_err(git_error)?;
+    let commits = repository.commit_range(base, tip).map_err(git_error)?;
+    assert_unpublished(repository, tip, &commits)
+}
+
+fn assert_unpublished(
+    repository: &GitRepository,
+    tip: Oid,
+    commits: &[Oid],
+) -> Result<(), UnsubmitError> {
+    for commit in commits {
+        if let Some(remote) = repository
+            .remote_branches_containing(*commit)
+            .map_err(git_error)?
+            .first()
+        {
+            return Err(UnsubmitError::Failed(format!(
+                "cannot unsubmit {tip}; commit {commit} is published or reachable from {remote}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn reopened_counts(expected: &[ExpectedPath]) -> Value {
@@ -1375,9 +1565,11 @@ mod tests {
             .clone()
             .required("active branch ref");
         let context = super::UnsubmitContext {
-            repo_root: workspace_context.repo_root,
+            repo_root: workspace_context.repo_root.clone(),
             workspace,
-            worktree: workspace_context.worktree,
+            worktree: workspace_context.worktree.clone(),
+            session: workspace_context,
+            event_id: uuid::Uuid::new_v4().to_string(),
         };
         let fast = locks::LockOptions::default()
             .with_max_retries(0)
@@ -1496,9 +1688,11 @@ mod tests {
         .required("open workspace context before branch switch");
         let workspace = super::workspace_paths(&workspace_context.repository).required("paths");
         let context = super::UnsubmitContext {
-            repo_root: workspace_context.repo_root,
+            repo_root: workspace_context.repo_root.clone(),
             workspace,
-            worktree: workspace_context.worktree,
+            worktree: workspace_context.worktree.clone(),
+            session: workspace_context,
+            event_id: uuid::Uuid::new_v4().to_string(),
         };
 
         // Hold the active worktree lock so unsubmit waits while HEAD switches from
