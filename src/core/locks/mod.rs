@@ -6,7 +6,7 @@ use std::cmp::Ordering as CmpOrdering;
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
@@ -1488,6 +1488,17 @@ pub struct LockGuard {
     released: bool,
 }
 
+/// INVARIANT: On Windows, the modification time is in the past. Windows can give two quick
+/// writes the same time, so without this the second write could keep the same stamp.
+fn write_owner_file(path: &Path, payload: &[u8]) -> io::Result<()> {
+    let mut file = File::create(path)?;
+    file.write_all(payload)?;
+    if cfg!(windows) {
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(24 * 60 * 60))?;
+    }
+    Ok(())
+}
+
 /// Identifies one write of the owner file without opening its contents.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct OwnerStamp {
@@ -1498,8 +1509,8 @@ struct OwnerStamp {
 
 impl OwnerStamp {
     /// WHY: On Windows, the first read of a new file waits about 9 ms for the virus scanner, and
-    /// every lock release paid that cost. NTFS time stamps have 100 ns resolution, so another
-    /// write changes the stamp. Other systems have coarser stamps and no scan, so they always read.
+    /// every lock release paid that cost. `write_owner_file` sets a time in the past, so another
+    /// write changes the stamp. Other systems have no scan, so they always read.
     fn capture(owner_path: &Path) -> Option<Self> {
         if !cfg!(windows) {
             return None;
@@ -1595,7 +1606,7 @@ impl LockGuard {
                             source: io::Error::new(io::ErrorKind::InvalidData, source),
                         }
                     })?;
-                    if let Err(source) = fs::write(&owner_path, payload) {
+                    if let Err(source) = write_owner_file(&owner_path, &payload) {
                         let _ = file.unlock();
                         release_in_process_lock(&lock_key);
                         return Err(LockError::Io {
