@@ -1,14 +1,14 @@
 #![cfg(windows)]
 //! Native test desktop availability guard.
-//! This guard serializes native UI tests and allows them to terminate successfully
-//! when Windows has no input desktop.
+//! This guard serializes native UI tests and fails them when Windows has no input desktop.
 
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard};
 
 use std::ffi::c_void;
-use windows::core::{Result, BOOL};
+use windows::core::{Error, Result, BOOL};
+use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetDesktopWindow, GetSystemMetrics, SYSTEM_METRICS_INDEX,
 };
@@ -46,12 +46,17 @@ static NATIVE_DESKTOP_LOCK: Mutex<()> = Mutex::new(());
 
 impl ActiveDesktop {
     pub fn reserve() -> Result<Self> {
-        if !interactive_desktop_available() {
-            println!(
-                "native-test-skipped:no-interactive-desktop:{}",
-                std::process::id()
-            );
-            std::process::exit(0);
+        Self::reserve_when(interactive_desktop_available())
+    }
+
+    // INVARIANT: Never end the process here. That stops every other test in the program, and the
+    // run still reports success.
+    fn reserve_when(desktop_available: bool) -> Result<Self> {
+        if !desktop_available {
+            return Err(Error::new(
+                E_FAIL,
+                "this test needs an active Windows desktop; reconnect or unlock the session and run it again",
+            ));
         }
         let lease = NATIVE_DESKTOP_LOCK
             .lock()
@@ -65,4 +70,17 @@ impl ActiveDesktop {
 
 impl Drop for ActiveDesktop {
     fn drop(&mut self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ActiveDesktop;
+
+    #[test]
+    fn a_missing_desktop_fails_the_test_and_keeps_the_program_running() {
+        let Err(error) = ActiveDesktop::reserve_when(false) else {
+            panic!("a missing desktop must be an error");
+        };
+        assert!(error.message().contains("needs an active Windows desktop"));
+    }
 }
