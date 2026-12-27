@@ -17,7 +17,8 @@ use crate::snapshot::{
 };
 use crate::undo::{
     read_snapshot_manifest, snapshot_path, validate_archive_path, HistoryRestoreTransaction,
-    HistoryRestoreTransactionError, SnapshotLabel, UndoError, UndoOperation, UndoSnapshotRef,
+    HistoryRestoreTransactionError, RecoveryPayload, SnapshotLabel, UndoError, UndoOperation,
+    UndoSnapshotRef,
 };
 
 #[derive(Debug, Eq, PartialEq)]
@@ -190,18 +191,18 @@ pub fn restore_snapshot_payload_with_options(
 }
 
 struct PlannedCopy {
-    source: PathBuf,
+    rel: String,
     destination: PathBuf,
 }
 
 struct ValidatedRestorePlan {
     workspace_copies: Vec<PlannedCopy>,
     worktree_copies: Vec<PlannedCopy>,
-    sidequests_source: Option<PathBuf>,
+    sidequests: Option<Vec<u8>>,
 }
 
 fn plan_payload_copy(
-    snapshot_dir: &Path,
+    payload: &RecoveryPayload,
     reference: &crate::undo::UndoSnapshotRef,
     prefix: &str,
     destination_root: &Path,
@@ -216,17 +217,12 @@ fn plan_payload_copy(
             rel: reference.rel.clone(),
             reason: "reference has an unexpected archive prefix",
         })?;
-    let source = join_archive_path(snapshot_dir, &reference.rel);
-    if !source.is_file() {
-        let error = io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("snapshot payload is missing: {}", source.display()),
-        );
-        return Err(io_error(&source, error));
-    }
+    payload
+        .require(&reference.rel)
+        .map_err(|error| io_error(&payload.label(&reference.rel), error))?;
     let destination = join_archive_path(destination_root, relative);
     Ok(PlannedCopy {
-        source,
+        rel: reference.rel.clone(),
         destination,
     })
 }
@@ -234,6 +230,7 @@ fn plan_payload_copy(
 fn validate_restore_plan(
     input: &SnapshotRestoreInput<'_>,
     manifest: &crate::undo::SnapshotManifest,
+    payload: &RecoveryPayload,
 ) -> Result<ValidatedRestorePlan, SnapshotRestoreError> {
     let _sample = crate::perf::sample("undo:check-plan");
     for relative in &manifest.deleted_worktree_files {
@@ -242,7 +239,7 @@ fn validate_restore_plan(
     let mut workspace_copies = Vec::with_capacity(manifest.workspace_files.len());
     for reference in &manifest.workspace_files {
         workspace_copies.push(plan_payload_copy(
-            input.snapshot_dir,
+            payload,
             reference,
             "workspace/",
             input.workspace_root,
@@ -251,13 +248,13 @@ fn validate_restore_plan(
     let mut worktree_copies = Vec::with_capacity(manifest.worktree_files.len());
     for reference in &manifest.worktree_files {
         worktree_copies.push(plan_payload_copy(
-            input.snapshot_dir,
+            payload,
             reference,
             "worktree/",
             input.repo_root,
         )?);
     }
-    let sidequests_source = match input.sidequests_path {
+    let sidequests = match input.sidequests_path {
         Some(_) => match manifest
             .sidequests
             .iter()
@@ -265,18 +262,11 @@ fn validate_restore_plan(
         {
             Some(reference) => {
                 validate_archive_path(&reference.rel)?;
-                let source = join_archive_path(input.snapshot_dir, &reference.rel);
-                if !source.is_file() {
-                    let error = io::Error::new(
-                        io::ErrorKind::NotFound,
-                        format!(
-                            "snapshot sidequests payload is missing: {}",
-                            source.display()
-                        ),
-                    );
-                    return Err(io_error(&source, error));
-                }
-                Some(source)
+                Some(
+                    payload
+                        .read(&reference.rel)
+                        .map_err(|error| io_error(&payload.label(&reference.rel), error))?,
+                )
             }
             None => None,
         },
@@ -285,7 +275,7 @@ fn validate_restore_plan(
     Ok(ValidatedRestorePlan {
         workspace_copies,
         worktree_copies,
-        sidequests_source,
+        sidequests,
     })
 }
 
@@ -294,15 +284,26 @@ fn restore_snapshot_payload_with_manifest(
     manifest: &crate::undo::SnapshotManifest,
     preserve_unscoped_worktree: bool,
 ) -> Result<SnapshotRestoreReport, SnapshotRestoreError> {
+    restore_checked_payload(input, manifest, preserve_unscoped_worktree, &mut false)
+}
+
+/// Checks everything first, then sets `started` and changes the repository.
+fn restore_checked_payload(
+    input: &SnapshotRestoreInput<'_>,
+    manifest: &crate::undo::SnapshotManifest,
+    preserve_unscoped_worktree: bool,
+    started: &mut bool,
+) -> Result<SnapshotRestoreReport, SnapshotRestoreError> {
     let _sample = crate::perf::sample("undo:restore-payload");
     if manifest.head.is_none() && manifest.ref_name.is_some() {
         return Err(SnapshotRestoreError::InvalidGitState {
             reason: "a reference name requires a recorded HEAD",
         });
     }
-    let plan = validate_restore_plan(input, manifest)?;
+    let payload = RecoveryPayload::open(input.snapshot_dir)?;
+    let plan = validate_restore_plan(input, manifest, &payload)?;
     let current_stream_refs = read_stream_refs(&input.workspace_root.join("streams.json"))?;
-    let restored_stream_refs = read_snapshot_stream_refs(input.snapshot_dir, manifest)?;
+    let restored_stream_refs = read_snapshot_stream_refs(&payload, manifest)?;
     let git_repository = if manifest.head.is_some()
         || !current_stream_refs.is_empty()
         || !restored_stream_refs.is_empty()
@@ -338,22 +339,24 @@ fn restore_snapshot_payload_with_manifest(
         for reference in &manifest.workspace_files {
             if reference.rel.ends_with("/pending.json") || reference.rel == "workspace/pending.json"
             {
-                let candidate = input.snapshot_dir.join(&reference.rel);
-                if let Ok((restored_pending, _)) = crate::sidecar::read_pending(
-                    &candidate,
-                    crate::workspace::default_pending_state("restore-keep-local"),
-                ) {
-                    for changelist in restored_pending.changelists.values() {
-                        for file in &changelist.files {
-                            if file.action == crate::remove_ops::UNTRACK_ACTION {
-                                let declared = PathBuf::from(&file.workspace_path);
-                                let target = if declared.is_absolute() {
-                                    declared
-                                } else {
-                                    input.repo_root.join(declared)
-                                };
-                                keep_local_paths.insert(target);
-                            }
+                // INVARIANT: An unreadable list stops the restore. Without the list, moving HEAD
+                // can delete files that the user stopped tracking but kept.
+                let label = payload.label(&reference.rel);
+                let bytes = payload
+                    .read(&reference.rel)
+                    .map_err(|error| io_error(&label, error))?;
+                let restored_pending = crate::sidecar::parse_pending(&label, &bytes)
+                    .map_err(|error| SnapshotRestoreError::Manifest(UndoError::Sidecar(error)))?;
+                for changelist in restored_pending.changelists.values() {
+                    for file in &changelist.files {
+                        if file.action == crate::remove_ops::UNTRACK_ACTION {
+                            let declared = PathBuf::from(&file.workspace_path);
+                            let target = if declared.is_absolute() {
+                                declared
+                            } else {
+                                input.repo_root.join(declared)
+                            };
+                            keep_local_paths.insert(target);
                         }
                     }
                 }
@@ -365,6 +368,7 @@ fn restore_snapshot_payload_with_manifest(
             }
         }
     }
+    *started = true;
     let git_state_restored = match (manifest.head.as_deref(), manifest.ref_name.as_deref()) {
         (Some(head), ref_name) => {
             let repository =
@@ -425,7 +429,7 @@ fn restore_snapshot_payload_with_manifest(
     }
 
     for copy in &plan.workspace_copies {
-        copy_bytes(&copy.source, &copy.destination)?;
+        copy_payload(&payload, copy)?;
     }
     let stream_refs_restored = match &git_repository {
         Some(repository) => repository
@@ -434,14 +438,20 @@ fn restore_snapshot_payload_with_manifest(
         None => 0,
     };
     for copy in &plan.worktree_copies {
-        copy_bytes(&copy.source, &copy.destination)?;
+        copy_payload(&payload, copy)?;
     }
 
     let deleted_worktree_files =
         manifest_deleted_worktree_files + remove_pending_deletes(input.repo_root, input.pending)?;
-    let sidequests_restored = match (input.sidequests_path, plan.sidequests_source.as_deref()) {
-        (Some(destination), Some(source)) => {
-            restore_scoped_sidequests_from_source(source, destination, input.repo_root)?;
+    let sidequests_restored = match (input.sidequests_path, plan.sidequests.as_deref()) {
+        (Some(destination), Some(bytes)) => {
+            restore_scoped_sidequests_from_bytes(
+                &payload.label("sidequests.json"),
+                bytes,
+                destination,
+                input.repo_root,
+                crate::locks::LockOptions::default(),
+            )?;
             true
         }
         _ => false,
@@ -490,12 +500,24 @@ pub fn restore_history_transaction_with_options(
             .attach_drift_snapshot(current_snapshot)
             .map_err(HistoryRestoreExecutionError::History)?;
     }
-    let report = restore_snapshot_payload_with_manifest(
+    let mut started = false;
+    let report = match restore_checked_payload(
         input,
         &transaction.plan().manifest,
         preserve_unscoped_worktree,
-    )
-    .map_err(HistoryRestoreExecutionError::Snapshot)?;
+        &mut started,
+    ) {
+        Ok(report) => report,
+        Err(error) => {
+            // A record of a restore that changed nothing would block every later command.
+            if !started {
+                transaction
+                    .abandon()
+                    .map_err(HistoryRestoreExecutionError::History)?;
+            }
+            return Err(HistoryRestoreExecutionError::Snapshot(error));
+        }
+    };
     let operation = transaction
         .complete_after_restore()
         .map_err(HistoryRestoreExecutionError::History)?;
@@ -557,19 +579,6 @@ fn capture_current_drift_snapshot(
     })
 }
 
-fn restore_scoped_sidequests_from_source(
-    source: &Path,
-    destination: &Path,
-    repo_root: &Path,
-) -> Result<(), SnapshotRestoreError> {
-    restore_scoped_sidequests_source_with_options(
-        source,
-        destination,
-        repo_root,
-        crate::locks::LockOptions::default(),
-    )
-}
-
 #[cfg(test)]
 fn restore_scoped_sidequests_with_options(
     snapshot_dir: &Path,
@@ -579,18 +588,22 @@ fn restore_scoped_sidequests_with_options(
     options: crate::locks::LockOptions,
 ) -> Result<(), SnapshotRestoreError> {
     validate_archive_path(&reference.rel)?;
-    let source = join_archive_path(snapshot_dir, &reference.rel);
-    restore_scoped_sidequests_source_with_options(&source, destination, repo_root, options)
+    let payload = RecoveryPayload::open(snapshot_dir)?;
+    let label = payload.label(&reference.rel);
+    let bytes = payload
+        .read(&reference.rel)
+        .map_err(|error| io_error(&label, error))?;
+    restore_scoped_sidequests_from_bytes(&label, &bytes, destination, repo_root, options)
 }
 
-fn restore_scoped_sidequests_source_with_options(
+fn restore_scoped_sidequests_from_bytes(
     source: &Path,
+    bytes: &[u8],
     destination: &Path,
     repo_root: &Path,
     options: crate::locks::LockOptions,
 ) -> Result<(), SnapshotRestoreError> {
-    let bytes = fs::read(source).map_err(|error| io_error(source, error))?;
-    let snapshot_registry = parse_sidequests_registry(source, &bytes)?;
+    let snapshot_registry = parse_sidequests_registry(source, bytes)?;
     let profile_dir = destination.parent().unwrap_or_else(|| Path::new("."));
     let resource = crate::locks::LockResource::global_sidequest_registry(profile_dir);
     let mut lock = crate::locks::acquire_resource(&resource, options)
@@ -735,7 +748,7 @@ fn read_stream_refs(path: &Path) -> Result<BTreeMap<String, String>, SnapshotRes
 }
 
 fn read_snapshot_stream_refs(
-    snapshot_dir: &Path,
+    payload: &RecoveryPayload,
     manifest: &crate::undo::SnapshotManifest,
 ) -> Result<BTreeMap<String, String>, SnapshotRestoreError> {
     let Some(reference) = manifest
@@ -746,8 +759,11 @@ fn read_snapshot_stream_refs(
         return Ok(BTreeMap::new());
     };
     validate_archive_path(&reference.rel)?;
-    let source = join_archive_path(snapshot_dir, &reference.rel);
-    read_stream_refs(&source)
+    let label = payload.label(&reference.rel);
+    let bytes = payload
+        .read(&reference.rel)
+        .map_err(|error| io_error(&label, error))?;
+    stream_refs_from_bytes(&label, &bytes)
 }
 
 fn stream_refs_from_bytes(
@@ -772,12 +788,16 @@ fn stream_refs_from_bytes(
     Ok(refs)
 }
 
-fn copy_bytes(source: &Path, destination: &Path) -> Result<(), SnapshotRestoreError> {
+fn copy_payload(payload: &RecoveryPayload, copy: &PlannedCopy) -> Result<(), SnapshotRestoreError> {
     let _sample = crate::perf::sample("undo:copy-file");
+    let destination = &copy.destination;
+    let bytes = payload
+        .read(&copy.rel)
+        .map_err(|error| io_error(&payload.label(&copy.rel), error))?;
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
     }
-    fs::copy(source, destination).map_err(|error| io_error(destination, error))?;
+    fs::write(destination, bytes).map_err(|error| io_error(destination, error))?;
     Ok(())
 }
 

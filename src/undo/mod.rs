@@ -1053,6 +1053,12 @@ impl HistoryRestoreTransaction {
         Ok(self.plan.operation)
     }
 
+    /// Removes the record of a restore that stopped before its first change.
+    pub(crate) fn abandon(self) -> Result<(), HistoryRestoreTransactionError> {
+        remove_history_restore_journal(&self.journal_path)
+            .map_err(HistoryRestoreTransactionError::Cleanup)
+    }
+
     fn write_prepared_journal(&self) -> Result<(), HistoryRestoreTransactionError> {
         write_history_restore_journal(
             &self.journal_path,
@@ -1152,9 +1158,11 @@ fn preflight_history_ownership(
         .into_iter()
         .chain(operation.stash.as_ref())
     {
-        let workspace = Path::new(&snapshot.file).join("workspace");
-        assert_workspace_ownership_supported(&workspace)
-            .map_err(|reason| validation(&workspace, "ownership", reason))
+        let location = Path::new(&snapshot.file);
+        RecoveryPayload::open(location)
+            .map_err(HistoryRestoreTransactionError::History)?
+            .assert_ownership_supported()
+            .map_err(|reason| validation(location, "ownership", reason))
             .map_err(HistoryRestoreTransactionError::History)?;
     }
     Ok(())
@@ -1167,9 +1175,11 @@ fn read_supported_history_restore_journal(
         .map_err(HistoryRestoreTransactionError::History)?;
     let journal = read_history_restore_journal(history_restore_journal_path(history_path))
         .map_err(HistoryRestoreTransactionError::Journal)?;
-    let workspace = Path::new(&journal.snapshot_dir).join("workspace");
-    assert_workspace_ownership_supported(&workspace)
-        .map_err(|reason| validation(&workspace, "ownership", reason))
+    let snapshot = Path::new(&journal.snapshot_dir);
+    RecoveryPayload::open(snapshot)
+        .map_err(HistoryRestoreTransactionError::History)?
+        .assert_ownership_supported()
+        .map_err(|reason| validation(snapshot, "ownership", reason))
         .map_err(HistoryRestoreTransactionError::History)?;
     Ok(journal)
 }
@@ -1214,20 +1224,15 @@ pub(crate) fn assert_snapshot_ownership_supported(
     snapshot_dir: &Path,
     manifest: &SnapshotManifest,
 ) -> Result<(), String> {
+    let payload = RecoveryPayload::open(snapshot_dir).map_err(|error| error.to_string())?;
     for reference in &manifest.workspace_files {
-        let parts = reference.rel.split('/').collect::<Vec<_>>();
-        if matches!(
-            parts.as_slice(),
-            [
-                "workspace",
-                "worktrees",
-                _,
-                "pending.json" | "carry-journal.json"
-            ]
-        ) {
+        if payload::is_worktree_state(&reference.rel) {
             validate_archive_path(&reference.rel).map_err(|error| error.to_string())?;
-            let path = snapshot_dir.join(parts.iter().collect::<PathBuf>());
-            assert_ownership_file_supported(&path, false)?;
+            let path = payload.label(&reference.rel);
+            let bytes = payload
+                .read(&reference.rel)
+                .map_err(|error| format!("cannot inspect {}: {error}", path.display()))?;
+            assert_ownership_bytes_supported(&path, &bytes)?;
         }
     }
     Ok(())
@@ -1239,7 +1244,11 @@ fn assert_ownership_file_supported(path: &Path, optional: bool) -> Result<(), St
         Err(error) if optional && error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(format!("cannot inspect {}: {error}", path.display())),
     };
-    let value: Value = serde_json::from_slice(&bytes)
+    assert_ownership_bytes_supported(path, &bytes)
+}
+
+fn assert_ownership_bytes_supported(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let value: Value = serde_json::from_slice(bytes)
         .map_err(|error| format!("cannot inspect {}: {error}", path.display()))?;
     assert_native_ownership_fields(
         value.get("ownership").is_some(),
@@ -1410,14 +1419,21 @@ pub fn move_history_entry_with_drift(
     })
 }
 
+mod image;
 mod manifest;
+mod payload;
+mod pins;
 mod retention;
+mod upgrade;
+pub(crate) use image::{blob_id, write_recovery_image, ImageEntry};
 use manifest::*;
 pub(crate) use manifest::{
     append_canonical_json, inspect_legacy_undo_snapshot_manifests,
     migrate_legacy_undo_snapshot_manifests_for_doctor,
 };
 pub use manifest::{read_snapshot_manifest, snapshot_manifest_path, write_snapshot_manifest};
+pub(crate) use payload::RecoveryPayload;
+pub(crate) use pins::{pin_image, protects, remove_all_pins, unpin_images};
 use retention::*;
 pub use retention::{
     cleanup_snapshot_roots, discard_redo_retaining_stashes,
@@ -1431,6 +1447,12 @@ pub use retention::{
     RedoRetentionJournalPhase, RedoRetentionTransactionError, UndoRetentionPrune,
     UndoRetentionScan,
 };
+pub(crate) use upgrade::{
+    operations_to_convert, repair_undo_storage, scan_undo_storage, upgrade_undo_storage,
+    UndoStorageChange,
+};
 
+#[cfg(test)]
+mod image_tests;
 #[cfg(test)]
 mod tests;

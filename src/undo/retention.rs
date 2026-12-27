@@ -655,6 +655,7 @@ pub(super) fn drain_cleanup_roots_with_journal(
     let rebased = rebase_cleanup_roots(snapshot_root, std::mem::take(&mut journal.cleanup_roots))?;
     let validated = validate_cleanup_roots(snapshot_root, &rebased)?;
     let mut remaining = Vec::new();
+    let mut removed = Vec::new();
     let mut first_error: Option<UndoError> = None;
 
     for cleanup_root in validated {
@@ -668,14 +669,14 @@ pub(super) fn drain_cleanup_roots_with_journal(
                     source,
                 }),
             },
-            Ok(_) => Err(UndoError::SnapshotCleanupIo {
-                path: cleanup_root.clone(),
-                operation: "remove",
-                source: io::Error::new(
-                    io::ErrorKind::NotADirectory,
-                    "cleanup root is not a directory",
-                ),
-            }),
+            Ok(metadata) if metadata.is_file() && image::is_recovery_image(&cleanup_root) => {
+                fs::remove_file(&cleanup_root).map_err(|source| UndoError::SnapshotCleanupIo {
+                    path: cleanup_root.clone(),
+                    operation: "remove",
+                    source,
+                })
+            }
+            Ok(_) => Err(not_a_snapshot(&cleanup_root)),
             Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(source) => Err(UndoError::SnapshotCleanupIo {
                 path: cleanup_root.clone(),
@@ -688,7 +689,13 @@ pub(super) fn drain_cleanup_roots_with_journal(
                 first_error = Some(error);
             }
             remaining.push(cleanup_root);
+        } else {
+            removed.push(cleanup_root);
         }
+    }
+    if let Err(error) = unpin_images(snapshot_root, &removed) {
+        remaining.append(&mut removed);
+        first_error.get_or_insert(error);
     }
 
     if let Some(error) = first_error {
@@ -951,17 +958,8 @@ pub fn cleanup_snapshot_roots(
 
     for cleanup_root in &validated_roots {
         match fs::symlink_metadata(cleanup_root) {
-            Ok(metadata) if metadata.is_dir() => {}
-            Ok(_) => {
-                return Err(UndoError::SnapshotCleanupIo {
-                    path: cleanup_root.clone(),
-                    operation: "remove",
-                    source: io::Error::new(
-                        io::ErrorKind::NotADirectory,
-                        "cleanup root is not a directory",
-                    ),
-                });
-            }
+            Ok(metadata) if metadata.is_dir() || image::is_recovery_image(cleanup_root) => {}
+            Ok(_) => return Err(not_a_snapshot(cleanup_root)),
             Err(source) if source.kind() == io::ErrorKind::NotFound => {}
             Err(source) => {
                 return Err(UndoError::SnapshotCleanupIo {
@@ -973,20 +971,36 @@ pub fn cleanup_snapshot_roots(
         }
     }
 
-    for cleanup_root in validated_roots {
-        match fs::remove_dir_all(&cleanup_root) {
+    for cleanup_root in &validated_roots {
+        let removed = if cleanup_root.is_file() {
+            fs::remove_file(cleanup_root)
+        } else {
+            fs::remove_dir_all(cleanup_root)
+        };
+        match removed {
             Ok(()) => {}
             Err(source) if source.kind() == io::ErrorKind::NotFound => {}
             Err(source) => {
                 return Err(UndoError::SnapshotCleanupIo {
-                    path: cleanup_root,
+                    path: cleanup_root.clone(),
                     operation: "remove",
                     source,
                 });
             }
         }
     }
-    Ok(())
+    unpin_images(snapshot_root, &validated_roots)
+}
+
+fn not_a_snapshot(path: &Path) -> UndoError {
+    UndoError::SnapshotCleanupIo {
+        path: path.to_path_buf(),
+        operation: "remove",
+        source: io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "cleanup root is not a recovery image or a directory",
+        ),
+    }
 }
 
 pub fn scan_undo_hygiene(
@@ -1122,14 +1136,12 @@ pub(super) fn inspect_undo_hygiene(
                 operation: "read",
                 source,
             })?;
-            if !entry
-                .file_type()
-                .map_err(|source| UndoError::HygieneIo {
-                    path: entry.path(),
-                    operation: "inspect",
-                    source,
-                })?
-                .is_dir()
+            let kind = entry.file_type().map_err(|source| UndoError::HygieneIo {
+                path: entry.path(),
+                operation: "inspect",
+                source,
+            })?;
+            if !(kind.is_dir() || kind.is_file())
                 || reachable.contains(&entry.file_name().to_string_lossy().into_owned())
             {
                 continue;

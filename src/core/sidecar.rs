@@ -1163,7 +1163,20 @@ pub fn read_pending(
     path: &Path,
     fallback: PendingState,
 ) -> Result<(PendingState, bool), SidecarError> {
-    let (mut value, existed) = read_json_strict(path, fallback)?;
+    let (value, existed) = read_json_strict(path, fallback)?;
+    Ok((validated_pending(path, value)?, existed))
+}
+
+/// Parses saved pending state. `path` names the source in errors.
+pub(crate) fn parse_pending(path: &Path, bytes: &[u8]) -> Result<PendingState, SidecarError> {
+    let value = serde_json::from_slice(bytes).map_err(|source| SidecarError::Parse {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    validated_pending(path, value)
+}
+
+fn validated_pending(path: &Path, mut value: PendingState) -> Result<PendingState, SidecarError> {
     validate_version(path, value.version, PENDING_VERSION)?;
     validate_typescript_ownership(path, &value)?;
     if let Some(repo_root) = pending_repo_root(path) {
@@ -1174,7 +1187,7 @@ pub fn read_pending(
             }
         }
     }
-    Ok((value, existed))
+    Ok(value)
 }
 
 pub(crate) fn inspect_legacy_pending_version(path: &Path) -> Result<Option<u32>, SidecarError> {

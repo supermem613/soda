@@ -230,6 +230,9 @@ fn render_command_at(repo_root: &Path, args: Vec<String>, started_at: Instant) -
     if let Some(help_or_error) = cli::preflight_public_command(&args, started_at) {
         return help_or_error;
     }
+    if let Some(output) = cli::refuse_format_mismatch(repo_root, &args, started_at) {
+        return output;
+    }
     if args.first().is_some_and(|command| command == "vdiff") {
         return render_vdiff_at(repo_root, &args[1..], None);
     }

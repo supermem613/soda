@@ -21,7 +21,7 @@ pub(super) fn persistent_state_schema_check(repo_root: &Path, fix: bool) -> Chec
     let mut records = Vec::new();
     inspect_version_file(
         &context.workspace.meta_path(),
-        1,
+        u64::from(workspace_init::META_VERSION),
         "repo-meta",
         &mut problems,
     );

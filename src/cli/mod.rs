@@ -9,8 +9,7 @@ use crate::shelf::{ShelfAction, ShelfArchive, ShelfFileRecord, ShelfFileType, Sh
 use crate::shelf_manifest::ShelfManifestEntry;
 use crate::sidecar::{OpenedFile, PendingState};
 use crate::snapshot::{
-    assert_snapshot_ownership_supported, capture_snapshot, capture_snapshot_scoped,
-    read_scoped_sidequests, SnapshotCaptureInput,
+    assert_snapshot_ownership_supported, read_scoped_sidequests, SnapshotCaptureInput,
 };
 use crate::undo::{
     begin_history_restore_with_drift, history_restore_journal_path, prepare_history_restore,
@@ -317,12 +316,48 @@ pub(crate) fn preflight_public_command(args: &[String], started_at: Instant) -> 
     None
 }
 
+/// Stops a command before it reads or changes a workspace in a format that this binary does not
+/// support. The commands in the list repair, explain, or replace sd.
+pub(crate) fn refuse_format_mismatch(
+    repo_root: &Path,
+    args: &[String],
+    started_at: Instant,
+) -> Option<CliOutput> {
+    let command = args.first()?;
+    if matches!(
+        command.as_str(),
+        "doctor" | "help" | "schema" | "report" | "update" | "-h" | "-V"
+    ) || args.iter().any(|arg| arg == "-h")
+    {
+        return None;
+    }
+    let mismatch = crate::workspace_init::format_mismatch(repo_root)?;
+    Some(CliOutput {
+        stdout: format!(
+            "{{\"ok\":false,\"command\":\"{}\",\"schemaVersion\":{},\"timingMs\":{},\"error\":\"{}\",\"hint\":\"{}\",\"reason\":\"{}\",\"foundVersion\":{},\"requiredVersion\":{}}}\n",
+            escape_json(command),
+            SCHEMA_VERSION,
+            started_at.elapsed().as_millis(),
+            escape_json(&format!("soda: {}", mismatch.error())),
+            escape_json(mismatch.hint()),
+            mismatch.reason(),
+            mismatch.found,
+            crate::workspace_init::META_VERSION,
+        ),
+        stderr: String::new(),
+        exit_code: COMMAND_ERROR_EXIT_CODE,
+    })
+}
+
 pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
     repo_root: P,
     args: Vec<String>,
     started_at: Instant,
 ) -> CliOutput {
     let mut phases = crate::perf::Steps::start("runtime:build-context");
+    if let Some(output) = refuse_format_mismatch(repo_root.as_ref(), &args, started_at) {
+        return output;
+    }
     if args
         .first()
         .is_some_and(|command| matches!(command.as_str(), "submit" | "revert"))

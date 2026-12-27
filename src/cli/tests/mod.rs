@@ -740,7 +740,7 @@ fn help_exceptions_render_text_and_succeed() {
 
 #[test]
 fn sidequest_command_requires_a_verb() {
-    let output = render(["sidequest"]);
+    let output = render_at(std::env::temp_dir(), ["sidequest"]);
     assert_eq!(output.exit_code, INVALID_INPUT_EXIT_CODE);
     assert!(output.stdout.contains("missing sidequest verb"));
 }

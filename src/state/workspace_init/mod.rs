@@ -32,7 +32,9 @@ use crate::workspace_paths::WorkspacePaths;
 use crate::workspace_store::WorkspaceStore;
 
 const REPO_ID_FILE: &str = "repo-id";
-const META_VERSION: u8 = 1;
+/// Version 2 stores undo data as recovery images. An older sd refuses this version before it
+/// changes anything, which a new version in the undo history file does not achieve.
+pub(crate) const META_VERSION: u8 = 2;
 const SIDEQUESTS_VERSION: u64 = 2;
 
 #[derive(Debug)]
@@ -118,12 +120,8 @@ impl fmt::Display for MetadataError {
                     path.display()
                 )
             }
-            Self::UnsupportedVersion { path, found } => {
-                write!(
-                    formatter,
-                    "unsupported metadata version {found} at {}",
-                    path.display()
-                )
+            Self::UnsupportedVersion { found, .. } => {
+                formatter.write_str(&FormatMismatch { found: *found }.error())
             }
             Self::Incomplete { path, field } => {
                 write!(
@@ -447,6 +445,14 @@ fn initialize_with_repository(
     ensure_identity_at(&paths)?;
 
     let existing_metadata = read_meta_at(&paths)?;
+    if existing_metadata.is_none() && has_version_1_undo(&paths) {
+        return Err(WorkspaceInitError::Metadata(
+            MetadataError::UnsupportedVersion {
+                path: paths.meta_path(),
+                found: 1,
+            },
+        ));
+    }
     let first_commit = if refresh_root
         || existing_metadata
             .as_ref()
@@ -1295,6 +1301,96 @@ fn stale_workspace(paths: &WorkspacePaths) -> WorkspaceInitError {
         workspace_dir: paths.root().to_path_buf(),
         missing: REPO_ID_FILE,
     })
+}
+
+/// The workspace format of a repository that this binary cannot use.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct FormatMismatch {
+    pub(crate) found: u8,
+}
+
+impl FormatMismatch {
+    pub(crate) fn is_old(self) -> bool {
+        self.found < META_VERSION
+    }
+
+    pub(crate) fn error(self) -> String {
+        let (age, found) = (
+            if self.is_old() { "an older" } else { "a newer" },
+            self.found,
+        );
+        format!(
+            "this repository uses {age} undo format (version {found}). This sd needs version {META_VERSION}. Nothing was changed."
+        )
+    }
+
+    pub(crate) fn hint(self) -> &'static str {
+        if self.is_old() {
+            "Run `sd doctor fix` to upgrade. It keeps your undo history. Older sd versions cannot use this repository after the upgrade."
+        } else {
+            "This repository needs a newer sd. Update sd, then try again."
+        }
+    }
+
+    pub(crate) fn reason(self) -> &'static str {
+        if self.is_old() {
+            "repo-upgrade-required"
+        } else {
+            "sd-update-required"
+        }
+    }
+}
+
+fn has_version_1_undo(paths: &WorkspacePaths) -> bool {
+    fs::read_dir(paths.journal_undo_snapshots_root()).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| entry.path().join("manifest.json").is_file())
+    })
+}
+
+/// Reports a workspace format that this binary cannot use. Other metadata problems keep their
+/// own errors, so they return `None` here.
+pub(crate) fn format_mismatch(repo_root: &Path) -> Option<FormatMismatch> {
+    #[derive(serde::Deserialize)]
+    struct Version {
+        version: u8,
+    }
+    let root = repo_root
+        .ancestors()
+        .find(|path| path.join(".git").exists())?;
+    // A linked worktree has a .git file, and its workspace is in the main worktree.
+    let paths = if root.join(".git").is_dir() {
+        WorkspacePaths::from_repo_root(root)
+    } else {
+        paths_for_repository(&GitRepository::discover(root).ok()?).ok()?
+    };
+    let found = match fs::read(paths.meta_path()) {
+        Ok(bytes) => serde_json::from_slice::<Version>(&bytes).ok()?.version,
+        Err(_) if has_version_1_undo(&paths) => 1,
+        Err(_) => return None,
+    };
+    (found != META_VERSION).then_some(FormatMismatch { found })
+}
+
+/// Marks the workspace as converted. Call it only after all undo data was converted and checked.
+pub(crate) fn publish_format_version(paths: &WorkspacePaths) -> Result<(), WorkspaceInitError> {
+    let path = paths.meta_path();
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        // The next command creates the file with the current version.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(WorkspaceInitError::Metadata(MetadataError::Read {
+                path,
+                source,
+            }))
+        }
+    };
+    let mut metadata: RepoMeta = serde_json::from_slice(&bytes)
+        .map_err(|source| WorkspaceInitError::Metadata(MetadataError::Parse { path, source }))?;
+    metadata.version = META_VERSION;
+    write_meta_at(paths, &metadata)
 }
 
 fn read_meta_at(paths: &WorkspacePaths) -> Result<Option<RepoMeta>, WorkspaceInitError> {

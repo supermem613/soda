@@ -335,7 +335,7 @@ fn vdiff_accepts_dash_prefixed_dpk_after_end_of_options() {
 
 #[test]
 fn vdiff_register_and_unregister_reject_invalid_combinations() {
-    let cwd = std::env::current_dir().expect("current directory");
+    let cwd = std::env::temp_dir();
     let cases: &[(&[&str], &str)] = &[
         (&["vdiff", "-t", "-u"], "cannot be combined"),
         (&["vdiff", "-t", "-t"], "may be specified only once"),

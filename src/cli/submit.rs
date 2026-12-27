@@ -757,6 +757,7 @@ pub(super) fn run_submit(
             let mut changes = Vec::new();
             let mut deleted_paths = Vec::new();
             let mut submitted_worktree_stats = std::collections::HashMap::new();
+            let mut known_files = BTreeMap::new();
             let mut clean_session = context.repository.worktree_clean_session();
             let mut carried_ownership = BTreeMap::new();
             let mut unchanged_targets = 0;
@@ -975,6 +976,20 @@ pub(super) fn run_submit(
                 if let Some(scope) = &mut scope {
                     scope.record(&path, mode, &contents, &cleaned)?;
                 }
+                // Recorded metadata means that these bytes are the whole worktree file.
+                if let Some(metadata) = submitted_worktree_stats.get(&path) {
+                    let metadata: &fs::Metadata = metadata;
+                    let committed = crate::undo::blob_id(&cleaned)
+                        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                    known_files.insert(
+                        path.to_string_lossy().replace('\\', "/"),
+                        crate::snapshot::KnownFile {
+                            bytes: contents,
+                            metadata: metadata.clone(),
+                            committed,
+                        },
+                    );
+                }
                 changes.push(crate::git_engine::GitCommitFile::Upsert {
                     path,
                     contents: cleaned,
@@ -1037,6 +1052,10 @@ pub(super) fn run_submit(
                 &before_snapshot_path,
                 &timestamp,
                 Some(snapshot_paths.as_slice()),
+                &crate::snapshot::CaptureReuse {
+                    files: Some(&known_files),
+                    base: None,
+                },
             )
             .map_err(CliCommandError::Failed)?;
             phases.next("submit:commit");
@@ -1386,6 +1405,10 @@ pub(super) fn run_submit(
                 &after_snapshot_path,
                 &timestamp,
                 Some(snapshot_paths.as_slice()),
+                &crate::snapshot::CaptureReuse {
+                    files: Some(&known_files),
+                    base: Some(&before_snapshot_path),
+                },
             )
             .map_err(|error| {
                 CliCommandError::Failed(format!(

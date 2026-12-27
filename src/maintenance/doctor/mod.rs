@@ -146,6 +146,15 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
         check
     };
 
+    // The other checks read or change the workspace, so an unsupported format stops them.
+    let format = record_step(undo_format_check(repo_root, fix));
+    if !format.ok {
+        return Ok(DoctorResult {
+            data: Value::Array(format.records),
+            failed: true,
+        });
+    }
+
     let git_index = record_step(git_index_check(repo_root, fix));
     let stat_cache = if git_index.ok {
         record_step(index_stat_cache_check(repo_root, fix))
@@ -153,7 +162,7 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
         Check::ok("index-stat-cache", "deferred until the index is repaired")
     };
     let inspect_contents = git_index.ok && stat_cache.ok;
-    let mut checks = vec![git_index, stat_cache];
+    let mut checks = vec![format, git_index, stat_cache];
     checks.extend(git_reference_locks_check(repo_root, fix));
     crate::progress::phase("Checking repository health");
     for check in stream_diagnostics(repo_root, fix) {
@@ -166,6 +175,7 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
     checks.push(record_step(journal_structure_check(repo_root, fix)));
     checks.push(record_step(registered_temp_residue_check(repo_root, fix)));
     checks.push(record_step(undo_retention_check(repo_root, fix)));
+    checks.push(record_step(undo_storage_check(repo_root, fix)));
     checks.push(record_step(undo_hygiene_check(repo_root, fix)));
     checks.push(record_step(persistent_state_schema_check(repo_root, fix)));
     checks.push(record_step(resolution_cache_retention_check(
@@ -1447,9 +1457,11 @@ fn undo_hygiene_check(repo_root: &Path, fix: bool) -> Check {
 
 mod reference_locks;
 mod schema_and_sidequests;
+mod undo_storage;
 mod workspace_and_index;
 use reference_locks::git_reference_locks_check;
 use schema_and_sidequests::*;
+use undo_storage::{undo_format_check, undo_storage_check};
 use workspace_and_index::*;
 
 #[cfg(test)]

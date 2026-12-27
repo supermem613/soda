@@ -889,6 +889,7 @@ pub(super) fn capture_history_snapshot(
     snapshot_dir: &Path,
     recorded_at: &str,
     worktree_paths: Option<&[String]>,
+    reuse: &crate::snapshot::CaptureReuse<'_>,
 ) -> Result<UndoSnapshotRef, String> {
     let repository_info = context.repository.info();
     let sidequests_json = match context
@@ -914,11 +915,9 @@ pub(super) fn capture_history_snapshot(
         sidequests_json: &sidequests_json,
         state_info: None,
     };
-    let manifest = match worktree_paths {
-        Some(paths) => capture_snapshot_scoped(snapshot_dir, &input, paths),
-        None => capture_snapshot(snapshot_dir, &input),
-    }
-    .map_err(|error| error.to_string())?;
+    let manifest =
+        crate::snapshot::capture_snapshot_reusing(snapshot_dir, &input, worktree_paths, reuse)
+            .map_err(|error| error.to_string())?;
     let rel = snapshot_dir
         .file_name()
         .ok_or_else(|| {
@@ -937,8 +936,17 @@ pub(super) fn capture_history_snapshot(
 }
 
 pub(super) fn cleanup_history_snapshot(snapshot_dir: &Path) -> Result<(), String> {
-    match fs::remove_dir_all(snapshot_dir) {
-        Ok(()) => Ok(()),
+    let removed = if snapshot_dir.is_file() {
+        fs::remove_file(snapshot_dir)
+    } else {
+        fs::remove_dir_all(snapshot_dir)
+    };
+    match removed {
+        Ok(()) => crate::undo::unpin_images(
+            snapshot_dir.parent().unwrap_or(snapshot_dir),
+            &[snapshot_dir.to_path_buf()],
+        )
+        .map_err(|error| error.to_string()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!(
             "could not remove temporary undo snapshot {}: {error}",
@@ -1079,6 +1087,7 @@ pub(super) fn run_history_move(
         &current_snapshot_dir,
         &timestamp,
         preserve_unscoped_worktree.then_some(source_worktree_paths.as_slice()),
+        &crate::snapshot::CaptureReuse::default(),
     ) {
         Ok(snapshot) => snapshot,
         Err(error) => {
@@ -1196,7 +1205,20 @@ pub(super) fn capture_revert_snapshot(
         }
         None => Vec::new(),
     };
-    let manifest = capture_snapshot_scoped(
+    // The before image has the same lifetime, so the after image stores only the difference.
+    let base = match label {
+        SnapshotLabel::After => Some(
+            snapshot_path(
+                context.store.workspace_root(),
+                event_id,
+                SnapshotLabel::Before,
+            )
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?,
+        )
+        .filter(|path| path.is_file()),
+        SnapshotLabel::Before | SnapshotLabel::Current => None,
+    };
+    let manifest = crate::snapshot::capture_snapshot_reusing(
         &snapshot_dir,
         &SnapshotCaptureInput {
             workspace_root: &workspace_root,
@@ -1209,7 +1231,11 @@ pub(super) fn capture_revert_snapshot(
             sidequests_json: &sidequests_json,
             state_info: None,
         },
-        worktree_paths,
+        Some(worktree_paths),
+        &crate::snapshot::CaptureReuse {
+            files: None,
+            base: base.as_deref(),
+        },
     )
     .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     let rel = snapshot_dir

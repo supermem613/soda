@@ -81,7 +81,7 @@ fn first_initialization_creates_identity_metadata_and_layout() {
     let timestamp = "2026-01-02T03:04:05.000Z";
     let metadata = initialize(repository.path(), timestamp).required("initialize workspace");
 
-    assert_eq!(metadata.version, 1);
+    assert_eq!(metadata.version, 2);
     assert_eq!(metadata.repo_path, repository.path().to_string_lossy());
     assert_eq!(
         metadata.origin_url,

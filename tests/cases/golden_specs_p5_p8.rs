@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::error::Error;
 use std::fmt::Display;
 use std::fs;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 use zip::ZipArchive;
@@ -2682,6 +2683,45 @@ mod p7 {
             config_before,
             "journal mutated .git/config"
         );
+        Ok(())
+    }
+
+    /// An export has no undo data, so an import must not change the format version of the repository.
+    #[test]
+    fn p7_recovery_import_keeps_the_format_version_of_the_repository() -> TestResult {
+        let fixture = OracleFixture::new("p7-import-format")?;
+        let sd = |args: &[&str]| -> TestResult {
+            let (code, stdout, stderr) = fixture.raw(args);
+            assert_eq!(code, 0, "{args:?}: {stdout} {stderr}");
+            Ok(())
+        };
+        let exported = fixture.home.join("export.zip");
+        sd(&["recovery", "export", "-o", &exported.to_string_lossy()])?;
+        // An older sd wrote version 1.
+        let old = fixture.home.join("old-export.zip");
+        let mut source = zip::ZipArchive::new(fs::File::open(&exported)?)?;
+        let mut target = zip::ZipWriter::new(fs::File::create(&old)?);
+        let mut changed = 0;
+        for index in 0..source.len() {
+            let mut entry = source.by_index(index)?;
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes)?;
+            if entry.name() == "workspace/meta.json" {
+                let mut metadata: Value = serde_json::from_slice(&bytes)?;
+                metadata["version"] = 1.into();
+                bytes = serde_json::to_vec(&metadata)?;
+                changed += 1;
+            }
+            target.start_file(entry.name(), zip::write::SimpleFileOptions::default())?;
+            target.write_all(&bytes)?;
+        }
+        target.finish()?;
+        assert_eq!(changed, 1);
+        sd(&["recovery", "import", "-i", &old.to_string_lossy()])?;
+        sd(&["status"])?;
+        let metadata: Value =
+            serde_json::from_slice(&fs::read(fixture.root.join(".sd/meta.json"))?)?;
+        assert_eq!(metadata["version"], 2);
         Ok(())
     }
 

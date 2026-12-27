@@ -958,10 +958,17 @@ fn import_state(repo_root: &Path, input: &Path) -> Result<Value, RecoveryError> 
                     continue;
                 }
             }
-            planned_writes.push(PlannedImportWrite::RawFile {
-                destination,
-                data: data.clone(),
-            });
+            let data = if destination == paths.meta_path() {
+                // The archive has no undo data, so the format of this repository stays.
+                let mut metadata: Value = serde_json::from_slice(data)
+                    .map_err(|error| RecoveryError::Failed(format!("soda: {error}")))?;
+                metadata["version"] = crate::workspace_init::META_VERSION.into();
+                serde_json::to_vec_pretty(&metadata)
+                    .map_err(|error| RecoveryError::Failed(format!("soda: {error}")))?
+            } else {
+                data.clone()
+            };
+            planned_writes.push(PlannedImportWrite::RawFile { destination, data });
             workspace_files += 1;
         } else if let Some(relative) = name.strip_prefix("worktree/") {
             let relative = safe_archive_path(relative)?;

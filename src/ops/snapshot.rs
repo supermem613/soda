@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
@@ -7,8 +8,8 @@ use std::path::{Path, PathBuf};
 use crate::git_engine::{rel_repo_path, ChangeKind, GitRepository, GitRepositoryError};
 use crate::sidecar::PendingState;
 use crate::undo::{
-    assert_native_ownership_fields, hash_snapshot_entries, validate_archive_path,
-    write_snapshot_manifest, SnapshotHashEntry, SnapshotManifest, UndoError, UndoSnapshotRef,
+    assert_native_ownership_fields, hash_snapshot_entries, pin_image, validate_archive_path,
+    write_recovery_image, ImageEntry, SnapshotHashEntry, SnapshotManifest, UndoError,
 };
 pub(crate) use crate::undo::{
     assert_snapshot_ownership_supported, assert_workspace_ownership_supported, canonical_json_bytes,
@@ -408,7 +409,7 @@ pub fn capture_snapshot(
     snapshot_dir: impl AsRef<Path>,
     input: &SnapshotCaptureInput<'_>,
 ) -> Result<SnapshotManifest, SnapshotCaptureError> {
-    capture_snapshot_with_worktree_filter(snapshot_dir, input, None)
+    capture_snapshot_with_worktree_filter(snapshot_dir, input, None, &CaptureReuse::default())
 }
 
 pub fn capture_snapshot_scoped(
@@ -416,23 +417,67 @@ pub fn capture_snapshot_scoped(
     input: &SnapshotCaptureInput<'_>,
     worktree_paths: &[String],
 ) -> Result<SnapshotManifest, SnapshotCaptureError> {
-    capture_snapshot_with_worktree_filter(snapshot_dir, input, Some(worktree_paths))
+    capture_snapshot_with_worktree_filter(
+        snapshot_dir,
+        input,
+        Some(worktree_paths),
+        &CaptureReuse::default(),
+    )
+}
+
+/// A file whose bytes the caller already read.
+pub(crate) struct KnownFile {
+    pub(crate) bytes: Vec<u8>,
+    /// Metadata from just before the read. A later difference forces a new read.
+    pub(crate) metadata: fs::Metadata,
+    /// Id of the content that the operation commits for this file.
+    pub(crate) committed: git2::Oid,
+}
+
+impl KnownFile {
+    fn is_current(&self, path: &Path) -> bool {
+        fs::symlink_metadata(path).is_ok_and(|now| {
+            now.is_file()
+                && now.len() == self.metadata.len()
+                && matches!(
+                    (now.modified(), self.metadata.modified()),
+                    (Ok(now), Ok(then)) if now == then
+                )
+        })
+    }
+}
+
+/// Work that a capture can reuse from the operation that it records.
+#[derive(Default)]
+pub(crate) struct CaptureReuse<'a> {
+    pub(crate) files: Option<&'a BTreeMap<String, KnownFile>>,
+    /// The image of the same operation from before the change.
+    pub(crate) base: Option<&'a Path>,
+}
+
+pub(crate) fn capture_snapshot_reusing(
+    snapshot_dir: &Path,
+    input: &SnapshotCaptureInput<'_>,
+    worktree_paths: Option<&[String]>,
+    reuse: &CaptureReuse<'_>,
+) -> Result<SnapshotManifest, SnapshotCaptureError> {
+    capture_snapshot_with_worktree_filter(snapshot_dir, input, worktree_paths, reuse)
 }
 
 fn capture_snapshot_with_worktree_filter(
     snapshot_dir: impl AsRef<Path>,
     input: &SnapshotCaptureInput<'_>,
     worktree_paths: Option<&[String]>,
+    reuse: &CaptureReuse<'_>,
 ) -> Result<SnapshotManifest, SnapshotCaptureError> {
     assert_typed_snapshot_ownership_supported(input.pending)
         .map_err(SnapshotCaptureError::Ownership)?;
     assert_workspace_typed_snapshot_supported(input.workspace_root)
         .map_err(SnapshotCaptureError::Ownership)?;
     let snapshot_dir = snapshot_dir.as_ref();
-    if snapshot_dir.exists() {
+    if snapshot_dir.is_dir() {
         fs::remove_dir_all(snapshot_dir).map_err(|source| io_error(snapshot_dir, source))?;
     }
-    fs::create_dir_all(snapshot_dir).map_err(|source| io_error(snapshot_dir, source))?;
 
     let mut phases = crate::perf::Steps::start("snapshot:collect");
     let workspace_entries = collect_workspace_entries(input.workspace_root)?;
@@ -463,6 +508,9 @@ fn capture_snapshot_with_worktree_filter(
             let unique_paths = unique_paths.into_iter().collect::<Vec<_>>();
             let present = crate::parallel::map_ordered(&unique_paths, |path| {
                 let source_path = input.repo_root.join(path);
+                if reuse.known(path, &source_path).is_some() {
+                    return Some(true);
+                }
                 match fs::metadata(&source_path) {
                     Ok(metadata) if metadata.is_file() => {
                         Some(canonical_root.as_deref().is_none_or(|canonical_root| {
@@ -514,31 +562,33 @@ fn capture_snapshot_with_worktree_filter(
     }
     deleted_worktree_files
         .retain(|relative| !worktree_entries.contains_key(&format!("{WORKTREE_PREFIX}{relative}")));
-    phases.next("snapshot:copy");
-    let mut hash_entries = Vec::new();
-    let mut workspace_files = Vec::new();
-    let mut worktree_files = Vec::new();
-    let state_info = input
-        .state_info
-        .map(str::to_owned)
-        .unwrap_or_else(|| default_state_info(input, &workspace_entries));
-
-    let entries = workspace_entries
+    phases.next("snapshot:read");
+    let state_info = input.state_info.map(str::to_owned).unwrap_or_else(|| {
+        let streams = workspace_entries
+            .iter()
+            .find(|entry| entry.name == format!("{WORKSPACE_PREFIX}streams.json"))
+            .and_then(|entry| fs::read(&entry.source_path).ok());
+        default_state_info(
+            input.worktree,
+            input.head,
+            input.ref_name,
+            streams.as_deref(),
+        )
+    });
+    let sources = workspace_entries
         .into_iter()
         .chain(worktree_entries.into_values())
         .collect::<Vec<_>>();
-    let copies =
-        crate::parallel::map_ordered(&entries, |entry| copy_entry(snapshot_dir, input, entry));
-    for (entry, copied) in entries.into_iter().zip(copies) {
-        let Some((reference, hash_bytes)) = copied? else {
+    let loaded = crate::parallel::map_ordered(&sources, |entry| load_entry(input, reuse, entry));
+    phases.next("snapshot:write");
+    let mut hash_entries = Vec::new();
+    let mut entries = Vec::new();
+    for (source, loaded) in sources.iter().zip(loaded) {
+        let Some((entry, hash_bytes)) = loaded? else {
             continue;
         };
-        if entry.name.starts_with(WORKSPACE_PREFIX) {
-            workspace_files.push(reference);
-        } else {
-            worktree_files.push(reference);
-        }
-        hash_entries.push(SnapshotHashEntry::new(entry.name, hash_bytes));
+        hash_entries.push(SnapshotHashEntry::new(source.name.clone(), hash_bytes));
+        entries.push(entry);
     }
     for relative in &deleted_worktree_files {
         hash_entries.push(SnapshotHashEntry::new(
@@ -546,28 +596,28 @@ fn capture_snapshot_with_worktree_filter(
             Vec::new(),
         ));
     }
-
-    phases.next("snapshot:manifest");
-    // Callers without a profile pass empty bytes to exclude registry state.
-    let sidequests = if input.sidequests_json.is_empty() {
-        Vec::new()
+    // A preview writes outside the workspace, so it must not add refs to the repository.
+    let head_commit = if snapshot_dir.starts_with(input.workspace_root) {
+        mark_committed_entries(input, reuse, &mut entries)?
     } else {
-        let sidequests_path = snapshot_dir.join(SIDEQUESTS_FILE);
-        fs::write(&sidequests_path, input.sidequests_json)
-            .map_err(|source| io_error(&sidequests_path, source))?;
-        vec![UndoSnapshotRef {
-            file: snapshot_dir.to_string_lossy().into_owned(),
-            rel: SIDEQUESTS_FILE.to_owned(),
-            state_hash: hash_snapshot_entries(
-                [SnapshotHashEntry::new(
-                    SIDEQUESTS_FILE,
-                    input.sidequests_json.to_vec(),
-                )],
-                None,
-            ),
-        }]
+        None
     };
-
+    // Callers without a profile pass empty bytes to exclude registry state.
+    if !input.sidequests_json.is_empty() {
+        entries.push(ImageEntry::new(
+            SIDEQUESTS_FILE.to_owned(),
+            Cow::Borrowed(input.sidequests_json),
+        )?);
+    }
+    let references = |prefix: &str| {
+        let mut references = entries
+            .iter()
+            .map(|entry| entry.reference(snapshot_dir))
+            .filter(|reference| reference.rel.starts_with(prefix))
+            .collect::<Vec<_>>();
+        references.sort_by(|left, right| left.rel.cmp(&right.rel));
+        references
+    };
     let manifest = SnapshotManifest {
         version: crate::undo::SNAPSHOT_VERSION,
         kind: crate::undo::SNAPSHOT_KIND.to_owned(),
@@ -577,26 +627,104 @@ fn capture_snapshot_with_worktree_filter(
         head: input.head.map(str::to_owned),
         ref_name: input.ref_name.map(str::to_owned),
         state_hash: hash_snapshot_entries(hash_entries, Some(&state_info)),
-        workspace_files,
-        worktree_files,
+        workspace_files: references(WORKSPACE_PREFIX),
+        worktree_files: references(WORKTREE_PREFIX),
         deleted_worktree_files,
-        sidequests,
+        sidequests: references(SIDEQUESTS_FILE),
     };
-    write_snapshot_manifest(snapshot_dir, &manifest)?;
+    // Pin first: an image must never name a commit that Git may already have removed.
+    let commit = head_commit.as_ref().map(|(_, commit)| *commit);
+    if let Some((repository, commit)) = &head_commit {
+        pin_image(repository, snapshot_dir, *commit)?;
+    }
+    write_recovery_image(snapshot_dir, &manifest, &entries, reuse.base, commit)?;
     Ok(manifest)
 }
 
-/// Copies one entry and returns its reference with the bytes that the manifest hashes. A source
-/// that disappeared after collection returns `None`.
-fn copy_entry(
-    snapshot_dir: &Path,
+impl CaptureReuse<'_> {
+    fn known(&self, path: &str, source: &Path) -> Option<&KnownFile> {
+        self.files?
+            .get(path)
+            .filter(|known| known.is_current(source))
+    }
+}
+
+/// Marks the entries whose exact bytes a commit holds. Returns the commit that this image must
+/// protect with its own ref.
+///
+/// INVARIANT: The commit that a saved state returns to always has a ref, from this image or from
+/// its pair. A later command can remove that commit from every branch. Only that commit, or the
+/// one that the operation is about to create, can supply content. Git can remove other objects.
+fn mark_committed_entries(
     input: &SnapshotCaptureInput<'_>,
+    reuse: &CaptureReuse<'_>,
+    entries: &mut [ImageEntry<'_>],
+) -> Result<Option<(git2::Repository, git2::Oid)>, SnapshotCaptureError> {
+    if let (Some(files), None) = (reuse.files, reuse.base) {
+        for entry in entries.iter_mut() {
+            entry.in_git = entry
+                .rel()
+                .strip_prefix(WORKTREE_PREFIX)
+                .and_then(|path| files.get(path))
+                .is_some_and(|known| known.committed == entry.id());
+        }
+        // The after image protects the new commit and, through it, the current one.
+        return Ok(None);
+    }
+    let Some(commit) = input.head.and_then(|head| head.parse::<git2::Oid>().ok()) else {
+        return Ok(None);
+    };
+    let Ok(repository) = git2::Repository::discover(input.repo_root) else {
+        return Ok(None);
+    };
+    let Ok(tree) = repository
+        .find_commit(commit)
+        .and_then(|commit| commit.tree())
+    else {
+        return Ok(None);
+    };
+    for entry in entries.iter_mut() {
+        entry.in_git = entry
+            .rel()
+            .strip_prefix(WORKTREE_PREFIX)
+            .and_then(|path| tree.get_path(Path::new(path)).ok())
+            .is_some_and(|saved| saved.id() == entry.id());
+    }
+    drop(tree);
+    if let Some(base) = reuse.base {
+        let before = crate::undo::read_snapshot_manifest(base)?
+            .head
+            .and_then(|head| head.parse::<git2::Oid>().ok());
+        if reuse.files.is_none() && before == Some(commit) {
+            return Ok(None);
+        }
+        if let Some(before) = before {
+            if !crate::undo::protects(&repository, commit, before) {
+                pin_image(&repository, base, before)?;
+            }
+        }
+    }
+    Ok(Some((repository, commit)))
+}
+
+/// Reads one entry and returns it with the bytes that the state hash covers. A source that
+/// disappeared after collection returns `None`.
+fn load_entry<'a>(
+    input: &SnapshotCaptureInput<'_>,
+    reuse: &'a CaptureReuse<'_>,
     entry: &SnapshotEntry,
-) -> Result<Option<(UndoSnapshotRef, Vec<u8>)>, SnapshotCaptureError> {
-    let bytes = match fs::read(&entry.source_path) {
-        Ok(bytes) => bytes,
-        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => return Err(io_error(&entry.source_path, source)),
+) -> Result<Option<(ImageEntry<'a>, Vec<u8>)>, SnapshotCaptureError> {
+    let known = entry
+        .name
+        .strip_prefix(WORKTREE_PREFIX)
+        .and_then(|path| reuse.known(path, &entry.source_path));
+    let bytes = match known {
+        Some(known) => Cow::Borrowed(known.bytes.as_slice()),
+        None => match fs::read(&entry.source_path) {
+            Ok(bytes) => Cow::Owned(bytes),
+            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(source) => return Err(io_error(&entry.source_path, source)),
+        },
     };
     let is_pending = entry.name
         == format!(
@@ -604,43 +732,19 @@ fn copy_entry(
             input.worktree
         );
     let bytes = if is_pending {
-        snapshot_pending_bytes(&bytes, input.repo_root)
-            .map_err(|source| io_error(&entry.source_path, source))?
+        Cow::Owned(
+            snapshot_pending_bytes(&bytes, input.repo_root)
+                .map_err(|source| io_error(&entry.source_path, source))?,
+        )
     } else {
         bytes
     };
-    let destination = snapshot_dir.join(entry.name.split('/').collect::<PathBuf>());
-    let mut written = fs::write(&destination, &bytes);
-    // Most files share a directory, so create it only when the first write finds it missing.
-    if let (Err(error), Some(parent)) = (&written, destination.parent()) {
-        if error.kind() == io::ErrorKind::NotFound {
-            fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
-            written = fs::write(&destination, &bytes);
-        }
-    }
-    written.map_err(|source| io_error(&destination, source))?;
-
-    let hash_bytes = if is_pending {
-        snapshot_pending_hash_bytes(&bytes, input.repo_root)
-            .map_err(|source| io_error(&entry.source_path, source))?
-    } else if entry.name == format!("{WORKSPACE_PREFIX}streams.json") {
-        canonical_json_bytes(&bytes)
-    } else {
-        bytes
-    };
-    let state_hash = hash_snapshot_entries(
-        [SnapshotHashEntry::new(
-            entry.name.clone(),
-            hash_bytes.clone(),
-        )],
-        None,
-    );
-    let reference = UndoSnapshotRef {
-        file: snapshot_dir.to_string_lossy().into_owned(),
-        rel: entry.name.clone(),
-        state_hash,
-    };
-    Ok(Some((reference, hash_bytes)))
+    let hash_bytes = state_hash_bytes(&entry.name, &bytes, input.worktree, input.repo_root)
+        .map_err(|source| io_error(&entry.source_path, source))?;
+    Ok(Some((
+        ImageEntry::new(entry.name.clone(), bytes)?,
+        hash_bytes,
+    )))
 }
 
 fn snapshot_pending_bytes(bytes: &[u8], repo_root: &Path) -> Result<Vec<u8>, io::Error> {
@@ -714,25 +818,67 @@ fn snapshot_pending_hash_bytes(bytes: &[u8], repo_root: &Path) -> Result<Vec<u8>
 }
 
 fn default_state_info(
-    input: &SnapshotCaptureInput<'_>,
-    workspace_entries: &[SnapshotEntry],
+    worktree: &str,
+    head: Option<&str>,
+    ref_name: Option<&str>,
+    streams: Option<&[u8]>,
 ) -> String {
-    let streams = workspace_entries
-        .iter()
-        .find(|entry| entry.name == format!("{WORKSPACE_PREFIX}streams.json"))
-        .and_then(|entry| fs::read(&entry.source_path).ok())
-        .map(|bytes| canonical_json_value(&bytes))
-        .unwrap_or_else(|| serde_json::json!({}));
-
     let state = serde_json::json!({
-        "worktree": input.worktree,
-        "head": input.head,
-        "ref": input.ref_name,
-        "streams": streams,
+        "worktree": worktree,
+        "head": head,
+        "ref": ref_name,
+        "streams": streams.map_or_else(|| serde_json::json!({}), canonical_json_value),
     });
     let mut canonical = String::new();
     crate::undo::append_canonical_json(&state, &mut canonical);
     canonical
+}
+
+/// Returns the bytes that the state hash covers for one saved entry.
+fn state_hash_bytes(
+    name: &str,
+    bytes: &[u8],
+    worktree: &str,
+    repo_root: &Path,
+) -> Result<Vec<u8>, io::Error> {
+    if name == format!("{WORKSPACE_PREFIX}worktrees/{worktree}/pending.json") {
+        snapshot_pending_hash_bytes(bytes, repo_root)
+    } else if name == format!("{WORKSPACE_PREFIX}streams.json") {
+        Ok(canonical_json_bytes(bytes))
+    } else {
+        Ok(bytes.to_vec())
+    }
+}
+
+/// Computes the state hash of a saved snapshot again from its content.
+pub(crate) fn recorded_state_hash(
+    manifest: &SnapshotManifest,
+    saved: &BTreeMap<String, Vec<u8>>,
+) -> Result<String, io::Error> {
+    let mut entries = Vec::new();
+    for (name, bytes) in saved.iter().filter(|(name, _)| *name != SIDEQUESTS_FILE) {
+        let bytes = state_hash_bytes(
+            name,
+            bytes,
+            &manifest.worktree,
+            Path::new(&manifest.repo_root),
+        )?;
+        entries.push(SnapshotHashEntry::new(name.clone(), bytes));
+    }
+    for relative in &manifest.deleted_worktree_files {
+        entries.push(SnapshotHashEntry::new(
+            format!("{WORKTREE_DELETED_PREFIX}{relative}"),
+            Vec::new(),
+        ));
+    }
+    let streams = saved.get(&format!("{WORKSPACE_PREFIX}streams.json"));
+    let state = default_state_info(
+        &manifest.worktree,
+        manifest.head.as_deref(),
+        manifest.ref_name.as_deref(),
+        streams.map(Vec::as_slice),
+    );
+    Ok(hash_snapshot_entries(entries, Some(&state)))
 }
 
 fn canonical_json_value(bytes: &[u8]) -> Value {
@@ -905,7 +1051,7 @@ mod tests {
     };
     use crate::sidecar::{OpenedFile, PendingChangelist, PendingState};
     use crate::test_support::Required;
-    use crate::undo::read_snapshot_manifest;
+    use crate::undo::{read_snapshot_manifest, RecoveryPayload};
     use git2::{Repository, Signature};
     use indexmap::IndexMap;
     use serde_json::Value;
@@ -921,6 +1067,13 @@ mod tests {
         ));
         fs::create_dir_all(&root).required("create test root");
         root
+    }
+
+    fn read_payload(image: &Path, rel: &str) -> Vec<u8> {
+        RecoveryPayload::open(image)
+            .required("open image")
+            .read(rel)
+            .required("read payload")
     }
 
     #[test]
@@ -1134,16 +1287,15 @@ mod tests {
         let manifest = capture_snapshot(&snapshot, &input).required("capture snapshot");
 
         assert_eq!(
-            fs::read(snapshot.join("workspace").join("streams.json")).required("read workspace"),
+            read_payload(&snapshot, "workspace/streams.json"),
             br#"{"current":{}}"#
         );
         assert_eq!(
-            fs::read(snapshot.join("worktree").join("src").join("main.rs"))
-                .required("read worktree"),
+            read_payload(&snapshot, "worktree/src/main.rs"),
             b"fn main() {}"
         );
         assert_eq!(
-            fs::read(snapshot.join("sidequests.json")).required("read sidequests"),
+            read_payload(&snapshot, "sidequests.json"),
             br#"{"version":1,"sidequests":{}}"#
         );
         assert_eq!(manifest.kind, "soda-undo-snapshot");
@@ -1165,13 +1317,9 @@ mod tests {
             },
         )
         .required("capture without a profile");
-        let wire: serde_json::Value = serde_json::from_slice(
-            &fs::read(without_profile.join("manifest.json")).required("read no-profile manifest"),
-        )
-        .required("parse no-profile manifest");
-        assert_eq!(wire["sidequests"], 0);
-        assert_eq!(wire["workspaceFiles"], 1);
-        assert_eq!(wire["worktreeFiles"], 1);
+        assert!(no_profile_manifest.sidequests.is_empty());
+        assert_eq!(no_profile_manifest.workspace_files.len(), 1);
+        assert_eq!(no_profile_manifest.worktree_files.len(), 1);
         assert_eq!(
             read_snapshot_manifest(&without_profile).required("read no-profile snapshot"),
             no_profile_manifest
@@ -1296,15 +1444,8 @@ mod tests {
         )
         .required("capture drift snapshot");
 
-        assert_eq!(
-            fs::read(snapshot.join("worktree").join("modified.rs"))
-                .required("read modified snapshot"),
-            b"after"
-        );
-        assert_eq!(
-            fs::read(snapshot.join("worktree").join("new.rs")).required("read new snapshot"),
-            b"new"
-        );
+        assert_eq!(read_payload(&snapshot, "worktree/modified.rs"), b"after");
+        assert_eq!(read_payload(&snapshot, "worktree/new.rs"), b"new");
         assert_eq!(
             manifest.deleted_worktree_files,
             vec!["deleted.rs".to_owned()]
@@ -1368,10 +1509,9 @@ mod tests {
             },
         )
         .required("capture sidequest snapshot");
-        let captured: serde_json::Value = serde_json::from_slice(
-            &fs::read(snapshot.join("sidequests.json")).required("read captured sidequests"),
-        )
-        .required("parse captured sidequests");
+        let captured: serde_json::Value =
+            serde_json::from_slice(&read_payload(&snapshot, "sidequests.json"))
+                .required("parse captured sidequests");
 
         assert_eq!(captured["version"], 2);
         assert!(captured["sidequests"]["current"].is_object());

@@ -12,7 +12,20 @@ pub fn snapshot_manifest_path(snapshot: impl AsRef<Path>) -> PathBuf {
     }
 }
 
+fn is_manifest_file(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == "manifest.json")
+}
+
+fn read_image_manifest(path: &Path) -> Result<SnapshotManifest, UndoError> {
+    let manifest = image::Image::load(path)?.manifest();
+    validate_manifest(path, &manifest)?;
+    Ok(manifest)
+}
+
 pub fn read_snapshot_manifest(snapshot: impl AsRef<Path>) -> Result<SnapshotManifest, UndoError> {
+    if snapshot.as_ref().is_file() && !is_manifest_file(snapshot.as_ref()) {
+        return read_image_manifest(snapshot.as_ref());
+    }
     let (mut manifest, counts) = read_snapshot_manifest_metadata(snapshot.as_ref())?;
     let path = snapshot_manifest_path(snapshot);
     let root = path.parent().ok_or_else(|| {
@@ -51,6 +64,15 @@ pub fn read_snapshot_manifest(snapshot: impl AsRef<Path>) -> Result<SnapshotMani
 pub(super) fn read_snapshot_manifest_metadata(
     snapshot: impl AsRef<Path>,
 ) -> Result<(SnapshotManifest, SnapshotFileCounts), UndoError> {
+    if snapshot.as_ref().is_file() && !is_manifest_file(snapshot.as_ref()) {
+        let manifest = read_image_manifest(snapshot.as_ref())?;
+        let counts = SnapshotFileCounts {
+            workspace_files: manifest.workspace_files.len(),
+            worktree_files: manifest.worktree_files.len(),
+            sidequests: manifest.sidequests.len(),
+        };
+        return Ok((manifest, counts));
+    }
     let path = snapshot_manifest_path(snapshot);
     let (mut value, existed) = sidecar::read_json_strict(&path, Value::Null)?;
     if !existed {

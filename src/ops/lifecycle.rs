@@ -309,6 +309,8 @@ pub fn uninit(invocation_root: &Path, args: &[String]) -> Result<Value, Lifecycl
         ))
     })?;
     drop(removal);
+    crate::undo::remove_all_pins(&repository_root)
+        .map_err(|error| failed(format!("could not remove operation refs: {error}")))?;
     let mut output = json!([{
         "action": "uninitialized",
         "removed": true,

@@ -162,6 +162,42 @@ refresh and unsubmit still validate their remaining preconditions.
 - An omitted recorder command retains full capture; production submit callers pass
   `submit` explicitly.
 
+### Undo storage
+
+Each saved state is one file in `.sd/journal/undo/snapshots`:
+`<event-id>-before`, `<event-id>-after`, and `<event-id>-current` for
+unsaved work that an undo set aside.
+
+- Content that a commit already holds is stored as its Git blob id. Other content
+  is stored as exact bytes in the file.
+- The `after` file stores only the difference from its `before` file.
+- `refs/sd/ops/<file name>` keeps the commit that a saved state returns to
+  reachable, so Git garbage collection cannot remove it. The `before` and `after`
+  files of one operation share a ref when one commit protects both. The ref is
+  removed together with the file.
+- Every read checks the content hash. Undo and redo check all saved data before
+  they change a file or a ref.
+
+The `version` in `.sd/meta.json` is `2` for this format. In a repository with
+version `1`, commands stop with `"reason":"repo-upgrade-required"` and change
+nothing. `doctor`, `help`, `schema`, `report`, and `update` still work.
+
+`sd doctor fix` upgrades the repository:
+
+1. It finishes an interrupted undo or redo.
+2. It converts every saved state and compares each byte with the original.
+3. It replaces the old folder and writes version `2`.
+4. It deletes the old data last, so a stopped upgrade can run again.
+
+If an old saved state is damaged, the upgrade removes that operation and all
+older ones from undo and reports each one. It keeps their files in
+`.sd/journal/undo/unreadable`. An older sd cannot use the repository after the
+upgrade.
+
+`sd doctor` emits an `undo-storage` record when a saved state cannot be read or
+when its Git ref is lost or unused. `sd doctor fix` restores the refs. It moves
+the files of unreadable operations to `.sd/journal/undo/unreadable`.
+
 ## Recovery model
 
 The journal is forensic evidence, not the only backup. Explicit recovery
@@ -209,7 +245,7 @@ interrupted cleanup can leave reclaimable residue but cannot leave history
 pointing at a deleted snapshot.
 
 `sd doctor` emits an `undo-hygiene` record only when it finds grace-expired
-unreachable snapshot directories or stale undo history temp files to reclaim; the
+unreachable snapshots or stale undo history temp files to reclaim; the
 record also carries the counts of pending in-grace objects. A clean scan with
 nothing to reclaim emits no record at all. The scan reports counts only and never
 walks snapshot trees to produce an upfront reclaimable-byte total. `sd doctor fix` revalidates under the shared undo writer and reclamation lease, then
