@@ -539,13 +539,19 @@ impl ReviewProviders {
             return self.commit_records(repository, commit, requested_path, manifest_only);
         }
 
-        let entries = repository
+        let mut entries = repository
             .diff_commit_to_worktree(
                 repository
                     .head_commit()
                     .map_err(|error| ReviewProviderError::Failed(error.to_string()))?,
             )
             .map_err(|error| ReviewProviderError::Failed(error.to_string()))?;
+        entries.retain(|entry| {
+            !entry
+                .new_path
+                .as_deref()
+                .is_some_and(crate::git_engine::is_nested_repository_entry)
+        });
         let records = self.diff_entries(
             repository,
             &entries,
@@ -1048,6 +1054,7 @@ impl ReviewProviders {
             let path = entry.path.replace('\\', "/");
             let normalized_path = normalize_workspace_path(&path);
             if is_workspace_path(&path)
+                || crate::git_engine::is_nested_repository_entry(&path)
                 || default_paths.contains(&normalized_path)
                 || phantom_paths.contains(&normalized_path)
             {

@@ -722,6 +722,12 @@ fn read_native_files(
         if is_workspace_path(&path) {
             continue;
         }
+        if crate::git_engine::is_nested_repository_entry(&path) {
+            diagnostics.push(format!(
+                "{path} is a separate Git repository. Soda does not track its files. Pull, merge, and unsubmit stop until .gitignore lists it."
+            ));
+            continue;
+        }
         if raw_status.contains(Status::WT_MODIFIED)
             && !raw_status.intersects(
                 Status::INDEX_NEW

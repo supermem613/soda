@@ -486,7 +486,7 @@ fn render_worktree_diff(
         None
     };
 
-    let entries = match scoped_pathspecs.as_deref() {
+    let mut entries = match scoped_pathspecs.as_deref() {
         Some([]) => Vec::new(),
         Some(pathspecs) => discovered
             .diff_commit_to_worktree_scoped(head, pathspecs, true)
@@ -495,6 +495,12 @@ fn render_worktree_diff(
             .diff_commit_to_worktree(head)
             .map_err(|error| DiffError::Failed(error.to_string()))?,
     };
+    entries.retain(|entry| {
+        !entry
+            .new_path
+            .as_deref()
+            .is_some_and(crate::git_engine::is_nested_repository_entry)
+    });
     let patches = if selected_cl.is_some() || entries.is_empty() {
         BTreeMap::new()
     } else {

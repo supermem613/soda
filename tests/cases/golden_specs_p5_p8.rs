@@ -680,6 +680,82 @@ mod p5 {
     }
 
     /// A rewind changes only the worktree and the pending list, so `revert` can always go back.
+    /// Adds one commit with one new file to `main` in the remote repository.
+    fn publish_remote_file(fixture: &OracleFixture, path: &str) -> TestResult {
+        let remote = Repository::open(&fixture.origin)?;
+        let parent = remote.find_reference("refs/heads/main")?.peel_to_commit()?;
+        let mut update = git2::build::TreeUpdateBuilder::new();
+        update.upsert(path, remote.blob(b"incoming\n")?, git2::FileMode::Blob);
+        let tree = remote.find_tree(update.create_updated(&remote, &parent.tree()?)?)?;
+        let author = parent.author();
+        remote.commit(
+            Some("refs/heads/main"),
+            &author,
+            &author,
+            path,
+            &tree,
+            &[&parent],
+        )?;
+        Ok(())
+    }
+
+    /// Commands that change the worktree stop beside an untracked nested repository, because
+    /// incoming files could overwrite its files. The status message tells the user to ignore it,
+    /// so the same commands must work after that.
+    #[test]
+    fn p5_pull_keeps_an_untracked_nested_repository() -> TestResult {
+        // Each stream kind supports only one of these two commands.
+        for (stream, other, reason) in [
+            (None, &["unsubmit"][..], "nested/"),
+            (Some("topic"), &["merge", "source"], "dirty worktree"),
+        ] {
+            for (ignored, incoming) in [
+                (false, "incoming.txt"),
+                (false, "nested/own.txt"),
+                (true, "incoming.txt"),
+            ] {
+                let label = format!("{stream:?} ignored={ignored} {incoming}");
+                let fixture = OracleFixture::new("p5-pull-nested")?;
+                let run = |args: &[&str]| -> TestResult {
+                    let (code, stdout, stderr) = fixture.raw(args);
+                    assert_eq!(code, 0, "{label}: {stdout}{stderr}");
+                    Ok(())
+                };
+                run(&["pull"])?;
+                if let Some(stream) = stream {
+                    run(&["stream", "create", "source"])?;
+                    run(&["stream", "create", stream])?;
+                }
+                fs::write(fixture.root.join("local.txt"), "local\n")?;
+                run(&["submit", "-d", "local"])?;
+                publish_remote_file(&fixture, incoming)?;
+                Repository::init(fixture.root.join("nested"))?;
+                fs::write(fixture.root.join("nested/own.txt"), "own\n")?;
+                if ignored {
+                    let exclude = fixture.root.join(".git/info/exclude");
+                    fs::create_dir_all(fixture.root.join(".git/info"))?;
+                    fs::write(exclude, ".sd/\nnested/\n")?;
+                    run(&["pull"])?;
+                    assert!(fixture.root.join("incoming.txt").is_file(), "{label}");
+                    fs::write(fixture.root.join("last.txt"), "last\n")?;
+                    run(&["submit", "-d", "last"])?;
+                    run(other)?;
+                } else {
+                    for (args, reason) in [(&["pull"][..], "nested/"), (other, reason)] {
+                        let (code, stdout, _) = fixture.raw(args);
+                        assert_ne!(code, 0, "{label} {args:?}: {stdout}");
+                        assert!(stdout.contains(reason), "{label} {args:?}: {stdout}");
+                    }
+                    assert!(!fixture.root.join("incoming.txt").exists(), "{label}");
+                }
+                let own = fs::read_to_string(fixture.root.join("nested/own.txt"))?;
+                assert_eq!(own, "own\n", "{label}");
+                Repository::open(fixture.root.join("nested"))?;
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn p5_rewind_leaves_the_index_alone_and_revert_restores_head() -> TestResult {
         let fixture = OracleFixture::new("p5-rewind-revert")?;

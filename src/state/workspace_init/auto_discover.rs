@@ -231,6 +231,9 @@ pub(crate) fn reconcile_auto_discovered_submit_files_scoped(
         if normalized_path == ".sd" || normalized_path.starts_with(".sd/") {
             continue;
         }
+        if crate::git_engine::is_nested_repository_entry(&workspace_path) {
+            continue;
+        }
         if moved_from_paths.contains(&normalized_path)
             || untrack_paths.contains(&normalized_path)
             || default_opened_paths.contains(&normalized_path)

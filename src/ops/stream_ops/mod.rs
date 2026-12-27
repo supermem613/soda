@@ -1011,6 +1011,10 @@ fn expand_clean_path(
         )));
     }
     if metadata.is_dir() {
+        // WHY: A nested repository can hold commits that exist nowhere else.
+        if fs::symlink_metadata(absolute.join(".git")).is_ok() {
+            return Ok(());
+        }
         for entry in fs::read_dir(&absolute).map_err(|error| {
             StreamOpsError::Failed(format!(
                 "could not enumerate clean path {normalized}: {error}"

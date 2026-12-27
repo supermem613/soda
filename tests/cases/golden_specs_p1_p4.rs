@@ -1822,6 +1822,96 @@ fn p1_connect_uses_only_the_repository_at_an_explicit_path() -> TestResult {
     Ok(())
 }
 
+/// Git lists an untracked nested repository as one directory entry. It is not a file to open.
+fn write_nested_repositories(fixture: &GoldenFixture) -> TestResult {
+    for path in ["nested", "plain/inner", "ignored/deep"] {
+        git2::Repository::init(fixture.root.join(path))?;
+        fixture.write(&format!("{path}/own.txt"), "own\n")?;
+    }
+    fixture.write(".gitignore", "ignored/\n")?;
+    fixture.write("plain/loose.txt", "loose\n")
+}
+
+#[test]
+fn p1_clean_keeps_nested_repositories() -> TestResult {
+    let fixture = GoldenFixture::new(&[("tracked.txt", "one\n")])?;
+    fixture.sd_json(&["init"])?;
+    write_nested_repositories(&fixture)?;
+    fixture.write("ignored/loose.txt", "loose\n")?;
+
+    fixture.sd_json(&["clean"])?;
+    assert!(!fixture.root.join("plain/loose.txt").exists());
+    assert!(fixture.root.join("ignored/loose.txt").exists());
+    fixture.write(".gitignore", "ignored/\n")?;
+    fixture.sd_json(&["clean", "-x"])?;
+    assert!(!fixture.root.join("ignored/loose.txt").exists());
+    for path in ["nested", "plain/inner", "ignored/deep"] {
+        let root = fixture.root.join(path);
+        assert_eq!(fs::read_to_string(root.join("own.txt"))?, "own\n");
+        git2::Repository::open(&root)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn p2_nested_repositories_do_not_stop_work_on_other_files() -> TestResult {
+    let fixture = GoldenFixture::new(&[("tracked.txt", "one\n")])?;
+    fixture.sd_json(&["init"])?;
+    write_nested_repositories(&fixture)?;
+    fixture.write("tracked.txt", "two\n")?;
+    let expected = [".gitignore", "plain/loose.txt", "tracked.txt"];
+    let paths = |records: &Value| -> Vec<String> {
+        let mut paths = records
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|record| record["path"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>();
+        paths.sort();
+        paths.dedup();
+        paths
+    };
+
+    let status = fixture.sd_json(&["status"])?;
+    assert_eq!(paths(&status["files"]), expected);
+    let diagnostics = status["diagnostics"].to_string();
+    for path in ["nested/", "plain/inner/"] {
+        assert!(
+            diagnostics.contains(&format!("{path} is a separate Git repository")),
+            "{diagnostics}"
+        );
+    }
+    let opened = fixture.sd_json(&["opened"])?;
+    assert_eq!(paths(&opened["changelists"][0]["files"]), expected);
+    assert_eq!(paths(&fixture.sd_json(&["diff"])?), expected);
+    let (code, stdout, stderr) = fixture.sd_raw(&["tdiff"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(!stdout.contains("nested"), "{stdout}");
+    let pack = fixture.home.join("nested.dpk");
+    let pack = pack.to_str().ok_or("pack path is not UTF-8")?;
+    fixture.sd_json(&["pack", "default", "-o", pack])?;
+    fixture.sd_json(&["materialize", "tracked.txt", "-c", "default"])?;
+    fixture.sd_json(&["change", "all"])?;
+    fixture.sd_json(&["assign", "-c", "all", "."])?;
+    let status = fixture.sd_json(&["status"])?;
+    assert_eq!(paths(&status["files"]), expected);
+    fixture.sd_json(&["submit", "-c", "all", "-d", "work"])?;
+
+    let status = fixture.sd_json(&["status"])?;
+    assert_eq!(paths(&status["files"]), Vec::<String>::new());
+    let repository = git2::Repository::open(&fixture.root)?;
+    let tree = repository.head()?.peel_to_tree()?;
+    assert!(tree.get_path(Path::new("plain/loose.txt")).is_ok());
+    assert!(tree.get_name("nested").is_none());
+    assert!(tree.get_path(Path::new("plain/inner")).is_err());
+
+    fixture.write("tracked.txt", "three\n")?;
+    fixture.sd_json(&["shelf", "save"])?;
+    assert_eq!(fixture.read("tracked.txt")?, "two\n");
+    assert!(fixture.root.join("nested/own.txt").is_file());
+    Ok(())
+}
+
 /// The help and the sidequest receipts tell the user to run `sd diff -s <name>`.
 #[test]
 fn p3_diff_stream_shows_committed_work_from_base_to_tip() -> TestResult {

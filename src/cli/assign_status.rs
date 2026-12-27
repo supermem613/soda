@@ -107,6 +107,12 @@ impl AssignStatusSnapshot {
         let mut native_moves = HashMap::new();
         let mut needs_unscoped_rename_check = false;
         for entry in statuses.iter() {
+            if entry
+                .path()
+                .is_ok_and(crate::git_engine::is_nested_repository_entry)
+            {
+                continue;
+            }
             let raw_status = entry.status();
             // WHY: A newly added or untracked file inside a scoped directory could be the
             // destination of a cross-directory native move whose source lies outside the scope.

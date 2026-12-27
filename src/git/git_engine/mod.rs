@@ -154,6 +154,14 @@ pub struct WorktreeEntry {
     pub ignored: bool,
 }
 
+/// Git lists an untracked nested repository as one directory entry with a trailing slash.
+/// Soda must not open, show, or remove its contents.
+/// WHY: Commands that overwrite the worktree must still see the entry, so the shared status
+/// and diff scans keep it and each caller that reads files skips it.
+pub(crate) fn is_nested_repository_entry(path: &str) -> bool {
+    path.ends_with('/')
+}
+
 pub(crate) fn staged_index_issue(status: LibgitStatus) -> Option<&'static str> {
     if status.contains(LibgitStatus::CONFLICTED) {
         return Some("conflicted");
