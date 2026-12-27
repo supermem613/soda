@@ -2734,6 +2734,42 @@ mod p7 {
         Ok(())
     }
 
+    /// Other tools add Git worktrees that sd never set up. They use the hooks of the main worktree.
+    #[test]
+    fn p7_doctor_accepts_a_git_worktree_that_shares_the_managed_hooks() -> TestResult {
+        let fixture = OracleFixture::new("p7-plain-worktree")?;
+        fs::write(fixture.root.join("tracked.txt"), "one\n")?;
+        let (code, stdout, _) = fixture.raw(&["submit", "-d", "one"]);
+        assert_eq!(code, 0, "{stdout}");
+        let interlock_ok = || -> TestResult<bool> {
+            let (_, stdout, _) = fixture.raw(&["doctor"]);
+            let doctor: Value = serde_json::from_str(&stdout)?;
+            let records = doctor["data"].as_array().ok_or("doctor records")?;
+            Ok(records.iter().all(|item| item["name"] != "git-interlock"))
+        };
+        assert!(interlock_ok()?);
+
+        let repository = git2::Repository::open(&fixture.root)?;
+        let linked = fixture.base.join("linked");
+        repository.worktree("linked", &linked, None)?;
+        assert!(!linked.join(".sd").exists());
+        assert!(interlock_ok()?);
+
+        // A worktree that sd set up and that lost its record is still a problem.
+        fs::create_dir(linked.join(".sd"))?;
+        assert!(!interlock_ok()?);
+        fs::remove_dir(linked.join(".sd"))?;
+
+        // The same applies when the main worktree lost the record.
+        let record = fixture.root.join(".sd/git-hooks-meta.json");
+        let bytes = fs::read(&record)?;
+        fs::remove_file(&record)?;
+        assert!(!interlock_ok()?);
+        fs::write(&record, bytes)?;
+        assert!(interlock_ok()?);
+        Ok(())
+    }
+
     /// One damaged entry must not hide the other recovery data, and its shelf must not be written.
     #[test]
     fn p7_recovery_scan_reports_damaged_set_aside_work() -> TestResult {

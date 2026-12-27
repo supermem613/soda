@@ -136,6 +136,9 @@ pub fn diagnose(repo_root: &Path) -> Result<Diagnosis, String> {
     let mut explicitly_disabled_roots = BTreeSet::new();
     let mut issue = None;
     for root in &roots {
+        if uses_hooks_of_another_worktree(root, &roots)? {
+            continue;
+        }
         let workspace = WorkspacePaths::from_repo_root(&root.repo_root);
         let hooks_dir = workspace.git_interlock_hooks_dir();
         let metadata_path = workspace.git_interlock_meta_path();
@@ -640,6 +643,31 @@ fn affected_worktrees(roots: &[Root]) -> Vec<AffectedWorktree> {
             worktree: root.worktree.clone(),
         })
         .collect()
+}
+
+/// Other tools add Git worktrees that sd never set up. Git shares the hook setting with them, so the
+/// record of the worktree that owns the hooks is the complete record.
+fn uses_hooks_of_another_worktree(root: &Root, roots: &[Root]) -> Result<bool, String> {
+    let workspace = WorkspacePaths::from_repo_root(&root.repo_root);
+    match fs::symlink_metadata(workspace.root()) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return Ok(false),
+    }
+    let configured = GitRepository::discover(&root.repo_root)
+        .map_err(|error| error.to_string())?
+        .local_config_value("core.hooksPath")
+        .map_err(|error| error.to_string())?;
+    let owner = configured.and_then(|value| {
+        interlock::managed_hooks_owner(&absolute_config_path(&root.repo_root, &value))
+    });
+    Ok(owner.is_some_and(|owner| {
+        let record = WorkspacePaths::from_repo_root(&owner).git_interlock_meta_path();
+        !interlock::paths_equal(&owner, &root.repo_root)
+            && roots
+                .iter()
+                .any(|other| interlock::paths_equal(&owner, &other.repo_root))
+            && fs::symlink_metadata(record).is_ok_and(|record| record.is_file())
+    }))
 }
 
 fn validate_prior_graph(root: &Root) -> Result<(), String> {
