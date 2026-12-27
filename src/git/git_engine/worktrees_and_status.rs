@@ -58,6 +58,7 @@ pub(crate) struct WorktreeStatusNormalizer<'a> {
     repo: &'a GitRepository,
     index: Option<git2::Index>,
     filemode_enabled: Option<bool>,
+    converts_line_endings: Option<bool>,
     attributes: Option<CheckoutAttrCache>,
     clean: trees_and_blobs::WorktreeCleanSession<'a>,
 }
@@ -68,6 +69,7 @@ impl<'a> WorktreeStatusNormalizer<'a> {
             repo,
             index: None,
             filemode_enabled: None,
+            converts_line_endings: None,
             attributes: None,
             clean: trees_and_blobs::WorktreeCleanSession::new_read_only(repo),
         }
@@ -92,6 +94,16 @@ impl<'a> WorktreeStatusNormalizer<'a> {
         let enabled = self.repo.core_filemode_enabled()?;
         self.filemode_enabled = Some(enabled);
         Ok(enabled)
+    }
+
+    /// `core.autocrlf` converts every text file that has no attribute.
+    fn converts_line_endings(&mut self) -> Result<bool, GitRepositoryError> {
+        if let Some(converts) = self.converts_line_endings {
+            return Ok(converts);
+        }
+        let converts = self.repo.autocrlf_converts()?;
+        self.converts_line_endings = Some(converts);
+        Ok(converts)
     }
 
     pub(crate) fn normalize(
@@ -130,11 +142,17 @@ impl<'a> WorktreeStatusNormalizer<'a> {
         }
 
         let repo = self.repo;
-        let needs_normalization = !self
+        let converts_line_endings = self.converts_line_endings()?;
+        let has_no_attributes = self
             .attributes
             .get_or_insert_with(|| CheckoutAttrCache::new(repo, AttrCheckFlags::default()))
-            .has_no_attribute_source(path)
-            && repo.needs_checkout_form_normalization(path)?;
+            .has_no_attribute_source(path);
+        let has_conversion_attribute =
+            !has_no_attributes && repo.needs_checkout_form_normalization(path, false)?;
+        let only_line_endings = !has_conversion_attribute
+            && converts_line_endings
+            && (has_no_attributes || repo.needs_checkout_form_normalization(path, true)?);
+        let needs_normalization = has_conversion_attribute || only_line_endings;
         if !needs_normalization && !enforce_clean_admission {
             return Ok(status);
         }
@@ -164,6 +182,19 @@ impl<'a> WorktreeStatusNormalizer<'a> {
             return Ok(status);
         }
 
+        // WHY: Line-ending conversion only removes bytes. A file that is not larger than its blob is a
+        // real edit, and skipping its read keeps a submit of 1,000 edited files fast.
+        if only_line_endings && !enforce_clean_admission {
+            let (blob_size, _) = repo
+                ._repository
+                .odb()
+                .and_then(|odb| odb.read_header(entry.id))
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            if metadata.len() <= blob_size as u64 {
+                return Ok(status);
+            }
+        }
+
         let filemode_changed = if self.filemode_enabled()? {
             #[cfg(unix)]
             let worktree_executable = {
@@ -183,6 +214,8 @@ impl<'a> WorktreeStatusNormalizer<'a> {
         let bytes = match std::fs::read(&worktree_path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(status),
+            // Another program can lock the file. Git already reports it as modified.
+            Err(_) if !enforce_clean_admission => return Ok(status),
             Err(error) => return Err(worktree_file_error(&worktree_path, error)),
         };
         let clean = self.clean.clean_worktree_form(path, &bytes)?;
@@ -843,9 +876,23 @@ impl GitRepository {
         Ok(Some(temp_repo))
     }
 
+    fn autocrlf_converts(&self) -> Result<bool, GitRepositoryError> {
+        let config = self
+            ._repository
+            .config()
+            .and_then(|mut config| config.snapshot())
+            .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+        // An invalid value converts nothing here. Checkout reports it.
+        Ok(crate::checkout_form::AutoCrlfPolicy::parse_config(
+            config.get_string("core.autocrlf").ok().as_deref(),
+        )
+        .is_ok_and(|policy| policy != crate::checkout_form::AutoCrlfPolicy::Disabled))
+    }
+
     pub(super) fn needs_checkout_form_normalization(
         &self,
         path: &Path,
+        converts_line_endings: bool,
     ) -> Result<bool, GitRepositoryError> {
         const NAMES: [&str; 4] = ["working-tree-encoding", "filter", "text", "eol"];
         let values = self
@@ -859,7 +906,9 @@ impl GitRepository {
         if matches!(attr(1), AttrValue::String(_) | AttrValue::Bytes(_)) {
             return Ok(true);
         }
-        if !matches!(attr(2), AttrValue::Unspecified | AttrValue::False) {
+        if !matches!(attr(2), AttrValue::Unspecified | AttrValue::False)
+            || converts_line_endings && attr(2) == AttrValue::Unspecified
+        {
             return Ok(true);
         }
         Ok(!matches!(

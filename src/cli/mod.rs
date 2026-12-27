@@ -1262,15 +1262,19 @@ pub fn extract_global_config_overrides(
 ) -> Result<(Vec<String>, crate::config::CliConfigOverrides), String> {
     let mut overrides = crate::config::CliConfigOverrides::default();
     let mut index = 0;
-    while index < args.len() && args[index] == "-g" {
+    let command = crate::perf::command_start(args);
+    while index < command {
         index += 1;
+        if crate::perf::is_capture_flag(&args[index - 1]) {
+            continue;
+        }
         let Some(pair) = args.get(index) else {
             return Err("missing -g value (expected <key>=<value>).".to_owned());
         };
         crate::config::parse_cli_override(pair, &mut overrides)?;
         index += 1;
     }
-    Ok((args[index..].to_vec(), overrides))
+    Ok((args[command..].to_vec(), overrides))
 }
 
 pub(crate) fn preprocess_public_args_inner(
@@ -1374,11 +1378,7 @@ pub(crate) fn public_flag_error(args: &[String], flag: &str, started_at: Instant
 }
 
 fn command_name_from_args(args: &[String]) -> Option<&str> {
-    let mut index = 0;
-    while index < args.len() && args[index] == "-g" {
-        index = (index + 2).min(args.len());
-    }
-    args[index..]
+    args[crate::perf::command_start(args)..]
         .iter()
         .take_while(|arg| arg.as_str() != "--")
         .find(|arg| !arg.starts_with('-'))

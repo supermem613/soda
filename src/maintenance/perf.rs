@@ -202,14 +202,36 @@ pub(crate) fn is_capture_flag(argument: &str) -> bool {
     matches!(argument, "-z" | "-Z")
 }
 
+/// Returns the index of the first argument after the global switches. The switches can have any
+/// order.
+pub(crate) fn command_start(args: &[String]) -> usize {
+    let mut index = 0;
+    while let Some(argument) = args.get(index) {
+        if argument == "-g" {
+            index += 2;
+        } else if is_capture_flag(argument) {
+            index += 1;
+        } else {
+            break;
+        }
+    }
+    index.min(args.len())
+}
+
 /// Reports whether the raw arguments ask for capture.
 pub(crate) fn requested(args: &[String]) -> bool {
+    let command = command_start(args);
+    let global = &args[..command];
     let mut index = 0;
-    while index < args.len() && args[index] == "-g" {
+    while index < global.len() {
+        if is_capture_flag(&global[index]) {
+            return true;
+        }
+        // Skip the value of -g, because a value can look like the capture flag.
         index += 2;
     }
-    args.iter()
-        .skip(index)
+    args[command..]
+        .iter()
         .take_while(|argument| *argument != "--")
         .any(|argument| is_capture_flag(argument))
 }

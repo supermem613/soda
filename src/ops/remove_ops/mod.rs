@@ -161,6 +161,12 @@ pub fn plan_remove(
     requested_root: &Path,
     options: &RemoveOptions,
 ) -> Result<RemovePlan, RemoveError> {
+    // A repository without commits tracks no files.
+    if let (None, Some(operand)) = (&context.repository.info().head, options.operands.first()) {
+        return Err(RemoveError::Invalid(format!(
+            "no tracked file matches '{operand}'"
+        )));
+    }
     let head = context
         .repository
         .head_commit()

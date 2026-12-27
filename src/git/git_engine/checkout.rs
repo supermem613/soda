@@ -1885,6 +1885,27 @@ impl GitRepository {
         Ok(())
     }
 
+    /// Returns to a branch that has no commit yet. Worktree files stay, because an unborn branch
+    /// tracks nothing and Git holds no older content for them.
+    pub(crate) fn restore_unborn_head(&self, ref_name: &str) -> Result<(), GitRepositoryError> {
+        let _sample = crate::perf::sample("git:restore-head");
+        let head_error = |error| GitRepositoryError::Head(error_details(error));
+        self._repository.set_head(ref_name).map_err(head_error)?;
+        match self._repository.find_reference(ref_name) {
+            Ok(mut branch) => branch.delete().map_err(head_error)?,
+            Err(error) if error.code() == ErrorCode::NotFound => {}
+            Err(error) => return Err(head_error(error)),
+        }
+        let mut index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        index
+            .clear()
+            .and_then(|()| index.write())
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))
+    }
+
     pub fn validate_stream_refs(
         &self,
         streams: &BTreeMap<String, String>,

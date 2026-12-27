@@ -1258,6 +1258,15 @@ impl GitRepository {
         }
     }
 
+    /// Reads the current commit and branch. `info` keeps the values from when the repository was
+    /// opened, so it is stale after this process moves HEAD.
+    pub(crate) fn current_head(
+        &self,
+    ) -> Result<(Option<String>, Option<String>), GitRepositoryError> {
+        let (head, head_name, _) = Self::read_head_info(&self._repository)?;
+        Ok((head, head_name))
+    }
+
     fn refresh_head_info(&mut self) -> Result<(), GitRepositoryError> {
         let (head, head_name, detached) = Self::read_head_info(&self._repository)?;
         self.info.head = head;

@@ -453,6 +453,9 @@ pub(crate) struct CaptureReuse<'a> {
     pub(crate) files: Option<&'a BTreeMap<String, KnownFile>>,
     /// The image of the same operation from before the change.
     pub(crate) base: Option<&'a Path>,
+    /// Unchanged files to include in a full capture. A saved state of a submit lists the submitted
+    /// files, so a comparison with it needs the same files.
+    pub also: &'a [String],
 }
 
 pub(crate) fn capture_snapshot_reusing(
@@ -483,7 +486,8 @@ fn capture_snapshot_with_worktree_filter(
     let workspace_entries = collect_workspace_entries(input.workspace_root)?;
     let mut worktree_entries = BTreeMap::new();
     let mut deleted_worktree_files = Vec::new();
-    if let Some(worktree_paths) = worktree_paths {
+    let listed_paths = worktree_paths.or((!reuse.also.is_empty()).then_some(reuse.also));
+    if let Some(worktree_paths) = listed_paths {
         /* WHY: Scoped callers already enumerate every worktree path to capture; skipping
         collect_native_worktree_entries avoids a full-repository git status scan per snapshot. */
         if !worktree_paths.is_empty() {
@@ -547,10 +551,13 @@ fn capture_snapshot_with_worktree_filter(
                 }
             }
         }
-    } else {
+    }
+    if worktree_paths.is_none() {
         let (native_worktree_entries, native_deleted) =
             collect_native_worktree_entries(input.repo_root)?;
-        deleted_worktree_files = native_deleted;
+        deleted_worktree_files.extend(native_deleted);
+        deleted_worktree_files.sort();
+        deleted_worktree_files.dedup();
         let pending_worktree_entries =
             collect_pending_worktree_entries(input.repo_root, input.pending)?;
         for entry in native_worktree_entries

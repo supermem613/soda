@@ -1212,6 +1212,10 @@
     {
       "before": "    Inspect, export, or import the local journal operation history.",
       "after": "    Inspect the local journal operation history."
+    },
+    {
+      "before": "  - remove [-k] [-n] [-c <cl>] <path...>",
+      "after": "  - remove [-u] [-n] [-c <cl>] <path...>"
     }
   ],
   "help": [

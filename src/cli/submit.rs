@@ -1055,6 +1055,7 @@ pub(super) fn run_submit(
                 &crate::snapshot::CaptureReuse {
                     files: Some(&known_files),
                     base: None,
+                    also: &[],
                 },
             )
             .map_err(CliCommandError::Failed)?;
@@ -1408,6 +1409,7 @@ pub(super) fn run_submit(
                 &crate::snapshot::CaptureReuse {
                     files: Some(&known_files),
                     base: Some(&before_snapshot_path),
+                    also: &[],
                 },
             )
             .map_err(|error| {

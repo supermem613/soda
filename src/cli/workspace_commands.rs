@@ -891,7 +891,11 @@ pub(super) fn capture_history_snapshot(
     worktree_paths: Option<&[String]>,
     reuse: &crate::snapshot::CaptureReuse<'_>,
 ) -> Result<UndoSnapshotRef, String> {
-    let repository_info = context.repository.info();
+    // The after state of a submit must name the commit that the submit created.
+    let (head, ref_name) = context
+        .repository
+        .current_head()
+        .map_err(|error| error.to_string())?;
     let sidequests_json = match context
         .profile_dir
         .as_ref()
@@ -908,8 +912,8 @@ pub(super) fn capture_history_snapshot(
         workspace_root: &context.store.workspace_root(),
         repo_root: &context.repo_root,
         worktree: &context.worktree,
-        head: repository_info.head.as_deref(),
-        ref_name: repository_info.head_name.as_deref(),
+        head: head.as_deref(),
+        ref_name: ref_name.as_deref(),
         created_at: recorded_at,
         pending,
         sidequests_json: &sidequests_json,
@@ -1087,7 +1091,10 @@ pub(super) fn run_history_move(
         &current_snapshot_dir,
         &timestamp,
         preserve_unscoped_worktree.then_some(source_worktree_paths.as_slice()),
-        &crate::snapshot::CaptureReuse::default(),
+        &crate::snapshot::CaptureReuse {
+            also: &source_worktree_paths,
+            ..Default::default()
+        },
     ) {
         Ok(snapshot) => snapshot,
         Err(error) => {
@@ -1138,7 +1145,7 @@ pub(super) fn run_history_move(
     } else {
         None
     };
-    let target_worktree_paths = transaction
+    let mut target_worktree_paths = transaction
         .plan()
         .manifest
         .worktree_files
@@ -1146,6 +1153,17 @@ pub(super) fn run_history_move(
         .filter_map(|reference| reference.rel.strip_prefix("worktree/"))
         .map(str::to_owned)
         .collect::<Vec<_>>();
+    // INVARIANT: A file that the target commit holds is part of the target state, even when the saved
+    // state lists only changed files. Without this, redo of a submitted add deletes the file.
+    target_worktree_paths.extend(
+        context
+            .repository
+            .paths_in_commit(
+                transaction.plan().manifest.head.as_deref(),
+                &source_worktree_paths,
+            )
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?,
+    );
     let pending_for_restore = prepare_pending_for_history_restore(
         &pending,
         &context.repo_root,
@@ -1235,6 +1253,7 @@ pub(super) fn capture_revert_snapshot(
         &crate::snapshot::CaptureReuse {
             files: None,
             base: base.as_deref(),
+            also: &[],
         },
     )
     .map_err(|error| CliCommandError::Failed(error.to_string()))?;

@@ -295,9 +295,14 @@ fn restore_checked_payload(
     started: &mut bool,
 ) -> Result<SnapshotRestoreReport, SnapshotRestoreError> {
     let _sample = crate::perf::sample("undo:restore-payload");
-    if manifest.head.is_none() && manifest.ref_name.is_some() {
+    if manifest.head.is_none()
+        && manifest
+            .ref_name
+            .as_deref()
+            .is_some_and(|name| !name.starts_with("refs/heads/"))
+    {
         return Err(SnapshotRestoreError::InvalidGitState {
-            reason: "a reference name requires a recorded HEAD",
+            reason: "a saved state without a commit requires a branch",
         });
     }
     let payload = RecoveryPayload::open(input.snapshot_dir)?;
@@ -305,6 +310,7 @@ fn restore_checked_payload(
     let current_stream_refs = read_stream_refs(&input.workspace_root.join("streams.json"))?;
     let restored_stream_refs = read_snapshot_stream_refs(&payload, manifest)?;
     let git_repository = if manifest.head.is_some()
+        || manifest.ref_name.is_some()
         || !current_stream_refs.is_empty()
         || !restored_stream_refs.is_empty()
     {
@@ -408,10 +414,20 @@ fn restore_checked_payload(
             true
         }
         (None, None) => false,
-        (None, Some(_)) => {
-            return Err(SnapshotRestoreError::InvalidGitState {
-                reason: "a reference name requires a recorded HEAD",
-            });
+        (None, Some(ref_name)) => {
+            let repository =
+                git_repository
+                    .as_ref()
+                    .ok_or(SnapshotRestoreError::InvalidGitState {
+                        reason: "a recorded branch requires a repository",
+                    })?;
+            let current = repository.info();
+            if current.head.is_some() || current.head_name.as_deref() != Some(ref_name) {
+                repository
+                    .restore_unborn_head(ref_name)
+                    .map_err(SnapshotRestoreError::Git)?;
+            }
+            true
         }
     };
     let manifest_deleted_worktree_files =

@@ -3344,3 +3344,137 @@ fn p2_undo_and_redo_restore_exact_bytes_after_garbage_collection() -> TestResult
     );
     Ok(())
 }
+
+/// Undo of the first submit returns to a branch without commits and keeps every file.
+#[test]
+fn p2_undo_and_redo_work_for_the_first_commit_of_a_repository() -> TestResult {
+    let fixture = GoldenFixture::new(&[])?;
+    let repository = Repository::open(&fixture.root)?;
+    repository.find_reference("refs/heads/main")?.delete()?;
+    fixture.sd_json(&["init"])?;
+
+    // An operation that starts and ends without a commit.
+    fixture.write("first.txt", "edited\r\n")?;
+    fixture.sd_json(&["change", "work"])?;
+    fixture.sd_json(&["assign", "-c", "work", "first.txt"])?;
+    let (code, stdout, _) = fixture.sd_raw(&["remove", "first.txt"]);
+    assert_ne!(code, 0);
+    assert!(
+        stdout.contains("no tracked file matches 'first.txt'"),
+        "{stdout}"
+    );
+    for args in [&["diff"][..], &["diff", "first.txt"][..]] {
+        let diff = fixture.sd_json(args)?;
+        assert!(diff[0]["head"].is_null(), "{diff}");
+        assert_eq!(diff[1]["action"], "add", "{diff}");
+        assert_eq!(diff[1]["additions"], 1, "{diff}");
+    }
+    fixture.sd_json(&["revert", "first.txt"])?;
+    assert!(!fixture.root.join("first.txt").exists());
+    let event = top_event(&fixture, "undo")?;
+    fixture.sd_json(&["undo", &event])?;
+    assert_eq!(fixture.read("first.txt")?, "edited\r\n");
+
+    fixture.write("dir/second.txt", "second\n")?;
+    fixture.sd_json(&["assign", "-c", "work", "dir/second.txt"])?;
+    fixture.write("other.txt", "not submitted\n")?;
+    let pending = fixture.sd_json(&["status"])?["files"].clone();
+    fixture.sd_json(&["submit", "-c", "work", "-d", "first"])?;
+    let commit = fixture.head_id()?;
+
+    for round in 0..2 {
+        let event = top_event(&fixture, "undo")?;
+        fixture.sd_json(&["undo", &event])?;
+        assert!(
+            repository.head().is_err(),
+            "round {round}: a commit is left"
+        );
+        assert_eq!(
+            repository.find_reference("HEAD")?.symbolic_target()?,
+            Some("refs/heads/main")
+        );
+        let mut index = repository.index()?;
+        index.read(true)?;
+        assert_eq!(index.len(), 0, "round {round}");
+        assert_eq!(fixture.read("first.txt")?, "edited\r\n");
+        assert_eq!(fixture.read("dir/second.txt")?, "second\n");
+        assert_eq!(fixture.read("other.txt")?, "not submitted\n");
+        assert_eq!(fixture.sd_json(&["status"])?["files"], pending);
+
+        let event = top_event(&fixture, "redo")?;
+        fixture.sd_json(&["redo", &event])?;
+        assert_eq!(fixture.head_id()?, commit, "round {round}");
+        assert_eq!(fixture.read("first.txt")?, "edited\r\n");
+        assert_eq!(fixture.read("dir/second.txt")?, "second\n");
+        assert_eq!(fixture.read("other.txt")?, "not submitted\n");
+    }
+    fixture.sd_json(&["doctor"])?;
+    Ok(())
+}
+
+/// A submit saves the state that it produced, and redo returns to exactly that state.
+#[test]
+fn p2_redo_of_a_submitted_add_keeps_the_file() -> TestResult {
+    for other_pending in [false, true] {
+        let fixture = GoldenFixture::new(&[("tracked.txt", "base\n")])?;
+        fixture.sd_json(&["init"])?;
+        fixture.write("Dir/New.txt", "new\n")?;
+        fixture.sd_json(&["change", "work"])?;
+        fixture.sd_json(&["assign", "-c", "work", "Dir/New.txt"])?;
+        if other_pending {
+            fixture.write("other.txt", "not submitted\n")?;
+        }
+        fixture.sd_json(&["submit", "-c", "work", "-d", "add"])?;
+        let commit = fixture.head_id()?;
+        let event = top_event(&fixture, "undo")?;
+        let saved = Repository::open(&fixture.root)?
+            .find_reference(&format!("refs/sd/ops/{event}-after"))?
+            .target();
+        assert_eq!(saved.map(|id| id.to_string()), Some(commit.clone()));
+        let submitted = fixture.sd_json(&["status"])?["files"].clone();
+
+        for round in 0..2 {
+            let undone = fixture.sd_json(&["undo", &event])?;
+            if !other_pending {
+                assert!(undone["stashedWorkspaceChanges"].is_null(), "{undone}");
+            }
+            assert_ne!(fixture.head_id()?, commit);
+            assert_eq!(fixture.read("Dir/New.txt")?, "new\n");
+            fixture.sd_json(&["redo", &event])?;
+            assert_eq!(fixture.head_id()?, commit);
+            assert_eq!(fixture.read("Dir/New.txt")?, "new\n", "round {round}");
+            assert_eq!(fixture.sd_json(&["status"])?["files"], submitted);
+        }
+    }
+    Ok(())
+}
+
+/// A file that differs only by the configured line endings is not an edit.
+#[test]
+fn p1_status_honors_the_autocrlf_setting() -> TestResult {
+    for (setting, attributes, content, edited) in [
+        ("true", None, "a\r\nb\r\n", false),
+        ("input", None, "a\r\nb\r\n", false),
+        ("true", None, "a\r\nc\r\n", true),
+        ("false", None, "a\r\nb\r\n", true),
+        // -text turns the conversion off.
+        ("true", Some("*.txt -text\n"), "a\r\nb\r\n", true),
+    ] {
+        let mut files = vec![("file.txt", "a\nb\n")];
+        files.extend(attributes.map(|text| (".gitattributes", text)));
+        let fixture = GoldenFixture::new(&files)?;
+        Repository::open(&fixture.root)?
+            .config()?
+            .set_str("core.autocrlf", setting)?;
+        fixture.sd_json(&["init"])?;
+        fixture.write("file.txt", content)?;
+        let status = fixture.sd_json(&["status"])?;
+        let expected = usize::from(edited);
+        assert_eq!(
+            status["files"].as_array().map(Vec::len),
+            Some(expected),
+            "autocrlf={setting} {attributes:?} {content:?}: {status}"
+        );
+    }
+    Ok(())
+}

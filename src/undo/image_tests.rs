@@ -277,6 +277,7 @@ fn a_file_that_changed_after_the_read_is_read_again() {
     let reuse = CaptureReuse {
         files: Some(&known),
         base: None,
+        also: &[],
     };
     fixture.capture("event-before", &head, &reuse);
     assert_eq!(

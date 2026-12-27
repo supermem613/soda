@@ -3014,6 +3014,30 @@ mod p8 {
         }
     }
 
+    /// The global switches work in any order before the command.
+    #[test]
+    fn p8_global_switches_work_in_any_order() -> TestResult {
+        let fixture = OracleFixture::new("p8-switch-order")?;
+        for prefix in [
+            &["-z", "-g", "user.name=first"][..],
+            &["-g", "user.name=first", "-z"][..],
+            &["-z", "-g", "user.name=first", "-g", "user.name=second"][..],
+        ] {
+            let args = [prefix, &["status"][..]].concat();
+            let (code, stdout, stderr) = fixture.raw(&args);
+            assert_eq!(code, 0, "{args:?}: {stdout} {stderr}");
+            let output: Value = serde_json::from_str(&stdout)?;
+            assert_eq!(output["command"], "status", "{args:?}");
+            assert!(output["performance"].is_object(), "{args:?}");
+        }
+        // The value after -g is a value even when it looks like the capture flag.
+        let (code, stdout, _) = fixture.raw(&["-g", "-z", "status"]);
+        assert_ne!(code, 0);
+        let output: Value = serde_json::from_str(&stdout)?;
+        assert!(output["performance"].is_null(), "{output}");
+        Ok(())
+    }
+
     #[test]
     fn p8_spec_bfs_and_calibration() {
         let laws = laws();

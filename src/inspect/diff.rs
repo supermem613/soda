@@ -370,8 +370,8 @@ fn render_worktree_diff(
         .info()
         .head
         .as_deref()
-        .ok_or_else(|| DiffError::Failed("the repository has no HEAD commit".to_owned()))?;
-    let head = Oid::from_str(head)
+        .map(Oid::from_str)
+        .transpose()
         .map_err(|error| DiffError::Failed(format!("could not read HEAD commit: {error}")))?;
     let pending = read_pending_state(&discovered)?;
     let opened_dir_exists = |relative_dir: &str| {
@@ -492,7 +492,7 @@ fn render_worktree_diff(
             .diff_commit_to_worktree_scoped(head, pathspecs, true)
             .map_err(|error| DiffError::Failed(error.to_string()))?,
         None => discovered
-            .diff_commit_to_worktree(head)
+            .diff_commit_to_worktree_scoped(head, &[], false)
             .map_err(|error| DiffError::Failed(error.to_string()))?,
     };
     entries.retain(|entry| {
@@ -505,9 +505,13 @@ fn render_worktree_diff(
         BTreeMap::new()
     } else {
         let repository = discovered.native_repository();
-        let tree = repository
-            .find_commit(head)
-            .and_then(|commit| commit.tree())
+        let tree = head
+            .map(|head| {
+                repository
+                    .find_commit(head)
+                    .and_then(|commit| commit.tree())
+            })
+            .transpose()
             .map_err(|error| DiffError::Failed(format!("could not read HEAD tree: {error}")))?;
         let patch_pathspecs: Option<Vec<&str>> = (!path_filters.is_empty()).then(|| {
             entries
@@ -528,14 +532,14 @@ fn render_worktree_diff(
         });
         match patch_pathspecs.as_deref() {
             Some([]) => BTreeMap::new(),
-            Some(specs) => native_patch_bodies(repository, &tree, Some(specs))?,
-            None => native_patch_bodies(repository, &tree, None)?,
+            Some(specs) => native_patch_bodies(repository, tree.as_ref(), Some(specs))?,
+            None => native_patch_bodies(repository, tree.as_ref(), None)?,
         }
     };
 
     let mut records = vec![json!({
         "kind": "meta",
-        "head": head.to_string(),
+        "head": head.map(|head| head.to_string()),
         "previewKind": "worktree",
         "readOnly": true,
     })];
@@ -1123,12 +1127,10 @@ fn render_pending_path_diff(
     };
     let opened = pending_file(&state, repo_root, &path);
 
-    let head = discovered
-        .info()
-        .head
-        .as_deref()
-        .ok_or_else(|| DiffError::Failed("the repository has no HEAD commit".to_owned()))?;
-    let head_oid = Oid::from_str(head)
+    let head = discovered.info().head.as_deref();
+    let head_oid = head
+        .map(Oid::from_str)
+        .transpose()
         .map_err(|error| DiffError::Failed(format!("could not read HEAD commit: {error}")))?;
     let entries = discovered
         .diff_commit_to_worktree_scoped(head_oid, std::slice::from_ref(&path), true)
@@ -1142,16 +1144,20 @@ fn render_pending_path_diff(
         .ok_or_else(|| DiffError::Invalid(format!("no worktree changes for {path}")))?;
 
     let repository = discovered.native_repository();
-    let tree = repository
-        .find_commit(head_oid)
-        .and_then(|commit| commit.tree())
+    let tree = head_oid
+        .map(|head| {
+            repository
+                .find_commit(head)
+                .and_then(|commit| commit.tree())
+        })
+        .transpose()
         .map_err(|error| DiffError::Failed(format!("could not read HEAD tree: {error}")))?;
     let patch_path = entry
         .new_path
         .as_deref()
         .or(entry.old_path.as_deref())
         .unwrap_or(path.as_str());
-    let patches = native_patch_bodies(repository, &tree, Some(&[patch_path]))?;
+    let patches = native_patch_bodies(repository, tree.as_ref(), Some(&[patch_path]))?;
     let fallback_owner = opened.map_or(DEFAULT_CHANGELIST, |(owner, _)| owner);
     let file_cl = compact_pending_cl(&state, repo_root, &path, fallback_owner, projection);
     let mut file_record = render_file(
@@ -1683,7 +1689,7 @@ fn render_file_contents(
 
 fn native_patch_bodies(
     repository: &Repository,
-    tree: &git2::Tree<'_>,
+    tree: Option<&git2::Tree<'_>>,
     pathspecs: Option<&[&str]>,
 ) -> Result<BTreeMap<String, RenderedPatch>, DiffError> {
     let _sample = crate::perf::sample("git:diff-worktree");
@@ -1699,7 +1705,7 @@ fn native_patch_bodies(
         }
     }
     let diff = repository
-        .diff_tree_to_workdir_with_index(Some(tree), Some(&mut options))
+        .diff_tree_to_workdir_with_index(tree, Some(&mut options))
         .map_err(|error| DiffError::Failed(format!("could not render worktree diff: {error}")))?;
     let mut patches = BTreeMap::new();
     diff.print(DiffFormat::Patch, |delta, _, line| {
