@@ -307,7 +307,8 @@ fn default_stream_base(
 
 pub(crate) struct StreamRange {
     pub(crate) name: String,
-    pub(crate) base: Oid,
+    /// `None` only if the default stream has no upstream, or if there is no default branch.
+    pub(crate) base: Option<Oid>,
     pub(crate) tip: Oid,
 }
 
@@ -364,20 +365,16 @@ pub(crate) fn stream_range(
         };
         (base, Some(tip))
     };
-    match (base, tip) {
-        (Some(base), Some(tip)) => Ok(StreamRange {
-            name: name.to_owned(),
-            base,
-            tip,
-        }),
-        _ => Err(HistoryError::Invalid(format!(
-            "stream {name} has no base to compare with; use sd diff -r <rev>"
-        ))),
-    }
+    let tip = tip.ok_or_else(|| HistoryError::Invalid(format!("stream {name} has no commits")))?;
+    Ok(StreamRange {
+        name: name.to_owned(),
+        base,
+        tip,
+    })
 }
 
 /// Finds the fork point of a live sidequest stream from the global registry.
-pub(crate) fn sidequest_stream_base(
+fn sidequest_stream_base(
     repository: &GitRepository,
     home_dir: &Path,
     stream_name: &str,

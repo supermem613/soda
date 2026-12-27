@@ -338,9 +338,15 @@ fn render_stream_diff(
                 error => DiffError::Failed(error.to_string()),
             },
         )?;
+    let base = range.base.ok_or_else(|| {
+        DiffError::Invalid(format!(
+            "stream {} has no upstream to compare with; use sd diff for pending changes or sd diff -r <rev> for commits",
+            range.name
+        ))
+    })?;
     render_commit_pair(
         &discovered,
-        (range.base, range.tip),
+        (base, range.tip),
         Some(&range.name),
         selectors,
         requested_root,

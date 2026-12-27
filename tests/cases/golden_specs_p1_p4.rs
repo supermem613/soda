@@ -1832,7 +1832,7 @@ fn p3_diff_stream_shows_committed_work_from_base_to_tip() -> TestResult {
     assert_eq!(paths(&narrowed), ["tracked.txt"]);
     for (args, reason) in [
         (&["diff", "-s", "absent"][..], "unknown stream absent"),
-        (&["diff", "-s", "default"], "has no base"),
+        (&["diff", "-s", "default"], "stream default has no upstream"),
         (&["diff", "-s"], "requires a stream name"),
         (
             &["diff", "-s", "topic", "-c", "default"],

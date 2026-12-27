@@ -274,6 +274,10 @@ fn commit_stream_and_dpk_sources_are_read_only() -> TestResult {
             "streams": { "topic": {} }
         }))?,
     )?;
+    // `sd stream create` records no base, so the base is the merge base with the default stream.
+    Repository::open(&fixture.root)?
+        .head()?
+        .set_target(fixture.first, "move the default stream back")?;
     let stream_without_base = create_review_providers({
         let mut options = fixture.options();
         options.active_diff_options.stream = Some("topic".to_owned());
@@ -291,9 +295,19 @@ fn commit_stream_and_dpk_sources_are_read_only() -> TestResult {
         record.get("kind") == Some(&json!("file"))
             && record.get("path") == Some(&json!("tracked.txt"))
             && record.get("cl") == Some(&json!("review"))
-            && record.get("oldContent") == Some(&Value::Null)
+            && record.get("action") == Some(&json!("edit"))
+            && record.get("oldContent") == Some(&json!("one\n"))
             && record.get("newContent") == Some(&json!("two\n"))
     }));
+    let mut absent = fixture.options();
+    absent.active_diff_options.stream = Some("absent".to_owned());
+    let Err(error) = create_review_providers(absent).get_manifest() else {
+        return Err(std::io::Error::other("an unknown stream must not show HEAD").into());
+    };
+    assert!(
+        error.to_string().contains("unknown stream absent"),
+        "{error}"
+    );
 
     let archive = DpkManifest::new(
         "soda",

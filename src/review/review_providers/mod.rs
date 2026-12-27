@@ -349,20 +349,8 @@ impl ReviewProviders {
         };
         if self.options.active_diff_options.stream.is_some() {
             let stream = self.stream_name()?;
-            let tip = if stream == "default" {
-                repository.head_commit().map_err(failure)?
-            } else {
-                repository
-                    .resolve_commitish(&stream)
-                    .or_else(|_| repository.resolve_commitish(&format!("refs/sd/streams/{stream}")))
-                    .or_else(|_| repository.resolve_commitish(&format!("refs/heads/{stream}")))
-                    .map_err(failure)?
-            };
-            revision = if old {
-                self.stream_base(&repository, &stream, tip)?
-            } else {
-                Some(tip)
-            };
+            let range = self.stream_range(&repository, &stream)?;
+            revision = if old { range.base } else { Some(range.tip) };
         } else if old {
             if let Some(commit) = revision {
                 revision = repository
@@ -659,21 +647,10 @@ impl ReviewProviders {
         let head = repository
             .head_commit()
             .map_err(|error| ReviewProviderError::Failed(error.to_string()))?;
-        let tip = if stream_name == "default" {
-            head
-        } else {
-            repository
-                .resolve_commitish(&stream_name)
-                .or_else(|_| {
-                    repository.resolve_commitish(&format!("refs/sd/streams/{stream_name}"))
-                })
-                .or_else(|_| repository.resolve_commitish(&format!("refs/heads/{stream_name}")))
-                .unwrap_or(head)
-        };
+        let crate::history::StreamRange { base, tip, .. } =
+            self.stream_range(repository, &stream_name)?;
         let default_tip = Some(head);
-        let base = self.stream_base(repository, &stream_name, tip)?;
         let entries = match base {
-            Some(base) if base == tip => Vec::new(),
             Some(base) => repository
                 .diff_commits(base, tip)
                 .map_err(|error| ReviewProviderError::Failed(error.to_string()))?,
@@ -1183,42 +1160,19 @@ impl ReviewProviders {
             .to_owned())
     }
 
-    fn stream_base(
+    fn stream_range(
         &self,
         repository: &GitRepository,
         stream_name: &str,
-        tip: Oid,
-    ) -> Result<Option<Oid>, ReviewProviderError> {
-        if stream_name == "default" {
-            return Ok(None);
-        }
-
-        if let Some(base) = crate::history::sidequest_stream_base(
-            repository,
-            &self.options.home_dir,
-            stream_name,
-            tip,
+    ) -> Result<crate::history::StreamRange, ReviewProviderError> {
+        crate::history::stream_range(repository, &self.options.home_dir, stream_name).map_err(
+            |error| match error {
+                crate::history::HistoryError::Invalid(message) => {
+                    ReviewProviderError::Invalid(message)
+                }
+                error => ReviewProviderError::Failed(error.to_string()),
+            },
         )
-        .map_err(|error| ReviewProviderError::Failed(error.to_string()))?
-        {
-            return Ok(Some(base));
-        }
-
-        let parsed = self.read_streams_json()?;
-        let base = parsed
-            .get("streams")
-            .and_then(Value::as_object)
-            .and_then(|streams| streams.get(stream_name))
-            .and_then(|stream| stream.get("baseSha"))
-            .and_then(Value::as_str);
-        if let Some(base) = base {
-            return repository
-                .resolve_commitish(base)
-                .map(Some)
-                .map_err(|error| ReviewProviderError::Failed(error.to_string()));
-        }
-
-        Ok(None)
     }
 
     fn read_streams_json(&self) -> Result<Value, ReviewProviderError> {

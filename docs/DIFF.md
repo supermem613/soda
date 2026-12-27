@@ -241,6 +241,10 @@ record has `previewKind: "stream"` and `previewStream`. A path narrows the resul
 `-s` cannot be combined with `-c`, `-r`, or `-p`. Pending changes do not enter the
 result, so use `sd diff` for them.
 
+`sd vdiff -s <name>` and `sd tdiff -s <name>` use the same base and tip. For the current
+stream, they also show pending changes. If `default` has no upstream, they show every file
+as added.
+
 `-p <file.dpk>` reads a portable pack directly and reports the change it
 carries, reconstructing each file's unified diff from the pack's original and
 changed content facets. It is read-only and never touches the working tree or a
