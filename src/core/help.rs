@@ -524,7 +524,7 @@ fn top_level_usage(command: &str) -> Option<&'static str> {
         "print" => "print [options] <files...>",
         "pull" => "pull [options] [branch]",
         "push" => "push [options] [branch]",
-        "recovery" => "recovery [options] [op]",
+        "recovery" => "recovery [options] [op] [event-id]",
         "redo" => "redo [options] <eventId>",
         "remove" => "remove [-u] [-n] [-c <cl>] <path...>",
         "repair" => "repair [options]",

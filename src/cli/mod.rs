@@ -168,7 +168,7 @@ Commands:
   schema [path...] [-s]                 Emit the machine-readable command catalog
   doctor [fix]                          Check repository health
   report <create|inspect>               Create or inspect a diagnostic bundle
-  recovery [scan|export|import|fix]     Inspect or repair stale checkout state
+  recovery [scan|export|import|fix|shelve] Inspect or repair stale checkout state
   repair [-n] [-p]                      Repair the default stream from upstream
   sidequest <verb> [name]               Manage sidequest worktrees
   rewind [-n] [-f] <path-or-pattern>...  Restore tracked files from a revision

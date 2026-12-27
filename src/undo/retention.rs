@@ -83,6 +83,40 @@ pub fn record_successful_mutation_with_retention(
     }
 }
 
+/// Forgets one set-aside entry after its work was saved somewhere else.
+pub(crate) fn remove_set_aside(
+    history_path: impl AsRef<Path>,
+    lock_dir: impl AsRef<Path>,
+    snapshot_root: impl AsRef<Path>,
+    event_id: &str,
+) -> Result<(), MutationHistoryTransactionError> {
+    let snapshot_root = snapshot_root.as_ref();
+    let mut lock =
+        LockGuard::acquire(lock_dir).map_err(MutationHistoryTransactionError::Acquire)?;
+    let removed = (|| {
+        let mut history = read_history(&history_path)?;
+        let (removed, kept): (Vec<_>, Vec<_>) = history
+            .stashes
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .partition(|entry| entry.event_id == event_id);
+        history.stashes = (!kept.is_empty()).then_some(kept);
+        let roots = removed.iter().map(|entry| PathBuf::from(&entry.stash.file));
+        let roots = rebase_cleanup_roots(snapshot_root, roots.collect())?;
+        validate_cleanup_roots(snapshot_root, &roots)?;
+        write_history(&history_path, &history)?;
+        // The undo-hygiene check of doctor removes a file that cannot be deleted now.
+        let _ = cleanup_snapshot_roots(snapshot_root, &roots);
+        Ok(())
+    })()
+    .map_err(|error| MutationHistoryTransactionError::Operation(Box::new(error)));
+    let released = lock
+        .release()
+        .map_err(MutationHistoryTransactionError::Release);
+    removed.and(released)
+}
+
 pub fn discard_redo_retaining_stashes(
     history: &mut UndoHistory,
     discarded_at: &str,

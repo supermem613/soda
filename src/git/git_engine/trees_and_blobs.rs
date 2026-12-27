@@ -1454,6 +1454,10 @@ impl GitRepository {
         WorktreeCleanSession::new(self)
     }
 
+    pub(crate) fn read_only_clean_session(&self) -> WorktreeCleanSession<'_> {
+        WorktreeCleanSession::new_read_only(self)
+    }
+
     pub fn clean_worktree_form<P: AsRef<Path>>(
         &self,
         path: P,

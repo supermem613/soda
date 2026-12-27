@@ -1137,10 +1137,15 @@
       "path": [
         "recovery"
       ],
-      "help": "Usage: sd recovery [options] [op]\n\nInspect, export, or import soda recovery state\n\nOptions:\n  -o <file>  export: output state archive path\n  -i <file>  import: input state archive path\n  -h         display help for command\n",
+      "help": "Usage: sd recovery [options] [op] [event-id]\n\nInspect, export, or import soda recovery state, or shelve set-aside work\n\nOptions:\n  -o <file>  export: output state archive path\n  -i <file>  import: input state archive path\n  -h         display help for command\n",
       "arguments": [
         {
           "name": "op",
+          "required": false,
+          "variadic": false
+        },
+        {
+          "name": "event-id",
           "required": false,
           "variadic": false
         }

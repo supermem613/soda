@@ -2734,6 +2734,49 @@ mod p7 {
         Ok(())
     }
 
+    /// One damaged entry must not hide the other recovery data, and its shelf must not be written.
+    #[test]
+    fn p7_recovery_scan_reports_damaged_set_aside_work() -> TestResult {
+        let fixture = OracleFixture::new("p7-set-aside-damaged")?;
+        let sd = |args: &[&str], expected: i32| -> TestResult<Value> {
+            let (code, stdout, stderr) = fixture.raw(args);
+            assert_eq!(code, expected, "{args:?}: {stdout} {stderr}");
+            Ok(serde_json::from_str(&stdout)?)
+        };
+        let history = || -> TestResult<Value> {
+            let path = fixture.root.join(".sd/journal/undo/history.json");
+            Ok(serde_json::from_str(&fs::read_to_string(path)?)?)
+        };
+        fs::write(fixture.root.join("tracked.txt"), "one\n")?;
+        sd(&["submit", "-d", "one"], 0)?;
+        let before = history()?;
+        let event = before["undo"][0]["eventId"].as_str().ok_or("event")?;
+        fs::write(fixture.root.join("tracked.txt"), "newer work\n")?;
+        sd(&["undo", event], 0)?;
+        sd(&["submit", "-d", "ends the redo step"], 0)?;
+        let after = history()?;
+        let saved = after["stashes"][0]["stash"]["file"]
+            .as_str()
+            .ok_or("saved file")?;
+        let bytes = fs::read(saved)?;
+        fs::write(saved, &bytes[..bytes.len() - 3])?;
+
+        let scan = sd(&["recovery", "scan"], 0)?;
+        let entry = &scan["data"]["setAside"][0];
+        assert_eq!(entry["eventId"], event, "{scan}");
+        assert!(entry["error"].is_string(), "{scan}");
+        sd(&["recovery", "shelve", event], 1)?;
+        let shelves = sd(&["shelf", "list"], 0)?;
+        assert_eq!(shelves["data"], serde_json::json!([]), "{shelves}");
+        assert_eq!(history()?["stashes"][0]["eventId"], event);
+
+        fs::write(saved, bytes)?;
+        let shelved = sd(&["recovery", "shelve", event], 0)?;
+        assert_eq!(shelved["data"][0]["fileCount"], 1, "{shelved}");
+        assert!(!Path::new(saved).exists());
+        Ok(())
+    }
+
     /// An export has no undo data, so an import must not change the format version of the repository.
     #[test]
     fn p7_recovery_import_keeps_the_format_version_of_the_repository() -> TestResult {

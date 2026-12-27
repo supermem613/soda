@@ -695,6 +695,9 @@ pub(super) fn run_workspace_command(
             crate::report::ReportError::Invalid(message) => CliCommandError::Invalid(message),
             crate::report::ReportError::Failed(message) => CliCommandError::Failed(message),
         }),
+        "recovery" if args.first().is_some_and(|op| op == "shelve") => {
+            run_recovery_shelve(&args[1..], repo_root)
+        }
         "recovery" => crate::recovery::run(args, repo_root).map_err(|error| match error {
             crate::recovery::RecoveryError::Invalid(message) => {
                 CliCommandError::Invalid(without_soda_prefix(message))

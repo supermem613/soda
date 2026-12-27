@@ -998,12 +998,9 @@ pub(super) fn run_history_move(
         read_history(&history_path).map_err(|error| CliCommandError::Failed(error.to_string()))?;
     let plan = prepare_history_restore(&history, direction, &event_id)
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    // An unfinished redo passed this check before it moved the branch.
-    if direction == HistoryDirection::Redo
-        && unfinished.is_none()
-        && plan.operation.command == crate::unsubmit::COMMAND
-    {
-        crate::unsubmit::assert_redo_allowed(&context, &plan.operation)
+    // An unfinished restore passed this check before it moved the branch.
+    if unfinished.is_none() {
+        crate::unsubmit::assert_history_move_allowed(&context, direction, &plan.operation)
             .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     }
     let source_snapshot = match direction {

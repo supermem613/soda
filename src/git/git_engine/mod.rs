@@ -1757,7 +1757,9 @@ use helpers::*;
 pub use history_and_refs::{OutgoingCommitFile, OutgoingCommitRecord};
 pub(crate) use remotes::PublicationEndpoint;
 use remotes::*;
-pub(crate) use trees_and_blobs::{CheckoutIndexFormReader, CheckoutWorktreeFormSession};
+pub(crate) use trees_and_blobs::{
+    CheckoutIndexFormReader, CheckoutWorktreeFormSession, WorktreeCleanSession,
+};
 
 #[cfg(test)]
 pub(crate) use helpers::{TestBeforeIndexLockHookGuard, TestHttpsCertificatePinGuard};

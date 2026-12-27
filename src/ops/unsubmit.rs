@@ -26,8 +26,8 @@ use crate::transaction_markers::{
 };
 use crate::undo::{
     read_snapshot_manifest, read_undo_retention, record_successful_mutation_with_retention,
-    saved_state_reference, snapshot_path, SnapshotLabel, UndoOperation, UndoSnapshotRef,
-    UndoStatus,
+    saved_state_reference, snapshot_path, HistoryDirection, SnapshotLabel, UndoOperation,
+    UndoSnapshotRef, UndoStatus,
 };
 use crate::workspace::default_pending_state;
 use crate::workspace_init::WorkspaceContext;
@@ -460,7 +460,11 @@ fn prepare_range_plan(
             "cannot unsubmit range because no commits are outside the merge base".to_owned(),
         ));
     }
-    assert_unpublished(repository, old_tip, &commits)?;
+    if let Some((commit, remote)) = published_commit(repository, &commits)? {
+        return Err(UnsubmitError::Failed(format!(
+            "cannot unsubmit {old_tip}; commit {commit} is published or reachable from {remote}"
+        )));
+    }
 
     Ok(RangePlan {
         base,
@@ -781,16 +785,30 @@ fn saved_state_ref(path: &Path) -> Result<UndoSnapshotRef, String> {
     })
 }
 
-/// Repeats the check for published commits before redo removes the commits again.
-pub(crate) fn assert_redo_allowed(
+/// Undo of a submit and redo of an unsubmit take commits off the branch. Both follow the same rule
+/// as unsubmit: a published commit stays.
+pub(crate) fn assert_history_move_allowed(
     context: &WorkspaceContext,
+    direction: HistoryDirection,
     operation: &UndoOperation,
 ) -> Result<(), UnsubmitError> {
-    let target = read_snapshot_manifest(&operation.after.file)
-        .map_err(|error| UnsubmitError::Failed(error.to_string()))?;
-    let base = parse_transaction_oid(target.head.as_deref().unwrap_or_default(), "base")?;
+    let (action, base, tip) = match (direction, operation.command.as_str()) {
+        (HistoryDirection::Undo, "submit") => ("undo", &operation.before, &operation.after),
+        (HistoryDirection::Redo, COMMAND) => ("redo", &operation.after, &operation.before),
+        _ => return Ok(()),
+    };
+    let saved_head = |saved: &UndoSnapshotRef| {
+        read_snapshot_manifest(&saved.file)
+            .map_err(|error| UnsubmitError::Failed(error.to_string()))?
+            .head
+            .map(|head| parse_transaction_oid(&head, "saved commit"))
+            .transpose()
+    };
+    let (base, Some(tip)) = (saved_head(base)?, saved_head(tip)?) else {
+        return Ok(());
+    };
     let repository = &context.repository;
-    if operation.argv.iter().any(|arg| arg == "-a") {
+    if operation.command == COMMAND && operation.argv.iter().any(|arg| arg == "-a") {
         let workspace = workspace_paths(repository)?;
         let stream = if repository.info().detached {
             crate::stream::unsubmit_stream(&workspace, &context.worktree, repository)
@@ -800,29 +818,41 @@ pub(crate) fn assert_redo_allowed(
         };
         refresh_upstream(repository, stream.as_ref())?;
     }
-    // Commits that are newer than the unsubmitted ones would go away too.
-    let tip = repository.head_commit().map_err(git_error)?;
-    let commits = repository.commit_range(base, tip).map_err(git_error)?;
-    assert_unpublished(repository, tip, &commits)
+    // Commits on top of the saved ones, for example from a pull, would go away too.
+    let head = repository.info().head.as_deref();
+    let head = head
+        .map(|head| parse_transaction_oid(head, "HEAD"))
+        .transpose()?;
+    let last = match head {
+        Some(head) if repository.is_ancestor(tip, head).map_err(git_error)? => head,
+        _ => tip,
+    };
+    let commits = match base {
+        Some(base) => repository.commit_range(base, last).map_err(git_error)?,
+        // The first commit has no base. Everything that contains it goes away.
+        None => vec![tip],
+    };
+    match published_commit(repository, &commits)? {
+        Some((commit, remote)) => Err(UnsubmitError::Failed(format!(
+            "cannot {action} {} {}; commit {commit} is published or reachable from {remote}. \
+             Submit a new change that reverses it instead",
+            operation.command, operation.event_id
+        ))),
+        None => Ok(()),
+    }
 }
 
-fn assert_unpublished(
+fn published_commit(
     repository: &GitRepository,
-    tip: Oid,
     commits: &[Oid],
-) -> Result<(), UnsubmitError> {
+) -> Result<Option<(Oid, String)>, UnsubmitError> {
     for commit in commits {
-        if let Some(remote) = repository
-            .remote_branches_containing(*commit)
-            .map_err(git_error)?
-            .first()
-        {
-            return Err(UnsubmitError::Failed(format!(
-                "cannot unsubmit {tip}; commit {commit} is published or reachable from {remote}"
-            )));
+        let remotes = repository.remote_branches_containing(*commit);
+        if let Some(remote) = remotes.map_err(git_error)?.first() {
+            return Ok(Some((*commit, remote.to_string())));
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 fn reopened_counts(expected: &[ExpectedPath]) -> Value {

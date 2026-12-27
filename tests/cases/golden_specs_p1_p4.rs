@@ -3411,6 +3411,119 @@ fn p2_redo_of_an_unsubmit_refuses_published_commits() -> TestResult {
     Ok(())
 }
 
+/// Undo of a submit follows the rule of unsubmit: a published commit stays.
+#[test]
+fn p2_undo_of_a_submit_refuses_published_commits() -> TestResult {
+    let fixture = GoldenFixture::new(&[("a.txt", "0\n")])?;
+    fixture.sd_json(&["init"])?;
+    let repository = Repository::open(&fixture.root)?;
+    fixture.write("a.txt", "1\n")?;
+    fixture.sd_json(&["submit", "-d", "one"])?;
+    let one = top_event(&fixture, "undo")?;
+    let published = fixture.head_id()?.to_string();
+    fixture.write("a.txt", "2\n")?;
+    fixture.sd_json(&["submit", "-d", "two"])?;
+    let two = top_event(&fixture, "undo")?;
+    let remote = "refs/remotes/origin/main";
+    repository.reference(remote, git2::Oid::from_str(&published)?, true, "test")?;
+
+    // The newer commit is local, so its undo still works.
+    fixture.sd_json(&["undo", &two])?;
+    assert_eq!(fixture.head_id()?.to_string(), published);
+    for args in [vec!["undo", one.as_str()], vec!["undo", one.as_str(), "-n"]] {
+        let (code, stdout, _) = fixture.sd_raw(&args);
+        assert_eq!(code, 1, "{stdout}");
+        assert!(stdout.contains("published"), "{stdout}");
+        assert_eq!(fixture.head_id()?.to_string(), published);
+        assert_eq!(fixture.read("a.txt")?, "2\n");
+    }
+    repository.find_reference(remote)?.delete()?;
+    fixture.sd_json(&["undo", &one])?;
+    assert_ne!(fixture.head_id()?.to_string(), published);
+    Ok(())
+}
+
+/// Line endings that differ from the checkout form are not local work.
+#[test]
+fn p6_shelf_restore_ignores_line_endings_of_unchanged_files() -> TestResult {
+    let base = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
+    let fixture = GoldenFixture::new(&[("a.txt", base), ("gone.txt", "g\n")])?;
+    fixture.sd_json(&["init"])?;
+    let repository = Repository::open(&fixture.root)?;
+    repository.config()?.set_bool("core.autocrlf", true)?;
+    fixture.write("a.txt", &base.replace('9', "nine"))?;
+    fs::remove_file(fixture.root.join("gone.txt"))?;
+    let saved = fixture.sd_json(&["shelf", "save"])?;
+    let shelf = saved[0]["id"].as_str().ok_or("shelf id")?;
+
+    // Git treats these LF files as unchanged, although a checkout would write CRLF.
+    fixture.write("a.txt", base)?;
+    fixture.write("gone.txt", "g\n")?;
+    fixture.sd_json(&["shelf", "restore", shelf, "-p"])?;
+    assert_eq!(fixture.read("a.txt")?, base.replace('9', "nine"));
+    assert!(!fixture.root.join("gone.txt").exists());
+    fixture.sd_json(&["revert", "-a"])?;
+
+    // The shelf has LF and the checkout form has CRLF. Only changed lines may count in a merge.
+    fixture.write("a.txt", &base.replace('1', "one"))?;
+    fixture.sd_json(&["submit", "-d", "first line"])?;
+    fixture.sd_json(&["shelf", "restore", shelf])?;
+    let merged = fixture.read("a.txt")?.replace("\r\n", "\n");
+    assert_eq!(merged, base.replace('1', "one").replace('9', "nine"));
+
+    // Real local work is still protected.
+    let saved = fixture.sd_json(&["shelf", "save"])?;
+    let shelf = saved[0]["id"].as_str().ok_or("shelf id")?;
+    fixture.write("a.txt", "local work\n")?;
+    let (code, stdout, _) = fixture.sd_raw(&["shelf", "restore", shelf]);
+    assert_eq!(code, 1, "{stdout}");
+    assert_eq!(fixture.read("a.txt")?, "local work\n");
+    Ok(())
+}
+
+/// A new submit after an undo ends the redo steps, so redo cannot bring the set-aside work back.
+#[test]
+fn p6_set_aside_work_becomes_a_shelf_and_can_be_restored() -> TestResult {
+    let fixture = GoldenFixture::new(&[("a.txt", "0\n"), ("b.txt", "b\n"), ("gone.txt", "g\n")])?;
+    fixture.sd_json(&["init"])?;
+    fixture.write("a.txt", "1\n")?;
+    fixture.sd_json(&["submit", "-d", "one"])?;
+    let event = top_event(&fixture, "undo")?;
+    fixture.write("b.txt", "later work\n")?;
+    fixture.write("new.txt", "new work\n")?;
+    fs::remove_file(fixture.root.join("gone.txt"))?;
+    fixture.sd_json(&["undo", &event])?;
+    assert_eq!(fixture.read("b.txt")?, "b\n");
+    // Redo can still bring the work back here, so the scan does not list it.
+    let scan = fixture.sd_json(&["recovery", "scan"])?;
+    assert_eq!(scan["setAside"], serde_json::json!([]), "{scan}");
+    fixture.sd_json(&["submit", "-d", "other"])?;
+
+    let scan = fixture.sd_json(&["recovery", "scan"])?;
+    let entry = &scan["setAside"][0];
+    assert_eq!(entry["fileCount"], 3, "{scan}");
+    assert_eq!(scan["count"], 1, "{scan}");
+    let id = entry["eventId"].as_str().ok_or("event id")?;
+    assert_eq!(entry["recoveryCommand"], format!("sd recovery shelve {id}"));
+
+    let head = fixture.head_id()?;
+    let shelved = fixture.sd_json(&["recovery", "shelve", id])?;
+    assert_eq!(shelved[0]["fileCount"], 3, "{shelved}");
+    assert_eq!(fixture.head_id()?, head);
+    assert_eq!(fixture.read("b.txt")?, "b\n");
+    let scan = fixture.sd_json(&["recovery", "scan"])?;
+    assert_eq!(scan["setAside"], serde_json::json!([]), "{scan}");
+    let (code, stdout, _) = fixture.sd_raw(&["recovery", "shelve", id]);
+    assert_eq!(code, 1, "{stdout}");
+
+    let shelf = shelved[0]["id"].as_str().ok_or("shelf id")?;
+    fixture.sd_json(&["shelf", "restore", shelf])?;
+    assert_eq!(fixture.read("b.txt")?.replace("\r\n", "\n"), "later work\n");
+    assert_eq!(fixture.read("new.txt")?.replace("\r\n", "\n"), "new work\n");
+    assert!(!fixture.root.join("gone.txt").exists());
+    Ok(())
+}
+
 /// The state from before the first change is saved first, so a repeated run stays undoable.
 #[test]
 fn p2_stopped_unsubmit_can_be_undone_after_it_finishes() -> TestResult {

@@ -119,6 +119,9 @@ history rewrite. When it finishes, it enters the undo stack:
   `recoveryRef` in the output names the `refs/sd/ops` ref of the saved state. The
   old tip stays available as long as the undo history keeps the operation.
 
+`sd undo` of a submit follows the same rule. It refuses when a remote branch contains
+a commit that it would remove. Submit a new change that reverses it instead.
+
 A transaction that an older sd started finishes without undo and keeps its recovery
 ref. `sd undo` remains strict LIFO.
 
@@ -206,6 +209,20 @@ While the file exists:
 
 Files that sd no longer tracks but that must stay in place are copied to
 `restore-kept` first, so a stop cannot lose them.
+
+### Work that was set aside
+
+When undo or redo finds newer changes, it sets them aside first. The matching redo
+or undo brings them back. A new command after the undo ends that redo step, and a
+finished stopped restore also leaves its set-aside files. `sd recovery scan` lists
+such work in `setAside`:
+
+- `sd recovery shelve <event-id>` turns the work into a shelf. It changes no file
+  in the workspace.
+- `sd shelf show` and `sd shelf restore` then show and apply it.
+
+Undo keeps at most `journal.undo.maxEntries` of these entries. A shelf stays until
+you delete it.
 
 ### Undo format upgrade
 

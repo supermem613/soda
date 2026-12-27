@@ -354,6 +354,8 @@ fn preflight(request: PreflightRequest<'_>) -> Result<RestorePlan, String> {
         .repository
         .checkout_worktree_form_session()
         .map_err(|error| error.to_string())?;
+    // One session for all files, because a Git filter process is slow to start.
+    let mut clean_session = context.repository.read_only_clean_session();
     let mut untracked_paths = HashSet::new();
     let mut pending_paths = HashSet::new();
     for cl in pending.changelists.values() {
@@ -386,9 +388,11 @@ fn preflight(request: PreflightRequest<'_>) -> Result<RestorePlan, String> {
             &preflight_ctx,
             &mut symlink_guard,
             &mut checkout_session,
+            &mut clean_session,
             &file,
         )?);
     }
+    clean_session.finish().map_err(|error| error.to_string())?;
     Ok(RestorePlan {
         shelf_id,
         source_cl,
@@ -411,6 +415,7 @@ fn preflight_file(
     preflight_ctx: &PreflightContext<'_>,
     symlink_guard: &mut crate::workspace_paths::SymlinkAncestorGuard<'_>,
     checkout_session: &mut crate::git_engine::CheckoutWorktreeFormSession<'_>,
+    clean_session: &mut crate::git_engine::WorktreeCleanSession<'_>,
     file: &ShelfFileRecord,
 ) -> Result<PlannedFile, String> {
     let context = preflight_ctx.context;
@@ -440,6 +445,18 @@ fn preflight_file(
         .map(|(_, bytes)| checkout_session.worktree_form_from_bytes(path_ref, bytes))
         .transpose()
         .map_err(|error| error.to_string())?;
+    // A clean file can have other line endings than a checkout writes, so compare as Git does.
+    let current_is_head = current.as_deref() == head_bytes.as_deref()
+        || match (&current, &head_blob) {
+            (Some(current), Some((_, head))) => {
+                clean_session
+                    .clean_worktree_form(path_ref, current)
+                    .map_err(|error| error.to_string())?
+                    .as_slice()
+                    == head.as_slice()
+            }
+            _ => false,
+        };
     let file_type = file.file_type.as_str().to_owned();
     if matches!(file.action, DpkAction::Add | DpkAction::Edit) && file.changed.is_none() {
         return Err(format!(
@@ -457,7 +474,7 @@ fn preflight_file(
     };
 
     if matches!(file.action, DpkAction::Delete) {
-        if current.is_some() && head_bytes.as_deref() != current.as_deref() {
+        if current.is_some() && !current_is_head {
             return Err(local_wip_refusal(&path));
         }
         let current_absent = current.is_none();
@@ -490,7 +507,7 @@ fn preflight_file(
     })?;
     // Changed facets contain worktree bytes. Only original facets are canonical.
     let changed = changed_payload.to_vec();
-    if current.as_deref() != head_bytes.as_deref() && current.as_deref() != Some(&changed) {
+    if !current_is_head && current.as_deref() != Some(&changed) {
         return Err(local_wip_refusal(&path));
     }
     let original = match file.action {
@@ -535,6 +552,14 @@ fn preflight_file(
     } else if original.as_deref() == head_bytes.as_deref() {
         (changed, false, "clean write".to_owned(), None)
     } else {
+        // The other two sides have the checkout form. A shelf keeps the bytes of the worktree, and
+        // a difference in line endings would make each line a conflict.
+        let clean = clean_session
+            .clean_worktree_form(path_ref, &changed)
+            .map_err(|error| error.to_string())?;
+        let changed = checkout_session
+            .worktree_form_from_bytes(path_ref, &clean)
+            .map_err(|error| error.to_string())?;
         let merged = merge_payload(
             path_ref,
             original.as_deref().unwrap_or_default(),

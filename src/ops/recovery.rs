@@ -38,7 +38,7 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RecoveryError> {
         "scan" => {
             if args.len() > 1 {
                 return Err(RecoveryError::Invalid(
-                    "usage: recovery [scan|export|import|fix]".to_owned(),
+                    "usage: recovery [scan|export|import|fix|shelve]".to_owned(),
                 ));
             }
             scan(repo_root)
@@ -58,7 +58,7 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RecoveryError> {
             fix(repo_root)
         }
         unknown => Err(RecoveryError::Invalid(format!(
-            "soda: unknown recovery operation \"{unknown}\". Use one of: export, import, scan, fix."
+            "soda: unknown recovery operation \"{unknown}\". Use one of: export, import, scan, fix, shelve."
         ))),
     }
 }
@@ -104,15 +104,17 @@ fn scan(repo_root: &Path) -> Result<Value, RecoveryError> {
         })
         .into_iter()
         .collect::<Vec<_>>();
+    let set_aside = crate::ops::set_aside::list(&repository, &paths)
+        .map_err(|error| RecoveryError::Failed(format!("soda: {error}")))?;
     let count = sidequests.len()
         + shelves.len()
         + carry_journals.len()
         + stale_checkouts.len()
         + lock_compromises.len()
         + unsubmits.len()
-        + restores.len();
+        + restores.len()
+        + set_aside.len();
 
-    let _ = repository;
     let _ = worktree;
     Ok(json!({
         "sidequests": sidequests,
@@ -122,6 +124,7 @@ fn scan(repo_root: &Path) -> Result<Value, RecoveryError> {
         "lockCompromises": lock_compromises,
         "unsubmits": unsubmits,
         "restores": restores,
+        "setAside": set_aside,
         "count": count,
     }))
 }
@@ -1327,7 +1330,7 @@ mod tests {
         match error {
             RecoveryError::Invalid(message) => {
                 assert!(message.contains("unknown recovery operation"));
-                assert!(message.contains("Use one of: export, import, scan, fix."));
+                assert!(message.contains("Use one of: export, import, scan, fix, shelve."));
             }
             RecoveryError::Failed(message) => panic!("wrong recovery error: {message}"),
         }

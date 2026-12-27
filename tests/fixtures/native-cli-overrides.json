@@ -1219,11 +1219,39 @@
     },
     {
       "before": "staleCheckouts, lockCompromises, unsubmits, count }",
-      "after": "staleCheckouts, lockCompromises, unsubmits, restores, count }"
+      "after": "staleCheckouts, lockCompromises, unsubmits, restores, setAside, count }"
     },
     {
       "before": "Recovery uses the existing durable transaction phases; rerun sd unsubmit to resume an incomplete operation.",
       "after": "Recovery uses the existing durable transaction phases; rerun sd unsubmit to resume an incomplete operation. sd undo restores the removed commits, and sd redo repeats the publication checks."
+    },
+    {
+      "before": "Inspect, export, or import soda recovery state\n\nOptions:",
+      "after": "Inspect, export, or import soda recovery state, or shelve set-aside work\n\nOptions:"
+    },
+    {
+      "before": "recovery [options] [op]",
+      "after": "recovery [options] [op] [event-id]"
+    },
+    {
+      "before": "\"recovery import -i soda-state.zip\",\"recovery fix\"]",
+      "after": "\"recovery import -i soda-state.zip\",\"recovery fix\",\"recovery shelve <event-id>\"]"
+    },
+    {
+      "before": "\"summary\":\"Import input state archive path.\",\"type\":\"string\",\"value\":\"<file>\"}],\"positionals\":[{\"name\":\"op\",\"required\":false}]",
+      "after": "\"summary\":\"Import input state archive path.\",\"type\":\"string\",\"value\":\"<file>\"}],\"positionals\":[{\"name\":\"op\",\"required\":false},{\"name\":\"event-id\",\"required\":false}]"
+    },
+    {
+      "before": "\"summary\":\"Recovery verb: scan, export, import, or fix. Omit for scan.\"}",
+      "after": "\"summary\":\"Recovery verb: scan, export, import, fix, or shelve. Omit for scan.\"},{\"name\":\"event-id\",\"summary\":\"For shelve: the event ID of set-aside work from recovery scan. The work becomes a shelf.\"}"
+    },
+    {
+      "before": "{\"command\":\"recovery fix\",\"explanation\":\"Inspect, export, import, or repair soda recovery state.\",\"label\":\"Example 4\"}",
+      "after": "{\"command\":\"recovery fix\",\"explanation\":\"Inspect, export, import, or repair soda recovery state.\",\"label\":\"Example 4\"},{\"command\":\"recovery shelve <event-id>\",\"explanation\":\"Turn work that undo or redo set aside into a shelf.\",\"label\":\"Example 5\"}"
+    },
+    {
+      "before": "fix: { op, worktree, refreshed, from?, to?, action }\"",
+      "after": "fix: { op, worktree, refreshed, from?, to?, action }; shelve: [{ action, id, sourceCl, eventId, fileCount, restoreCommand }]\""
     }
   ],
   "help": [

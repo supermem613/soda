@@ -5798,6 +5798,10 @@
           {
             "name": "op",
             "required": false
+          },
+          {
+            "name": "event-id",
+            "required": false
           }
         ],
         "flags": [
@@ -5817,18 +5821,23 @@
       },
       "output": {
         "documented": true,
-        "schema": "scan: { sidequests, shelves, carryJournals, staleCheckouts, lockCompromises, unsubmits, restores, count }; export: { file, workspaceFiles, sidequests }; import: { workspaceFiles, worktreeFiles, sidequests }; fix: { op, worktree, refreshed, from?, to?, action }"
+        "schema": "scan: { sidequests, shelves, carryJournals, staleCheckouts, lockCompromises, unsubmits, restores, setAside, count }; export: { file, workspaceFiles, sidequests }; import: { workspaceFiles, worktreeFiles, sidequests }; fix: { op, worktree, refreshed, from?, to?, action }; shelve: [{ action, id, sourceCl, eventId, fileCount, restoreCommand }]"
       },
       "examples": [
         "recovery scan",
         "recovery export -o soda-state.zip",
         "recovery import -i soda-state.zip",
-        "recovery fix"
+        "recovery fix",
+        "recovery shelve <event-id>"
       ],
       "arguments": [
         {
           "name": "op",
-          "summary": "Recovery verb: scan, export, import, or fix. Omit for scan."
+          "summary": "Recovery verb: scan, export, import, fix, or shelve. Omit for scan."
+        },
+        {
+          "name": "event-id",
+          "summary": "For shelve: the event ID of set-aside work from recovery scan. The work becomes a shelf."
         }
       ],
       "aliases": [],
@@ -5853,6 +5862,11 @@
           "label": "Example 4",
           "command": "recovery fix",
           "explanation": "Inspect, export, import, or repair soda recovery state."
+        },
+        {
+          "label": "Example 5",
+          "command": "recovery shelve <event-id>",
+          "explanation": "Turn work that undo or redo set aside into a shelf."
         }
       ],
       "criticalCases": [

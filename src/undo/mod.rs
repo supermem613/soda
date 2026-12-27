@@ -1284,6 +1284,7 @@ pub use restore_record::{
     read_restore_record, restore_record_path, settle_restore_record, KeptFile, RestoreRecord,
     RESTORE_RECORD_VERSION,
 };
+pub(crate) use retention::remove_set_aside;
 use retention::*;
 pub use retention::{
     cleanup_snapshot_roots, discard_redo_retaining_stashes, enforce_undo_retention,
