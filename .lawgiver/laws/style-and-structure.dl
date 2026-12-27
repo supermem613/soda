@@ -115,3 +115,10 @@ violation(File, Line, 1, Content) :-
     starts_with(File, ".claude/skills/sd/"),
     md_fence(File, Line, _, _, Content),
     matches(Content, "(?m)^\\s*sd(\\.exe)?\\s+[^#;\\n]*\\s(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z]{2,})(\\s|$|\\]|\\))").
+
+@law soda/no-archive-files
+@severity error
+@message "Do not keep .dpk or .zip files in the source tree. Fix: delete the file, or make a test create it in its own temporary directory."
+violation(File, 1, 1, File) :-
+    repo_file(File),
+    matches(File, "(?i)\\.(dpk|zip)$").

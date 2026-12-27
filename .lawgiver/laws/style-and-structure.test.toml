@@ -137,3 +137,31 @@ Run `sd status -s` or `sd history -m 5`.
 Never run `sd status --short` or `sd clean -fd`.
 """
 expect_lines = [2]
+
+[[case]]
+name = "flags a DPK pack in the repository root"
+law = "soda/no-archive-files"
+file = "my.dpk"
+code = "archive"
+expect_lines = [1]
+
+[[case]]
+name = "flags a zip archive in a subdirectory with any letter case"
+law = "soda/no-archive-files"
+file = "tests/fixtures/State.ZIP"
+code = "archive"
+expect_lines = [1]
+
+[[case]]
+name = "allows source that only has an archive word in its name"
+law = "soda/no-archive-files"
+file = "src/pack/dpk.rs"
+code = "archive"
+expect = "pass"
+
+[[case]]
+name = "allows an archive word before another extension"
+law = "soda/no-archive-files"
+file = "docs/state.zip.md"
+code = "archive"
+expect = "pass"
