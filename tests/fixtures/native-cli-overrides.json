@@ -294,6 +294,22 @@
       "after": "Self-update: sync, build, and install the Rust sd binary"
     },
     {
+      "before": "Self-update: sync, build, and install the Rust sd binary",
+      "after": "Sync the Soda source checkout and reinstall sd only if needed"
+    },
+    {
+      "before": "Self-update this Soda checkout with sd sync and cargo install.",
+      "after": "Sync the Soda source checkout and skip installation if sd is current."
+    },
+    {
+      "before": "Refresh the local checkout, build soda, and replace the installed sd binary.",
+      "after": "Sync the source checkout, then build and install sd if the running binary is not current."
+    },
+    {
+      "before": "\"criticalCases\":[\"The update uses the current checkout and requires network access to the configured remote.\",\"Runs cargo install --path . --locked --bin sd --force. Installation uses Cargo's configured install root.\",\"Success reports repoRoot, synced: true, built: true, and installed: true. Build or installation failure returns an error.\"]",
+      "after": "\"criticalCases\":[\"The update syncs and verifies the resolved Soda source checkout before checking the running binary.\",\"When running the installed sd from Cargo's bin directory and the build inputs and any embedded checkout path match, success reports repoRoot, synced: true, built: false, and installed: false.\",\"Otherwise, cargo install --path . --locked --bin sd --force uses Cargo's configured install root. Success reports repoRoot, synced: true, built: true, and installed: true. Sync, build, or installation failure returns an error.\"]"
+    },
+    {
       "before": "list: [{ name, path, stream, originStream, state, mergedCommit, tip, originAhead, owner, lastActivity, repoRoot, scope, metadata }];",
       "after": "list: [{ name, path, stream, originStream, state, mergedCommit, tip, originAhead, owner, lastActivity, repoRoot, scope, metadata, cow }];"
     },

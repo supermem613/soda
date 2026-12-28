@@ -64,7 +64,11 @@ Cargo installs `sd.exe` into `%USERPROFILE%\.cargo\bin` (or the configured Cargo
 2. The build checkout path embedded into local `sd` binaries at compile time (omitted on CI builds and skipped cleanly if moved or deleted).
 3. The running executable directory (for example `target/release/sd.exe` inside a checkout).
 
-If none of these resolves a valid `soda-rs` checkout, `sd update` fails loudly and points to `sd config set -p update.sourceRoot <path>`. It syncs the resolved source checkout, re-verifies the checkout root and `soda-rs` package identity before building, and runs `cargo install --path . --locked --bin sd --force`. Reinstalling from a moved checkout refreshes the embedded build path automatically. On Windows, it releases the running executable's file lock first while keeping a runnable copy, and verifies the installed binary after build. Success reports `synced`, `built`, and `installed` as `true`.
+If none of these resolves a valid `soda-rs` checkout, `sd update` fails and points to `sd config set -p update.sourceRoot <path>`. It syncs the source checkout and verifies the checkout root and `soda-rs` package identity again.
+
+When you run `sd` from Cargo's `bin` directory, `sd update` skips Cargo if the build inputs match the fingerprint in the running binary and any embedded checkout path still matches. It reports `synced: true`, `built: false`, and `installed: false`. A matching version number alone is not sufficient. Running a checkout build from `target` still requests installation.
+
+If the inputs changed, the checkout moved, or the match cannot be verified, `sd update` runs `cargo install --path . --locked --bin sd --force`. Reinstalling refreshes the embedded checkout path. On Windows, it releases the running executable's file lock first while keeping a runnable copy, and verifies the installed binary after the build. A successful install reports all three fields as `true`.
 
 ## Native maintenance commands
 

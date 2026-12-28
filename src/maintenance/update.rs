@@ -11,6 +11,8 @@ pub(crate) use crate::update_process::{
     CommandInvocation, SystemUpdateRunner, UpdateRunner, UpdateStage,
 };
 
+mod source;
+
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum UpdateError {
     Invalid(String),
@@ -140,7 +142,7 @@ fn run_with_runner_from<R: UpdateRunner>(
         return Err(UpdateError::Invalid("usage: sd update".to_owned()));
     }
     let soda_root = resolve_soda_root(executable, home_dir, build_source_root)?;
-    run_in_soda_root(&soda_root, runner)
+    run_in_soda_root(&soda_root, executable, build_source_root, runner)
 }
 
 fn resolve_soda_root(
@@ -355,8 +357,25 @@ fn verify_soda_checkout(soda_root: &Path) -> Result<PathBuf, UpdateError> {
     Ok(resolved)
 }
 
+fn installed_binary_is_current(
+    executable: &Path,
+    build_source_root: Option<&Path>,
+    verified_root: &Path,
+) -> bool {
+    // Cargo installs into <root>/bin. A checkout build does not prove installation.
+    let installed = Path::new("bin").join(format!("sd{}", std::env::consts::EXE_SUFFIX));
+    executable.ends_with(installed)
+        && executable.is_file()
+        // A moved checkout needs a new binary with the updated discovery path.
+        && build_source_root.is_none_or(|path| path.canonicalize().is_ok_and(|root| root == verified_root))
+        && source::fingerprint(verified_root)
+            .is_ok_and(|fingerprint| fingerprint == env!("SODA_BUILD_FINGERPRINT"))
+}
+
 fn run_in_soda_root<R: UpdateRunner>(
     soda_root: &Path,
+    executable: &Path,
+    build_source_root: Option<&Path>,
     runner: &mut R,
 ) -> Result<Value, UpdateError> {
     let sync = command_invocation(UpdateStage::Sync, soda_root)?;
@@ -367,17 +386,22 @@ fn run_in_soda_root<R: UpdateRunner>(
 
     let verified_root = verify_soda_checkout(soda_root)?;
 
-    let build = command_invocation(UpdateStage::Build, &verified_root)?;
-    crate::progress::phase("Building and installing Soda");
-    runner
-        .run(&build)
-        .map_err(|detail| UpdateError::Failed(format!("cargo install failed: {detail}")))?;
+    let current = installed_binary_is_current(executable, build_source_root, &verified_root);
+    if current {
+        crate::progress::phase("Soda is already up to date");
+    } else {
+        let build = command_invocation(UpdateStage::Build, &verified_root)?;
+        crate::progress::phase("Building and installing Soda");
+        runner
+            .run(&build)
+            .map_err(|detail| UpdateError::Failed(format!("cargo install failed: {detail}")))?;
+    }
 
     Ok(json!({
         "repoRoot": verified_root.display().to_string(),
         "synced": true,
-        "built": true,
-        "installed": true,
+        "built": !current,
+        "installed": !current,
     }))
 }
 
@@ -400,11 +424,17 @@ mod tests {
     struct RecordingRunner {
         calls: Vec<CommandInvocation>,
         outcomes: VecDeque<Result<(), String>>,
+        on_sync: Option<fn(&Path)>,
     }
 
     impl UpdateRunner for RecordingRunner {
         fn run(&mut self, invocation: &CommandInvocation) -> Result<(), String> {
             self.calls.push(invocation.clone());
+            if invocation.stage == UpdateStage::Sync {
+                if let Some(on_sync) = self.on_sync {
+                    on_sync(&invocation.cwd);
+                }
+            }
             self.outcomes.pop_front().unwrap_or(Ok(()))
         }
     }
@@ -427,6 +457,26 @@ mod tests {
             )
             .required("write Soda Cargo metadata");
             Self { root }
+        }
+
+        fn matching_binary() -> Self {
+            let fixture = Self::new();
+            let source = Path::new(env!("CARGO_MANIFEST_DIR"));
+            for input in super::source::input_files(source).required("list build inputs") {
+                let target = fixture.root.join(&input);
+                fs::create_dir_all(target.parent().required("input parent"))
+                    .required("create parent");
+                fs::copy(source.join(input), target).required("copy build input");
+            }
+            fixture
+        }
+
+        fn installed_executable(&self) -> PathBuf {
+            let bin = self.root.join(".cargo").join("bin");
+            fs::create_dir_all(&bin).required("create Cargo bin directory");
+            let installed = bin.join(format!("sd{}", std::env::consts::EXE_SUFFIX));
+            fs::write(&installed, b"installed build").required("write installed binary");
+            installed
         }
 
         fn outside_checkout() -> Self {
@@ -704,8 +754,9 @@ mod tests {
         let root = repo.root.canonicalize().required("canonicalize repo root");
         let mut runner = RecordingRunner::default();
 
-        let (result, phases) =
-            crate::progress::capture("update", || run_in_soda_root(&root, &mut runner));
+        let (result, phases) = crate::progress::capture("update", || {
+            run_in_soda_root(&root, &repo.installed_executable(), None, &mut runner)
+        });
         result.required("run sync and build in valid Soda checkout");
 
         assert_eq!(
@@ -866,6 +917,74 @@ mod tests {
     }
 
     #[test]
+    fn current_checkout_executable_does_not_prove_sd_is_installed() {
+        let repository = TestSodaRepository::matching_binary();
+        let root = &repository.root;
+        let release = root.join("target").join("release");
+        fs::create_dir_all(&release).required("create build directory");
+        let executable = release.join(format!("sd{}", std::env::consts::EXE_SUFFIX));
+        fs::write(&executable, b"local build").required("write local build");
+        let mut runner = RecordingRunner::default();
+        let result = run_with_runner_from(&[], root, &executable, root, Some(root), &mut runner)
+            .required("install from a local build");
+        assert_eq!(result["installed"], true);
+        assert_eq!(runner.calls[1].stage, UpdateStage::Build);
+    }
+
+    #[test]
+    fn current_binary_skips_build_after_sync() {
+        let repository = TestSodaRepository::matching_binary();
+        let root = repository
+            .root
+            .canonicalize()
+            .required("canonicalize source");
+        let mut runner = RecordingRunner::default();
+        let result = run_with_runner_from(
+            &[],
+            &root,
+            &repository.installed_executable(),
+            &root,
+            Some(&root),
+            &mut runner,
+        )
+        .required("update current binary");
+        assert_eq!(
+            result,
+            json!({"repoRoot": root, "synced": true, "built": false, "installed": false})
+        );
+        assert_eq!(runner.calls.len(), 1);
+        assert_eq!(runner.calls[0].stage, UpdateStage::Sync);
+    }
+
+    #[test]
+    fn same_version_source_change_during_sync_requires_install() {
+        let repository = TestSodaRepository::matching_binary();
+        let root = repository
+            .root
+            .canonicalize()
+            .required("canonicalize source");
+        let mut runner = RecordingRunner {
+            on_sync: Some(|root| {
+                fs::write(root.join("src/main.rs"), "fn main() {}\n")
+                    .required("sync changed source");
+            }),
+            ..RecordingRunner::default()
+        };
+        let result = run_in_soda_root(
+            &root,
+            &repository.installed_executable(),
+            Some(&root),
+            &mut runner,
+        )
+        .required("update changed source");
+        assert_eq!(
+            result,
+            json!({"repoRoot": root, "synced": true, "built": true, "installed": true})
+        );
+        assert_eq!(runner.calls[1].stage, UpdateStage::Build);
+    }
+
+    #[test]
     fn updates_a_native_cargo_checkout() {
         let repository = TestSodaRepository::new();
         let mut runner = RecordingRunner::default();
@@ -969,7 +1088,7 @@ mod tests {
             ..RecordingRunner::default()
         };
 
-        let result = run_in_soda_root(&root, &mut runner);
+        let result = run_in_soda_root(&root, &repo.installed_executable(), None, &mut runner);
 
         assert_eq!(runner.calls.len(), 1);
         assert_eq!(runner.calls[0].stage, UpdateStage::Sync);
@@ -990,7 +1109,7 @@ mod tests {
             ..RecordingRunner::default()
         };
 
-        let result = run_in_soda_root(&root, &mut runner);
+        let result = run_in_soda_root(&root, &repo.installed_executable(), None, &mut runner);
 
         assert_eq!(
             runner
@@ -1151,29 +1270,20 @@ mod tests {
 
     #[test]
     fn aborts_before_build_if_sync_changes_soda_package_identity() {
-        struct TamperingRunner {
-            calls: Vec<CommandInvocation>,
-        }
-
-        impl UpdateRunner for TamperingRunner {
-            fn run(&mut self, invocation: &CommandInvocation) -> Result<(), String> {
-                self.calls.push(invocation.clone());
-                if invocation.stage == UpdateStage::Sync {
-                    fs::write(
-                        invocation.cwd.join("Cargo.toml"),
-                        "[package]\nname = \"decoy\"\nversion = \"0.1.0\"\n",
-                    )
-                    .required("tamper Cargo.toml during sync");
-                }
-                Ok(())
-            }
-        }
-
         let repo = TestSodaRepository::new();
         let root = repo.root.canonicalize().required("canonicalize repo root");
-        let mut runner = TamperingRunner { calls: Vec::new() };
+        let mut runner = RecordingRunner {
+            on_sync: Some(|root| {
+                fs::write(
+                    root.join("Cargo.toml"),
+                    "[package]\nname = \"decoy\"\nversion = \"0.1.0\"\n",
+                )
+                .required("tamper Cargo.toml during sync");
+            }),
+            ..RecordingRunner::default()
+        };
 
-        let result = run_in_soda_root(&root, &mut runner);
+        let result = run_in_soda_root(&root, &repo.installed_executable(), None, &mut runner);
 
         assert!(
             matches!(

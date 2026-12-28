@@ -958,7 +958,7 @@ impl TdiffApp {
                         preview_scroll,
                     });
                 }
-                KeyCode::Char('1' | '2' | '3' | '4' | '5') => {
+                KeyCode::Char('1'..='5') => {
                     let pick = match key.code {
                         KeyCode::Char('1') => NativeStagedPick::Ours,
                         KeyCode::Char('2') => NativeStagedPick::Theirs,

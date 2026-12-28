@@ -718,7 +718,7 @@ fn record_undo(
     if !before_path.is_file() {
         return Ok(None);
     }
-    let before = saved_state_ref(&before_path).map_err(&failed)?;
+    let before = saved_state_ref(&before_path).map_err(failed)?;
     let timestamp = current_timestamp()?;
     let after = capture_history_snapshot(
         &context.session,
@@ -731,7 +731,7 @@ fn record_undo(
             ..Default::default()
         },
     )
-    .map_err(&failed)?;
+    .map_err(failed)?;
     let mut argv = vec![COMMAND.to_owned()];
     if transaction_mode(transaction) == UnsubmitMode::Range {
         argv.push("-a".to_owned());
