@@ -3097,6 +3097,65 @@ fn p1_upgrade_keeps_newer_operations_when_an_old_snapshot_is_damaged() -> TestRe
     Ok(())
 }
 
+/// The first sd was not written in Rust. Its state hash covers data that a snapshot does not hold,
+/// so only the file counts and the JSON files can show damage.
+#[test]
+fn p1_upgrade_keeps_undo_data_of_the_first_sd() -> TestResult {
+    for damage in ["none", "missing file", "invalid json"] {
+        let fixture = GoldenFixture::new(&[("tracked.txt", "0\n")])?;
+        fixture.sd_json(&["init"])?;
+        for text in ["1\n", "2\n", "3\n"] {
+            fixture.write("tracked.txt", text)?;
+            fixture.sd_json(&["submit", "-d", text.trim()])?;
+        }
+        downgrade_to_version_1(&fixture)?;
+        let mut history = undo_history(&fixture)?;
+        for operation in history["undo"].as_array_mut().ok_or("undo")? {
+            for side in ["before", "after"] {
+                let reference = &mut operation[side];
+                let folder = Path::new(reference["file"].as_str().ok_or("file")?).to_path_buf();
+                let hash = "ab".repeat(32);
+                reference["stateHash"] = hash.as_str().into();
+                let path = folder.join("manifest.json");
+                let mut manifest: Value = serde_json::from_slice(&fs::read(&path)?)?;
+                manifest["stateHash"] = hash.into();
+                manifest["createdAt"] = "2026-07-28T23:40:49.796Z".into();
+                fs::write(path, serde_json::to_vec(&manifest)?)?;
+            }
+        }
+        let path = undo_dir(&fixture).join("history.json");
+        fs::write(path, serde_json::to_vec(&history)?)?;
+        let oldest = history["undo"][0]["before"]["file"].as_str();
+        let oldest = Path::new(oldest.ok_or("oldest")?);
+        match damage {
+            "missing file" => fs::remove_file(oldest.join("worktree/tracked.txt"))?,
+            "invalid json" => {
+                let after = history["undo"][0]["after"]["file"].as_str();
+                let after = Path::new(after.ok_or("after")?);
+                fs::write(after.join("workspace/worktrees/main/pending.json"), "{")?;
+            }
+            _ => {}
+        }
+
+        fixture.sd_json(&["doctor", "fix"])?;
+        let kept = if damage == "none" { 3 } else { 2 };
+        let after = undo_history(&fixture)?;
+        assert_eq!(
+            after["undo"].as_array().map(Vec::len),
+            Some(kept),
+            "{damage}"
+        );
+        for expected in ["3", "2", "1"].into_iter().take(kept) {
+            let head = fixture.head_id()?;
+            let event = top_event(&fixture, "undo")?;
+            fixture.sd_json(&["undo", &event])?;
+            assert_ne!(fixture.head_id()?, head);
+            assert_eq!(fixture.read("tracked.txt")?, format!("{expected}\n"));
+        }
+    }
+    Ok(())
+}
+
 /// The upgrade renames two folders and then publishes the version. A stop between any two of
 /// these steps must leave data that the next run completes.
 #[test]

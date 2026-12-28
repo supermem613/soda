@@ -335,8 +335,15 @@ impl Converter<'_> {
         })
         .into_iter()
         .collect::<Result<BTreeMap<_, _>, _>>()?;
-        let actual = crate::snapshot::recorded_state_hash(&manifest, &saved).map_err(text)?;
-        if actual != manifest.state_hash || actual != reference.state_hash {
+        let intact = manifest.state_hash == reference.state_hash
+            && if written_by_first_sd(&manifest) {
+                json_files_are_valid(&saved)
+            } else {
+                let actual =
+                    crate::snapshot::recorded_state_hash(&manifest, &saved).map_err(text)?;
+                actual == manifest.state_hash
+            };
+        if !intact {
             return Err(format!(
                 "{} does not match its recorded state hash",
                 source.display()
@@ -369,6 +376,20 @@ impl Converter<'_> {
         self.done.insert(target);
         Ok(())
     }
+}
+
+/// WHY: The first sd was written in TypeScript. Its hash covers data that the snapshot does not hold,
+/// such as a default stream list, so nothing can calculate it again. The manifest reader checks the
+/// file counts for these snapshots. That sd wrote ISO dates, and later ones write milliseconds.
+fn written_by_first_sd(manifest: &SnapshotManifest) -> bool {
+    manifest.created_at.parse::<u64>().is_err()
+}
+
+fn json_files_are_valid(saved: &BTreeMap<String, Vec<u8>>) -> bool {
+    saved
+        .iter()
+        .filter(|(rel, _)| rel.starts_with("workspace/") && rel.ends_with(".json"))
+        .all(|(_, bytes)| serde_json::from_slice::<serde_json::Value>(bytes).is_ok())
 }
 
 /// Reads the new image from disk and compares every byte with the old snapshot.
