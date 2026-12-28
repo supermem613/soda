@@ -77,6 +77,75 @@ fn printed_window_reflects_theme_switch_and_resize_without_stale_frame() {
     .unwrap();
 }
 
+/// A repaint must not show the field without its icon, because that is visible as a flicker.
+#[test]
+fn search_field_repaint_never_shows_the_field_without_its_icon() {
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows::Win32::Graphics::Gdi::*;
+    let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
+    soda_windows::run(
+        vec![fixture("src/alpha.rs")],
+        || unsafe {
+            let mut frame = HWND::default();
+            EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize))
+                .map_err(|e| e.to_string())?;
+            let field = GetDlgItem(Some(frame), 87).map_err(|e| e.to_string())?;
+            let repaint = || {
+                RedrawWindow(Some(field), None, None, RDW_INVALIDATE | RDW_UPDATENOW)
+                    .ok()
+                    .map_err(|e| e.to_string())
+            };
+            repaint()?;
+            let scale = windows::Win32::UI::HiDpi::GetDpiForWindow(frame) as f32 / 96.0;
+            let left = (7.0 * scale).round() as i32;
+            let right = (23.0 * scale).round() as i32;
+            let mut client = windows::Win32::Foundation::RECT::default();
+            GetClientRect(field, &mut client).map_err(|e| e.to_string())?;
+            let dc = GetDC(Some(field));
+            let background = GetPixel(dc, left - 2, client.bottom / 2);
+            let icon = (left..right)
+                .flat_map(|x| (0..client.bottom).map(move |y| (x, y)))
+                .find(|(x, y)| {
+                    y > &2 && *y < client.bottom - 3 && GetPixel(dc, *x, *y) != background
+                });
+            let (x, y) = icon.ok_or("the icon has no pixel")?;
+            let expected = GetPixel(dc, x, y).0;
+            ReleaseDC(Some(field), dc);
+
+            let stop = AtomicBool::new(false);
+            let window = field.0 as isize;
+            let seen = std::thread::scope(|scope| {
+                let reader = scope.spawn(|| {
+                    let field = HWND(window as *mut _);
+                    let mut seen = BTreeMap::new();
+                    while !stop.load(Ordering::Acquire) {
+                        let dc = GetDC(Some(field));
+                        *seen.entry(GetPixel(dc, x, y).0).or_insert(0_u32) += 1;
+                        ReleaseDC(Some(field), dc);
+                    }
+                    seen
+                });
+                let painted = (0..2_000).try_for_each(|_| repaint());
+                stop.store(true, Ordering::Release);
+                painted.map(|()| reader.join().expect("reader"))
+            })?;
+            assert!(
+                seen.get(&expected).is_some_and(|count| *count > 100),
+                "{seen:?}"
+            );
+            assert_eq!(
+                seen.len(),
+                1,
+                "icon pixel must stay {expected:#08x}: {seen:x?}"
+            );
+            PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
+        },
+        |_| Ok(()),
+    )
+    .unwrap();
+}
+
 #[test]
 fn reference_search_typing_preserves_the_field_frame() {
     use windows::Win32::Foundation::{POINT, RECT};
