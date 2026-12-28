@@ -327,6 +327,32 @@ pub(crate) fn has_flag(args: &[String], flag: &str) -> Result<bool, String> {
     Ok(false)
 }
 
+#[derive(Debug)]
+pub(crate) enum CliCommandError {
+    Invalid(String),
+    Failed(String),
+    FailedWithHint {
+        error: String,
+        hint: &'static str,
+    },
+    FailedWithDetail {
+        error: String,
+        hint: &'static str,
+        detail: String,
+    },
+}
+
+impl CliCommandError {
+    pub(crate) fn message(&self) -> String {
+        match self {
+            Self::Invalid(message) | Self::Failed(message) => message.clone(),
+            Self::FailedWithHint { error, hint } | Self::FailedWithDetail { error, hint, .. } => {
+                format!("{error} {hint}")
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn accepts_switch(path: &[&str], switch: &str) -> bool {
     catalog()
@@ -427,31 +453,5 @@ mod tests {
             has_flag(&dry_run_named_sd, "-n").expect("check -n after positional named `sd`"),
             "positional `sd` must never swallow a following `-n` flag"
         );
-    }
-}
-
-#[derive(Debug)]
-pub(crate) enum CliCommandError {
-    Invalid(String),
-    Failed(String),
-    FailedWithHint {
-        error: String,
-        hint: &'static str,
-    },
-    FailedWithDetail {
-        error: String,
-        hint: &'static str,
-        detail: String,
-    },
-}
-
-impl CliCommandError {
-    pub(crate) fn message(&self) -> String {
-        match self {
-            Self::Invalid(message) | Self::Failed(message) => message.clone(),
-            Self::FailedWithHint { error, hint } | Self::FailedWithDetail { error, hint, .. } => {
-                format!("{error} {hint}")
-            }
-        }
     }
 }

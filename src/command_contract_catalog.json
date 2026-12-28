@@ -52,7 +52,7 @@
       "path": [
         "update"
       ],
-      "help": "Usage: sd update [options]\n\nSelf-update: sync, build, and install the Rust sd binary\n\nOptions:\n  -h  display help for command\n",
+      "help": "Usage: sd update [options]\n\nSync the Soda source checkout and reinstall sd only if needed\n\nOptions:\n  -h  display help for command\n",
       "arguments": [],
       "valueFlags": [],
       "flags": []
