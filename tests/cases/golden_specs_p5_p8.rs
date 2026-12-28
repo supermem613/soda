@@ -3670,6 +3670,80 @@ mod p8 {
         Ok(())
     }
 
+    /// The registry holds the sidequests of every repository. Only `-a` shows them all.
+    #[test]
+    fn p8_sidequest_list_all_shows_each_repository_from_any_directory() -> TestResult {
+        let first = OracleFixture::new("p8-list-all-first")?;
+        let second = OracleFixture::new("p8-list-all-second")?;
+        let outside = first.base.join("outside");
+        fs::create_dir_all(&outside)?;
+        let children = first.base.join("children");
+        let children = children.to_str().ok_or("children")?;
+        let run = |cwd: &Path, args: &[&str]| -> TestResult<Value> {
+            let (code, stdout, stderr) =
+                crate::support::native_cli::run_in_process_cli(cwd, &first.home, args);
+            assert_eq!(code, 0, "{args:?}: {stdout}\n{stderr}");
+            Ok(serde_json::from_str::<Value>(&stdout)?["data"].clone())
+        };
+        for (fixture, name, owner) in [(&first, "one", "alice"), (&second, "two", "bob")] {
+            run(&fixture.root, &["init"])?;
+            run(
+                &fixture.root,
+                &[
+                    "sidequest",
+                    "start",
+                    name,
+                    "-l",
+                    children,
+                    "-s",
+                    "off",
+                    "-O",
+                    owner,
+                ],
+            )?;
+        }
+        let list = |cwd: &Path, switches: &[&str]| -> TestResult<Vec<(String, String)>> {
+            let data = run(cwd, &[&["sidequest", "list"], switches].concat())?;
+            let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+            let records = data.as_array().ok_or("records")?;
+            for record in records {
+                let root = Path::new(record["repoRoot"].as_str().ok_or("repoRoot")?);
+                let owner = if record["name"] == "one" {
+                    &first
+                } else {
+                    &second
+                };
+                assert_eq!(root.canonicalize()?, owner.root.canonicalize()?);
+            }
+            Ok(records
+                .iter()
+                .map(|record| (text(&record["name"]), text(&record["scope"])))
+                .collect())
+        };
+        let entry = |name: &str, scope: &str| (name.to_owned(), scope.to_owned());
+
+        assert_eq!(list(&first.root, &[])?, [entry("one", "repo-local")]);
+        assert_eq!(
+            list(&first.root, &["-a"])?,
+            [entry("one", "repo-local"), entry("two", "global")]
+        );
+        assert!(list(&outside, &[])?.is_empty());
+        assert_eq!(
+            list(&outside, &["-a"])?,
+            [entry("one", "global"), entry("two", "global")]
+        );
+        assert_eq!(
+            list(&outside, &["-a", "-O", "bob"])?,
+            [entry("two", "global")]
+        );
+        assert_eq!(list(&outside, &["-O", "bob", "-a"])?.len(), 1);
+        for bad in [["-a", "-a"], ["-a", "extra"]] {
+            let args = [&["sidequest", "list"][..], &bad].concat();
+            assert_ne!(first.raw(&args).0, 0, "{args:?}");
+        }
+        Ok(())
+    }
+
     /// `set` only saves a profile template. `apply` is the step that gives it an effect.
     #[test]
     fn p8_repo_defaults_apply_writes_only_missing_workspace_values() -> TestResult {

@@ -1268,6 +1268,18 @@
     {
       "before": "usage: sd doctor [fix [-p <user-hook-directory> -o <external-backup>]]",
       "after": "usage: sd doctor [fix] [-w <directory>], or sd doctor fix -p <user-hook-directory> -o <external-backup>"
+    },
+    {
+      "before": "Finish: fold all sidequests in this repo in one batch.",
+      "after": "List: show all sidequests in every repo, from any directory. Finish: fold all sidequests in this repo in one batch."
+    },
+    {
+      "before": "\"sidequest list\",\"sidequest diagnose",
+      "after": "\"sidequest list\",\"sidequest list -a\",\"sidequest diagnose"
+    },
+    {
+      "before": "- sd sidequest diagnose feature-x\n",
+      "after": "- sd sidequest list -a\n- sd sidequest diagnose feature-x\n"
     }
   ],
   "help": [

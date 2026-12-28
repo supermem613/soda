@@ -345,7 +345,7 @@ Nobody typed `git worktree`, `git merge`, `git rebase`, or `git push`.
   Under a very busy swarm, a caller can see bounded-retry failure instead of FIFO
   queueing. That is a driver backoff concern, not a repo-corruption risk.
 - ✅ **Shipped — sidequest owner:** a sidequest **`owner`** field is stored once at
-  `start -o` and surfaced in `sd sidequest list` / `abandon -o`; soda
+  `start -O` and surfaced in `sd sidequest list` / `abandon -O`; soda
   never interprets it.
 - ✅ **Shipped — derived liveness:** `sd sidequest list` derives `lastActivity` on
   read (stream tip time, journal-enriched); there is no heartbeat, timer, or

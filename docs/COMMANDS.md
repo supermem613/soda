@@ -119,6 +119,7 @@ Sidequests isolate work in disposable worktrees tied to a stream. On Windows ReF
 | Command | Summary |
 | --- | --- |
 | `sd sidequest <action>` | Manage sidequests: `start`, `list`, `path`, `status`, `inspect`, `review`, `refresh`, `finish`, `close`, `abandon`, `diagnose`, and `recover`. |
+| `sd sidequest list -a` | List the sidequests of every repository from any directory. |
 | `sd sidequest reclaim` | Reclaim registered orphan sidequests from the repository or profile scope. |
 
 In a PR-backed sidequest, ordinary `sd sync` pulls and pushes only on the bound source branch. Explicit `sd pull <target>` is permitted only when `<target>` matches the recorded PR target on the bound remote. Once `sd push` publishes the sidequest, close it with `sd sidequest close <name>` after review or discard it with `sd sidequest abandon <name>`.

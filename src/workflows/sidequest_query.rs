@@ -90,13 +90,13 @@ fn list_sidequests(
     repository: Option<&GitRepository>,
     preloaded_registry: Option<&SidequestRegistry>,
 ) -> Result<Value, SidequestQueryError> {
-    let owner = parse_list_owner(args)?;
+    let ListOptions { all, owner } = parse_list_options(args)?;
     let registry = load_or_reuse_registry(home_dir, preloaded_registry)?;
     let scope = caller_scope_with_repository(repo_root, repository)?;
     let records = registry
         .sidequests
         .values()
-        .filter(|entry| entry_in_scope(entry, &scope))
+        .filter(|entry| all || entry_in_scope(entry, &scope))
         .filter(|entry| {
             owner
                 .as_deref()
@@ -682,10 +682,25 @@ fn next_flag_value<'a>(
     Ok(value)
 }
 
-fn parse_list_owner(args: &[String]) -> Result<Option<String>, SidequestQueryError> {
+struct ListOptions {
+    all: bool,
+    owner: Option<String>,
+}
+
+fn parse_list_options(args: &[String]) -> Result<ListOptions, SidequestQueryError> {
+    let mut all = false;
     let mut owner = None;
     let mut index = 0;
     while index < args.len() {
+        if args[index] == "-a" {
+            if std::mem::replace(&mut all, true) {
+                return Err(SidequestQueryError::Invalid(
+                    "-a may be specified only once".to_owned(),
+                ));
+            }
+            index += 1;
+            continue;
+        }
         if args[index] != "-O" {
             return Err(SidequestQueryError::Invalid(
                 "list does not accept positional arguments".to_owned(),
@@ -701,12 +716,12 @@ fn parse_list_owner(args: &[String]) -> Result<Option<String>, SidequestQueryErr
         }
         if owner.replace(value.clone()).is_some() {
             return Err(SidequestQueryError::Invalid(
-                "-o may be specified only once".to_owned(),
+                "-O may be specified only once".to_owned(),
             ));
         }
         index += 2;
     }
-    Ok(owner)
+    Ok(ListOptions { all, owner })
 }
 
 fn parse_assignment(raw: &str) -> Result<(String, String), SidequestQueryError> {

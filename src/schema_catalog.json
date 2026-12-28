@@ -6222,7 +6222,7 @@
           {
             "name": "-a",
             "type": "boolean",
-            "summary": "Finish: fold all sidequests in this repo in one batch."
+            "summary": "List: show all sidequests in every repo, from any directory. Finish: fold all sidequests in this repo in one batch."
           },
           {
             "name": "-d",
@@ -6256,6 +6256,7 @@
         "sidequest status pr-review",
         "sidequest close pr-review",
         "sidequest list",
+        "sidequest list -a",
         "sidequest diagnose feature-x",
         "sidequest recover feature-x -t <sha>",
         "sidequest finish feature-x -n",

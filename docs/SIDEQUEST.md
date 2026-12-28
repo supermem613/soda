@@ -525,14 +525,14 @@ including one that is not a git repo at all:
 
 ```bash
 cd ~                       # not a repo
-sd sidequest list          # lists every sidequest across every repo
+sd sidequest list -a       # lists every sidequest across every repo
 sd sidequest path feat     # prints its worktree path
 sd sidequest abandon feat  # removes it, reaching back into its origin repo
 ```
 
-Inside a repo, `list` scopes to that repo's sidequests (the behavior in-repo
-callers expect); outside any repo it lists them all. Each `list` record includes
-the entry's `repoRoot` so you can tell which repo a sidequest belongs to.
+Inside a repo, `list` shows only that repo's sidequests. Outside a repo, it shows
+none. `list -a` shows the sidequests of every repo from any directory. Each `list`
+record includes the entry's `repoRoot`, which is the repo that the sidequest belongs to.
 
 ---
 
@@ -544,7 +544,7 @@ the entry's `repoRoot` so you can tell which repo a sidequest belongs to.
 - **`sd sidequest list`** reports each sidequest's name,
   path, stream, origin stream, state, tip, **`originAhead`**, **`owner`**, **`lastActivity`**, **`repoRoot`**, **`scope`**, and **`metadata`**.
   `scope` is derived from the listing context: an entry matching the current repo
-  identity is `repo-local`, and an entry listed from outside any repo is `global`.
+  identity is `repo-local`, and any other entry that `-a` lists is `global`.
   `originAhead` is the number of commits the origin line has gained since the
   sidequest's fork point. A non-zero `originAhead` tells an agent the origin has
   moved on, so refresh is required before finish can mutate the origin. It is derived on demand from
@@ -553,8 +553,8 @@ the entry's `repoRoot` so you can tell which repo a sidequest belongs to.
   read from the sidequest stream tip's committer time (optionally enriched by the
   latest journal event timestamp), with no heartbeat and no stored liveness state.
   Use `sd sidequest list -O <id>` to scope the view or `sd sidequest abandon
-  <name> -O <id>` for coordinator-driven reclamation. Run inside a repo it
-  scopes to that repo; run outside any repo it lists every sidequest. Bare `sd
+  <name> -O <id>` for coordinator-driven reclamation. Without
+  `-a`, the list covers only the current repo. Bare `sd
   sidequest` with no subcommand prints the subcommand help instead of listing; use
   `sd sidequest list` for the JSON list.
 
@@ -815,7 +815,7 @@ entry `orphaned` (recording the `mergedCommit` for a finished fold). A retried
 `finish` on an `orphaned` entry is refused, so the work is never double-merged.
 
 Use `sd sidequest reclaim [<name>]` to reclaim registered orphaned sidequest
-worktrees directly. Reclaim uses the same list-like scope as `sd sidequest list`:
+worktrees directly. Unlike `sd sidequest list`, reclaim uses this scope:
 inside a repo it targets that repo's registered orphaned sidequests, and outside
 a repo it targets every registered orphaned sidequest in the current registry
 context. A name narrows the operation to one registered orphaned sidequest; without
@@ -884,8 +884,8 @@ healthy `false` defaults. Check the error before finish or recovery.
 | Command | What it does |
 | --- | --- |
 | `sd sidequest start <name> [-l <dir>] [-e <stream>]` | Fork a local stream off the current state, or reuse a PR-bound stream with `-e`, and check it out as a linked worktree. Returns the worktree `path`. |
-| `sd sidequest list` | List sidequests (name, path, stream, origin stream, state, tip, originAhead, repoRoot, scope). Runs from anywhere; outside a repo it lists all. |
-| `sd sidequest finish [<name>] [-n] [-f] [-O <id>] [-a] [-d <text>]` | Preview or finish a local-only sidequest from its origin worktree or from inside the sidequest. Published PR-backed sidequests cannot finish locally. Bare finish refuses stale sidequests until refresh has updated the sidequest base, and runs the `sidequest.finishCheck` gate (if configured) before folding. `-f` skips the gate and records the bypass on the merge commit. `-d <text>` sets the merge subject and body; the `Sidequest-*` trailers remain below a blank line as the durable machine receipt, and it is refused with a batch finish. `-o <id>` / `-a` finish a whole batch, auto-refreshing co-based sidequests. |
+| `sd sidequest list [-a] [-O <id>]` | List the sidequests of the current repo. `-a` lists the sidequests of every repo and works from any directory. |
+| `sd sidequest finish [<name>] [-n] [-f] [-O <id>] [-a] [-d <text>]` | Preview or finish a local-only sidequest from its origin worktree or from inside the sidequest. Published PR-backed sidequests cannot finish locally. Bare finish refuses stale sidequests until refresh has updated the sidequest base, and runs the `sidequest.finishCheck` gate (if configured) before folding. `-f` skips the gate and records the bypass on the merge commit. `-d <text>` sets the merge subject and body; the `Sidequest-*` trailers remain below a blank line as the durable machine receipt, and it is refused with a batch finish. `-O <id>` / `-a` finish a whole batch, auto-refreshing co-based sidequests. |
 | `sd sidequest refresh [<name>]` | Bring origin changes into the sidequest. Conflicts are recorded inside the sidequest worktree for `sd conflicts`, `sd resolve`, and `sd continue`. |
 | `sd sidequest status <name>` | Show whether the sidequest is PR-backed plus its local tip, remote tip, drift, remote binding, and PR anchors. |
 | `sd sync` (inside a bound PR-backed sidequest) | Pull only the bound source branch and then publish the bound review branch; explicit recorded-target pulls remain separate. |
