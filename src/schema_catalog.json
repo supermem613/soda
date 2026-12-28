@@ -77,7 +77,7 @@
             "name": "-w",
             "type": "string",
             "value": "<directory>",
-            "summary": "Run in each sd repository in this directory, one at a time. Skips hidden directories, links, and node_modules."
+            "summary": "Run in each sd repository below this directory, at any depth, one at a time. Skips hidden directories, links, and node_modules, and does not search inside a repository."
           }
         ]
       },

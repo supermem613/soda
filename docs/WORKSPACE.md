@@ -61,7 +61,7 @@ See [`GIT-INTERLOCK.md`](./GIT-INTERLOCK.md) for the full hook coexistence and l
 - Upgrades undo data in an older format. See [`JOURNAL.md`](./JOURNAL.md#undo-storage).
 - Retains pending changelist files, live reviews, open review tasks, selected hook dispatchers, unverified atomic temp files, and unknown recovery artifacts for manual inspection.
 
-`sd doctor -w <directory>` checks each sd repository in a directory, and `sd doctor fix -w <directory>` repairs them one at a time. A failure in one repository does not stop the others. The search skips hidden directories, links, and `node_modules`, and does not look inside a repository that it found.
+`sd doctor -w <directory>` checks each sd repository below a directory, at any depth, and `sd doctor fix -w <directory>` repairs them one at a time. A failure in one repository does not stop the others. The search skips hidden directories, links, and `node_modules`, and does not look inside a repository that it found.
 
 For `default`-stream structural recovery, use `sd repair`.
 

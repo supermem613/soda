@@ -1255,7 +1255,7 @@
     },
     {
       "before": "{\"name\":\"-o\",\"summary\":\"New external verified hook-recovery backup; requires fix and -p.\",\"type\":\"string\",\"value\":\"<file>\"}",
-      "after": "{\"name\":\"-o\",\"summary\":\"New external verified hook-recovery backup; requires fix and -p.\",\"type\":\"string\",\"value\":\"<file>\"},{\"name\":\"-w\",\"summary\":\"Run in each sd repository in this directory, one at a time. Skips hidden directories, links, and node_modules.\",\"type\":\"string\",\"value\":\"<directory>\"}"
+      "after": "{\"name\":\"-o\",\"summary\":\"New external verified hook-recovery backup; requires fix and -p.\",\"type\":\"string\",\"value\":\"<file>\"},{\"name\":\"-w\",\"summary\":\"Run in each sd repository below this directory, at any depth, one at a time. Skips hidden directories, links, and node_modules, and does not search inside a repository.\",\"type\":\"string\",\"value\":\"<directory>\"}"
     },
     {
       "before": "doctor [fix [-p <directory> -o <backup>]]",
@@ -1263,7 +1263,7 @@
     },
     {
       "before": "(requires fix and -p)\n  -h             display",
-      "after": "(requires fix and -p)\n  -w <directory>  check each sd repository in this directory\n  -h             display"
+      "after": "(requires fix and -p)\n  -w <directory>  run in each sd repository below this directory\n  -h             display"
     },
     {
       "before": "usage: sd doctor [fix [-p <user-hook-directory> -o <external-backup>]]",

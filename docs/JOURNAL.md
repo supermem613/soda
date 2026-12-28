@@ -230,7 +230,8 @@ The `version` in `.sd/meta.json` is `2` for this format. In a repository with
 version `1`, commands stop with `"reason":"repo-upgrade-required"` and change
 nothing. `doctor`, `help`, `schema`, `report`, and `update` still work.
 
-`sd doctor fix` upgrades the repository:
+`sd doctor fix` upgrades the repository. To upgrade every repository below a
+directory, use `sd doctor fix -w <directory>`. The upgrade does these steps:
 
 1. It finishes an interrupted undo or redo.
 2. It converts every saved state and compares each byte with the original.
