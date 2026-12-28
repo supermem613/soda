@@ -1252,6 +1252,22 @@
     {
       "before": "fix: { op, worktree, refreshed, from?, to?, action }\"",
       "after": "fix: { op, worktree, refreshed, from?, to?, action }; shelve: [{ action, id, sourceCl, eventId, fileCount, restoreCommand }]\""
+    },
+    {
+      "before": "{\"name\":\"-o\",\"summary\":\"New external verified hook-recovery backup; requires fix and -p.\",\"type\":\"string\",\"value\":\"<file>\"}",
+      "after": "{\"name\":\"-o\",\"summary\":\"New external verified hook-recovery backup; requires fix and -p.\",\"type\":\"string\",\"value\":\"<file>\"},{\"name\":\"-w\",\"summary\":\"Run in each sd repository in this directory, one at a time. Skips hidden directories, links, and node_modules.\",\"type\":\"string\",\"value\":\"<directory>\"}"
+    },
+    {
+      "before": "doctor [fix [-p <directory> -o <backup>]]",
+      "after": "doctor [fix] [-w <directory>] | doctor fix -p <directory> -o <backup>"
+    },
+    {
+      "before": "(requires fix and -p)\n  -h             display",
+      "after": "(requires fix and -p)\n  -w <directory>  check each sd repository in this directory\n  -h             display"
+    },
+    {
+      "before": "usage: sd doctor [fix [-p <user-hook-directory> -o <external-backup>]]",
+      "after": "usage: sd doctor [fix] [-w <directory>], or sd doctor fix -p <user-hook-directory> -o <external-backup>"
     }
   ],
   "help": [

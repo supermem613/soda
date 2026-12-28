@@ -124,8 +124,11 @@ impl Check {
 }
 
 pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorError> {
-    let (fix, hook_baseline, hook_backup) = parse_args(args)?;
-    if let (Some(baseline), Some(backup)) = (&hook_baseline, &hook_backup) {
+    let options = parse_args(args)?;
+    if let Some(folder) = &options.folder {
+        return many::run_many(folder, options.fix);
+    }
+    if let (Some(baseline), Some(backup)) = (&options.hook_baseline, &options.hook_backup) {
         let check = recover_git_interlock_with_fresh_baseline(
             repo_root,
             &WorkspacePaths::from_repo_root(repo_root),
@@ -137,7 +140,10 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
             data: Value::Array(check.records),
         });
     }
+    run_one(options.fix, repo_root)
+}
 
+fn run_one(fix: bool, repo_root: &Path) -> Result<DoctorResult, DoctorError> {
     let _session = DoctorContextScope::enter(repo_root);
     let record_step = |check: Check| -> Check {
         if fix && (!check.records.is_empty() || !check.ok) {
@@ -201,12 +207,7 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
     }
     checks.push(record_step(case_collision_check(repo_root, fix)));
     checks.push(record_step(ignored_opened_check(repo_root, fix)));
-    checks.push(record_step(git_interlock_check(
-        repo_root,
-        fix,
-        hook_baseline.as_deref(),
-        hook_backup.as_deref(),
-    )));
+    checks.push(record_step(git_interlock_check(repo_root, fix, None, None)));
     checks.push(record_step(semantic_recovery_check(repo_root, fix)));
 
     let mut data = Vec::new();
@@ -236,35 +237,43 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
     })
 }
 
-fn parse_args(args: &[String]) -> Result<(bool, Option<PathBuf>, Option<PathBuf>), DoctorError> {
-    const USAGE: &str = "usage: sd doctor [fix [-p <user-hook-directory> -o <external-backup>]]";
+#[derive(Default)]
+struct Options {
+    fix: bool,
+    hook_baseline: Option<PathBuf>,
+    hook_backup: Option<PathBuf>,
+    folder: Option<PathBuf>,
+}
 
-    if args.is_empty() {
-        return Ok((false, None, None));
-    }
-    if args.first().map(String::as_str) != Some("fix") {
-        return Err(DoctorError::Invalid(USAGE.to_owned()));
-    }
+fn parse_args(args: &[String]) -> Result<Options, DoctorError> {
+    const USAGE: &str = "usage: sd doctor [fix] [-w <directory>], or sd doctor fix -p <user-hook-directory> -o <external-backup>";
+    let invalid = || DoctorError::Invalid(USAGE.to_owned());
 
-    let mut baseline = None;
-    let mut backup = None;
-    let mut args = args[1..].iter();
-    while let Some(option) = args.next() {
-        let value = args
-            .next()
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| DoctorError::Invalid(USAGE.to_owned()))?;
-        match option.as_str() {
-            "-p" if baseline.is_none() => baseline = Some(PathBuf::from(value)),
-            "-o" if backup.is_none() => backup = Some(PathBuf::from(value)),
-            _ => return Err(DoctorError::Invalid(USAGE.to_owned())),
+    let mut options = Options::default();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let slot = match arg.as_str() {
+            "fix" if !options.fix => {
+                options.fix = true;
+                continue;
+            }
+            "-p" => &mut options.hook_baseline,
+            "-o" => &mut options.hook_backup,
+            "-w" => &mut options.folder,
+            _ => return Err(invalid()),
+        };
+        let value = args.next().filter(|value| !value.is_empty());
+        if slot.replace(value.ok_or_else(invalid)?.into()).is_some() {
+            return Err(invalid());
         }
     }
-    if baseline.is_some() != backup.is_some() {
-        return Err(DoctorError::Invalid(USAGE.to_owned()));
+    let recovers_hooks = options.hook_baseline.is_some();
+    if recovers_hooks != options.hook_backup.is_some()
+        || (recovers_hooks && (!options.fix || options.folder.is_some()))
+    {
+        return Err(invalid());
     }
-
-    Ok((true, baseline, backup))
+    Ok(options)
 }
 
 fn record(
@@ -1455,6 +1464,7 @@ fn undo_hygiene_check(repo_root: &Path, fix: bool) -> Check {
     }
 }
 
+mod many;
 mod reference_locks;
 mod schema_and_sidequests;
 mod undo_storage;

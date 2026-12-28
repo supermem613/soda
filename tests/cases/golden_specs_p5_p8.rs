@@ -3750,6 +3750,7 @@ mod p8 {
     /// Calls for the published switches that no help example uses. Each switch must be in an
     /// example or in this list, so a switch with no code cannot be published.
     const SWITCH_CALLS: &[&str] = &[
+        "doctor -w missing-directory",
         "repair -p",
         "opened -a",
         "move -f tracked.txt moved.txt",

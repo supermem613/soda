@@ -72,6 +72,12 @@
             "type": "string",
             "value": "<file>",
             "summary": "New external verified hook-recovery backup; requires fix and -p."
+          },
+          {
+            "name": "-w",
+            "type": "string",
+            "value": "<directory>",
+            "summary": "Run in each sd repository in this directory, one at a time. Skips hidden directories, links, and node_modules."
           }
         ]
       },
@@ -84,7 +90,7 @@
         "doctor fix",
         "doctor fix -p user-hooks -o external-backup.zip"
       ],
-      "usage": "doctor [fix [-p <directory> -o <backup>]]",
+      "usage": "doctor [fix] [-w <directory>] | doctor fix -p <directory> -o <backup>",
       "arguments": [
         {
           "name": "fix",

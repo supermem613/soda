@@ -3156,6 +3156,89 @@ fn p1_upgrade_keeps_undo_data_of_the_first_sd() -> TestResult {
     Ok(())
 }
 
+/// One command must reach every repository in a folder, and a failure must not stop the others.
+#[test]
+fn p1_doctor_checks_and_repairs_each_repository_in_a_folder() -> TestResult {
+    let caller = GoldenFixture::new(&[("tracked.txt", "0\n")])?;
+    let folder = caller.base.join("many");
+    let place = |relative: &str, version: u8| -> TestResult<PathBuf> {
+        let fixture = GoldenFixture::new(&[("tracked.txt", "0\n")])?;
+        fixture.sd_json(&["init"])?;
+        set_format_version(&fixture, version)?;
+        let target = folder.join(relative);
+        fs::create_dir_all(target.parent().ok_or("parent")?)?;
+        fs::rename(&fixture.root, &target)?;
+        Ok(target)
+    };
+    let newer = place("a-newer", 3)?;
+    let old = place("group/old", 1)?;
+    let hidden = place(".tool/hidden", 1)?;
+    let packages = place("node_modules/package", 1)?;
+    let nested = place("group/old/nested", 1)?;
+    fs::create_dir_all(folder.join("not-a-repository/.sd"))?;
+    let version = |root: &Path| -> TestResult<Value> {
+        let bytes = fs::read(root.join(".sd/meta.json"))?;
+        Ok(serde_json::from_slice::<Value>(&bytes)?["version"].clone())
+    };
+    let argument = folder.to_str().ok_or("folder")?;
+    let run = |args: &[&str]| -> TestResult<Vec<Value>> {
+        let (code, stdout, _) = caller.sd_raw(args);
+        assert_eq!(code, 1, "{stdout}");
+        let reply: Value = serde_json::from_str(&stdout)?;
+        Ok(reply["data"].as_array().ok_or("data")?.clone())
+    };
+    let paths = |records: &[Value]| -> Vec<Value> {
+        records
+            .iter()
+            .map(|record| record["path"].clone())
+            .collect()
+    };
+    let old: PathBuf = old.components().collect();
+    let expected = vec![serde_json::json!(newer), serde_json::json!(old)];
+
+    let checked = run(&["doctor", "-w", argument])?;
+    assert_eq!(paths(&checked), expected);
+    assert_eq!(
+        (&checked[0]["ok"], &checked[1]["ok"]),
+        (&false.into(), &false.into())
+    );
+    assert!(
+        checked[1]["findings"].to_string().contains("undo format"),
+        "{checked:?}"
+    );
+    assert_eq!(version(&old)?, 1, "doctor changed a repository");
+
+    let fixed = run(&["doctor", "fix", "-w", argument])?;
+    assert_eq!(paths(&fixed), expected);
+    assert_eq!(
+        (&fixed[0]["ok"], &fixed[1]["ok"]),
+        (&false.into(), &true.into()),
+        "{fixed:?}"
+    );
+    assert_eq!(version(&newer)?, 3);
+    assert_eq!(version(&old)?, 2);
+    for skipped in [hidden, packages, nested] {
+        assert_eq!(version(&skipped)?, 1, "{}", skipped.display());
+    }
+
+    let empty = folder.join("not-a-repository");
+    let (code, stdout, _) = caller.sd_raw(&["doctor", "-w", empty.to_str().ok_or("empty")?]);
+    assert_eq!(code, 1);
+    assert!(stdout.contains("found no sd repository"), "{stdout}");
+    let hooks = [
+        "doctor",
+        "fix",
+        "-w",
+        argument,
+        "-p",
+        argument,
+        "-o",
+        "backup.zip",
+    ];
+    assert!(caller.sd_raw(&hooks).1.contains("usage: sd doctor"));
+    Ok(())
+}
+
 /// The upgrade renames two folders and then publishes the version. A stop between any two of
 /// these steps must leave data that the next run completes.
 #[test]

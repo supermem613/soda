@@ -536,7 +536,7 @@ fn invalid_doctor_inputs_preserve_worktree_and_workspace() {
     for (args, error) in [
         (
             vec!["doctor", "bogus"],
-            "soda: usage: sd doctor [fix [-p <user-hook-directory> -o <external-backup>]]",
+            "soda: usage: sd doctor [fix] [-w <directory>], or sd doctor fix -p <user-hook-directory> -o <external-backup>",
         ),
         (
             vec!["doctor", "fix", "extra"],
