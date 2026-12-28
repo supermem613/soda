@@ -542,7 +542,7 @@ record includes the entry's `repoRoot`, which is the repo that the sidequest bel
   the JSON envelope. A CLI can't change the parent shell's cwd, so this is the
   `cd` / agent-chaining primitive: `cd "$(sd sidequest path x | jq -r .data[0].path)"`.
 - **`sd sidequest list`** reports each sidequest's name,
-  path, stream, origin stream, state, tip, **`originAhead`**, **`owner`**, **`lastActivity`**, **`repoRoot`**, **`scope`**, and **`metadata`**.
+  path, stream, origin stream, state, **`originAhead`**, **`owner`**, **`lastActivity`**, **`repoRoot`**, **`scope`**, and **`metadata`**.
   `scope` is derived from the listing context: an entry matching the current repo
   identity is `repo-local`, and any other entry that `-a` lists is `global`.
   `originAhead` is the number of commits the origin line has gained since the
@@ -550,8 +550,8 @@ record includes the entry's `repoRoot`, which is the repo that the sidequest bel
   moved on, so refresh is required before finish can mutate the origin. It is derived on demand from
   `git rev-list <fork-base>..<origin-tip> --count`; no stored state. `owner` is
   assigned once at `sd sidequest start -O <id>`; `lastActivity` is derived on
-  read from the sidequest stream tip's committer time (optionally enriched by the
-  latest journal event timestamp), with no heartbeat and no stored liveness state.
+  read from the sidequest stream tip's committer time, with no heartbeat and no
+  stored liveness state. Both fields are `null` when Git no longer has the commits.
   Use `sd sidequest list -O <id>` to scope the view or `sd sidequest abandon
   <name> -O <id>` for coordinator-driven reclamation. Without
   `-a`, the list covers only the current repo. Bare `sd

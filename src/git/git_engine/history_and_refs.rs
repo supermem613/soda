@@ -45,6 +45,14 @@ pub struct OutgoingCommitRecord {
 }
 
 impl GitRepository {
+    /// The committer time in seconds since the Unix epoch.
+    pub fn commit_time(&self, commit: Oid) -> Result<i64, GitRepositoryError> {
+        self._repository
+            .find_commit(commit)
+            .map(|commit| commit.time().seconds())
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))
+    }
+
     pub fn commit_subject(&self, commit: Oid) -> Result<String, GitRepositoryError> {
         let commit = self
             ._repository

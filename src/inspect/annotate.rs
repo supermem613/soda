@@ -90,7 +90,7 @@ fn validate_path(argument: &str) -> Result<String, AnnotateError> {
     Ok(normalized)
 }
 
-fn chrono_like_iso(millis: i64) -> Option<String> {
+pub(crate) fn chrono_like_iso(millis: i64) -> Option<String> {
     let seconds = millis.div_euclid(1_000);
     let milliseconds = millis.rem_euclid(1_000);
     let days = seconds.div_euclid(86_400);

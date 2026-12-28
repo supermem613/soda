@@ -258,13 +258,9 @@ Liveness is **derived on read, never stored and never heartbeated** (a heartbeat
 would mean periodic writes, against soda's cheap-common-path design). `sd sidequest
 list` projects a `lastActivity` from state soda already holds:
 
-- **Primary — the sidequest stream tip's committer time.** Durable (a git commit,
+- **The sidequest stream tip's committer time.** Durable (a git commit,
   never rotates), and already resolved for `originAhead`. Answers "when did this
   line last make committed progress."
-- **Optional enrichment — the latest journal event `ts` for the sidequest.** The
-  journal already tags every command with `worktree` / `sidequest` + `ts`, so this
-  is free, but it is a **bounded best-effort ring**: an idle sidequest's last event
-  can be evicted, so treat it as a hint and fall back to the tip time.
 
 **Reclamation is the driver's decision, not a soda timeout.** A clock cannot tell
 a slow-but-alive worker (a long test run, a paused step) from a dead one, and
@@ -348,7 +344,7 @@ Nobody typed `git worktree`, `git merge`, `git rebase`, or `git push`.
   `start -O` and surfaced in `sd sidequest list` / `abandon -O`; soda
   never interprets it.
 - ✅ **Shipped — derived liveness:** `sd sidequest list` derives `lastActivity` on
-  read (stream tip time, journal-enriched); there is no heartbeat, timer, or
+  read (stream tip time); there is no heartbeat, timer, or
   expiry in soda, and reclamation remains driver-owned. See
   [Sidequest ownership and liveness](#sidequest-ownership-and-liveness).
 - ✅ **Decided — no roles in soda:** capability enforcement lives *outside* soda —
@@ -371,8 +367,7 @@ ownership and liveness behavior:
    sidequest entry and reports it from `sd sidequest list`; soda stores and reports
    the id but never interprets it.
 2. **Derived `lastActivity` in `sd sidequest list`.** A read-time projection from
-   the sidequest stream tip's committer time, optionally enriched by the latest
-   journal event `ts`. No new stored state, no heartbeat.
+   the sidequest stream tip's committer time. No new stored state, no heartbeat.
 3. **`-O` scope on `sd sidequest list` / `abandon`.** So a driver can
    find and bulk-reclaim a dead agent's lines without introducing any soda timer
    or auto-expiry.

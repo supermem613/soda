@@ -93,6 +93,7 @@ fn list_sidequests(
     let ListOptions { all, owner } = parse_list_options(args)?;
     let registry = load_or_reuse_registry(home_dir, preloaded_registry)?;
     let scope = caller_scope_with_repository(repo_root, repository)?;
+    let mut progress = ProgressReader::default();
     let records = registry
         .sidequests
         .values()
@@ -102,7 +103,7 @@ fn list_sidequests(
                 .as_deref()
                 .is_none_or(|owner| entry.owner.as_deref() == Some(owner))
         })
-        .map(|entry| list_record(entry, &scope))
+        .map(|entry| list_record(entry, &scope, &progress.read(entry)))
         .collect();
     Ok(Value::Array(records))
 }
@@ -482,7 +483,47 @@ fn entry_in_scope(entry: &SidequestEntry, scope: &CallerScope) -> bool {
     }
 }
 
-fn list_record(entry: &SidequestEntry, scope: &CallerScope) -> Value {
+/// Both values are `None` when Git no longer has the commits, for example after a finish.
+#[derive(Default)]
+struct SidequestProgress {
+    origin_ahead: Option<usize>,
+    last_activity: Option<String>,
+}
+
+/// Opens each origin repository once, because one repository can own many sidequests.
+#[derive(Default)]
+struct ProgressReader {
+    repositories: BTreeMap<String, Option<GitRepository>>,
+}
+
+impl ProgressReader {
+    fn read(&mut self, entry: &SidequestEntry) -> SidequestProgress {
+        let repository = self
+            .repositories
+            .entry(entry.repo_root.clone())
+            .or_insert_with(|| GitRepository::discover(Path::new(&entry.repo_root)).ok());
+        let Some(repository) = repository else {
+            return SidequestProgress::default();
+        };
+        let origin_ahead = || {
+            let base = git2::Oid::from_str(&entry.base_sha).ok()?;
+            let origin_tip = repository.resolve_commitish(&entry.origin_ref).ok()?;
+            repository.rev_list_count(base, origin_tip).ok()
+        };
+        let last_activity = || {
+            let stream_ref = format!("refs/sd/streams/{}", entry.stream);
+            let tip = repository.resolve_commitish(&stream_ref).ok()?;
+            let seconds = repository.commit_time(tip).ok()?;
+            crate::annotate::chrono_like_iso(seconds.checked_mul(1_000)?)
+        };
+        SidequestProgress {
+            origin_ahead: origin_ahead(),
+            last_activity: last_activity(),
+        }
+    }
+}
+
+fn list_record(entry: &SidequestEntry, scope: &CallerScope, progress: &SidequestProgress) -> Value {
     json!({
         "name": entry.name,
         "path": entry.path,
@@ -491,6 +532,8 @@ fn list_record(entry: &SidequestEntry, scope: &CallerScope) -> Value {
         "owner": entry.owner,
         "state": entry.state,
         "mergedCommit": entry.merged_commit,
+        "originAhead": progress.origin_ahead,
+        "lastActivity": progress.last_activity,
         "repoRoot": entry.repo_root,
         "scope": if matches!(scope, CallerScope::Repo { identity } if entry.repo_identity.as_deref().is_some_and(|stored| crate::workspace_init::same_repo_identity(stored, identity))) {
             "repo-local"

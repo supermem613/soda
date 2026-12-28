@@ -3670,6 +3670,56 @@ mod p8 {
         Ok(())
     }
 
+    /// These two fields show which sidequests need a refresh and which ones nobody continued.
+    #[test]
+    fn p8_sidequest_list_reports_origin_drift_and_last_activity() -> TestResult {
+        let fixture = OracleFixture::new("p8-list-activity")?;
+        let children = fixture.base.join("children");
+        let run = |cwd: &Path, args: &[&str]| -> TestResult<Value> {
+            let (code, stdout, stderr) =
+                crate::support::native_cli::run_in_process_cli(cwd, &fixture.home, args);
+            assert_eq!(code, 0, "{args:?}: {stdout}\n{stderr}");
+            Ok(serde_json::from_str::<Value>(&stdout)?["data"].clone())
+        };
+        let submit = |cwd: &Path, text: &str| -> TestResult {
+            fs::write(cwd.join("tracked.txt"), text)?;
+            run(cwd, &["submit", "-d", text])?;
+            Ok(())
+        };
+        let fields = || -> TestResult<(Value, Value)> {
+            let record = run(&fixture.root, &["sidequest", "list"])?[0].clone();
+            Ok((
+                record["originAhead"].clone(),
+                record["lastActivity"].clone(),
+            ))
+        };
+        let children = children.to_str().ok_or("children")?;
+        run(&fixture.root, &["init"])?;
+        let started = run(
+            &fixture.root,
+            &["sidequest", "start", "child", "-l", children, "-s", "off"],
+        )?;
+        let child = Path::new(started[0]["path"].as_str().ok_or("path")?).to_path_buf();
+        assert_eq!(fields()?.0, 0);
+
+        submit(&fixture.root, "origin one\n")?;
+        submit(&fixture.root, "origin two\n")?;
+        submit(&child, "child\n")?;
+        let (ahead, activity) = fields()?;
+        assert_eq!(ahead, 2);
+        // The last commit of the sidequest changed this line, so both commands show its time.
+        let lines = run(&child, &["annotate", "tracked.txt"])?;
+        assert!(activity.is_string(), "{activity}");
+        assert_eq!(activity, lines[0]["date"]);
+
+        // A lost ref must not stop the list.
+        git2::Repository::open(&fixture.root)?
+            .find_reference("refs/sd/streams/child")?
+            .delete()?;
+        assert_eq!(fields()?, (2.into(), Value::Null));
+        Ok(())
+    }
+
     /// The registry holds the sidequests of every repository. Only `-a` shows them all.
     #[test]
     fn p8_sidequest_list_all_shows_each_repository_from_any_directory() -> TestResult {

@@ -1280,6 +1280,14 @@
     {
       "before": "- sd sidequest diagnose feature-x\n",
       "after": "- sd sidequest list -a\n- sd sidequest diagnose feature-x\n"
+    },
+    {
+      "before": "mergedCommit, tip, originAhead, owner",
+      "after": "mergedCommit, originAhead: count|null, owner"
+    },
+    {
+      "before": "lastActivity, repoRoot, scope",
+      "after": "lastActivity: iso|null, repoRoot, scope"
     }
   ],
   "help": [
