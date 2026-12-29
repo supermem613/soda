@@ -8,7 +8,7 @@
 violation(File, Line, Col, Kind) :-
     file(File, "rust"),
     starts_with(File, "src/"),
-    rust_unsafe(File, Line, Col, Kind).
+    unsafe_site(File, Line, Col, Kind).
 
 @law soda/no-environment-config
 @severity error
@@ -19,19 +19,19 @@ env_checked_file(File) :-
     file(File, "rust"),
     matches(File, "^(src|tests|windows|xtask)/").
 allowed_env_read("tests/support/process_probe_fixture.rs", Line, Col) :-
-    rust_call_arg("tests/support/process_probe_fixture.rs", Line, Col, Callee, 0, "string", Key, _),
+    call_arg("tests/support/process_probe_fixture.rs", Line, Col, Callee, 0, "string", Key, _),
     matches(Callee, "^std::env::(var|var_os)$"),
     matches(Key, "^(SODA_PROCESS_PROBE|SODA_PROCESS_REMOVE)$").
 allowed_env_read("src/guard/hook_protocol.rs", Line, Col) :-
-    rust_call_arg("src/guard/hook_protocol.rs", Line, Col, Callee, 0, "string", "PATH", _),
+    call_arg("src/guard/hook_protocol.rs", Line, Col, Callee, 0, "string", "PATH", _),
     matches(Callee, "^std::env::(var|var_os)$").
 allowed_env_read("src/core/owned_process.rs", Line, Col) :-
-    rust_call_arg("src/core/owned_process.rs", Line, Col, Callee, 0, "string", Key, _),
+    call_arg("src/core/owned_process.rs", Line, Col, Callee, 0, "string", Key, _),
     matches(Callee, "^std::env::(var|var_os)$"),
     matches(Key, "^(PATH|PATHEXT)$").
 violation(File, Line, Col, Path) :-
     env_checked_file(File),
-    rust_path_ref(File, Line, Col, Path, "expr_path", _, _),
+    path_ref(File, Line, Col, Path, "expr_path", _, _),
     matches(Path, "^std::env::(var|var_os|vars|vars_os|set_var|remove_var)$"),
     not allowed_env_read(File, Line, Col).
 
@@ -43,7 +43,7 @@ violation(File, Line, Col, Path) :-
 violation(File, Line, Col, Macro) :-
     file(File, "rust"),
     starts_with(File, "src/"),
-    rust_macro_call(File, Line, Col, Macro, false),
+    macro_call(File, Line, Col, Macro, false),
     matches(Macro, "^(print|println|eprint|eprintln)$").
 
 @law soda/no-unchecked-failure
@@ -70,13 +70,13 @@ violation(File, Line, Col, Path) :-
     file(File, "rust"),
     starts_with(File, "src/"),
     not approved_process_boundary(File),
-    rust_path_ref(File, Line, Col, Path, Ctx, _, Cfg),
+    path_ref(File, Line, Col, Path, Ctx, _, Cfg),
     not matches(Cfg, "(^|,)test(,|$)"),
     matches(Ctx, "^(fn_param|type|expr_path)$"),
     matches(Path, "^(std::process::(Command|Stdio|Child|ChildStdin|ChildStdout|ChildStderr)|windows_spawn::Command)(::|$)").
 violation(File, Line, Col, ArgText) :-
     approved_process_boundary(File),
-    rust_call_arg(File, Line, Col, Callee, 0, "string", ArgText, false),
+    call_arg(File, Line, Col, Callee, 0, "string", ArgText, false),
     matches(Callee, "(^|::)(Command|windows_spawn::Command)::new$").
 
 @law soda/credential-helper-scope
@@ -88,7 +88,7 @@ violation(File, Line, Col, Path) :-
     file(File, "rust"),
     starts_with(File, "src/"),
     File != "src/git/git_engine/remotes.rs",
-    rust_path_ref(File, Line, Col, Path, _, _, Cfg),
+    path_ref(File, Line, Col, Path, _, _, Cfg),
     not matches(Cfg, "(^|,)test(,|$)"),
     matches(Path, "(^|::)CredentialHelper(::|$)").
 violation(File, Line, Col, "credential_helper") :-
@@ -108,7 +108,7 @@ violation(File, Line, Col, Path) :-
     not contains(File, "/tests/"),
     not ends_with(File, "/tests.rs"),
     not ends_with(File, "_tests.rs"),
-    rust_path_ref(File, Line, Col, Path, "fn_param", false, Cfg),
+    path_ref(File, Line, Col, Path, "fn_param", false, Cfg),
     not matches(Cfg, "(^|,)test(,|$)"),
     matches(Path, "^serde_json::Value$").
 
@@ -125,18 +125,18 @@ inherited_windows_file(File) :-
     matches(File, "^windows/(tests/|src/(dialogs|picker|window|window_placement)(/|\\.rs$))").
 violation(File, Line, Col, Path) :-
     platform_checked_file(File),
-    rust_path_ref(File, Line, Col, Path, _, _, Cfg),
+    path_ref(File, Line, Col, Path, _, _, Cfg),
     matches(Path, "^(windows_sys|std::os::windows)(::|$)"),
     not inherited_windows_file(File),
     not matches(Cfg, "(^|,)(windows|target_os=windows|target_family=windows)(,|$)").
 violation(File, Line, Col, Path) :-
     platform_checked_file(File),
     not starts_with(File, "windows/"),
-    rust_path_ref(File, Line, Col, Path, _, _, Cfg),
+    path_ref(File, Line, Col, Path, _, _, Cfg),
     matches(Path, "^(soda_windows|soda_native_test_support|self_replace|windows_spawn)(::|$)"),
     not matches(Cfg, "(^|,)(windows|target_os=windows|target_family=windows)(,|$)").
 violation(File, Line, Col, Path) :-
     platform_checked_file(File),
-    rust_path_ref(File, Line, Col, Path, _, _, Cfg),
+    path_ref(File, Line, Col, Path, _, _, Cfg),
     matches(Path, "^(rustix|signal_hook|std::os::unix)(::|$)"),
     not matches(Cfg, "(^|,)(unix|target_family=unix|target_os=(linux|macos|freebsd|openbsd|netbsd|dragonfly|ios|android))(,|$)").
