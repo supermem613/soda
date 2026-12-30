@@ -1,7 +1,8 @@
 use std::io::{self, IsTerminal, Read, Write};
+use std::path::Path;
 use std::process::ExitCode;
 
-use soda_rs::{output_to_stderr, render};
+use soda_rs::{output_to_stderr, render, CliOutput};
 
 fn main() -> ExitCode {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
@@ -101,113 +102,97 @@ fn main() -> ExitCode {
         let write_to_stderr = output_to_stderr(&args);
         return write_cli_output(render(args), write_to_stderr);
     }
-    if args.first().is_some_and(|command| command == "vdiff")
-        && !soda_rs::review_vdiff::is_static_export_request(&args[1..])
-        && soda_rs::review_tdiff::stdin_mode_requested(&args[1..])
+    let review_args = soda_rs::args_without_capture_flags(&args);
+    if review_args
+        .first()
+        .is_some_and(|command| command == "vdiff")
+        && !soda_rs::review_vdiff::is_static_export_request(&review_args[1..])
+        && soda_rs::review_tdiff::stdin_mode_requested(&review_args[1..])
     {
-        return run_vdiff_stdin(&args[1..]);
+        return run_review(&args, run_vdiff_stdin);
     }
-    if args.first().is_some_and(|command| command == "tdiff") {
-        return run_tdiff(&args[1..]);
+    if review_args
+        .first()
+        .is_some_and(|command| command == "tdiff")
+    {
+        return run_review(&args, run_tdiff);
     }
 
     let write_to_stderr = output_to_stderr(&args);
     write_cli_output(soda_rs::render_with_progress(args), write_to_stderr)
 }
 
-fn run_vdiff_stdin(args: &[String]) -> ExitCode {
-    let working_dir = match std::env::current_dir() {
-        Ok(path) => path,
-        Err(error) => {
-            return write_cli_diagnostic(
-                format!("sd vdiff: cannot determine the working directory: {error}"),
-                1,
-            );
-        }
-    };
-    let mut text = String::new();
-    if let Err(error) = io::stdin().lock().read_to_string(&mut text) {
-        return write_cli_diagnostic(format!("sd vdiff: cannot read stdin: {error}"), 1);
+fn run_review(args: &[String], run: fn(&Path, &[String]) -> CliOutput) -> ExitCode {
+    match std::env::current_dir() {
+        Ok(working_dir) => write_output(soda_rs::render_captured_at(&working_dir, args, |args| {
+            run(&working_dir, args)
+        })),
+        Err(error) => write_cli_diagnostic(
+            format!(
+                "sd {}: cannot determine the working directory: {error}",
+                args[0]
+            ),
+            1,
+        ),
     }
-    write_output(soda_rs::render_vdiff_at(&working_dir, args, Some(&text)))
 }
 
-fn run_tdiff(args: &[String]) -> ExitCode {
-    if io::stdin().is_terminal() && io::stdout().is_terminal() {
-        let working_dir = match std::env::current_dir() {
-            Ok(path) => path,
-            Err(error) => {
-                return write_cli_diagnostic(
-                    format!("sd tdiff: cannot determine the working directory: {error}"),
-                    1,
-                );
-            }
-        };
-        let stdin_text = if soda_rs::review_tdiff::stdin_mode_requested(args) {
-            let mut text = String::new();
-            if let Err(error) = io::stdin().lock().read_to_string(&mut text) {
-                return write_cli_diagnostic(format!("sd tdiff: cannot read stdin: {error}"), 1);
-            }
-            Some(text)
-        } else {
-            None
-        };
-        return match soda_rs::review_tdiff_interactive::run(
-            args,
-            &working_dir,
-            stdin_text.as_deref(),
-        ) {
-            Ok(outcome) => {
-                let exit_code = outcome.exit_code();
-                if let Some(message) = outcome.message() {
-                    write_cli_diagnostic(message, exit_code)
-                } else {
-                    ExitCode::from(exit_code)
-                }
-            }
-            Err(error) => write_cli_diagnostic(error, 1),
-        };
+fn run_vdiff_stdin(working_dir: &Path, args: &[String]) -> CliOutput {
+    let mut text = String::new();
+    if let Err(error) = io::stdin().lock().read_to_string(&mut text) {
+        return cli_diagnostic(format!("sd vdiff: cannot read stdin: {error}"), 1);
     }
-    let working_dir = match std::env::current_dir() {
-        Ok(path) => path,
-        Err(error) => {
-            return write_cli_diagnostic(
-                format!("sd tdiff: cannot determine the working directory: {error}"),
-                1,
-            );
-        }
-    };
+    soda_rs::render_vdiff_at(working_dir, args, Some(&text))
+}
+
+fn run_tdiff(working_dir: &Path, args: &[String]) -> CliOutput {
     let stdin_text = if soda_rs::review_tdiff::stdin_mode_requested(args) {
         let mut text = String::new();
         if let Err(error) = io::stdin().lock().read_to_string(&mut text) {
-            return write_cli_diagnostic(format!("sd tdiff: cannot read stdin: {error}"), 1);
+            return cli_diagnostic(format!("sd tdiff: cannot read stdin: {error}"), 1);
         }
         Some(text)
     } else {
         None
     };
-    write_output(soda_rs::render_tdiff_at(
-        &working_dir,
-        args,
-        stdin_text.as_deref(),
-    ))
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return soda_rs::render_tdiff_at(working_dir, args, stdin_text.as_deref());
+    }
+    match soda_rs::review_tdiff_interactive::run(args, working_dir, stdin_text.as_deref()) {
+        Ok(outcome) => {
+            let exit_code = outcome.exit_code();
+            match outcome.message() {
+                Some(message) => cli_diagnostic(message, exit_code),
+                None => CliOutput {
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    exit_code,
+                },
+            }
+        }
+        Err(error) => cli_diagnostic(error, 1),
+    }
 }
 
-fn write_output(output: soda_rs::CliOutput) -> ExitCode {
+fn write_output(output: CliOutput) -> ExitCode {
     write_cli_output(output, false)
 }
 
 fn write_cli_diagnostic(message: impl Into<String>, exit_code: u8) -> ExitCode {
+    write_output(cli_diagnostic(message, exit_code))
+}
+
+fn cli_diagnostic(message: impl Into<String>, exit_code: u8) -> CliOutput {
     let mut stderr = message.into();
     stderr.push('\n');
-    write_output(soda_rs::CliOutput {
+    CliOutput {
         stdout: String::new(),
         stderr,
         exit_code,
-    })
+    }
 }
 
-fn write_cli_output(output: soda_rs::CliOutput, write_to_stderr: bool) -> ExitCode {
+fn write_cli_output(output: CliOutput, write_to_stderr: bool) -> ExitCode {
     let exit_code = output.exit_code;
     let mut stderr = io::stderr().lock();
     if stderr.write_all(output.stderr.as_bytes()).is_err() {

@@ -1375,6 +1375,72 @@ fn p2_large_move_stays_one_change_through_assign_submit_and_revert() -> TestResu
     Ok(())
 }
 
+/// The executable runs the review commands itself, so this test starts the executable.
+#[test]
+fn p3_review_commands_accept_the_capture_switch() -> TestResult {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let fixture = GoldenFixture::new(&[("tracked.txt", "base\n")])?;
+    fixture.sd_json(&["init"])?;
+    fixture.write("tracked.txt", "changed\n")?;
+    let run = |args: &[&str], input: &str| -> TestResult<(String, String)> {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_sd"))
+            .arg("-g")
+            .arg(format!("profile.home={}", fixture.home.display()))
+            .args(args)
+            .current_dir(&fixture.root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        child
+            .stdin
+            .take()
+            .ok_or("child stdin")?
+            .write_all(input.as_bytes())?;
+        let output = child.wait_with_output()?;
+        Ok((
+            String::from_utf8(output.stdout)?,
+            String::from_utf8(output.stderr)?,
+        ))
+    };
+    let (diff, _) = run(&["diff"], "")?;
+
+    // Text output has no JSON object for the report, so standard error names a report file.
+    for (plain, captured) in [
+        (&["tdiff"][..], [&["-z", "tdiff"][..], &["tdiff", "-z"]]),
+        (
+            &["tdiff", "-i"],
+            [&["-z", "tdiff", "-i"], &["tdiff", "-i", "-z"]],
+        ),
+    ] {
+        let (expected, _) = run(plain, &diff)?;
+        assert!(expected.contains("tracked.txt"), "{expected}");
+        for args in captured {
+            let (stdout, stderr) = run(args, &diff)?;
+            assert_eq!(stdout, expected, "{args:?}: {stderr}");
+            let path = stderr.lines().last().ok_or("report path")?;
+            let report: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
+            assert_eq!(report["command"], "tdiff", "{report}");
+        }
+    }
+
+    // Invalid input stops before a viewer opens. The error proves that the input was read.
+    for args in [["-z", "vdiff", "-i"], ["vdiff", "-i", "-z"]] {
+        let (stdout, stderr) = run(&args, "not JSON")?;
+        let envelope: serde_json::Value = serde_json::from_str(&stdout)?;
+        assert!(
+            envelope["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("cannot parse sd diff JSON from stdin")),
+            "{args:?}: {envelope}{stderr}"
+        );
+        assert_eq!(envelope["performance"]["command"], "vdiff", "{envelope}");
+    }
+    Ok(())
+}
+
 fn p3_laws() -> Vec<Law> {
     laws_for(
         "P3",

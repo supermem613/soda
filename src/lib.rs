@@ -111,6 +111,41 @@ where
     render_preprocessed_at(repo_root, args, perf::requested(&raw_args), started_at)
 }
 
+/// Runs a command that the executable starts itself, with the same capture as every other command.
+///
+/// `args` starts with the command name. `run` gets the arguments after it, without the capture
+/// flags.
+pub fn render_captured_at(
+    working_dir: &Path,
+    args: &[String],
+    run: impl FnOnce(&[String]) -> cli::CliOutput,
+) -> cli::CliOutput {
+    let command = args.first().cloned().unwrap_or_default();
+    let capture = perf::Capture::start(perf::requested(args), working_dir, Instant::now());
+    let mut output = run(args_without_capture_flags(args)
+        .get(1..)
+        .unwrap_or_default());
+    if let Some(capture) = capture {
+        capture.finish(working_dir, &command, &mut output);
+    }
+    output
+}
+
+/// Removes the capture flags before the end of options.
+pub fn args_without_capture_flags(args: &[String]) -> Vec<String> {
+    let end = args
+        .iter()
+        .position(|argument| argument == "--")
+        .unwrap_or(args.len());
+    let mut kept = args[..end]
+        .iter()
+        .filter(|argument| !perf::is_capture_flag(argument))
+        .cloned()
+        .collect::<Vec<_>>();
+    kept.extend_from_slice(&args[end..]);
+    kept
+}
+
 pub fn render_tdiff_at<P: AsRef<Path>>(
     working_dir: P,
     args: &[String],
