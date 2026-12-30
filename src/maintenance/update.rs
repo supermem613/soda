@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use crate::config::{ConfigKey, ConfigResolver};
 use crate::git_engine::GitRepository;
 pub(crate) use crate::update_process::{
-    CommandInvocation, SystemUpdateRunner, UpdateRunner, UpdateStage,
+    build_command, CommandInvocation, SystemUpdateRunner, UpdateRunner, UpdateStage,
 };
 
 mod source;
@@ -138,10 +138,26 @@ fn run_with_runner_from<R: UpdateRunner>(
     build_source_root: Option<&Path>,
     runner: &mut R,
 ) -> Result<Value, UpdateError> {
-    if !args.is_empty() {
-        return Err(UpdateError::Invalid("usage: sd update".to_owned()));
+    let preview = match args {
+        [] => false,
+        [flag] if flag == "-n" => true,
+        _ => return Err(UpdateError::Invalid("usage: sd update [-n]".to_owned())),
+    };
+    let soda_root = {
+        let _span = crate::perf::span("update:find-checkout");
+        resolve_soda_root(executable, home_dir, build_source_root)?
+    };
+    if preview {
+        // INVARIANT: A preview never uses the runner, so it cannot sync, build, or install.
+        return Ok(json!({
+            "repoRoot": soda_root.display().to_string(),
+            "dryRun": true,
+            "current": installed_binary_is_current(executable, build_source_root, &soda_root),
+            "synced": false,
+            "built": false,
+            "installed": false,
+        }));
     }
-    let soda_root = resolve_soda_root(executable, home_dir, build_source_root)?;
     run_in_soda_root(&soda_root, executable, build_source_root, runner)
 }
 
@@ -321,18 +337,6 @@ fn sync_command() -> Result<(OsString, Vec<OsString>), UpdateError> {
     ))
 }
 
-fn build_command() -> (OsString, Vec<OsString>) {
-    (
-        OsString::from("cargo"),
-        [
-            "install", "--path", ".", "--locked", "--bin", "sd", "--force",
-        ]
-        .into_iter()
-        .map(OsString::from)
-        .collect(),
-    )
-}
-
 fn verify_soda_checkout(soda_root: &Path) -> Result<PathBuf, UpdateError> {
     let expected = soda_root.canonicalize().map_err(|error| {
         UpdateError::Failed(format!(
@@ -362,6 +366,7 @@ fn installed_binary_is_current(
     build_source_root: Option<&Path>,
     verified_root: &Path,
 ) -> bool {
+    let _span = crate::perf::span("update:check-binary");
     // Cargo installs into <root>/bin. A checkout build does not prove installation.
     let installed = Path::new("bin").join(format!("sd{}", std::env::consts::EXE_SUFFIX));
     executable.ends_with(installed)
@@ -380,9 +385,12 @@ fn run_in_soda_root<R: UpdateRunner>(
 ) -> Result<Value, UpdateError> {
     let sync = command_invocation(UpdateStage::Sync, soda_root)?;
     crate::progress::phase("Syncing Soda");
-    runner
-        .run(&sync)
-        .map_err(|detail| UpdateError::Failed(format!("sd sync failed: {detail}")))?;
+    {
+        let _span = crate::perf::span("update:sync");
+        runner
+            .run(&sync)
+            .map_err(|detail| UpdateError::Failed(format!("sd sync failed: {detail}")))?;
+    }
 
     let verified_root = verify_soda_checkout(soda_root)?;
 
@@ -392,6 +400,7 @@ fn run_in_soda_root<R: UpdateRunner>(
     } else {
         let build = command_invocation(UpdateStage::Build, &verified_root)?;
         crate::progress::phase("Building and installing Soda");
+        let _span = crate::perf::span("update:install");
         runner
             .run(&build)
             .map_err(|detail| UpdateError::Failed(format!("cargo install failed: {detail}")))?;
@@ -911,9 +920,46 @@ mod tests {
 
         assert_eq!(
             result,
-            Err(UpdateError::Invalid("usage: sd update".to_owned()))
+            Err(UpdateError::Invalid("usage: sd update [-n]".to_owned()))
         );
         assert!(runner.calls.is_empty());
+    }
+
+    #[test]
+    fn preview_reports_whether_the_binary_is_current_and_runs_nothing() {
+        let repository = TestSodaRepository::matching_binary();
+        let root = repository
+            .root
+            .canonicalize()
+            .required("canonicalize source");
+        let executable = repository.installed_executable();
+        for current in [true, false] {
+            if !current {
+                fs::write(root.join("src/main.rs"), "fn main() {}\n").required("change source");
+            }
+            let mut runner = RecordingRunner::default();
+            let result = run_with_runner_from(
+                &["-n".to_owned()],
+                &root,
+                &executable,
+                &root,
+                Some(&root),
+                &mut runner,
+            )
+            .required("preview update");
+            assert_eq!(
+                result,
+                json!({
+                    "repoRoot": root,
+                    "dryRun": true,
+                    "current": current,
+                    "synced": false,
+                    "built": false,
+                    "installed": false,
+                })
+            );
+            assert!(runner.calls.is_empty());
+        }
     }
 
     #[test]

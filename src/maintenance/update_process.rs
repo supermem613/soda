@@ -26,6 +26,18 @@ pub(crate) trait UpdateRunner {
 
 pub(crate) struct SystemUpdateRunner;
 
+pub(crate) fn build_command() -> (OsString, Vec<OsString>) {
+    (
+        OsString::from("cargo"),
+        [
+            "install", "--path", ".", "--locked", "--bin", "sd", "--force",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect(),
+    )
+}
+
 #[derive(Deserialize)]
 struct CliFailureEnvelope {
     error: Option<String>,

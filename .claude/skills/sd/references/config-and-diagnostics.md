@@ -146,6 +146,7 @@ one phase sums, such as one per file.
 sd report create                # create diagnostic zip bundle from journal in system temp
 sd report inspect <zip>         # summarize a diagnostic zip bundle as JSON
 sd update                       # self-update: sync, build, and install the Rust sd binary
+sd update -n                    # preview: checkout path and whether installed sd is current; changes nothing
 sd schema                       # emit full machine-readable command & type catalog
 sd schema -s                    # compact summary: version, command count, command paths
 sd schema <command...>          # emit schema for specific command path(s)

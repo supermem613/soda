@@ -4047,9 +4047,8 @@ mod p8 {
         "sidequest finish other -d text",
     ];
 
-    /// `update` replaces the installed binary from the network. `vdiff` opens a window, and the
-    /// window tests cover it.
-    const NOT_RUN: &[&str] = &["update", "vdiff"];
+    /// `vdiff` opens a window, and the window tests cover it.
+    const NOT_RUN: &[&str] = &["vdiff"];
 
     /// Splits an example into arguments. A comment in parentheses or a pipe ends the command.
     fn example_args(example: &str) -> Vec<String> {
@@ -4166,6 +4165,8 @@ mod p8 {
                 .collect();
             parsed.sort();
             parsed.dedup();
+            // Only the preview can run, because `update` replaces the installed binary.
+            parsed.retain(|args| args.as_slice() != ["update"]);
             for flag in command["input"]["flags"].as_array().into_iter().flatten() {
                 let name = flag["name"].as_str().expect("flag name");
                 // The `tdiff -i` example reads a pipe. tests/cases/review_tdiff_captured.rs runs it.

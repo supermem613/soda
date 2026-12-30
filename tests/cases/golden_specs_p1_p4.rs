@@ -1375,6 +1375,59 @@ fn p2_large_move_stays_one_change_through_assign_submit_and_revert() -> TestResu
     Ok(())
 }
 
+/// The fixture has no remote, so a real update would fail at the sync.
+#[test]
+fn p1_update_preview_changes_nothing_and_returns_the_performance_report() -> TestResult {
+    let fixture = GoldenFixture::new(&[(
+        "Cargo.toml",
+        "[package]\nname = \"soda-rs\"\nversion = \"0.1.0\"\n",
+    )])?;
+    fixture.sd_json(&["init"])?;
+    let root = fixture.root.to_string_lossy().into_owned();
+    fixture.sd_json(&["config", "set", "-p", "update.sourceRoot", &root])?;
+    let head = fixture.head_id()?;
+    for args in [
+        &["update", "-n"][..],
+        &["update", "-n", "-z"],
+        &["-z", "update", "-n"],
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_sd"))
+            .arg("-g")
+            .arg(format!("profile.home={}", fixture.home.display()))
+            .args(args)
+            .current_dir(&fixture.root)
+            .output()?;
+        let envelope: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(envelope["ok"], true, "{args:?}: {envelope}");
+        let data = &envelope["data"];
+        assert_eq!(data["dryRun"], true, "{envelope}");
+        for field in ["current", "synced", "built", "installed"] {
+            assert_eq!(data[field], false, "{field}: {envelope}");
+        }
+        assert_eq!(
+            fs::canonicalize(data["repoRoot"].as_str().ok_or("repoRoot")?)?,
+            fs::canonicalize(&fixture.root)?
+        );
+        let report = &envelope["performance"];
+        if args.contains(&"-z") {
+            assert_eq!(report["command"], "update", "{envelope}");
+            for name in ["update:find-checkout", "update:check-binary"] {
+                assert!(
+                    report["phases"]
+                        .as_array()
+                        .is_some_and(|phases| phases.iter().any(|phase| phase["name"] == name)),
+                    "missing {name}: {report}"
+                );
+            }
+        } else {
+            assert!(report.is_null(), "{envelope}");
+        }
+    }
+    assert_eq!(fixture.head_id()?, head);
+    assert_eq!(fixture.sd_json(&["status"])?["summary"]["clean"], true);
+    Ok(())
+}
+
 /// The executable runs the review commands itself, so this test starts the executable.
 #[test]
 fn p3_review_commands_accept_the_capture_switch() -> TestResult {
