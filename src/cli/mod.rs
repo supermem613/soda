@@ -211,10 +211,18 @@ where
     }
 }
 
-pub fn output_to_stderr(args: &[String]) -> bool {
-    let Ok((args, _)) = preprocess_public_args_inner(args) else {
+pub fn output_to_stderr(raw_args: &[String]) -> bool {
+    let Ok((args, _)) = preprocess_public_args_inner(raw_args) else {
         return false;
     };
+    // A report makes the help text a JSON result. A global switch such as `-h` has no report.
+    if crate::perf::requested(raw_args)
+        && args
+            .first()
+            .is_some_and(|command| !command.starts_with('-'))
+    {
+        return false;
+    }
     if args.is_empty()
         || args
             .first()
@@ -1383,7 +1391,7 @@ pub(crate) fn public_flag_error(args: &[String], flag: &str, started_at: Instant
     }
 }
 
-fn command_name_from_args(args: &[String]) -> Option<&str> {
+pub(crate) fn command_name_from_args(args: &[String]) -> Option<&str> {
     args[crate::perf::command_start(args)..]
         .iter()
         .take_while(|arg| arg.as_str() != "--")

@@ -3560,15 +3560,40 @@ mod p8 {
         assert_eq!(failed["ok"], false, "{stderr}");
         assert_eq!(failed["performance"]["exitCode"], code, "{failed}");
 
-        // Help is text, so the report still needs a file.
+        // Help is text, so the JSON result holds the text beside the report. No file is written.
         let before = report_count();
-        let (_, stdout, stderr) = fixture.raw(&["status", "-h", "-z"]);
-        assert!(format!("{stdout}{stderr}").contains("Usage: sd status"));
-        assert!(
-            stderr.lines().any(|line| line.ends_with(".json")),
-            "{stderr}"
-        );
-        assert_eq!(report_count(), before + 1);
+        for (args, text) in [
+            (&["status", "-h", "-z"][..], "Usage: sd status"),
+            (&["-z", "help", "status"], "sd status"),
+            (&["help", "-z"], "sd help"),
+        ] {
+            let (code, stdout, stderr) = fixture.raw(args);
+            assert_eq!(code, 0, "{args:?}: {stdout}{stderr}");
+            assert_eq!(stderr, "", "{args:?}");
+            let envelope: Value = serde_json::from_str(&stdout)?;
+            assert_eq!(envelope["ok"], true, "{envelope}");
+            assert!(
+                envelope["data"]["text"]
+                    .as_str()
+                    .is_some_and(|help| help.contains(text)),
+                "{args:?}: {envelope}"
+            );
+            assert_eq!(envelope["performance"]["exitCode"], 0, "{envelope}");
+        }
+        for args in [
+            &["help", "missing", "-z"][..],
+            &["status", "--long", "-z"],
+            &["-z", "status", "--long"],
+        ] {
+            let (code, stdout, stderr) = fixture.raw(args);
+            assert_ne!(code, 0, "{args:?}");
+            let envelope: Value = serde_json::from_str(&stdout)
+                .map_err(|error| format!("{args:?}: {error}: {stdout}{stderr}"))?;
+            assert_eq!(envelope["ok"], false, "{envelope}");
+            assert!(envelope["error"].is_string(), "{envelope}");
+            assert_eq!(envelope["performance"]["exitCode"], code, "{envelope}");
+        }
+        assert_eq!(report_count(), before);
 
         assert_eq!(fixture.raw(&["dev", "perf", "on"]).0, 0);
         for (args, returned) in [(&["status"][..], false), (&["status", "-z"], true)] {
@@ -3626,16 +3651,9 @@ mod p8 {
             let mut captured = args.to_vec();
             captured.push("-z");
             let (_, stdout, stderr) = fixture.raw(&captured);
-            // `tdiff` prints text for a person, so its report is in a file.
-            let report: Value = if args == ["tdiff"] {
-                let path = stderr.lines().last().ok_or("report path")?;
-                serde_json::from_slice(&fs::read(path)?)?
-            } else {
-                serde_json::from_str::<Value>(&stdout)
-                    .map_err(|error| format!("{args:?}: {error}\n{stdout}\n{stderr}"))?
-                    ["performance"]
-                    .clone()
-            };
+            let report = serde_json::from_str::<Value>(&stdout)
+                .map_err(|error| format!("{args:?}: {error}\n{stdout}\n{stderr}"))?["performance"]
+                .clone();
             let phases = report["phases"].as_array().ok_or("phases")?;
             assert!(
                 phases.iter().any(|phase| phase["name"] == expected),

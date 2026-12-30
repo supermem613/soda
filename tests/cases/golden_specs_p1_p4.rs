@@ -1428,6 +1428,42 @@ fn p1_update_preview_changes_nothing_and_returns_the_performance_report() -> Tes
     Ok(())
 }
 
+/// An interactive session leaves standard output empty, so `-z` returns a JSON result.
+#[test]
+fn p3_interactive_review_returns_the_performance_report_as_json() -> TestResult {
+    let fixture = GoldenFixture::new(&[("tracked.txt", "base\n")])?;
+    fixture.sd_json(&["init"])?;
+    let session = |args: &[&str], stderr: &str, exit_code: u8| {
+        let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        soda_rs::render_captured_at(&fixture.root, &args, |_| soda_rs::CliOutput {
+            stdout: String::new(),
+            stderr: stderr.to_owned(),
+            exit_code,
+        })
+    };
+
+    let output = session(&["tdiff", "-z"], "", 0);
+    let envelope: Value = serde_json::from_str(&output.stdout)?;
+    assert_eq!(envelope["ok"], true, "{envelope}");
+    assert_eq!(envelope["command"], "tdiff", "{envelope}");
+    assert_eq!(envelope["performance"]["command"], "tdiff", "{envelope}");
+    assert_eq!(output.stderr, "");
+
+    let output = session(&["tdiff", "-z"], "soda: session failed\n", 1);
+    let envelope: Value = serde_json::from_str(&output.stdout)?;
+    assert_eq!(envelope["ok"], false, "{envelope}");
+    assert_eq!(envelope["error"], "soda: session failed", "{envelope}");
+    assert_eq!(envelope["performance"]["exitCode"], 1, "{envelope}");
+    assert_eq!(output.stderr, "");
+    assert!(!fixture.root.join(".sd/perf").exists());
+
+    // Without the switch, the session result does not change.
+    let output = session(&["tdiff"], "soda: session failed\n", 1);
+    assert_eq!(output.stdout, "");
+    assert_eq!(output.stderr, "soda: session failed\n");
+    Ok(())
+}
+
 /// The executable runs the review commands itself, so this test starts the executable.
 #[test]
 fn p3_review_commands_accept_the_capture_switch() -> TestResult {
@@ -1460,7 +1496,7 @@ fn p3_review_commands_accept_the_capture_switch() -> TestResult {
     };
     let (diff, _) = run(&["diff"], "")?;
 
-    // Text output has no JSON object for the report, so standard error names a report file.
+    // The JSON result holds the text beside the report, and no file is written.
     for (plain, captured) in [
         (&["tdiff"][..], [&["-z", "tdiff"][..], &["tdiff", "-z"]]),
         (
@@ -1472,10 +1508,10 @@ fn p3_review_commands_accept_the_capture_switch() -> TestResult {
         assert!(expected.contains("tracked.txt"), "{expected}");
         for args in captured {
             let (stdout, stderr) = run(args, &diff)?;
-            assert_eq!(stdout, expected, "{args:?}: {stderr}");
-            let path = stderr.lines().last().ok_or("report path")?;
-            let report: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
-            assert_eq!(report["command"], "tdiff", "{report}");
+            let envelope: Value = serde_json::from_str(&stdout)?;
+            assert_eq!(envelope["data"]["text"], expected, "{args:?}: {stderr}");
+            assert_eq!(envelope["performance"]["command"], "tdiff", "{envelope}");
+            assert_eq!(stderr, "", "{args:?}");
         }
     }
 
@@ -1491,6 +1527,7 @@ fn p3_review_commands_accept_the_capture_switch() -> TestResult {
         );
         assert_eq!(envelope["performance"]["command"], "vdiff", "{envelope}");
     }
+    assert!(!fixture.root.join(".sd/perf").exists());
     Ok(())
 }
 
