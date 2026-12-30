@@ -1263,9 +1263,15 @@ pub fn extract_global_config_overrides(
     let mut overrides = crate::config::CliConfigOverrides::default();
     let mut index = 0;
     let command = crate::perf::command_start(args);
+    let mut remaining = args[command..].to_vec();
     while index < command {
         index += 1;
         if crate::perf::is_capture_flag(&args[index - 1]) {
+            // WHY: The executable passes only the remaining arguments to the library, which looks
+            // for this flag. The command name must stay first.
+            if !remaining.is_empty() {
+                remaining.insert(1, args[index - 1].clone());
+            }
             continue;
         }
         let Some(pair) = args.get(index) else {
@@ -1274,7 +1280,7 @@ pub fn extract_global_config_overrides(
         crate::config::parse_cli_override(pair, &mut overrides)?;
         index += 1;
     }
-    Ok((args[command..].to_vec(), overrides))
+    Ok((remaining, overrides))
 }
 
 pub(crate) fn preprocess_public_args_inner(

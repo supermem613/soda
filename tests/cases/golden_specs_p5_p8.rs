@@ -3520,6 +3520,20 @@ mod p8 {
             assert_eq!(report["command"], "status", "{report}");
             assert!(has_phase(&report, "runtime:build-context"), "{report}");
             assert!(has_phase(&report, "runtime:command"), "{report}");
+
+            // The executable reads the global switches before it calls the library.
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_sd"))
+                .arg("-g")
+                .arg(format!("profile.home={}", fixture.home.display()))
+                .args(args)
+                .current_dir(&fixture.root)
+                .output()?;
+            let envelope: Value = serde_json::from_slice(&output.stdout)?;
+            assert_eq!(envelope["ok"], true, "{envelope}");
+            assert_eq!(
+                envelope["performance"]["command"], "status",
+                "{args:?}: {envelope}"
+            );
         }
 
         fs::write(fixture.root.join("tracked.txt"), b"changed\n")?;
