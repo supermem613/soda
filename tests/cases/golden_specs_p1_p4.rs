@@ -1469,6 +1469,36 @@ fn p3_spec_bfs_and_calibration() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn p3_sidequest_oracle_isolates_equal_tips_and_pending_images() -> TestResult {
+    let fixture = GoldenFixture::new(&[("shared.txt", "base\n")])?;
+    fixture.sd_json(&["init"])?;
+    let started = fixture.sd_json(&["sidequest", "start", "payload", "-s", "off"])?;
+    let child = Path::new(started[0]["path"].as_str().ok_or("child path")?);
+    fixture.write("shared.txt", "caller\n")?;
+    fs::write(child.join("shared.txt"), "child\n")?;
+    fs::write(child.join("new.txt"), "new\n")?;
+    let before = snapshot_tree_digests(child)?;
+    let rows = fixture.sd_json(&["diff", "-s", "payload", "-v", "full"])?;
+    let files = rows
+        .as_array()
+        .ok_or("diff records")?
+        .iter()
+        .skip(1)
+        .map(|row| (row["path"].as_str(), row["newContent"].as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        files,
+        [
+            (Some("new.txt"), Some("new\n")),
+            (Some("shared.txt"), Some("child\n"))
+        ]
+    );
+    assert_eq!(snapshot_tree_digests(child)?, before);
+    assert_eq!(fixture.read("shared.txt")?, "caller\n");
+    Ok(())
+}
+
 fn is_journal_segment(path: &Path) -> bool {
     path.parent() == Some(Path::new("journal"))
         && path
@@ -2358,6 +2388,46 @@ fn p4_spec_bfs_and_calibration() -> TestResult {
             Ok(_) => Ok(()),
         }
     });
+    Ok(())
+}
+
+#[test]
+fn p4_sidequest_oracle_interrupted_conflict_presentation_is_recoverable() -> TestResult {
+    let fixture = GoldenFixture::new(&[("path.txt", "base\n")])?;
+    fixture.sd_json(&["init"])?;
+    let started = fixture.sd_json(&["sidequest", "start", "checkpoint", "-s", "off"])?;
+    let child = Path::new(started[0]["path"].as_str().ok_or("child path")?);
+    let run = |args: &[&str]| -> TestResult<Value> {
+        let (code, out, err) =
+            crate::support::native_cli::run_in_process_cli(child, &fixture.home, args);
+        assert_eq!(code, 0, "{args:?}: {out}{err}");
+        Ok(serde_json::from_str::<Value>(&out)?["data"].clone())
+    };
+    fs::write(child.join("path.txt"), "local\n")?;
+    let original = run(&["submit", "-d", "local"])?[0]["commit"].clone();
+    fixture.write("path.txt", "upstream\n")?;
+    let upstream = fixture.sd_json(&["submit", "-d", "upstream"])?[0]["commit"].clone();
+    fixture.sd_json(&["sidequest", "refresh", "checkpoint"])?;
+    let paths = WorkspacePaths::new(fixture.root.join(".sd"));
+    let repo = Repository::open(child)?;
+    let wt = repo.path().file_name().ok_or("worktree")?;
+    let marker = paths.merge_transaction_path(wt);
+    let mut tx: Value = serde_json::from_slice(&fs::read(&marker)?)?;
+    assert_eq!(tx["replay"]["onto"], upstream);
+    assert_eq!(tx["currentCommit"], original);
+    // Simulate process exit between checkpointing the step and writing its conflicts.
+    tx["replay"]["phase"] = "presenting".into();
+    fs::write(&marker, serde_json::to_vec(&tx)?)?;
+    fs::remove_file(paths.conflicts_path(wt))?;
+    assert_eq!(run(&["continue"])?[0]["step"], 1);
+    let (code, error, _) = fixture.sd_raw(&["diff", "-s", "checkpoint"]);
+    assert_eq!(code, 1);
+    assert!(error.contains("paused"), "{error}");
+    run(&["abort"])?;
+    assert_eq!(fs::read_to_string(child.join("path.txt"))?, "local\n");
+    assert_eq!(repo.head()?.peel_to_commit()?.id().to_string(), original);
+    assert_eq!(fixture.read("path.txt")?, "upstream\n");
+    assert!(!marker.exists());
     Ok(())
 }
 

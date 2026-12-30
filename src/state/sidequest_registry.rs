@@ -43,10 +43,69 @@ impl std::fmt::Display for SidequestStoreError {
 
 impl std::error::Error for SidequestStoreError {}
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LandingPhase {
+    Prepared,
+    Landed,
+    Pruned,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LandingReceipt {
+    pub entry_id: String,
+    pub before: String,
+    pub after: String,
+    #[serde(default)]
+    pub finish_mode: crate::config::FinishMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_tip: Option<String>,
+    pub phase: LandingPhase,
+    pub bypassed: bool,
+}
+
+impl LandingReceipt {
+    pub(crate) fn mark_landed(&mut self) {
+        self.phase = LandingPhase::Landed;
+    }
+
+    pub(crate) fn mark_pruned(&mut self) {
+        self.phase = LandingPhase::Pruned;
+    }
+
+    pub(crate) fn source_tip(&self) -> &str {
+        self.child_tip.as_deref().unwrap_or(&self.after)
+    }
+
+    pub(crate) fn review(&self) -> serde_json::Value {
+        let range = format!("sd diff -r {} -t {}", self.before, self.after);
+        serde_json::json!({
+            "entryId":self.entry_id,"integrationMode":"rebase","before":self.before,
+            "after":self.after,"phase":self.phase,"finishMode":self.finish_mode,"childTip":self.source_tip(),
+            "reviewCommands":[range,format!("{range} | sd tdiff -i"),format!("{range} | sd vdiff -i")]
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SidequestEntry {
     #[serde(rename = "entryId", default, skip_serializing_if = "Option::is_none")]
     pub entry_id: Option<String>,
+    #[serde(
+        rename = "integrationMode",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub integration_mode: Option<crate::config::IntegrationMode>,
+    #[serde(
+        rename = "finishMode",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub finish_mode: Option<crate::config::FinishMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing: Option<LandingReceipt>,
     pub name: String,
     pub path: String,
     #[serde(rename = "wtName")]
@@ -80,6 +139,10 @@ pub struct SidequestEntry {
 }
 
 impl SidequestEntry {
+    pub(crate) fn mode(&self) -> crate::config::IntegrationMode {
+        self.integration_mode.unwrap_or_default()
+    }
+
     /// Returns true when two registry rows represent the same sidequest instance.
     /// Immutable `entry_id` prevents a stale `abandon`/`finish`/`reclaim` from
     /// modifying or deleting a newly created sidequest that reused the same name.
@@ -408,6 +471,9 @@ pub fn migrate_repo_sidequests(
             name.clone(),
             SidequestEntry {
                 entry_id: None,
+                integration_mode: None,
+                finish_mode: None,
+                landing: None,
                 name: entry.name,
                 path,
                 wt_name: entry.wt_name,
@@ -588,6 +654,9 @@ mod tests {
     fn sample(name: &str) -> SidequestEntry {
         SidequestEntry {
             entry_id: None,
+            integration_mode: None,
+            finish_mode: None,
+            landing: None,
             name: name.to_owned(),
             path: format!("C:/sq/{name}"),
             wt_name: name.to_owned(),

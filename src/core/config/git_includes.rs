@@ -701,6 +701,8 @@ pub(super) fn default_value(key: ConfigKey) -> Option<&'static str> {
         ConfigKey::CommitBlocked => Some("false"),
         ConfigKey::SidequestEnabled => Some("true"),
         ConfigKey::SidequestSetup => Some("auto"),
+        ConfigKey::SidequestIntegrationMode => Some("rebase"),
+        ConfigKey::SidequestFinishMode => Some("squash"),
         ConfigKey::SidequestFinishCheck => Some("off"),
         ConfigKey::JournalRingMaxBytes => Some("16777216"),
         ConfigKey::JournalSegmentMaxBytes => Some("4194304"),
@@ -785,6 +787,20 @@ pub(super) fn validate_config_file(config: &ConfigFile, path: &Path) -> Result<(
                 .sidequest
                 .as_ref()
                 .and_then(|value| value.setup.as_deref()),
+        ),
+        (
+            ConfigKey::SidequestIntegrationMode,
+            config
+                .sidequest
+                .as_ref()
+                .and_then(|value| value.integration_mode.as_deref()),
+        ),
+        (
+            ConfigKey::SidequestFinishMode,
+            config
+                .sidequest
+                .as_ref()
+                .and_then(|value| value.finish_mode.as_deref()),
         ),
         (
             ConfigKey::SidequestSparse,
@@ -885,6 +901,12 @@ pub(super) fn validate_config_file(config: &ConfigFile, path: &Path) -> Result<(
     ];
     for (key, value) in fields {
         if let Some(value) = value {
+            key.validate_sidequest_mode(value)
+                .map_err(|message| ConfigError::InvalidField {
+                    path: path.to_owned(),
+                    key: key.as_str(),
+                    message,
+                })?;
             if key == ConfigKey::DoctorIndexLockStaleHours {
                 parse_index_lock_stale_age(value).map_err(|message| ConfigError::InvalidField {
                     path: path.to_owned(),

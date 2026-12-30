@@ -66,8 +66,9 @@ The command/state matrix is:
 | `sd sync` pull step on the default branch | `"sync-step"` | Local branch tip | Remote branch tip | `"sync-step"` | Finalizes the paused sync step, then resumes only the declared sync step | Restores restoreData without publishing | Pull, second sync, merge, sidequest finish, submit |
 | `sd merge <stream>` | `"stream-merge"` | Current stream | Source stream | `"stream-merge"` | Finalizes the two-parent stream merge | Restores current stream worktree and clears transaction state | Pull, sync, second merge, sidequest finish, submit |
 | `sd pull` on a bound stream | `"branch-divergence"` | Current stream | Bound remote branch | `"branch-divergence"` | Finalizes the divergence merge and preserves stream binding ownership | Restores the stream worktree without changing the remote binding lease | Pull, sync, merge, sidequest finish, submit |
-| `sd sidequest refresh <name>` | `"sidequest-refresh"` | Sidequest stream | Origin line | `"sidequest-refresh"` | Updates the sidequest base and leaves the sidequest active | Restores the sidequest worktree and leaves origin untouched | Pull, sync, merge, finish, submit |
-| `sd sidequest finish <name>` | `"sidequest-finish"` | Origin line | Sidequest stream | `"sidequest-finish"` | Finalizes the finish merge and prunes only the leased sidequest | Restores origin and reactivates only that sidequest | Pull, sync, merge, refresh, submit |
+| `sd sidequest refresh <name>` (rebase) | `"sidequest-rebase"` | Replay tip | Child commit being replayed | `"sidequest-refresh"` | Resumes replay; another commit can conflict | Restores the original child before the new tip is published | Pull, sync, merge, finish, submit |
+| `sd sidequest refresh <name>` (merge) | `"sidequest-refresh"` | Sidequest stream | Origin line | `"sidequest-refresh"` | Updates the sidequest base and leaves the sidequest active | Restores the sidequest worktree and leaves origin untouched | Pull, sync, merge, finish, submit |
+| `sd sidequest finish <name>` (merge) | `"sidequest-finish"` | Origin line | Sidequest stream | `"sidequest-finish"` | Finalizes the finish merge and prunes only the leased sidequest | Restores origin and reactivates only that sidequest | Pull, sync, merge, refresh, submit |
 | Pending-work carry during rebase or refresh | `"carry"` | Rebasing or refreshed worktree | Pending edits being carried | `"carry"` | Keeps carried conflicts in the same resolve loop until resolved, then resumes the originating finalizer | Restores restoreData and does not drop pending edits silently | Pull, sync, merge, sidequest finish, submit |
 
 ### PR-target branch-divergence transactions
@@ -169,19 +170,19 @@ transaction.
 | --- | --- | --- | --- |
 | `sd merge <stream>` | The current stream | The source stream | Finalizes a 2-parent stream merge |
 | `sd pull` on a bound stream | The current stream | The remote branch | Finalizes the recorded merge |
-| `sd sidequest refresh <name>` | The sidequest | The origin line | Updates the sidequest base and leaves it active |
-| `sd sidequest finish <name>` | The origin line | The sidequest | Finalizes finish and prunes the sidequest |
+| `sd sidequest refresh <name>` (rebase) | The replay tip | The next sidequest commit | Replays the remaining commits |
+| `sd sidequest refresh <name>` (merge) | The sidequest | The origin line | Updates the sidequest base and leaves it active |
+| `sd sidequest finish <name>` (merge) | The origin line | The sidequest | Finalizes finish and prunes the sidequest |
 
 The normal sidequest path is refresh-first, so user-facing content conflicts
 should be absorbed inside `sd sidequest refresh`, not during finish.
 
 Before a sidequest finish, preview the fold with `sd sidequest finish <name> -n`.
-That preview exposes the stream preview commands so you can confirm what would be
-folded back before you land it. After a successful finish, inspect the resulting
-merge commit with `sd sidequest inspect <mergeCommit>` or review it with
-`sd diff -c <mergeCommit>` / `sd vdiff -c <mergeCommit>`. The finish receipt is
-how you recover the merge commit, and after finish that merge commit is the single
-source of truth.
+Rebase refresh keeps each commit separate. Finish then combines the changes
+into one commit by default for new local sidequests, or keeps each commit with
+`-F preserve`. Neither path starts a merge transaction. Inspect the result with
+`sd sidequest inspect <name>` and review `sd diff -r <before> -t <after>` from
+the receipt. In merge mode, review `sd diff -c <mergeCommit>` instead.
 
 Applying a merge no longer leaves empty directories behind after deletions. The
 merge application prunes the directories its own deletions emptied, so the
@@ -278,7 +279,7 @@ sidequest active. Return to the origin worktree and run:
 sd sidequest finish <name>
 ```
 
-For sidequest finish, continue finalizes the merge and then runs the sidequest
+For merge-mode sidequest finish, continue finalizes the merge and then runs the sidequest
 prune path, including the source lease.
 
 ## Abort
@@ -293,7 +294,7 @@ current side, clears conflict records, and removes the merge transaction.
 For sidequest refresh, run abort from the sidequest worktree. The origin remains
 untouched and the sidequest stays active.
 
-For sidequest finish, abort restores the origin and reactivates only the
+For merge-mode sidequest finish, abort restores the origin and reactivates only the
 sidequest tied to that finish transaction.
 
 ## Rerere cache

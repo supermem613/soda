@@ -8,8 +8,20 @@ use sha2::{Digest, Sha256};
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum SourceIdentity {
     WorkingSet,
+    Sidequest { name: String },
     History { oid: String },
     Unspecified,
+}
+
+impl SourceIdentity {
+    pub fn from_catalogue_id(id: &str) -> Self {
+        match id.strip_prefix("sidequest:") {
+            Some(name) => Self::Sidequest {
+                name: name.to_owned(),
+            },
+            None => Self::History { oid: id.to_owned() },
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

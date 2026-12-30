@@ -170,14 +170,18 @@ fn sidequest_start_concurrent_same_name_reserves_once_and_assigns_entry_id() {
     );
 }
 
-#[test]
-fn sidequest_reclaim_named_removes_finish_husk_and_skips_active_or_foreign() {
-    let fixture = SidequestFixture::new("named-husk");
-
-    // Start and finish-from-inside to leave a genuine hollowed finish husk (.git only).
+fn finish_from_inside(fixture: &SidequestFixture, mode: &str) -> (PathBuf, Value) {
     let (code, started) = fixture.cli_json(
         &fixture.repo_a,
-        &["sidequest", "start", "husk-sq", "-s", "off"],
+        &[
+            "-g",
+            &format!("sidequest.integrationMode={mode}"),
+            "sidequest",
+            "start",
+            "husk-sq",
+            "-s",
+            "off",
+        ],
     );
     assert_eq!(code, 0, "start husk-sq: {started}");
     let husk_path = PathBuf::from(
@@ -204,6 +208,35 @@ fn sidequest_reclaim_named_removes_finish_husk_and_skips_active_or_foreign() {
         husk_path.exists() && husk_path.join(".git").is_file(),
         "finish-from-inside must leave a hollowed .git husk"
     );
+    (husk_path, finished)
+}
+
+#[test]
+fn sidequest_reclaim_keeps_the_landed_range_after_removing_a_rebase_husk() {
+    let fixture = SidequestFixture::new("rebase-husk");
+    let (husk_path, finished) = finish_from_inside(&fixture, "rebase");
+    let (code, reclaimed) = fixture.cli_json(&fixture.repo_a, &["sidequest", "reclaim", "husk-sq"]);
+    assert_eq!(code, 0, "{reclaimed}");
+    assert_eq!(reclaimed["data"][0]["status"], "removed");
+    assert!(!husk_path.exists());
+
+    let (code, review) = fixture.cli_json(&fixture.repo_a, &["sidequest", "review", "husk-sq"]);
+    assert_eq!(code, 0, "{review}");
+    let row = &review["data"][0];
+    assert_eq!(row["status"], "finished");
+    assert_eq!(row["phase"], "pruned");
+    assert_eq!(row["before"], finished[0]["receipt"]["before"]);
+    assert_eq!(row["after"], finished[0]["commit"]);
+    assert_eq!(
+        row["reviewCommands"],
+        finished[0]["receipt"]["reviewCommands"]
+    );
+}
+
+#[test]
+fn sidequest_reclaim_named_removes_finish_husk_and_skips_active_or_foreign() {
+    let fixture = SidequestFixture::new("named-husk");
+    let (husk_path, _) = finish_from_inside(&fixture, "merge");
 
     // Start an active sidequest in repo A and an orphaned sidequest in repo B.
     let (code, active_started) = fixture.cli_json(

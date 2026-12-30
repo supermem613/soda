@@ -329,6 +329,35 @@ fn render_stream_diff(
 ) -> Result<Value, DiffError> {
     let discovered = GitRepository::discover(requested_root)
         .map_err(|error| DiffError::Failed(error.to_string()))?;
+    if let Some(entry) = crate::dpk_sidequest::review_source(requested_root, stream)
+        .map_err(|error| DiffError::Invalid(error.to_string()))?
+    {
+        let mut records = crate::dpk_sidequest::review_payload(requested_root, &entry)
+            .map_err(|error| DiffError::Invalid(error.to_string()))?;
+        if !selectors.is_empty() {
+            let paths: Vec<_> = records
+                .iter()
+                .filter_map(|row| row["path"].as_str().map(str::to_owned))
+                .collect();
+            let patterns = selectors
+                .iter()
+                .map(|raw| range_selector_pattern(raw, &discovered, requested_root, &paths, &[]))
+                .collect::<Result<Vec<_>, _>>()?;
+            records.retain(|row| {
+                row["path"].as_str().is_none_or(|path| {
+                    patterns
+                        .iter()
+                        .any(|pattern| crate::files::glob_match(pattern, path))
+                })
+            });
+        }
+        let value = Value::Array(records);
+        return Ok(if projection == DiffProjection::Full {
+            value
+        } else {
+            project_dpk_records(&value, projection)
+        });
+    }
     let home_dir =
         crate::config::platform_home_dir().map_err(|error| DiffError::Failed(error.to_string()))?;
     let range =

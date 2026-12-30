@@ -55,6 +55,9 @@ impl Fixture {
         let name = "alpha".to_owned();
         let entry = SidequestEntry {
             entry_id: None,
+            integration_mode: None,
+            finish_mode: None,
+            landing: None,
             name: name.clone(),
             path: sidequest.to_string_lossy().into_owned(),
             wt_name: name.clone(),

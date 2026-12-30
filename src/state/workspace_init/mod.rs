@@ -593,6 +593,16 @@ pub fn cli_workspace(
 pub(crate) fn readonly_workspace(
     repo_root: impl AsRef<Path>,
 ) -> Result<WorkspaceContext, WorkspaceInitError> {
+    let context = review_workspace(repo_root)?;
+    reject_unfinished_restore(recover_workspace_transactions(&context.store)?)?;
+    reject_incomplete_transactions(&context)?;
+    Ok(context)
+}
+
+// Listing review sources must not settle transactions or write to the caller.
+pub(crate) fn review_workspace(
+    repo_root: impl AsRef<Path>,
+) -> Result<WorkspaceContext, WorkspaceInitError> {
     let repository = GitRepository::discover(repo_root).map_err(WorkspaceInitError::Discovery)?;
     let repo_root = repository.info().worktree.clone().ok_or_else(|| {
         WorkspaceInitError::Discovery(GitRepositoryError::InvalidInput(GitErrorDetails {
@@ -605,16 +615,13 @@ pub(crate) fn readonly_workspace(
     let worktree = worktree_name(&repository)?;
     let store = WorkspaceStore::new(paths, &worktree).with_repository(&repo_root);
     let profile_dir = read_optional_profile_dir(store.workspace_root());
-    reject_unfinished_restore(recover_workspace_transactions(&store)?)?;
-    let context = WorkspaceContext {
+    Ok(WorkspaceContext {
         repository,
         repo_root,
         store,
         worktree,
         profile_dir,
-    };
-    reject_incomplete_transactions(&context)?;
-    Ok(context)
+    })
 }
 
 pub fn cli_workspace_for_transaction_recovery(

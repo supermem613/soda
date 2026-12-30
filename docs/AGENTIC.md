@@ -189,12 +189,13 @@ cd "$(sd sidequest path feature-x | jq -r .data[0].path)"
 # Fold back, refresh-first. Run finish from the ORIGIN worktree.
 cd <origin-repo>
 sd sidequest finish feature-x -n   # preview; also tells you if it is stale
-sd sidequest finish feature-x             # 2-parent local merge commit, then prunes it
-sd sidequest finish feature-x -d "feature-x: ship the parser"  # write a real subject and body
+sd sidequest finish feature-x -d "feature-x: ship the parser"  # one squash commit by default
 ```
 
-Pass `-d` so the merge commit lands with a subject describing the
-change instead of the generated one. A batch finish refuses it.
+New local sidequests rebase on refresh and squash on finish. To keep the
+individual rebased commits, use `sd sidequest finish feature-x -F preserve`
+instead. Check the saved modes with `sd sidequest status feature-x`. Use `-d`
+only for a single squash or merge. A batch uses each saved mode.
 
 Once a sidequest is published, `sd sidequest finish <name>` refuses it. The
 terminal choices are `sd sidequest close <name>` after review or

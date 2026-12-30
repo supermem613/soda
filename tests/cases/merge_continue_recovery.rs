@@ -160,6 +160,7 @@ impl Fixture {
             touched_paths: result.touched_paths,
             created_at: TEST_TIMESTAMP.to_owned(),
             sidequest_name: None,
+            replay: None,
         };
         sidecar::write_json_atomic(&fixture.paths.merge_transaction_path("main"), &transaction)?;
         conflicts::write_conflict_store(&fixture.paths.conflicts_path("main"), Vec::new())?;

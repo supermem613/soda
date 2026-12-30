@@ -24,6 +24,8 @@ use crate::workspace::DEFAULT_CHANGELIST;
 use crate::workspace_init::WorkspaceContext;
 use crate::workspace_paths::WorkspacePaths;
 
+pub(crate) mod rebase;
+
 #[derive(Debug)]
 pub enum MergeError {
     Invalid(String),
@@ -510,6 +512,7 @@ pub fn record_sidequest_refresh(input: SidequestRefreshInput<'_>) -> Result<(), 
     conflicts::write_conflict_store(&paths.conflicts_path(&context.worktree), records)
         .map_err(|error| MergeError::Failed(error.to_string()))?;
     let transaction = MergeTransaction {
+        replay: None,
         version: MERGE_TRANSACTION_VERSION,
         id: Uuid::new_v4().to_string(),
         origin: "sidequest-refresh".to_owned(),
@@ -769,6 +772,7 @@ fn start_locked(
         touched_paths: result.touched_paths.clone(),
         created_at: timestamp.clone(),
         sidequest_name: None,
+        replay: None,
     };
 
     let cache = resolution_cache::read_workspace_resolution_cache(&paths)
@@ -897,6 +901,9 @@ fn continue_merge_locked(
                 "active merge transaction changed; refresh and retry".to_owned(),
             ));
         }
+    }
+    if transaction.replay.is_some() {
+        return rebase::resume(context, transaction, false);
     }
     let conflict_path = paths.conflicts_path(&context.worktree);
     let (store, existed) = conflicts::read_conflict_store(&conflict_path)
@@ -1122,6 +1129,9 @@ fn abort_merge_locked(
                 "active merge transaction changed; refresh and retry".to_owned(),
             ));
         }
+    }
+    if transaction.replay.is_some() {
+        return rebase::resume(context, transaction, true);
     }
     let conflict_path = paths.conflicts_path(&context.worktree);
     let (store, existed) = conflicts::read_conflict_store(&conflict_path)

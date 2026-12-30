@@ -57,13 +57,7 @@ pub fn native_requires_windows(_context: &str) -> bool {
 
 #[cfg(windows)]
 fn windows_source_identity(identity: &WindowsSourceIdentity) -> NativeSourceIdentity {
-    match identity {
-        WindowsSourceIdentity::WorkingSet => NativeSourceIdentity::WorkingSet,
-        WindowsSourceIdentity::History { oid } => {
-            NativeSourceIdentity::History { oid: oid.clone() }
-        }
-        WindowsSourceIdentity::Unspecified => NativeSourceIdentity::Unspecified,
-    }
+    identity.clone()
 }
 
 #[cfg(windows)]
@@ -308,6 +302,17 @@ fn spawn_native_source_runtime_with_diagnostics(
                                 Ok(_) => {}
                                 Err(error) => return Err(error.to_string()),
                             }
+                        }
+                    }
+                    SourceLiveCommand::RequestSidequest { name, source_identity, binding_revision, inventory_revision, generation } => {
+                        if session.source_owner_matches(&source_identity, binding_revision, inventory_revision)
+                            && generation > session.snapshot().generation {
+                            let result = session.select_sidequest_source(&name);
+                            let mut adopt = native_source_adopt(&mut session)?;
+                            if let Err(error) = result {
+                                adopt.adopt.error = Some(error.to_string());
+                            }
+                            pending.lock().map_err(|_| "native adopt queue is poisoned".to_owned())?.push_back(adopt);
                         }
                     }
                     SourceLiveCommand::RequestHistory {

@@ -245,24 +245,63 @@ fn run_with_check(
     before_publish: impl FnOnce() -> Result<()>,
 ) -> Result<Value> {
     let caller = readonly_workspace(caller_root).map_err(failed)?;
-    let profile = resolve_profile(&caller, || {
+    let profile = caller_profile(&caller)?;
+    let entry = selected_entry(&caller, selector, &profile)?;
+    with_registered_child(
+        &caller,
+        &entry,
+        |path| readonly_workspace(path),
+        |context| {
+            let output = output_path(caller_root, output, context)?;
+            export(
+                context,
+                caller_root,
+                &output,
+                &Source::Sidequest(&entry),
+                &profile.join("sidequests.json"),
+                || {
+                    before_publish()?;
+                    if selected_entry(&caller, selector, &profile)? != entry {
+                        return Err(invalid(
+                            "sidequest changed during capture; no backup was published",
+                        ));
+                    }
+                    Ok(())
+                },
+            )
+        },
+    )
+}
+
+fn caller_profile(caller: &WorkspaceContext) -> Result<PathBuf> {
+    resolve_profile(caller, || {
         crate::config::platform_home_dir()
             .map(|home| crate::sidequest_registry::profile_dir(&home))
             .map_err(failed)
-    })?;
-    let entry = selected_entry(&caller, selector, &profile)?;
+    })
+}
+
+fn with_registered_child<T>(
+    caller: &WorkspaceContext,
+    entry: &SidequestEntry,
+    open: impl Fn(
+        &Path,
+    )
+        -> std::result::Result<WorkspaceContext, crate::workspace_init::WorkspaceInitError>,
+    read: impl FnOnce(&WorkspaceContext) -> Result<T>,
+) -> Result<T> {
     let owned_context;
     let context = if same_path(&caller.repo_root, Path::new(&entry.path)).unwrap_or(false) {
-        &caller
+        caller
     } else {
-        owned_context = readonly_workspace(&entry.path).map_err(failed)?;
+        owned_context = open(Path::new(&entry.path)).map_err(failed)?;
         &owned_context
     };
     let owned_origin;
     let origin = if same_path(&caller.repo_root, Path::new(&entry.repo_root)).unwrap_or(false) {
-        &caller
+        caller
     } else {
-        owned_origin = readonly_workspace(&entry.repo_root).map_err(failed)?;
+        owned_origin = open(Path::new(&entry.repo_root)).map_err(failed)?;
         &owned_origin
     };
     let identity = repo_identity_for_repository(&context.repository).map_err(failed)?;
@@ -297,24 +336,11 @@ fn run_with_check(
             "sidequest path does not match its Git worktree registration",
         ));
     }
-    let output = output_path(caller_root, output, context)?;
-    export(
-        context,
-        caller_root,
-        &output,
-        &Source::Sidequest(&entry),
-        &profile.join("sidequests.json"),
-        || {
-            before_publish()?;
-            if selected_entry(&caller, selector, &profile)? != entry {
-                return Err(invalid(
-                    "sidequest changed during capture; no backup was published",
-                ));
-            }
-            Ok(())
-        },
-    )
+    read(context)
 }
+
+mod review;
+pub(crate) use review::{review_entries, review_payload, review_source};
 
 fn export(
     context: &WorkspaceContext,

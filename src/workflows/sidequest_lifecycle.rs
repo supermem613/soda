@@ -345,6 +345,13 @@ enum VerifiedOrphan {
     Worktree(GitRepository),
 }
 
+pub(crate) fn is_finish_husk(entry: &SidequestEntry, path: &Path) -> bool {
+    matches!(
+        verify_orphan_directory(entry, path),
+        Ok(VerifiedOrphan::FinishHusk(_))
+    )
+}
+
 fn verify_orphan_directory(entry: &SidequestEntry, path: &Path) -> Result<VerifiedOrphan, String> {
     let read_dir = fs::read_dir(path).map_err(|error| {
         format!(
@@ -493,12 +500,17 @@ fn remove_orphan_registry_entry(
     expected: &SidequestEntry,
 ) -> Result<(), SidequestLifecycleError> {
     mutate_global_sidequests(home_dir, |registry| {
-        if registry
+        if let Some(current) = registry
             .sidequests
-            .get(&expected.name)
-            .is_some_and(|current| current.same_instance(expected) && current.state == "orphaned")
+            .get_mut(&expected.name)
+            .filter(|current| current.same_instance(expected) && current.state == "orphaned")
         {
-            registry.sidequests.remove(&expected.name);
+            if let Some(receipt) = &mut current.landing {
+                receipt.mark_pruned();
+                current.state = "finished".to_owned();
+            } else {
+                registry.sidequests.remove(&expected.name);
+            }
         }
     })?;
     Ok(())
@@ -989,6 +1001,9 @@ mod tests {
     fn entry(name: &str, path: &Path, state: &str) -> SidequestEntry {
         SidequestEntry {
             entry_id: Some(format!("entry-{name}")),
+            integration_mode: None,
+            finish_mode: None,
+            landing: None,
             name: name.to_owned(),
             path: path.to_string_lossy().into_owned(),
             wt_name: name.to_owned(),

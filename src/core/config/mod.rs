@@ -34,6 +34,8 @@ pub enum ConfigKey {
     SidequestEnabled,
     SidequestRoot,
     SidequestSetup,
+    SidequestIntegrationMode,
+    SidequestFinishMode,
     SidequestSparse,
     SidequestFinishCheck,
     JournalRingMaxBytes,
@@ -50,7 +52,7 @@ pub enum ConfigKey {
 }
 
 impl ConfigKey {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 23] = [
         Self::UserName,
         Self::UserEmail,
         Self::PackClient,
@@ -59,6 +61,8 @@ impl ConfigKey {
         Self::SidequestEnabled,
         Self::SidequestRoot,
         Self::SidequestSetup,
+        Self::SidequestIntegrationMode,
+        Self::SidequestFinishMode,
         Self::SidequestSparse,
         Self::SidequestFinishCheck,
         Self::JournalRingMaxBytes,
@@ -84,6 +88,8 @@ impl ConfigKey {
             Self::SidequestEnabled => "sidequest.enabled",
             Self::SidequestRoot => "sidequest.root",
             Self::SidequestSetup => "sidequest.setup",
+            Self::SidequestIntegrationMode => "sidequest.integrationMode",
+            Self::SidequestFinishMode => "sidequest.finishMode",
             Self::SidequestSparse => "sidequest.sparse",
             Self::SidequestFinishCheck => "sidequest.finishCheck",
             Self::JournalRingMaxBytes => "journal.ringMaxBytes",
@@ -367,6 +373,61 @@ pub struct CommitConfig {
     pub blocked: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IntegrationMode {
+    Rebase,
+    // A registry entry written before mode selection always used merge.
+    #[default]
+    Merge,
+}
+
+impl IntegrationMode {
+    pub(crate) fn parse(value: &str) -> Result<Self, &'static str> {
+        match value {
+            "rebase" => Ok(Self::Rebase),
+            "merge" => Ok(Self::Merge),
+            _ => Err("must be rebase or merge."),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FinishMode {
+    Squash,
+    // Old rebase entries and receipts predate the configurable start default.
+    #[default]
+    Preserve,
+}
+
+impl FinishMode {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Squash => "squash",
+            Self::Preserve => "preserve",
+        }
+    }
+
+    pub(crate) fn parse(value: &str) -> Result<Self, &'static str> {
+        match value {
+            "squash" => Ok(Self::Squash),
+            "preserve" => Ok(Self::Preserve),
+            _ => Err("must be squash or preserve."),
+        }
+    }
+}
+
+impl ConfigKey {
+    fn validate_sidequest_mode(self, value: &str) -> Result<(), &'static str> {
+        match self {
+            Self::SidequestIntegrationMode => IntegrationMode::parse(value).map(|_| ()),
+            Self::SidequestFinishMode => FinishMode::parse(value).map(|_| ()),
+            _ => Ok(()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SidequestConfig {
@@ -376,6 +437,18 @@ pub struct SidequestConfig {
     pub root: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<String>,
+    #[serde(
+        default,
+        rename = "integrationMode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub integration_mode: Option<String>,
+    #[serde(
+        default,
+        rename = "finishMode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub finish_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sparse: Option<String>,
     #[serde(
@@ -490,6 +563,10 @@ impl ConfigFile {
             ConfigKey::SidequestEnabled => self.sidequest.as_ref()?.enabled.as_deref(),
             ConfigKey::SidequestRoot => self.sidequest.as_ref()?.root.as_deref(),
             ConfigKey::SidequestSetup => self.sidequest.as_ref()?.setup.as_deref(),
+            ConfigKey::SidequestIntegrationMode => {
+                self.sidequest.as_ref()?.integration_mode.as_deref()
+            }
+            ConfigKey::SidequestFinishMode => self.sidequest.as_ref()?.finish_mode.as_deref(),
             ConfigKey::SidequestSparse => self.sidequest.as_ref()?.sparse.as_deref(),
             ConfigKey::SidequestFinishCheck => self.sidequest.as_ref()?.finish_check.as_deref(),
             ConfigKey::JournalRingMaxBytes => self.journal.as_ref()?.ring_max_bytes.as_deref(),
@@ -544,6 +621,8 @@ impl SidequestConfig {
         self.enabled.is_none()
             && self.root.is_none()
             && self.setup.is_none()
+            && self.integration_mode.is_none()
+            && self.finish_mode.is_none()
             && self.sparse.is_none()
             && self.finish_check.is_none()
     }
@@ -674,6 +753,8 @@ pub fn parse_cli_override(pair: &str, target: &mut CliConfigOverrides) -> Result
 }
 
 fn validate_cli_override_value(key: ConfigKey, value: &str) -> Result<(), String> {
+    key.validate_sidequest_mode(value)
+        .map_err(|message| format!("config key {key} {message}"))?;
     if key == ConfigKey::DoctorIndexLockStaleHours {
         parse_index_lock_stale_age(value)
             .map_err(|message| format!("config key {key} {message}"))?;

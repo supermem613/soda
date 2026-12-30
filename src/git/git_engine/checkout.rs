@@ -570,6 +570,32 @@ impl GitRepository {
         Ok(())
     }
 
+    pub(crate) fn replay_source(&self, id: Oid) -> Result<GitCommit, GitRepositoryError> {
+        let commit = self.commit_start(id)?;
+        let header = commit.raw_header_bytes();
+        if header
+            .split(|byte| *byte == b'\n')
+            .any(|line| line.starts_with(b"gpgsig ") || line.starts_with(b"gpgsig-sha256 "))
+        {
+            return Err(index_input_error(&format!(
+                "cannot rebase signed commit {id}"
+            )));
+        }
+        commit_value(&commit)
+    }
+
+    pub(crate) fn replay_resolution_tree(
+        &self,
+        tree: Oid,
+        paths: &[String],
+    ) -> Result<Oid, GitRepositoryError> {
+        // Intermediate commits must not publish an index ahead of the original child HEAD.
+        self.with_discarded_index(|| {
+            self.stage_resolved_paths(paths)?;
+            self.write_tree_with_index_paths(tree, paths)
+        })
+    }
+
     pub fn rebase_onto(
         &self,
         new_base: Oid,
@@ -1574,7 +1600,32 @@ impl GitRepository {
         target: Oid,
         attached: bool,
     ) -> Result<(), GitRepositoryError> {
-        self.checkout_reference_at(reference_name, Some(expected), expected, target, attached)
+        self.checkout_reference_at(
+            reference_name,
+            Some(expected),
+            expected,
+            target,
+            attached,
+            None,
+        )
+    }
+
+    pub(crate) fn checkout_sidequest_cas(
+        &self,
+        origin_ref: &str,
+        expected: Oid,
+        stream_ref: &str,
+        stream_tip: Oid,
+        target: Oid,
+    ) -> Result<(), GitRepositoryError> {
+        self.checkout_reference_at(
+            origin_ref,
+            Some(expected),
+            expected,
+            target,
+            origin_ref.starts_with("refs/heads/"),
+            Some((stream_ref, stream_tip)),
+        )
     }
 
     pub(crate) fn checkout_reference_at(
@@ -1584,12 +1635,30 @@ impl GitRepository {
         expected_head: Oid,
         target: Oid,
         attached: bool,
+        source_ref: Option<(&str, Oid)>,
     ) -> Result<(), GitRepositoryError> {
         // Lock references before index.lock (RepoRef < GitIndex) so refs never
         // advance before index publication succeeds.
         let mut transaction = OwnedReferenceTransaction::new(self)?;
         transaction.lock_ref("HEAD", GitRepositoryError::Head)?;
         transaction.lock_ref(reference_name, GitRepositoryError::Reference)?;
+        if let Some((source, source_tip)) = source_ref {
+            transaction.lock_ref(source, GitRepositoryError::Reference)?;
+            let head = self
+                ._repository
+                .find_reference("HEAD")
+                .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+            if self.resolve_reference_oid(source)? != source_tip
+                || head
+                    .symbolic_target()
+                    .map_err(|error| GitRepositoryError::Head(error_details(error)))?
+                    != attached.then_some(reference_name)
+            {
+                return Err(index_input_error(
+                    "sidequest or origin checkout changed before finish",
+                ));
+            }
+        }
         let actual = match self._repository.find_reference(reference_name) {
             Ok(reference) => Some(reference.target().ok_or_else(|| {
                 GitRepositoryError::Reference(GitErrorDetails {
@@ -1609,6 +1678,9 @@ impl GitRepository {
             }));
         }
 
+        if source_ref.is_some() && target == expected_head {
+            return self.ensure_clean_worktree_for_checkout(target);
+        }
         let mut materialized_worktree = false;
         let index_publish = self.with_index_transaction(|| {
             // WHY: Validates clean-filter admission and dirty worktree state in one pass.

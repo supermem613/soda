@@ -73,18 +73,23 @@ The same file, verification and restore limits as for sidequest backups apply.
 ## Sidequest net-change backups
 
 `sd pack -s <name> -o <external-file.dpk>` exports one DPK for a registered active
-sidequest. Run it from the origin or another worktree of the same repository.
-Inside the child, `-s .` selects the current registered sidequest. This mode
-cannot be combined with a changelist operand, `-p`, `-i`, or `-v`.
+local sidequest. Run it from the origin or another worktree of the same repository.
+Inside the child, `-s .` selects the current registered sidequest.
+`sd diff -s <name>`, `sd tdiff -s <name>`, and `sd vdiff -s <name>` use the
+same net payload read-only. Do not combine `sd pack -s` with a changelist
+operand, `-p`, `-i`, or `-v`.
 The recorded profile directory is authoritative. If it is absent, export uses
 the standard user profile without changing workspace configuration.
 
-The export compares the merge base of the recorded origin ref and sidequest
-HEAD with the final source state. The recorded creation base must still be an
-ancestor of both tips. Missing refs, unrelated or ambiguous history, stale registration,
+The export compares the unique merge base of the immediate local origin ref
+and sidequest HEAD with the final state in the child. It does not fetch.
+The recorded base must still be an ancestor of both tips. Missing refs,
+missing or mismatched worktree registration, inactive/unknown sidequests,
+paused refresh transactions, unrelated or ambiguous history, stale registration,
 unfinished operations, and conflicts fail without a fallback to another HEAD.
-Submitted changes, every pending changelist, and raw nonignored edits contribute
-to one final endpoint per path. Net reversions disappear. Base and final presence
+Submitted changes, every pending changelist, and all nonignored untracked and
+raw working edits contribute to one final endpoint per path. Ignored files do
+not participate. Net reversions disappear. Base and final presence
 determine add, edit, or delete, regardless of a pending file's HEAD-relative action.
 Original facets use base-tree attributes. Changed facets retain exact raw bytes.
 Base checkout conversion preserves stored CRLF and automatic binary content,

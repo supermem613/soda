@@ -805,7 +805,16 @@ mod p5 {
     fn p5_sidequest_finish_keeps_a_nested_repository_in_the_origin() -> TestResult {
         for (path, allowed) in [("side.txt", true), ("nested/own.txt", false)] {
             let fixture = OracleFixture::new("p5-finish-nested")?;
-            let started = run_ok(&fixture, &["sidequest", "start", "side"])?;
+            let started = run_ok(
+                &fixture,
+                &[
+                    "-g",
+                    "sidequest.integrationMode=merge",
+                    "sidequest",
+                    "start",
+                    "side",
+                ],
+            )?;
             let side = started["data"][0]["path"]
                 .as_str()
                 .ok_or_else(|| format!("sidequest path: {started}"))?;
@@ -825,6 +834,45 @@ mod p5 {
                 run_refused(&fixture, &finish, "nested/");
             }
             require_nested_repository(&fixture.root, path)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn p5_sidequest_oracle_local_finish_does_not_publish() -> TestResult {
+        for preserve in [false, true] {
+            let fixture = OracleFixture::new("p5-local-finish")?;
+            let remote = Repository::open_bare(&fixture.origin)?;
+            let before = remote.refname_to_id("refs/heads/main")?;
+            let repo = Repository::open(&fixture.root)?;
+            let base = repo.head()?.peel_to_commit()?.id();
+            let started = run_ok(&fixture, &["sidequest", "start", "linear", "-s", "off"])?;
+            let side = Path::new(
+                started["data"][0]["path"]
+                    .as_str()
+                    .ok_or("sidequest path")?,
+            );
+            fs::write(side.join("local.txt"), "local\n")?;
+            let (code, out, err) =
+                run_in_process_cli(side, &fixture.home, ["submit", "-d", "local"]);
+            assert_eq!(code, 0, "{out}{err}");
+            let expected = Repository::open(side)?.head()?.peel_to_commit()?.id();
+            assert_ne!(expected, before);
+            let mut args = vec!["sidequest", "finish", "linear"];
+            if preserve {
+                args.extend(["-F", "preserve"]);
+            }
+            run_ok(&fixture, &args)?;
+            let landed = repo.head()?.peel_to_commit()?;
+            assert_eq!(landed.tree_id(), repo.find_commit(expected)?.tree_id());
+            if preserve {
+                assert_eq!(landed.id(), expected);
+            } else {
+                assert_eq!(landed.parent_count(), 1);
+                assert_eq!(landed.parent_id(0)?, base);
+                assert_ne!(landed.id(), expected);
+            }
+            assert_eq!(remote.refname_to_id("refs/heads/main")?, before);
         }
         Ok(())
     }
@@ -2192,6 +2240,44 @@ mod p6 {
             }
             Ok(())
         }
+    }
+
+    #[test]
+    fn p6_sidequest_oracle_merge_review_matches_the_saved_payload() -> TestResult {
+        let fixture = OracleFixture::new("p6-sidequest-review")?;
+        let run = |args: &[&str]| -> TestResult<Value> {
+            let (code, out, err) = fixture.raw(args);
+            assert_eq!(code, 0, "{args:?}: {out}{err}");
+            Ok(serde_json::from_str::<Value>(&out)?["data"].clone())
+        };
+        let start = run(&[
+            "-g",
+            "sidequest.integrationMode=merge",
+            "sidequest",
+            "start",
+            "saved",
+            "-s",
+            "off",
+        ])?;
+        let child = Path::new(start[0]["path"].as_str().ok_or("child path")?);
+        fs::write(child.join("tracked.txt"), b"child\n")?;
+        fs::write(fixture.root.join("tracked.txt"), b"caller\n")?;
+        let live = run(&["diff", "-s", "saved", "-v", "full"])?;
+        let archive = fixture.base.join("saved.dpk");
+        let path = archive.to_str().ok_or("archive path")?;
+        run(&["pack", "-s", "saved", "-o", path])?;
+        let saved = run(&["diff", "-p", path, "-v", "full"])?;
+        let manifest = read_archive(&archive)?.manifest;
+        assert_eq!(live[0]["base"], manifest.provenance["sourceBase"]);
+        assert!(matches!(manifest.records.as_slice(), [record]
+            if record.orig.as_deref() == Some(b"base\n") && record.changed.as_deref() == Some(b"child\n")));
+        assert_eq!(live[1]["oldContent"], "base\n");
+        assert_eq!(live[1]["newContent"], "child\n");
+        for field in ["path", "action", "diff"] {
+            assert_eq!(live[1][field], saved[1][field], "{field}");
+        }
+        assert_eq!(fs::read(fixture.root.join("tracked.txt"))?, b"caller\n");
+        Ok(())
     }
 
     #[test]
@@ -3700,6 +3786,22 @@ mod p8 {
             &["sidequest", "start", "child", "-l", children, "-s", "off"],
         )?;
         let child = Path::new(started[0]["path"].as_str().ok_or("path")?).to_path_buf();
+        assert_eq!(started[0]["integrationMode"], "rebase");
+        assert_eq!(started[0]["finishMode"], "squash");
+        let status = run(
+            &fixture.root,
+            &[
+                "-g",
+                "sidequest.integrationMode=merge",
+                "-g",
+                "sidequest.finishMode=preserve",
+                "sidequest",
+                "status",
+                "child",
+            ],
+        )?;
+        assert_eq!(status[0]["integrationMode"], started[0]["integrationMode"]);
+        assert_eq!(status[0]["finishMode"], "squash");
         assert_eq!(fields()?.0, 0);
 
         submit(&fixture.root, "origin one\n")?;
@@ -4176,6 +4278,8 @@ mod p8 {
         let fixture = OracleFixture::new("p8-finish-recovery")?;
         let children = fixture.base.join("sidequests");
         let (code, stdout, stderr) = fixture.raw(&[
+            "-g",
+            "sidequest.integrationMode=merge",
             "sidequest",
             "start",
             "guarded-finish",

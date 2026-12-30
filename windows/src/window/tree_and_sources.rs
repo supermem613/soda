@@ -1004,6 +1004,12 @@ impl State {
                         "Working set",
                     ));
                 }
+                SourceIdentity::Sidequest { name } => {
+                    picker_entries.push(soda_ui_contract::NativeSourceEntry::new(
+                        format!("sidequest:{name}"),
+                        &labels[idx],
+                    ));
+                }
                 SourceIdentity::History { oid } => {
                     if let Some(found) = source.sources.iter().find(|s| s.id == *oid) {
                         picker_entries.push(found.clone());
@@ -1093,6 +1099,15 @@ impl State {
         match binding {
             SourceIdentity::WorkingSet => live
                 .send_source(SourceLiveCommand::RestoreWorkingSet {
+                    source_identity,
+                    binding_revision,
+                    inventory_revision,
+                    generation,
+                })
+                .map_err(invalid_text),
+            SourceIdentity::Sidequest { name } => live
+                .send_source(SourceLiveCommand::RequestSidequest {
+                    name,
                     source_identity,
                     binding_revision,
                     inventory_revision,
@@ -1814,13 +1829,24 @@ pub(super) fn source_combo_entries(
     let mut bindings = vec![SourceIdentity::WorkingSet];
     let mut labels = vec!["Working set".to_owned()];
     for entry in sources {
-        bindings.push(SourceIdentity::History {
-            oid: entry.id.clone(),
+        let identity = SourceIdentity::from_catalogue_id(&entry.id);
+        labels.push(if matches!(identity, SourceIdentity::Sidequest { .. }) {
+            entry.label.clone()
+        } else {
+            format_source_entry_label(entry)
         });
-        labels.push(format_source_entry_label(entry));
+        bindings.push(identity);
     }
     let selected = match source_identity {
         SourceIdentity::WorkingSet => 0,
+        SourceIdentity::Sidequest { name } => bindings
+            .iter()
+            .position(|item| item == source_identity)
+            .unwrap_or_else(|| {
+                bindings.push(source_identity.clone());
+                labels.push(format!("Sidequest: {name}"));
+                bindings.len() - 1
+            }),
         SourceIdentity::History { oid } => {
             if let Some(index) = bindings.iter().position(
                 |binding| matches!(binding, SourceIdentity::History { oid: id } if id == oid),

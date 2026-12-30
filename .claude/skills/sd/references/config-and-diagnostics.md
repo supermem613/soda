@@ -66,7 +66,7 @@ sd config repo-defaults apply [-n]            # copy matching defaults into this
 `apply` matches the `origin` URL and writes only missing workspace values. `init`,
 `clone`, and `connect` do not copy the defaults.
 
-### All 21 configuration keys
+### Configuration keys
 
 | Key | Scope / Default | Meaning |
 | --- | --- | --- |
@@ -78,6 +78,8 @@ sd config repo-defaults apply [-n]            # copy matching defaults into this
 | `sidequest.enabled` | Repo policy / `true` | Set `false` to block `start`/`finish`/`refresh`/`recover` and sidequest `sync`; read/cleanup remain allowed |
 | `sidequest.root` | `~/.sd/sidequests` | Base directory for new sidequest worktrees (Windows auto-uses `<drive>:\s` if over `MAX_PATH`) |
 | `sidequest.setup` | `auto` | Dependency bootstrap on start: `auto`, `install`, or `off` (overridden by `-s`) |
+| `sidequest.integrationMode` | `rebase` | New local starts save `rebase` (replay on refresh) or `merge` (two-parent finish). Entries without the field use merge. |
+| `sidequest.finishMode` | `squash` | New local rebase starts save `squash` (one commit) or `preserve` (keep each commit). Older rebase entries without the field preserve. Override one finish with `-F squash` or `-F preserve`. |
 | `sidequest.sparse` | unset | Comma-separated repo-relative sparse paths for start (overridden by `-w`) |
 | `sidequest.finishCheck` | `off` | Pre-fold check: `off`, `auto`, or an explicit command |
 | `journal.ringMaxBytes` | `67108864` (64 MiB) | Local journal ring buffer size cap |

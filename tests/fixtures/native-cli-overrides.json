@@ -1,5 +1,5 @@
 {
-  "reason": "Marcus Markiewicz requested Rust-native core tooling on October 6, 2026, and repository-wide push blocking on October 7, 2026. The historical TypeScript capture stays unchanged. Native expectations include the Cargo self-update descriptions, default push.blocked and commit.blocked config entries, explicit changelist ownership on opened file rows, and safe copied hook provenance recovery. Doctor accepts its documented optional fix input, so its help declares [fix] and unknown doctor inputs reach the strict handler usage error instead of the incorrect zero-argument guard. The requested configurable index-lock recovery age adds doctor.indexLockStaleHours with default 24 to the native config list. Native merge help now declares its existing ancestry subcommand. The existing merge ancestry command is now exposed in the native full schema and summary without changing the historical capture. Native branch workflows keep bind metadata-only, add recovery-first pull -f and lease-protected push -f, and add clone -b while preserving the historical TypeScript capture. Native clean also removes standalone and nested empty directories (respecting .gitignore unless -x) and reports plannedDirs and removedDirs in JSON output. Marcus Markiewicz requested on December 25, 2026 that -z mean performance capture on every command, so sidequest sparse paths use a repeatable -w <path>.",
+  "reason": "Marcus Markiewicz requested Rust-native core tooling on October 6, 2026, and repository-wide push blocking on October 7, 2026. The historical TypeScript capture stays unchanged. Native expectations include the Cargo self-update descriptions, default push.blocked and commit.blocked config entries, explicit changelist ownership on opened file rows, and safe copied hook provenance recovery. Doctor accepts its documented optional fix input, so its help declares [fix] and unknown doctor inputs reach the strict handler usage error instead of the incorrect zero-argument guard. The requested configurable index-lock recovery age adds doctor.indexLockStaleHours with default 24 to the native config list. Native merge help now declares its existing ancestry subcommand. The existing merge ancestry command is now exposed in the native full schema and summary without changing the historical capture. Native branch workflows keep bind metadata-only, add recovery-first pull -f and lease-protected push -f, and add clone -b while preserving the historical TypeScript capture. Native clean also removes standalone and nested empty directories (respecting .gitignore unless -x) and reports plannedDirs and removedDirs in JSON output. Marcus Markiewicz requested on December 25, 2026 that -z mean performance capture on every command, so sidequest sparse paths use a repeatable -w <path>. Native local sidequests store their integration mode, default to rebase, retain fast-forward range receipts and support read-only review of the full active payload.",
   "replacements": [
     {
       "before": "Open, serve, or write the standalone visual diff surface. Use `sd vdiff ...` for\nthe commit-history pane.",
@@ -1304,6 +1304,90 @@
     {
       "before": "lastActivity, repoRoot, scope",
       "after": "lastActivity: iso|null, repoRoot, scope"
+    },
+    {
+      "before": "  -s <name>  show the aggregate stream base-to-tip bundle as a read-only preview\n             (. = current stream)",
+      "after": "  -s <name>  preview a stream from base to tip (. = current stream)\n             For an active local sidequest, include committed changes,\n             all pending edits and nonignored new files (read-only)."
+    },
+    {
+      "before": "Show the aggregate stream base-to-tip bundle as a read-only preview; use . for the current stream.",
+      "after": "Preview a stream from base to tip. For an active local sidequest, show the read-only net changes across commits, pending changelists and nonignored untracked files. Use . for the current stream or sidequest."
+    },
+    {
+      "before": "  -s <name>   show the aggregate stream base-to-tip bundle (. = current stream)",
+      "after": "  -s <name>   preview a stream from base to tip (. = current stream)\n              For an active local sidequest, include committed changes,\n              all pending edits and nonignored new files (read-only)."
+    },
+    {
+      "before": "Show the aggregate stream base-to-tip bundle; use . for the current stream.",
+      "after": "Preview a stream from base to tip. For an active local sidequest, show the read-only net changes across commits, pending changelists and nonignored untracked files. Use . for the current stream or sidequest."
+    },
+    {
+      "before": "  -s <name>   show the aggregate stream base-to-tip bundle as a read-only\n              preview (. = current stream)",
+      "after": "  -s <name>   preview a stream from base to tip (. = current stream)\n              For an active local sidequest, include committed changes,\n              all pending edits and nonignored new files (read-only)."
+    },
+    {
+      "before": "Get, set, list, import, and manage repo-default soda configuration\n\nOptions:",
+      "after": "Get, set, list, import, and manage repo-default soda configuration\n\nNew local sidequests use rebase by default. To use merge for future starts,\nrun `sd config set sidequest.integrationMode merge`.\nNew local rebase sidequests squash at finish. To keep individual commits,\nrun `sd config set sidequest.finishMode preserve` before starting a sidequest.\n\nOptions:"
+    },
+    {
+      "before": "\"config set sidequest.enabled false\",\"config set pack.client SODA-CLIENT\"",
+      "after": "\"config set sidequest.integrationMode merge\",\"config set sidequest.finishMode preserve\",\"config set sidequest.enabled false\",\"config set pack.client SODA-CLIENT\""
+    },
+    {
+      "before": "- Finish -t <existing-fold> recovers a partial finish from the recorded origin. It keeps live metadata and user work, adds a cleanup child, and retains a terminal receipt. Use -n first.",
+      "after": "- Start stores sidequest.integrationMode for local work. New starts default to rebase. Entries with no stored mode use merge. Check the mode with `sd sidequest status` or `sd sidequest finish -n`.\n- Rebase refresh requires a clean child. It replays linear, unpublished commits onto the immediate local origin. Resolve conflicts with `sd resolve` and `sd continue`, or restore the child with `sd abort`.\n- New local rebase starts save sidequest.finishMode (default squash). Older rebase entries without it preserve commits. Use -F squash or -F preserve for one finish. Refresh stale children first. Only merge accepts -t. With -f, only the configured finish check is bypassed.\n- Retry interrupted cleanup from the origin. Review a landed rebase with `sd diff -r <before> -t <after>` using the receipt.\n- Finish -t <existing-fold> recovers a partial finish from the recorded origin. It keeps live metadata and user work, adds a cleanup child, and retains a terminal receipt. Use -n first."
+    },
+    {
+      "before": "\"Finish -t <existing-fold> recovers a partial finish from the recorded origin. It keeps live metadata and user work, adds a cleanup child, and retains a terminal receipt. Use -n first.\"",
+      "after": "\"Start stores sidequest.integrationMode for local work. New starts default to rebase. Entries with no stored mode use merge. Check the mode with `sd sidequest status` or `sd sidequest finish -n`.\",\"Rebase refresh requires a clean child. It replays linear, unpublished commits onto the immediate local origin. Resolve conflicts with `sd resolve` and `sd continue`, or restore the child with `sd abort`.\",\"New local rebase starts save sidequest.finishMode (default squash). Older rebase entries without it preserve commits. Use -F squash or -F preserve for one finish. Refresh stale children first. Only merge accepts -t. With -f, only the configured finish check is bypassed.\",\"Retry interrupted cleanup from the origin. Review a landed rebase with `sd diff -r <before> -t <after>` using the receipt.\",\"Finish -t <existing-fold> recovers a partial finish from the recorded origin. It keeps live metadata and user work, adds a cleanup child, and retains a terminal receipt. Use -n first.\""
+    },
+    {
+      "before": "originStream, base, status, cow:",
+      "after": "originStream, base, status, integrationMode?, finishMode?, cow:"
+    },
+    {
+      "before": "path, prBacked, remote?",
+      "after": "path, prBacked, integrationMode?, finishMode?, remote?"
+    },
+    {
+      "before": "'sd diff -s <name>', 'sd vdiff -s <name>'",
+      "after": "'sd diff -s <name>', 'sd vdiff -s <name>', 'sd tdiff -s <name>'"
+    },
+    {
+      "before": "finish: [{ status, name, commit, parents",
+      "after": "landed rebase history/inspect/review: receipt fields plus status, name, originRef, stream; rebase finish: [{ status, name, integrationMode, finishMode, commit, cleanup, finishCheck: { bypassed }, receipt: { entryId, integrationMode, finishMode, before, childTip, after, phase, reviewCommands } }]; merge finish: [{ status, name, commit, parents"
+    },
+    {
+      "before": "}] or dry-run [{ status, name, stale, base, tip",
+      "after": "}]; finish -n: [{ status, name, integrationMode, finishMode?, commitCount?, landingCommitCount?, subject?, stale, base, tip"
+    },
+    {
+      "before": "vdiffCommand: 'sd vdiff -s <name>' }, next }]",
+      "after": "vdiffCommand: 'sd vdiff -s <name>', tdiffCommand: 'sd tdiff -s <name>' }, next }] or cleanup retry [{ status, name, integrationMode, finishMode, receipt }]; stale rebase batch: [{ status: 'needs-refresh', name, integrationMode, next }]"
+    },
+    {
+      "before": "refresh: [{ status, name, stream }]",
+      "after": "rebase refresh: [{ status, name, baseSha, tip?, replayed? } | { status: 'conflicted', name, step, commit, onto, conflicts }]; merge refresh: [{ status, name, stream }]"
+    },
+    {
+      "before": "{\"key\":\"sidequest.setup\",\"value\":\"auto\"},{\"key\":\"sidequest.finishCheck\"",
+      "after": "{\"key\":\"sidequest.setup\",\"value\":\"auto\"},{\"key\":\"sidequest.integrationMode\",\"value\":\"rebase\"},{\"key\":\"sidequest.finishMode\",\"value\":\"squash\"},{\"key\":\"sidequest.finishCheck\""
+    },
+    {
+      "before": "{\"name\":\"-d\",\"summary\":\"Finish: authored description used as the merge subject and body. Refused with a batch finish.\",\"type\":\"string\",\"value\":\"<text>\"}",
+      "after": "{\"name\":\"-F\",\"summary\":\"Finish one local rebase sidequest: squash into one commit or preserve individual commits. Overrides the saved sidequest.finishMode.\",\"type\":\"string\",\"value\":\"<mode>\"},{\"name\":\"-d\",\"summary\":\"Finish: set the squash or merge commit message. Not valid with preserve or batch finish.\",\"type\":\"string\",\"value\":\"<text>\"}"
+    },
+    {
+      "before": "- -d <text>: Finish: authored description used as the merge subject and body. Refused with a batch finish.",
+      "after": "- -F <mode>: Finish one local rebase sidequest: squash into one commit or preserve individual commits. Overrides the saved sidequest.finishMode.\n- -d <text>: Finish: set the squash or merge commit message. Not valid with preserve or batch finish."
+    },
+    {
+      "before": "\"sidequest finish feature-x -n\"",
+      "after": "\"sidequest finish feature-x -n\",\"sidequest finish feature-x -F preserve\""
+    },
+    {
+      "before": "- sd sidequest finish feature-x -n\n",
+      "after": "- sd sidequest finish feature-x -n\n- sd sidequest finish feature-x -F preserve\n"
     }
   ],
   "help": [

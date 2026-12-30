@@ -49,7 +49,7 @@ impl fmt::Display for SidequestStartError {
 
 impl std::error::Error for SidequestStartError {}
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct StreamStateView {
     #[serde(default)]
     streams: BTreeMap<String, Value>,
@@ -85,14 +85,48 @@ pub fn run(
     })?;
     let repo_root = repo_root.as_path();
     let origin_worktree = worktree_name(&repository)?;
-    let origin_stream = read_origin_stream(repo_root, &origin_worktree)?;
+    let streams = read_streams(&repository)?;
+    let origin_stream = streams
+        .current
+        .get(&origin_worktree)
+        .cloned()
+        .unwrap_or_else(|| DEFAULT_STREAM.to_owned());
 
-    if options.from_stream.is_none() && stream_exists(repo_root, name)? {
+    if options.from_stream.is_none() && streams.streams.contains_key(name) {
         return Err(SidequestStartError::Invalid(format!(
             "stream {name} already exists"
         )));
     }
     validate_sparse_paths(repo_root, &options.sparse_paths)?;
+
+    let (integration_mode, finish_mode) = if options.from_stream.is_none() {
+        let resolver =
+            ConfigResolver::new(home_dir, Some(repo_root.to_path_buf()), BTreeMap::new());
+        let resolve = |key| {
+            resolver
+                .resolve(key)
+                .map_err(|error| SidequestStartError::Invalid(error.to_string()))?
+                .ok_or_else(|| SidequestStartError::Invalid(format!("missing {key}")))
+        };
+        let integration = crate::config::IntegrationMode::parse(
+            &resolve(ConfigKey::SidequestIntegrationMode)?.value,
+        )
+        .map_err(|message| {
+            SidequestStartError::Invalid(format!("sidequest.integrationMode {message}"))
+        })?;
+        let finish = if integration == crate::config::IntegrationMode::Rebase {
+            let value = resolve(ConfigKey::SidequestFinishMode)?.value;
+            let mode = crate::config::FinishMode::parse(&value).map_err(|message| {
+                SidequestStartError::Invalid(format!("sidequest.finishMode {message}"))
+            })?;
+            Some(mode)
+        } else {
+            None
+        };
+        (Some(integration), finish)
+    } else {
+        (None, None)
+    };
 
     let configured_root = if options.root.as_deref().is_some_and(|root| !root.is_empty()) {
         None
@@ -150,6 +184,9 @@ pub fn run(
     let entry_id = uuid::Uuid::new_v4().to_string();
     let reservation = SidequestEntry {
         entry_id: Some(entry_id.clone()),
+        integration_mode,
+        finish_mode,
+        landing: None,
         name: name.to_owned(),
         path: worktree_path.to_string_lossy().into_owned(),
         wt_name: name.to_owned(),
@@ -182,7 +219,9 @@ pub fn run(
         let mut created_stream_ref = false;
         let (context, base_sha, stream, origin_stream, origin_ref, state, metadata) =
             if let Some(from_stream) = options.from_stream.as_deref() {
-                let inherited = read_stream(repo_root, from_stream)?;
+                let inherited = streams.streams.get(from_stream).ok_or_else(|| {
+                    SidequestStartError::Invalid(format!("no such stream {from_stream}"))
+                })?;
                 let remote_branch = inherited
                     .get("remoteBranch")
                     .and_then(Value::as_str)
@@ -192,7 +231,7 @@ pub fn run(
                         "stream {from_stream} is not PR-backed"
                     )));
                 }
-                let source_ref = match stream_source_ref(&inherited) {
+                let source_ref = match stream_source_ref(inherited) {
                     Some(source_ref) => source_ref,
                     None => {
                         return Err(SidequestStartError::Invalid(format!(
@@ -299,6 +338,9 @@ pub fn run(
         let skip_setup_inline = options.setup_mode.as_deref() == Some("off");
         let mut entry = SidequestEntry {
             entry_id: Some(entry_id.clone()),
+            integration_mode,
+            finish_mode,
+            landing: None,
             name: name.to_owned(),
             path: worktree_path.to_string_lossy().into_owned(),
             wt_name: name.to_owned(),
@@ -391,6 +433,12 @@ pub fn run(
             "cow": cow_report,
         });
         if let Value::Object(fields) = &mut response {
+            if let Some(mode) = integration_mode {
+                fields.insert("integrationMode".to_owned(), json!(mode));
+            }
+            if let Some(mode) = finish_mode {
+                fields.insert("finishMode".to_owned(), json!(mode));
+            }
             fields.extend(setup.response_fields());
         }
         Ok(Value::Array(vec![response]))
@@ -671,31 +719,6 @@ fn validate_sparse_paths(
     Ok(())
 }
 
-fn read_stream(repo_root: &Path, name: &str) -> Result<Value, SidequestStartError> {
-    let path = repo_root.join(".sd").join("streams.json");
-    let contents = fs::read_to_string(&path).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            SidequestStartError::Invalid(format!("no such stream {name}"))
-        } else {
-            SidequestStartError::Io {
-                path: path.clone(),
-                detail: error.to_string(),
-            }
-        }
-    })?;
-    let state: StreamStateView = serde_json::from_str(&contents).map_err(|error| {
-        SidequestStartError::Invalid(format!(
-            "could not parse stream state {}: {error}",
-            path.display()
-        ))
-    })?;
-    state
-        .streams
-        .get(name)
-        .cloned()
-        .ok_or_else(|| SidequestStartError::Invalid(format!("no such stream {name}")))
-}
-
 fn stream_source_ref(stream: &Value) -> Option<String> {
     stream
         .get("pr")
@@ -706,33 +729,18 @@ fn stream_source_ref(stream: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn stream_exists(repo_root: &Path, name: &str) -> Result<bool, SidequestStartError> {
-    let path = repo_root.join(".sd").join("streams.json");
-    let contents = match fs::read_to_string(&path) {
-        Ok(contents) => contents,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => {
-            return Err(SidequestStartError::Io {
-                path,
-                detail: error.to_string(),
-            })
-        }
-    };
-    let state: StreamStateView = serde_json::from_str(&contents).map_err(|error| {
-        SidequestStartError::Invalid(format!(
-            "could not parse stream state {}: {error}",
-            path.display()
-        ))
-    })?;
-    Ok(state.streams.contains_key(name))
-}
-
-fn read_origin_stream(repo_root: &Path, worktree: &str) -> Result<String, SidequestStartError> {
-    let path = repo_root.join(".sd").join("streams.json");
+fn read_streams(repository: &GitRepository) -> Result<StreamStateView, SidequestStartError> {
+    let path = crate::workspace_paths::WorkspacePaths::from_common_git_dir(
+        &repository.info().common_git_dir,
+    )
+    .ok_or_else(|| {
+        SidequestStartError::Repository("repository common git directory has no parent".to_owned())
+    })?
+    .streams_path();
     let contents = match fs::read_to_string(&path) {
         Ok(contents) => contents,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(DEFAULT_STREAM.to_owned())
+            return Ok(StreamStateView::default())
         }
         Err(error) => {
             return Err(SidequestStartError::Io {
@@ -741,17 +749,12 @@ fn read_origin_stream(repo_root: &Path, worktree: &str) -> Result<String, Sidequ
             })
         }
     };
-    let state: StreamStateView = serde_json::from_str(&contents).map_err(|error| {
+    serde_json::from_str(&contents).map_err(|error| {
         SidequestStartError::Invalid(format!(
             "could not parse stream state {}: {error}",
             path.display()
         ))
-    })?;
-    Ok(state
-        .current
-        .get(worktree)
-        .cloned()
-        .unwrap_or_else(|| DEFAULT_STREAM.to_owned()))
+    })
 }
 
 fn worktree_name(repository: &GitRepository) -> Result<String, SidequestStartError> {
@@ -1001,6 +1004,8 @@ mod tests {
                 "bootstrapReason",
                 "bootstrapStatus",
                 "cow",
+                "finishMode",
+                "integrationMode",
                 "name",
                 "originStream",
                 "owner",
@@ -1037,6 +1042,9 @@ mod tests {
     fn sample_entry(name: &str) -> SidequestEntry {
         SidequestEntry {
             entry_id: None,
+            integration_mode: None,
+            finish_mode: None,
+            landing: None,
             name: name.to_owned(),
             path: format!(r"C:\sidequests\{name}"),
             wt_name: name.to_owned(),
