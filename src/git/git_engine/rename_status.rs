@@ -1,0 +1,614 @@
+//! Worktree status with moves paired by content.
+//!
+//! WHY: libgit2 compares each new file with up to 1,000 deleted files. That is slow for a large
+//! move, and it reports the files after the first 1,000 as separate adds and deletes. Files with
+//! equal content are paired here by hash, and libgit2 compares only the files that remain.
+
+use super::*;
+use git2::{Status, StatusOptions};
+use std::collections::{HashMap, HashSet, VecDeque};
+
+pub(crate) struct RenameStatusEntry {
+    /// The current path, which is the destination of a move. An error describes a path that is
+    /// not UTF-8.
+    pub(crate) path: Result<String, String>,
+    pub(crate) status: Status,
+    pub(crate) moved_from: Option<String>,
+}
+
+struct ScannedEntry {
+    raw_path: Vec<u8>,
+    head_to_index: (Oid, Oid),
+    deleted_blob: Oid,
+    regular: bool,
+    entry: RenameStatusEntry,
+}
+
+/// The blob IDs that a worktree file can have in the repository.
+struct ContentIds {
+    exact: Option<Oid>,
+    /// The ID after CRLF becomes LF, for a file that contains CRLF.
+    unix_lines: Option<Oid>,
+}
+
+impl GitRepository {
+    /// Lists changed files. With `pathspecs`, only those literal paths are scanned.
+    pub(crate) fn rename_status_entries(
+        &self,
+        pathspecs: Option<&[String]>,
+    ) -> Result<Vec<RenameStatusEntry>, GitRepositoryError> {
+        let fast_repo = if pathspecs.is_some() {
+            None
+        } else {
+            self.open_fast_clean_status_repository()?
+        };
+        let repository = fast_repo.as_ref().unwrap_or(&self._repository);
+        let options = || {
+            let mut options = StatusOptions::new();
+            options.include_untracked(true).recurse_untracked_dirs(true);
+            if fast_repo.is_some() {
+                options.no_refresh(true);
+            }
+            options
+        };
+        let mut plain = options();
+        if let Some(specs) = pathspecs {
+            plain.disable_pathspec_match(true);
+            for spec in specs {
+                plain.pathspec(spec);
+            }
+        }
+        let mut scanned = scan(repository, &mut plain)?;
+
+        let mut phases = crate::perf::Steps::start("status:pair-moves");
+        let mut sources = HashSet::new();
+        self.pair_staged_moves(&mut scanned, &mut sources);
+        self.pair_worktree_moves(&mut scanned, &mut sources)?;
+        let mut index = 0;
+        scanned.retain(|_| {
+            index += 1;
+            !sources.contains(&(index - 1))
+        });
+
+        let any = |flags: Status| {
+            scanned
+                .iter()
+                .any(|item| item.regular && item.entry.status.intersects(flags))
+        };
+        let staged =
+            any(Status::INDEX_DELETED | Status::INDEX_TYPECHANGE) && any(Status::INDEX_NEW);
+        let worktree = any(Status::WT_DELETED | Status::WT_TYPECHANGE) && any(Status::WT_NEW);
+        if !staged && !worktree {
+            return Ok(scanned.into_iter().map(|item| item.entry).collect());
+        }
+
+        phases.next("status:compare-edited-moves");
+        let unpaired = Status::INDEX_NEW
+            | Status::INDEX_DELETED
+            | Status::INDEX_TYPECHANGE
+            | Status::WT_NEW
+            | Status::WT_DELETED
+            | Status::WT_TYPECHANGE;
+        let mut similar = options();
+        similar
+            .renames_head_to_index(true)
+            .renames_index_to_workdir(true)
+            .disable_pathspec_match(true);
+        let mut entries = Vec::with_capacity(scanned.len());
+        for item in scanned {
+            if item.regular && item.entry.status.intersects(unpaired) {
+                similar.pathspec(item.raw_path);
+            } else {
+                entries.push(item.entry);
+            }
+        }
+        entries.extend(
+            scan(repository, &mut similar)?
+                .into_iter()
+                .map(|item| item.entry),
+        );
+        Ok(entries)
+    }
+
+    fn pair_staged_moves(&self, scanned: &mut [ScannedEntry], sources: &mut HashSet<usize>) {
+        let mut deleted = HashMap::<Oid, VecDeque<usize>>::new();
+        for (index, item) in scanned.iter().enumerate() {
+            if item.regular && item.entry.status == Status::INDEX_DELETED {
+                deleted
+                    .entry(item.head_to_index.0)
+                    .or_default()
+                    .push_back(index);
+            }
+        }
+        if deleted.is_empty() {
+            return;
+        }
+        for index in 0..scanned.len() {
+            let item = &scanned[index];
+            if item.regular && item.entry.status == Status::INDEX_NEW {
+                if let Some(source) = deleted
+                    .get_mut(&item.head_to_index.1)
+                    .and_then(VecDeque::pop_front)
+                {
+                    mark_moved(scanned, source, index, Status::INDEX_RENAMED);
+                    sources.insert(source);
+                }
+            }
+        }
+    }
+
+    fn deleted_file_stats(
+        &self,
+        scanned: &[ScannedEntry],
+    ) -> Result<HashMap<FileStat, Vec<usize>>, GitRepositoryError> {
+        let index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut stats = HashMap::<FileStat, Vec<usize>>::new();
+        for (position, item) in scanned.iter().enumerate() {
+            if !item.regular || item.entry.status != Status::WT_DELETED {
+                continue;
+            }
+            let Ok(path) = item.entry.path.as_deref() else {
+                continue;
+            };
+            let stat = index
+                .get_path(Path::new(path), 0)
+                .filter(|entry| {
+                    entry.id == item.deleted_blob && matches!(entry.mode, 0o100644 | 0o100755)
+                })
+                .and_then(|entry| {
+                    FileStat::new(
+                        path,
+                        entry.file_size,
+                        (entry.mtime.seconds(), entry.mtime.nanoseconds()),
+                        (entry.ctime.seconds(), entry.ctime.nanoseconds()),
+                    )
+                });
+            if let Some(stat) = stat {
+                stats.entry(stat).or_default().push(position);
+            }
+        }
+        Ok(stats)
+    }
+
+    fn pair_worktree_moves(
+        &self,
+        scanned: &mut [ScannedEntry],
+        sources: &mut HashSet<usize>,
+    ) -> Result<(), GitRepositoryError> {
+        let Some(root) = self.info.worktree.as_deref() else {
+            return Ok(());
+        };
+        let has = |scanned: &[ScannedEntry], status: Status| {
+            scanned
+                .iter()
+                .any(|item| item.regular && item.entry.status == status)
+        };
+        if !has(scanned, Status::WT_DELETED) || !has(scanned, Status::WT_NEW) {
+            return Ok(());
+        }
+        let mut stats = self.deleted_file_stats(scanned)?;
+        let added = scanned
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.regular && item.entry.status == Status::WT_NEW)
+            .filter_map(|(index, item)| Some((index, item.entry.path.as_ref().ok()?.clone())))
+            .collect::<Vec<_>>();
+        let added_stats =
+            crate::parallel::map_ordered(&added, |(_, path)| FileStat::of_file(root, path));
+        let mut unread = Vec::new();
+        for (item, stat) in added.into_iter().zip(added_stats) {
+            // Two deleted files with the same stat data are paired by content.
+            let source = stat
+                .and_then(|stat| stats.remove(&stat))
+                .filter(|sources| sources.len() == 1)
+                .map(|sources| sources[0]);
+            let Some(source) = source else {
+                unread.push(item);
+                continue;
+            };
+            mark_moved(scanned, source, item.0, Status::WT_RENAMED);
+            sources.insert(source);
+        }
+        let added = unread;
+        if added.is_empty() {
+            return Ok(());
+        }
+
+        let _sample = crate::perf::sample("status:pair-by-content");
+        let odb = self
+            ._repository
+            .odb()
+            .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
+        let mut deleted = HashMap::<Oid, VecDeque<usize>>::new();
+        let mut sizes = BTreeSet::new();
+        for (index, item) in scanned.iter().enumerate() {
+            if !item.regular || item.entry.status != Status::WT_DELETED || sources.contains(&index)
+            {
+                continue;
+            }
+            if let Ok((size, git2::ObjectType::Blob)) = odb.read_header(item.deleted_blob) {
+                sizes.insert(size as u64);
+                deleted
+                    .entry(item.deleted_blob)
+                    .or_default()
+                    .push_back(index);
+            }
+        }
+        if deleted.is_empty() {
+            return Ok(());
+        }
+        let contents =
+            crate::parallel::map_ordered(&added, |(_, path)| content_ids(&root.join(path), &sizes));
+        let mut clean = trees_and_blobs::WorktreeCleanSession::new_read_only(self);
+        for ((index, path), ids) in added.iter().zip(contents) {
+            let has_source = |id: &Oid| deleted.get(id).is_some_and(|indexes| !indexes.is_empty());
+            let id = match (ids.exact.filter(has_source), ids.unix_lines) {
+                (Some(id), _) => id,
+                // INVARIANT: A file with changed line endings is an unedited move only when Git
+                // converts the line endings of that path.
+                (None, Some(id)) if has_source(&id) => {
+                    let cleaned = std::fs::read(root.join(path)).ok().and_then(|bytes| {
+                        let bytes = clean.clean_worktree_form(Path::new(path), &bytes).ok()?;
+                        Oid::hash_object(git2::ObjectType::Blob, &bytes).ok()
+                    });
+                    if cleaned != Some(id) {
+                        continue;
+                    }
+                    id
+                }
+                _ => continue,
+            };
+            if let Some(source) = deleted.get_mut(&id).and_then(VecDeque::pop_front) {
+                mark_moved(scanned, source, *index, Status::WT_RENAMED);
+                sources.insert(source);
+            }
+        }
+        clean.finish()
+    }
+}
+
+/// The data that a rename keeps.
+///
+/// WHY: Git trusts the same size and time for a tracked file. A match needs no read of the file or
+/// of the deleted blob.
+#[derive(Eq, Hash, PartialEq)]
+struct FileStat {
+    name: String,
+    size: u32,
+    modified: (i32, u32),
+    /// Only Windows keeps this time in a rename. Other systems use zero.
+    created: (i32, u32),
+}
+
+impl FileStat {
+    /// Returns nothing for a time in whole seconds. Archive tools give many files the same time.
+    fn new(path: &str, size: u32, modified: (i32, u32), created: (i32, u32)) -> Option<Self> {
+        (modified.1 != 0 && size != 0).then(|| Self {
+            name: path.rsplit('/').next().unwrap_or(path).to_owned(),
+            size,
+            modified,
+            created: if cfg!(windows) { created } else { (0, 0) },
+        })
+    }
+
+    fn of_file(root: &Path, path: &str) -> Option<Self> {
+        let metadata = std::fs::symlink_metadata(root.join(path)).ok()?;
+        if !metadata.is_file() {
+            return None;
+        }
+        let index_time = |time: std::io::Result<std::time::SystemTime>| {
+            let time = time.ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+            Some((i32::try_from(time.as_secs()).ok()?, time.subsec_nanos()))
+        };
+        Self::new(
+            path,
+            u32::try_from(metadata.len()).ok()?,
+            index_time(metadata.modified())?,
+            index_time(metadata.created()).unwrap_or_default(),
+        )
+    }
+}
+
+fn mark_moved(scanned: &mut [ScannedEntry], source: usize, target: usize, status: Status) {
+    scanned[target].entry.moved_from = scanned[source].entry.path.as_ref().ok().cloned();
+    scanned[target].entry.status = status;
+}
+
+/// Hashes a file only when a deleted blob can have the same content.
+fn content_ids(path: &Path, sizes: &BTreeSet<u64>) -> ContentIds {
+    let none = ContentIds {
+        exact: None,
+        unix_lines: None,
+    };
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return none;
+    };
+    let length = metadata.len();
+    // Line-ending conversion removes at most one of each two bytes.
+    if !metadata.is_file() || sizes.range(length.div_ceil(2)..=length).next().is_none() {
+        return none;
+    }
+    let Ok(bytes) = std::fs::read(path) else {
+        return none;
+    };
+    let hash = |bytes: &[u8]| Oid::hash_object(git2::ObjectType::Blob, bytes).ok();
+    let crlf = bytes.windows(2).filter(|pair| pair == b"\r\n").count();
+    ContentIds {
+        exact: sizes
+            .contains(&(bytes.len() as u64))
+            .then(|| hash(&bytes))
+            .flatten(),
+        unix_lines: (crlf > 0 && sizes.contains(&((bytes.len() - crlf) as u64)))
+            .then(|| {
+                let mut unix = Vec::with_capacity(bytes.len() - crlf);
+                for (index, byte) in bytes.iter().enumerate() {
+                    if *byte != b'\r' || bytes.get(index + 1) != Some(&b'\n') {
+                        unix.push(*byte);
+                    }
+                }
+                hash(&unix)
+            })
+            .flatten(),
+    }
+}
+
+fn scan(
+    repository: &git2::Repository,
+    options: &mut StatusOptions,
+) -> Result<Vec<ScannedEntry>, GitRepositoryError> {
+    let statuses = repository
+        .statuses(Some(options))
+        .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
+    let is_file = |mode: git2::FileMode| {
+        matches!(
+            mode,
+            git2::FileMode::Blob | git2::FileMode::BlobExecutable | git2::FileMode::Link
+        )
+    };
+    let mut scanned = Vec::with_capacity(statuses.len());
+    for entry in statuses.iter() {
+        let status = entry.status();
+        let staged = entry.head_to_index();
+        let worktree = entry.index_to_workdir();
+        let moved = if status.contains(Status::WT_RENAMED) {
+            worktree.as_ref()
+        } else if status.contains(Status::INDEX_RENAMED) {
+            staged.as_ref()
+        } else {
+            None
+        };
+        let text = |file: git2::DiffFile<'_>| file.path().and_then(Path::to_str).map(str::to_owned);
+        let path = match moved {
+            Some(delta) => text(delta.new_file())
+                .ok_or_else(|| "Git rename destination is missing or is not UTF-8".to_owned()),
+            None => entry
+                .path()
+                .map(str::to_owned)
+                .map_err(|error| error.to_string()),
+        };
+        let regular = moved.is_none()
+            && !entry.path_bytes().ends_with(b"/")
+            && [staged.as_ref(), worktree.as_ref()]
+                .into_iter()
+                .flatten()
+                .all(|delta| is_file(delta.old_file().mode()) || is_file(delta.new_file().mode()));
+        scanned.push(ScannedEntry {
+            raw_path: entry.path_bytes().to_vec(),
+            head_to_index: staged
+                .as_ref()
+                .map_or((Oid::ZERO_SHA1, Oid::ZERO_SHA1), |delta| {
+                    (delta.old_file().id(), delta.new_file().id())
+                }),
+            deleted_blob: worktree
+                .as_ref()
+                .map_or(Oid::ZERO_SHA1, |delta| delta.old_file().id()),
+            regular,
+            entry: RenameStatusEntry {
+                path,
+                status,
+                moved_from: moved.and_then(|delta| text(delta.old_file())),
+            },
+        });
+    }
+    Ok(scanned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::Required;
+    use std::fs;
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new(files: &[(String, String)], autocrlf: bool) -> Self {
+            let root = std::env::temp_dir().join(format!("soda-moves-{}", uuid::Uuid::new_v4()));
+            let repository = Repository::init(&root).required("init repository");
+            repository
+                .config()
+                .and_then(|mut config| config.set_bool("core.autocrlf", autocrlf))
+                .required("set line endings");
+            let fixture = Self(root);
+            for (path, text) in files {
+                fixture.write(path, text);
+            }
+            let mut index = repository.index().required("open index");
+            index
+                .add_all(["*"], git2::IndexAddOption::DEFAULT, None)
+                .and_then(|()| index.write())
+                .required("stage files");
+            let tree = index.write_tree().required("write tree");
+            let tree = repository.find_tree(tree).required("find tree");
+            let author = git2::Signature::now("Test", "test@example.invalid").required("author");
+            repository
+                .commit(Some("HEAD"), &author, &author, "base", &tree, &[])
+                .required("commit files");
+            fixture
+        }
+
+        fn write(&self, path: &str, text: &str) {
+            let path = self.0.join(path);
+            fs::create_dir_all(path.parent().required("parent")).required("create parent");
+            fs::write(path, text).required("write file");
+        }
+
+        fn rename(&self, from: &str, to: &str) {
+            let to = self.0.join(to);
+            fs::create_dir_all(to.parent().required("parent")).required("create parent");
+            fs::rename(self.0.join(from), to).required("rename");
+        }
+
+        fn status(&self) -> Vec<(String, Status, Option<String>)> {
+            let mut entries = GitRepository::discover(&self.0)
+                .required("open repository")
+                .rename_status_entries(None)
+                .required("read status")
+                .into_iter()
+                .map(|entry| (entry.path.required("path"), entry.status, entry.moved_from))
+                .collect::<Vec<_>>();
+            entries.sort_by(|left, right| left.0.cmp(&right.0));
+            entries
+        }
+
+        /// The result when libgit2 compares every pair of files.
+        fn native_status(&self) -> Vec<(String, Status, Option<String>)> {
+            let repository = Repository::open(&self.0).required("open repository");
+            let mut options = StatusOptions::new();
+            options
+                .include_untracked(true)
+                .recurse_untracked_dirs(true)
+                .renames_head_to_index(true)
+                .renames_index_to_workdir(true);
+            let mut entries = scan(&repository, &mut options)
+                .required("read status")
+                .into_iter()
+                .map(|item| {
+                    let entry = item.entry;
+                    (entry.path.required("path"), entry.status, entry.moved_from)
+                })
+                .collect::<Vec<_>>();
+            entries.sort_by(|left, right| left.0.cmp(&right.0));
+            entries
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn body(seed: usize) -> String {
+        (0..12)
+            .map(|line| {
+                format!(
+                    "file {seed} line {line} {}\n",
+                    (seed * 7919 + line * 31) % 9973
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_file_of_a_large_move_is_paired() {
+        // libgit2 compares at most 1,000 sources, so this count must be larger.
+        let files = (0..1_010)
+            .map(|index| (format!("old/f{index:04}.txt"), body(index)))
+            .collect::<Vec<_>>();
+        let fixture = Fixture::new(&files, false);
+        fixture.rename("old", "new");
+        let expected = files
+            .iter()
+            .map(|(path, _)| {
+                (
+                    path.replacen("old/", "new/", 1),
+                    Status::WT_RENAMED,
+                    Some(path.clone()),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(fixture.status(), expected);
+    }
+
+    #[test]
+    fn a_move_with_the_same_stat_data_is_paired_without_a_read() {
+        let files = [
+            ("old/a.txt".to_owned(), body(1)),
+            ("old/b.txt".to_owned(), body(2)),
+        ];
+        let fixture = Fixture::new(&files, false);
+        fixture.rename("old", "new");
+        let repository = GitRepository::discover(&fixture.0).required("open repository");
+        let stat = FileStat::of_file(&fixture.0, "new/a.txt").required("stat data");
+        let mut options = StatusOptions::new();
+        options.include_untracked(true).recurse_untracked_dirs(true);
+        let scanned = scan(&repository._repository, &mut options).required("scan");
+        let stats = repository.deleted_file_stats(&scanned).required("stats");
+        let source = stats.get(&stat).required("a source with equal stat data")[0];
+        assert_eq!(scanned[source].entry.path.as_deref(), Ok("old/a.txt"));
+
+        // An edit changes the time, so the content decides.
+        fixture.write("new/b.txt", &body(2).replace("line", "LINE"));
+        let edited = FileStat::of_file(&fixture.0, "new/b.txt").required("stat data");
+        assert!(!stats.contains_key(&edited));
+    }
+
+    #[test]
+    fn small_trees_give_the_same_result_as_libgit2() {
+        let mut files = (0..8)
+            .map(|index| (format!("old/f{index}.txt"), body(index)))
+            .collect::<Vec<_>>();
+        files.push(("old/same-a.txt".to_owned(), body(50)));
+        files.push(("old/same-b.txt".to_owned(), body(50)));
+        files.push(("old/short.txt".to_owned(), "x\n".to_owned()));
+        files.push(("old/empty.txt".to_owned(), String::new()));
+        files.push(("edited.txt".to_owned(), body(60)));
+        files.push(("gone.txt".to_owned(), body(61)));
+        for autocrlf in [false, true] {
+            let fixture = Fixture::new(&files, autocrlf);
+            fixture.rename("old", "new/deep");
+            // f0 is moved and edited. f1 is moved with new line endings. f2 is replaced.
+            fixture.write("new/deep/f0.txt", &format!("{}one more line\n", body(0)));
+            fixture.write("new/deep/f1.txt", &body(1).replace('\n', "\r\n"));
+            fixture.write("new/deep/f2.txt", "nothing in common\n");
+            fixture.write("edited.txt", &format!("{}edit\n", body(60)));
+            fs::remove_file(fixture.0.join("gone.txt")).required("delete file");
+            assert_eq!(
+                fixture.status(),
+                fixture.native_status(),
+                "autocrlf={autocrlf}"
+            );
+        }
+    }
+
+    #[test]
+    fn staged_moves_give_the_same_result_as_libgit2() {
+        let files = (0..4)
+            .map(|index| (format!("old/f{index}.txt"), body(index)))
+            .collect::<Vec<_>>();
+        let fixture = Fixture::new(&files, false);
+        fixture.rename("old", "new");
+        let repository = Repository::open(&fixture.0).required("open repository");
+        let mut index = repository.index().required("open index");
+        index
+            .add_all(["*"], git2::IndexAddOption::DEFAULT, None)
+            .and_then(|()| index.update_all(["*"], None))
+            .and_then(|()| index.write())
+            .required("stage the move");
+        fixture.write("new/f3.txt", &format!("{}later edit\n", body(3)));
+        let status = fixture.status();
+        assert_eq!(status, fixture.native_status());
+        assert_eq!(
+            status[0],
+            (
+                "new/f0.txt".to_owned(),
+                Status::INDEX_RENAMED,
+                Some("old/f0.txt".to_owned())
+            )
+        );
+    }
+}

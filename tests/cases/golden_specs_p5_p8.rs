@@ -734,6 +734,32 @@ mod p5 {
         Ok(())
     }
 
+    /// Pull refuses open work, and a move made outside Soda must stay one move.
+    #[test]
+    fn p5_refused_pull_keeps_a_move_made_outside_soda() -> TestResult {
+        let fixture = OracleFixture::new("p5-pull-move")?;
+        run_ok(&fixture, &["pull"])?;
+        fs::create_dir(fixture.root.join("moved"))?;
+        fs::rename(
+            fixture.root.join("tracked.txt"),
+            fixture.root.join("moved/tracked.txt"),
+        )?;
+        let require_move = || -> TestResult {
+            let status = run_ok(&fixture, &["status"])?;
+            let files = status["data"]["files"].as_array().ok_or("status files")?;
+            assert_eq!(files.len(), 1, "{status}");
+            assert_eq!(files[0]["action"], "move", "{status}");
+            assert_eq!(files[0]["path"], "moved/tracked.txt", "{status}");
+            assert_eq!(files[0]["oldPath"], "tracked.txt", "{status}");
+            Ok(())
+        };
+        require_move()?;
+        publish_remote_file(&fixture, "incoming.txt")?;
+        run_refused(&fixture, &["pull"], "moved/tracked.txt");
+        assert!(!fixture.root.join("incoming.txt").exists());
+        require_move()
+    }
+
     /// An untracked nested repository must stop an update only when the update would write to it.
     #[test]
     fn p5_pull_keeps_an_untracked_nested_repository() -> TestResult {

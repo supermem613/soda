@@ -3,7 +3,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use git2::{Repository, Status, StatusOptions};
+use git2::{Repository, Status};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -161,15 +161,9 @@ pub(crate) fn read_opened_status_scoped(
     if let Some(warning) = state.warning {
         diagnostics.push(warning);
     }
-    let repository = discovered.native_repository();
     let mut native_diagnostics = Vec::new();
-    let (native_files, _phantom_candidates, has_staged_or_conflicted) = read_native_files(
-        repository,
-        discovered,
-        &repo_root,
-        pathspecs,
-        &mut native_diagnostics,
-    )?;
+    let (native_files, _phantom_candidates, has_staged_or_conflicted) =
+        read_native_files(discovered, &repo_root, pathspecs, &mut native_diagnostics)?;
     diagnostics.extend(native_diagnostics);
     diagnostics.extend(
         crate::workspace_ops::edited_chunk_warnings(pending, discovered)
@@ -244,13 +238,8 @@ fn run_internal(
 
     let repository = discovered.native_repository();
     let mut native_diagnostics = Vec::new();
-    let (native_files, phantom_candidates, has_staged_or_conflicted) = read_native_files(
-        repository,
-        discovered,
-        &repo_root,
-        None,
-        &mut native_diagnostics,
-    )?;
+    let (native_files, phantom_candidates, has_staged_or_conflicted) =
+        read_native_files(discovered, &repo_root, None, &mut native_diagnostics)?;
     if expose_phantom_health && initialized && !summary_only && !phantom_candidates.is_empty() {
         let candidate_refs: Vec<&str> = phantom_candidates.iter().map(String::as_str).collect();
         match crate::reconcile::phantom_dirty_paths_for_candidates(discovered, &candidate_refs) {
@@ -619,7 +608,6 @@ fn read_state(workspace: &WorkspacePaths, worktree: &str) -> sidecar::LenientRea
 }
 
 fn read_native_files(
-    repository: &Repository,
     git_repository: &GitRepository,
     repo_root: &Path,
     pathspecs: Option<&[String]>,
@@ -627,51 +615,27 @@ fn read_native_files(
 ) -> Result<(Vec<NativeFile>, Vec<String>, bool), StatusError> {
     let _sample = crate::perf::sample("git:status");
     let scoped = pathspecs.filter(|specs| !specs.is_empty());
-    let mut options = StatusOptions::new();
-    options
-        .include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .renames_head_to_index(true)
-        .renames_index_to_workdir(true);
-    if let Some(specs) = scoped {
-        options.disable_pathspec_match(true);
-        for spec in specs {
-            options.pathspec(spec);
-        }
-    }
-    let fast_repo = if scoped.is_some() {
-        None
-    } else {
-        git_repository
-            .open_fast_clean_status_repository()
-            .map_err(|error| {
-                StatusError::Failed(format!("could not read worktree status: {error}"))
-            })?
-    };
-    if fast_repo.is_some() {
-        options.no_refresh(true);
-    }
-    let status_repository = fast_repo.as_ref().unwrap_or(repository);
-    let statuses = status_repository
-        .statuses(Some(&mut options))
+    let statuses = git_repository
+        .rename_status_entries(scoped)
         .map_err(|error| StatusError::Failed(format!("could not read worktree status: {error}")))?;
     if scoped.is_some()
         && statuses.iter().any(|entry| {
-            let s = entry.status();
-            s.intersects(Status::WT_NEW | Status::INDEX_NEW)
-                && !s.intersects(Status::WT_RENAMED | Status::INDEX_RENAMED)
+            entry.status.intersects(Status::WT_NEW | Status::INDEX_NEW)
+                && !entry
+                    .status
+                    .intersects(Status::WT_RENAMED | Status::INDEX_RENAMED)
         })
     {
         /* WHY: A newly created path inside the scoped subtree may be the destination of a
         cross-directory native rename whose deleted source sits outside the pathspec. */
-        return read_native_files(repository, git_repository, repo_root, None, diagnostics);
+        return read_native_files(git_repository, repo_root, None, diagnostics);
     }
     let mut files = Vec::new();
     let mut phantom_candidates = Vec::new();
     let mut has_staged_or_conflicted = false;
     let mut normalizer = git_repository.worktree_status_normalizer();
-    for entry in statuses.iter() {
-        let raw_status = entry.status();
+    for entry in statuses {
+        let raw_status = entry.status;
         if raw_status.intersects(
             Status::INDEX_NEW
                 | Status::INDEX_MODIFIED
@@ -682,36 +646,11 @@ fn read_native_files(
         ) {
             has_staged_or_conflicted = true;
         }
-        let old_path = if raw_status.intersects(Status::INDEX_RENAMED | Status::WT_RENAMED) {
-            let delta = if raw_status.contains(Status::WT_RENAMED) {
-                entry.index_to_workdir()
-            } else {
-                entry.head_to_index()
-            };
-            delta
-                .and_then(|delta| delta.old_file().path().map(Path::to_path_buf))
-                .and_then(|path| path.to_str().map(str::to_owned))
-                .map(|path| normalize_workspace_path_preserving_case(&path))
-        } else {
-            None
-        };
-        let path = if raw_status.intersects(Status::WT_RENAMED | Status::INDEX_RENAMED) {
-            let delta = if raw_status.contains(Status::WT_RENAMED) {
-                entry.index_to_workdir()
-            } else {
-                entry.head_to_index()
-            };
-            delta
-                .and_then(|delta| delta.new_file().path().map(Path::to_path_buf))
-                .and_then(|path| path.to_str().map(str::to_owned))
-                .ok_or_else(|| "Git rename destination is missing or is not UTF-8".to_owned())
-        } else {
-            entry
-                .path()
-                .map(str::to_owned)
-                .map_err(|error| error.to_string())
-        };
-        let path = match path {
+        let old_path = entry
+            .moved_from
+            .as_deref()
+            .map(normalize_workspace_path_preserving_case);
+        let path = match entry.path {
             Ok(path) => path,
             Err(error) => {
                 diagnostics.push(format!("could not read Git worktree path: {error}"));
