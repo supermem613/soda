@@ -182,6 +182,17 @@ impl WorkspaceStore {
                     .map_err(|error| MutationError::Git(error.to_string()))?;
                 let opened =
                     workspace_ops::opened_files(&state, None).map_err(MutationError::Workspace)?;
+                let mut opened_by_path = HashMap::new();
+                for view in &opened {
+                    opened_by_path
+                        .entry(normalize_workspace_path(&view.file.workspace_path))
+                        .or_insert(view);
+                }
+                let staged_paths = worktree_status
+                    .iter()
+                    .filter(|entry| !entry.staged.is_empty() || entry.conflicted)
+                    .map(|entry| normalize_workspace_path(&entry.path))
+                    .collect::<HashSet<_>>();
                 let mut inverses = Vec::new();
                 for entry in diff {
                     let (path, action, parent_blob, target_blob) = match entry.status {
@@ -216,18 +227,13 @@ impl WorkspaceStore {
                         ))
                     })?;
                     let normalized_path = normalize_workspace_path(&path);
-                    if let Some(existing) = opened.iter().find(|opened| {
-                        normalize_workspace_path(&opened.file.workspace_path) == normalized_path
-                    }) {
+                    if let Some(existing) = opened_by_path.get(&normalized_path) {
                         return Err(MutationError::Git(format!(
                             "//depot/{path} - already opened for {} in change {}.",
                             existing.file.action, existing.changelist
                         )));
                     }
-                    if worktree_status.iter().any(|entry| {
-                        normalize_workspace_path(&entry.path) == normalized_path
-                            && (!entry.staged.is_empty() || entry.conflicted)
-                    }) {
+                    if staged_paths.contains(&normalized_path) {
                         return Err(MutationError::Git(format!(
                             "//depot/{path} - has staged changes in the git index."
                         )));
@@ -694,21 +700,19 @@ impl WorkspaceStore {
             if state.ownership.is_some() || state.transition.is_some() {
                 return Err(WorkspaceOpError::TypeScriptOwnershipUnsupported);
             }
-            for file in files_to_open {
-                workspace_ops::open_file(state, DEFAULT_CHANGELIST, file.clone(), timestamp)?;
-            }
+            workspace_ops::open_files(state, DEFAULT_CHANGELIST, files_to_open, timestamp)?;
             if let Some(source) = source {
                 let selected = state
                     .changelists
                     .get(source)
                     .ok_or_else(|| WorkspaceOpError::MissingChangelist(source.to_owned()))?;
+                let selected = selected
+                    .files
+                    .iter()
+                    .map(|file| normalize_workspace_path(&file.workspace_path))
+                    .collect::<HashSet<_>>();
                 for workspace_path in workspace_paths {
-                    let normalized = normalize_workspace_path(workspace_path);
-                    if !selected
-                        .files
-                        .iter()
-                        .any(|file| normalize_workspace_path(&file.workspace_path) == normalized)
-                    {
+                    if !selected.contains(&normalize_workspace_path(workspace_path)) {
                         return Err(WorkspaceOpError::FileNotInSourceChangelist {
                             path: workspace_path.clone(),
                             source: source.to_owned(),
@@ -716,16 +720,13 @@ impl WorkspaceStore {
                     }
                 }
             }
-            let mut assigned_any = false;
-            for workspace_path in workspace_paths {
-                assigned_any |= workspace_ops::assign_file_from_source(
-                    state,
-                    workspace_path,
-                    destination,
-                    source,
-                    timestamp,
-                )?;
-            }
+            let assigned_any = workspace_ops::assign_files_from_source(
+                state,
+                workspace_paths,
+                destination,
+                source,
+                timestamp,
+            )?;
             if assigned_any {
                 if let Some(description) = description {
                     workspace_ops::reword_changelist(state, destination, description, timestamp)?;

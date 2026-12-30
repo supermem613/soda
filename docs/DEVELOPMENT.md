@@ -70,6 +70,8 @@ When you run `sd` from Cargo's `bin` directory, `sd update` skips Cargo if the b
 
 If the inputs changed, the checkout moved, or the match cannot be verified, `sd update` runs `cargo install --path . --locked --bin sd --force`. Reinstalling refreshes the embedded checkout path. On Windows, it releases the running executable's file lock first while keeping a runnable copy, and verifies the installed binary after the build. A successful install reports all three fields as `true`.
 
+`sd update -n` previews the update. It finds and verifies the checkout, but it does not contact a remote, sync, build, or install. The result has `dryRun: true`, and `current` tells whether the installed `sd` matches the local checkout. A sync can still bring new commits. Add `-z` to get the time of each step.
+
 ## Native maintenance commands
 
 ```text

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -743,31 +743,36 @@ pub fn apply_pending_moves(
 
             let mut touched_cls = BTreeSet::new();
 
+            // Remove old entries for `from` (and overwritten `to`) from all changelists.
+            // WHY: One pass for the whole plan keeps a move of many opened files linear.
+            let mut removed_folded = HashSet::new();
+            let mut removed_exact = HashSet::new();
+            for item in &files {
+                if item.case_only {
+                    removed_exact.insert(item.from.as_str());
+                    removed_exact.insert(item.to.as_str());
+                } else {
+                    removed_folded.insert(normalize_workspace_path(&item.from));
+                }
+                if item.overwrites_existing {
+                    removed_folded.insert(normalize_workspace_path(&item.to));
+                }
+            }
+            for (cl_name, cl) in &mut state.changelists {
+                let before_len = cl.files.len();
+                cl.files.retain(|file| {
+                    let rel = pending_rel(&repo_root, &file.workspace_path);
+                    !removed_exact.contains(rel.as_str())
+                        && !removed_folded.contains(&normalize_workspace_path(&rel))
+                });
+                if cl.files.len() != before_len {
+                    touched_cls.insert(cl_name.clone());
+                }
+            }
+
             for item in &files {
                 let old_depot = format!("//depot/{}", item.from);
                 let new_depot = format!("//depot/{}", item.to);
-                let from_folded = normalize_workspace_path(&item.from);
-                let to_folded = normalize_workspace_path(&item.to);
-
-                // Remove old entries for `from` (and overwritten `to`) from all changelists.
-                for (cl_name, cl) in &mut state.changelists {
-                    let before_len = cl.files.len();
-                    cl.files.retain(|file| {
-                        let rel = pending_rel(&repo_root, &file.workspace_path);
-                        let rel_folded = normalize_workspace_path(&rel);
-                        let matches_from = if item.case_only {
-                            rel == item.from || rel == item.to
-                        } else {
-                            rel_folded == from_folded
-                        };
-                        let matches_overwritten_to =
-                            item.overwrites_existing && rel_folded == to_folded;
-                        !matches_from && !matches_overwritten_to
-                    });
-                    if cl.files.len() != before_len {
-                        touched_cls.insert(cl_name.clone());
-                    }
-                }
 
                 // Transfer or drop chunk ownership.
                 if let Some(chunk_ownership) = state.chunk_ownership.as_mut() {

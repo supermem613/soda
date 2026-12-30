@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -189,7 +189,9 @@ pub use ops_impl::{
     staged_opened_files, staged_opened_files_from_repository, unassign_chunk,
     whole_file_fallback_cl,
 };
-pub(crate) use ops_impl::{assign_file_from_source, has_explicit_chunk_owner};
+pub(crate) use ops_impl::{
+    assign_files_from_source, has_chunk_assignments, has_explicit_chunk_owner, open_files,
+};
 
 #[cfg(test)]
 mod tests;

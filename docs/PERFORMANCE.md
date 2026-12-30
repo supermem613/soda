@@ -15,9 +15,9 @@ sd dev perf off         # disable sticky capture
 
 `-z` works alone on any command, at any position, and takes no value. It needs no setup and no `sd dev perf on`. Use `sd dev perf on` only when you cannot add `-z` yourself, such as for commands that an agent, script, or hook runs, or to catch a command that is slow only sometimes. It records every `sd` command in the repository until `sd dev perf off`.
 
-`-z` adds the `schemaVersion` 1 report as the top-level `performance` field, beside `data` or `error`. It writes no file. The report cannot include the time to print the result that contains it.
+`-z` adds the `schemaVersion` 1 report as the top-level `performance` field, beside `data` or `error`. It writes no file. Text output, such as `sd status -h` or a piped `sd tdiff`, moves to `data.text` in a JSON result. An interactive `sd tdiff -z` returns the JSON result when the session ends. The report cannot include the time to print the result that contains it.
 
-Sticky capture leaves the result unchanged. It writes each report under `<repo>/.sd/perf/` and prints the file path to stderr. `-z` on text output, such as `sd status -h`, does the same because there is no JSON to hold the report. A command that ends without a `.sd` directory, such as `sd uninit`, writes its file under `soda-perf` in the system temporary directory. `sd -V` and `sd -h` do not capture.
+Sticky capture leaves the result unchanged. It writes each report under `<repo>/.sd/perf/` and prints the file path to stderr. A command that ends without a `.sd` directory, such as `sd uninit`, writes its file under `soda-perf` in the system temporary directory. `sd -V` and `sd -h` do not capture.
 
 ### Read a report
 

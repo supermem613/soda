@@ -90,7 +90,14 @@ where
     let started_at = Instant::now();
     let (args, cli_config) = match cli::preprocess_public_args_inner(&raw_args) {
         Ok(parsed) => parsed,
-        Err(error) => return cli::preprocess_error(&raw_args, &error, started_at),
+        Err(error) => {
+            return render_rejected(
+                &std::env::current_dir().unwrap_or_default(),
+                &raw_args,
+                &error,
+                started_at,
+            )
+        }
     };
     let _config_guard = self::config::ScopedCliConfigGuard::new(cli_config);
     let repo_root = match std::env::current_dir() {
@@ -109,6 +116,59 @@ where
         }
     };
     render_preprocessed_at(repo_root, args, perf::requested(&raw_args), started_at)
+}
+
+/// Runs a command that the executable starts itself, with the same capture as every other command.
+///
+/// `args` starts with the command name. `run` gets the arguments after it, without the capture
+/// flags.
+pub fn render_captured_at(
+    working_dir: &Path,
+    args: &[String],
+    run: impl FnOnce(&[String]) -> cli::CliOutput,
+) -> cli::CliOutput {
+    let command = args.first().cloned().unwrap_or_default();
+    let capture = perf::Capture::start(perf::requested(args), working_dir, Instant::now());
+    let mut output = run(args_without_capture_flags(args)
+        .get(1..)
+        .unwrap_or_default());
+    if let Some(capture) = capture {
+        capture.finish(working_dir, &command, &mut output);
+    }
+    output
+}
+
+/// Removes the capture flags before the end of options.
+pub fn args_without_capture_flags(args: &[String]) -> Vec<String> {
+    let end = args
+        .iter()
+        .position(|argument| argument == "--")
+        .unwrap_or(args.len());
+    let mut kept = args[..end]
+        .iter()
+        .filter(|argument| !perf::is_capture_flag(argument))
+        .cloned()
+        .collect::<Vec<_>>();
+    kept.extend_from_slice(&args[end..]);
+    kept
+}
+
+/// Reports arguments that stop before a command starts. `-z` still returns its report.
+fn render_rejected(
+    repo_root: &Path,
+    raw_args: &[String],
+    error: &cli::PreprocessError,
+    started_at: Instant,
+) -> cli::CliOutput {
+    let capture = perf::requested(raw_args)
+        .then(|| perf::Capture::start(true, repo_root, started_at))
+        .flatten();
+    let mut output = cli::preprocess_error(raw_args, error, started_at);
+    if let Some(capture) = capture {
+        let command = cli::command_name_from_args(raw_args).unwrap_or("sd");
+        capture.finish(repo_root, command, &mut output);
+    }
+    output
 }
 
 pub fn render_tdiff_at<P: AsRef<Path>>(
@@ -174,7 +234,7 @@ where
     let started_at = Instant::now();
     let (args, cli_config) = match cli::preprocess_public_args_inner(&raw_args) {
         Ok(parsed) => parsed,
-        Err(error) => return cli::preprocess_error(&raw_args, &error, started_at),
+        Err(error) => return render_rejected(repo_root.as_ref(), &raw_args, &error, started_at),
     };
     let _config_guard = self::config::ScopedCliConfigGuard::new(cli_config);
     render_preprocessed_at(repo_root, args, perf::requested(&raw_args), started_at)
@@ -196,7 +256,7 @@ where
     let started_at = Instant::now();
     let (args, mut cli_config) = match cli::preprocess_public_args_inner(&raw_args) {
         Ok(parsed) => parsed,
-        Err(error) => return cli::preprocess_error(&raw_args, &error, started_at),
+        Err(error) => return render_rejected(repo_root.as_ref(), &raw_args, &error, started_at),
     };
     if cli_config.explicit_home.is_none() {
         cli_config.explicit_home = Some(home_dir.as_ref().to_path_buf());

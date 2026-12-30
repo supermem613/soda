@@ -170,10 +170,16 @@ pub(crate) fn reconcile_auto_discovered_submit_files_scoped(
     let mut moved_from_paths = BTreeSet::new();
     let mut untrack_paths = BTreeSet::new();
     let mut default_opened_paths = std::collections::HashSet::new();
+    let mut named_files_by_path = std::collections::HashMap::<String, Vec<&OpenedFile>>::new();
     for (name, changelist) in &state.changelists {
         for file in &changelist.files {
             if name == DEFAULT_CHANGELIST {
                 default_opened_paths.insert(normalize_workspace_path(&file.workspace_path));
+            } else {
+                named_files_by_path
+                    .entry(normalize_workspace_path(&file.workspace_path))
+                    .or_default()
+                    .push(file);
             }
             if file.action == "move" {
                 if let Some(moved_from) = file.moved_from.as_deref() {
@@ -277,13 +283,9 @@ pub(crate) fn reconcile_auto_discovered_submit_files_scoped(
             ));
         }
 
-        let named_files = state
-            .changelists
-            .iter()
-            .filter(|(name, _)| name.as_str() != DEFAULT_CHANGELIST)
-            .flat_map(|(_, changelist)| changelist.files.iter())
-            .filter(|file| normalize_workspace_path(&file.workspace_path) == normalized_path)
-            .collect::<Vec<_>>();
+        let named_files = named_files_by_path
+            .get(&normalized_path)
+            .map_or(&[][..], Vec::as_slice);
         let action = if status.contains(Status::WT_RENAMED) {
             "move"
         } else if status.contains(Status::WT_NEW) {
@@ -294,6 +296,14 @@ pub(crate) fn reconcile_auto_discovered_submit_files_scoped(
             "edit"
         };
         if !named_files.is_empty() {
+            // WHY: Without assigned chunks the named changelist owns the whole file, so its
+            // contents do not matter. Reading them was the largest cost of a bulk revert.
+            if !named_files
+                .iter()
+                .any(|file| crate::workspace_ops::has_chunk_assignments(state, &file.depot_path))
+            {
+                continue;
+            }
             let head = context
                 .repository
                 .read_head_worktree_form(Path::new(&workspace_path))

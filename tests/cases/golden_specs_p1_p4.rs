@@ -1315,6 +1315,222 @@ fn p2_bulk_submit_commits_every_action_and_undo_restores_it() -> TestResult {
     Ok(())
 }
 
+/// `rename_status` unit tests cover more files than libgit2 can pair.
+#[test]
+fn p2_large_move_stays_one_change_through_assign_submit_and_revert() -> TestResult {
+    const FILES: usize = 60;
+    let initial = (0..FILES)
+        .map(|index| {
+            (
+                format!("old/f{index:04}.txt"),
+                format!("content of {index}\n"),
+            )
+        })
+        .collect::<Vec<_>>();
+    let borrowed = initial
+        .iter()
+        .map(|(path, content)| (path.as_str(), content.as_str()))
+        .collect::<Vec<_>>();
+    let fixture = GoldenFixture::new(&borrowed)?;
+    fixture.sd_json(&["init"])?;
+    let moved = |status: &serde_json::Value| {
+        status["files"].as_array().is_some_and(|files| {
+            files.len() == FILES
+                && files.iter().all(|file| {
+                    let (Some(path), Some(old)) = (file["path"].as_str(), file["oldPath"].as_str())
+                    else {
+                        return false;
+                    };
+                    file["action"] == "move" && path.replacen("new/", "old/", 1) == old
+                })
+        })
+    };
+
+    // A move outside Soda is one set of moves, and assign takes both sides of each move.
+    fs::rename(fixture.root.join("old"), fixture.root.join("new"))?;
+    let status = fixture.sd_json(&["status"])?;
+    assert!(moved(&status), "{}", status["summary"]);
+    fixture.sd_json(&["assign", "-c", "bulk", "new/..."])?;
+    fixture.sd_json(&["submit", "-c", "bulk", "-d", "move every file"])?;
+    let status = fixture.sd_json(&["status"])?;
+    assert_eq!(status["summary"]["clean"], true, "{}", status["summary"]);
+    assert!(!fixture.root.join("old/f0000.txt").exists());
+
+    // A move by Soda of files that are already open keeps one record for each file.
+    fixture.sd_json(&["move", "new", "next"])?;
+    fixture.sd_json(&["move", "next", "last"])?;
+    let status = fixture.sd_json(&["status"])?;
+    let files = status["files"].as_array().ok_or("status files")?;
+    assert_eq!(files.len(), FILES, "{}", status["summary"]);
+    assert!(files.iter().all(|file| file["action"] == "move"
+        && file["oldPath"]
+            .as_str()
+            .is_some_and(|old| old.starts_with("new/"))));
+    fixture.sd_json(&["revert", "-a"])?;
+    let status = fixture.sd_json(&["status"])?;
+    assert_eq!(status["summary"]["clean"], true, "{}", status["summary"]);
+    for (path, content) in &initial {
+        assert_eq!(fixture.read(&path.replacen("old/", "new/", 1))?, *content);
+    }
+    Ok(())
+}
+
+/// The fixture has no remote, so a real update would fail at the sync.
+#[test]
+fn p1_update_preview_changes_nothing_and_returns_the_performance_report() -> TestResult {
+    let fixture = GoldenFixture::new(&[(
+        "Cargo.toml",
+        "[package]\nname = \"soda-rs\"\nversion = \"0.1.0\"\n",
+    )])?;
+    fixture.sd_json(&["init"])?;
+    let root = fixture.root.to_string_lossy().into_owned();
+    fixture.sd_json(&["config", "set", "-p", "update.sourceRoot", &root])?;
+    let head = fixture.head_id()?;
+    for args in [
+        &["update", "-n"][..],
+        &["update", "-n", "-z"],
+        &["-z", "update", "-n"],
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_sd"))
+            .arg("-g")
+            .arg(format!("profile.home={}", fixture.home.display()))
+            .args(args)
+            .current_dir(&fixture.root)
+            .output()?;
+        let envelope: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(envelope["ok"], true, "{args:?}: {envelope}");
+        let data = &envelope["data"];
+        assert_eq!(data["dryRun"], true, "{envelope}");
+        for field in ["current", "synced", "built", "installed"] {
+            assert_eq!(data[field], false, "{field}: {envelope}");
+        }
+        assert_eq!(
+            fs::canonicalize(data["repoRoot"].as_str().ok_or("repoRoot")?)?,
+            fs::canonicalize(&fixture.root)?
+        );
+        let report = &envelope["performance"];
+        if args.contains(&"-z") {
+            assert_eq!(report["command"], "update", "{envelope}");
+            for name in ["update:find-checkout", "update:check-binary"] {
+                assert!(
+                    report["phases"]
+                        .as_array()
+                        .is_some_and(|phases| phases.iter().any(|phase| phase["name"] == name)),
+                    "missing {name}: {report}"
+                );
+            }
+        } else {
+            assert!(report.is_null(), "{envelope}");
+        }
+    }
+    assert_eq!(fixture.head_id()?, head);
+    assert_eq!(fixture.sd_json(&["status"])?["summary"]["clean"], true);
+    Ok(())
+}
+
+/// An interactive session leaves standard output empty, so `-z` returns a JSON result.
+#[test]
+fn p3_interactive_review_returns_the_performance_report_as_json() -> TestResult {
+    let fixture = GoldenFixture::new(&[("tracked.txt", "base\n")])?;
+    fixture.sd_json(&["init"])?;
+    let session = |args: &[&str], stderr: &str, exit_code: u8| {
+        let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        soda_rs::render_captured_at(&fixture.root, &args, |_| soda_rs::CliOutput {
+            stdout: String::new(),
+            stderr: stderr.to_owned(),
+            exit_code,
+        })
+    };
+
+    let output = session(&["tdiff", "-z"], "", 0);
+    let envelope: Value = serde_json::from_str(&output.stdout)?;
+    assert_eq!(envelope["ok"], true, "{envelope}");
+    assert_eq!(envelope["command"], "tdiff", "{envelope}");
+    assert_eq!(envelope["performance"]["command"], "tdiff", "{envelope}");
+    assert_eq!(output.stderr, "");
+
+    let output = session(&["tdiff", "-z"], "soda: session failed\n", 1);
+    let envelope: Value = serde_json::from_str(&output.stdout)?;
+    assert_eq!(envelope["ok"], false, "{envelope}");
+    assert_eq!(envelope["error"], "soda: session failed", "{envelope}");
+    assert_eq!(envelope["performance"]["exitCode"], 1, "{envelope}");
+    assert_eq!(output.stderr, "");
+    assert!(!fixture.root.join(".sd/perf").exists());
+
+    // Without the switch, the session result does not change.
+    let output = session(&["tdiff"], "soda: session failed\n", 1);
+    assert_eq!(output.stdout, "");
+    assert_eq!(output.stderr, "soda: session failed\n");
+    Ok(())
+}
+
+/// The executable runs the review commands itself, so this test starts the executable.
+#[test]
+fn p3_review_commands_accept_the_capture_switch() -> TestResult {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let fixture = GoldenFixture::new(&[("tracked.txt", "base\n")])?;
+    fixture.sd_json(&["init"])?;
+    fixture.write("tracked.txt", "changed\n")?;
+    let run = |args: &[&str], input: &str| -> TestResult<(String, String)> {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_sd"))
+            .arg("-g")
+            .arg(format!("profile.home={}", fixture.home.display()))
+            .args(args)
+            .current_dir(&fixture.root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        child
+            .stdin
+            .take()
+            .ok_or("child stdin")?
+            .write_all(input.as_bytes())?;
+        let output = child.wait_with_output()?;
+        Ok((
+            String::from_utf8(output.stdout)?,
+            String::from_utf8(output.stderr)?,
+        ))
+    };
+    let (diff, _) = run(&["diff"], "")?;
+
+    // The JSON result holds the text beside the report, and no file is written.
+    for (plain, captured) in [
+        (&["tdiff"][..], [&["-z", "tdiff"][..], &["tdiff", "-z"]]),
+        (
+            &["tdiff", "-i"],
+            [&["-z", "tdiff", "-i"], &["tdiff", "-i", "-z"]],
+        ),
+    ] {
+        let (expected, _) = run(plain, &diff)?;
+        assert!(expected.contains("tracked.txt"), "{expected}");
+        for args in captured {
+            let (stdout, stderr) = run(args, &diff)?;
+            let envelope: Value = serde_json::from_str(&stdout)?;
+            assert_eq!(envelope["data"]["text"], expected, "{args:?}: {stderr}");
+            assert_eq!(envelope["performance"]["command"], "tdiff", "{envelope}");
+            assert_eq!(stderr, "", "{args:?}");
+        }
+    }
+
+    // Invalid input stops before a viewer opens. The error proves that the input was read.
+    for args in [["-z", "vdiff", "-i"], ["vdiff", "-i", "-z"]] {
+        let (stdout, stderr) = run(&args, "not JSON")?;
+        let envelope: serde_json::Value = serde_json::from_str(&stdout)?;
+        assert!(
+            envelope["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("cannot parse sd diff JSON from stdin")),
+            "{args:?}: {envelope}{stderr}"
+        );
+        assert_eq!(envelope["performance"]["command"], "vdiff", "{envelope}");
+    }
+    assert!(!fixture.root.join(".sd/perf").exists());
+    Ok(())
+}
+
 fn p3_laws() -> Vec<Law> {
     laws_for(
         "P3",

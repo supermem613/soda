@@ -158,7 +158,7 @@ See [`PACK-FORMAT.md`](./PACK-FORMAT.md) and [`AGENTIC.md`](./AGENTIC.md) for pa
 | `sd report create` | Create a diagnostic report zip archive in the system temp directory. |
 | `sd report inspect <zip>` | Inspect a diagnostic report bundle. |
 | `sd config` | Get, set, list, migrate, and manage profile, workspace, and repo-default Soda settings. |
-| `sd update` | Sync the local Soda source checkout and reinstall `sd` with Cargo only if needed. |
+| `sd update [-n]` | Sync the local Soda source checkout and reinstall `sd` with Cargo only if needed. `-n` previews and changes nothing. |
 | `sd schema` | Emit the machine-readable command and type catalog (`-s` for summary). |
 | `sd help [command]` | Show human-readable help for a command or topic. |
 

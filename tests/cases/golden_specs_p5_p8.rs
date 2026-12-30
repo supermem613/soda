@@ -734,6 +734,32 @@ mod p5 {
         Ok(())
     }
 
+    /// Pull refuses open work, and a move made outside Soda must stay one move.
+    #[test]
+    fn p5_refused_pull_keeps_a_move_made_outside_soda() -> TestResult {
+        let fixture = OracleFixture::new("p5-pull-move")?;
+        run_ok(&fixture, &["pull"])?;
+        fs::create_dir(fixture.root.join("moved"))?;
+        fs::rename(
+            fixture.root.join("tracked.txt"),
+            fixture.root.join("moved/tracked.txt"),
+        )?;
+        let require_move = || -> TestResult {
+            let status = run_ok(&fixture, &["status"])?;
+            let files = status["data"]["files"].as_array().ok_or("status files")?;
+            assert_eq!(files.len(), 1, "{status}");
+            assert_eq!(files[0]["action"], "move", "{status}");
+            assert_eq!(files[0]["path"], "moved/tracked.txt", "{status}");
+            assert_eq!(files[0]["oldPath"], "tracked.txt", "{status}");
+            Ok(())
+        };
+        require_move()?;
+        publish_remote_file(&fixture, "incoming.txt")?;
+        run_refused(&fixture, &["pull"], "moved/tracked.txt");
+        assert!(!fixture.root.join("incoming.txt").exists());
+        require_move()
+    }
+
     /// An untracked nested repository must stop an update only when the update would write to it.
     #[test]
     fn p5_pull_keeps_an_untracked_nested_repository() -> TestResult {
@@ -3494,6 +3520,20 @@ mod p8 {
             assert_eq!(report["command"], "status", "{report}");
             assert!(has_phase(&report, "runtime:build-context"), "{report}");
             assert!(has_phase(&report, "runtime:command"), "{report}");
+
+            // The executable reads the global switches before it calls the library.
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_sd"))
+                .arg("-g")
+                .arg(format!("profile.home={}", fixture.home.display()))
+                .args(args)
+                .current_dir(&fixture.root)
+                .output()?;
+            let envelope: Value = serde_json::from_slice(&output.stdout)?;
+            assert_eq!(envelope["ok"], true, "{envelope}");
+            assert_eq!(
+                envelope["performance"]["command"], "status",
+                "{args:?}: {envelope}"
+            );
         }
 
         fs::write(fixture.root.join("tracked.txt"), b"changed\n")?;
@@ -3520,15 +3560,40 @@ mod p8 {
         assert_eq!(failed["ok"], false, "{stderr}");
         assert_eq!(failed["performance"]["exitCode"], code, "{failed}");
 
-        // Help is text, so the report still needs a file.
+        // Help is text, so the JSON result holds the text beside the report. No file is written.
         let before = report_count();
-        let (_, stdout, stderr) = fixture.raw(&["status", "-h", "-z"]);
-        assert!(format!("{stdout}{stderr}").contains("Usage: sd status"));
-        assert!(
-            stderr.lines().any(|line| line.ends_with(".json")),
-            "{stderr}"
-        );
-        assert_eq!(report_count(), before + 1);
+        for (args, text) in [
+            (&["status", "-h", "-z"][..], "Usage: sd status"),
+            (&["-z", "help", "status"], "sd status"),
+            (&["help", "-z"], "sd help"),
+        ] {
+            let (code, stdout, stderr) = fixture.raw(args);
+            assert_eq!(code, 0, "{args:?}: {stdout}{stderr}");
+            assert_eq!(stderr, "", "{args:?}");
+            let envelope: Value = serde_json::from_str(&stdout)?;
+            assert_eq!(envelope["ok"], true, "{envelope}");
+            assert!(
+                envelope["data"]["text"]
+                    .as_str()
+                    .is_some_and(|help| help.contains(text)),
+                "{args:?}: {envelope}"
+            );
+            assert_eq!(envelope["performance"]["exitCode"], 0, "{envelope}");
+        }
+        for args in [
+            &["help", "missing", "-z"][..],
+            &["status", "--long", "-z"],
+            &["-z", "status", "--long"],
+        ] {
+            let (code, stdout, stderr) = fixture.raw(args);
+            assert_ne!(code, 0, "{args:?}");
+            let envelope: Value = serde_json::from_str(&stdout)
+                .map_err(|error| format!("{args:?}: {error}: {stdout}{stderr}"))?;
+            assert_eq!(envelope["ok"], false, "{envelope}");
+            assert!(envelope["error"].is_string(), "{envelope}");
+            assert_eq!(envelope["performance"]["exitCode"], code, "{envelope}");
+        }
+        assert_eq!(report_count(), before);
 
         assert_eq!(fixture.raw(&["dev", "perf", "on"]).0, 0);
         for (args, returned) in [(&["status"][..], false), (&["status", "-z"], true)] {
@@ -3586,16 +3651,9 @@ mod p8 {
             let mut captured = args.to_vec();
             captured.push("-z");
             let (_, stdout, stderr) = fixture.raw(&captured);
-            // `tdiff` prints text for a person, so its report is in a file.
-            let report: Value = if args == ["tdiff"] {
-                let path = stderr.lines().last().ok_or("report path")?;
-                serde_json::from_slice(&fs::read(path)?)?
-            } else {
-                serde_json::from_str::<Value>(&stdout)
-                    .map_err(|error| format!("{args:?}: {error}\n{stdout}\n{stderr}"))?
-                    ["performance"]
-                    .clone()
-            };
+            let report = serde_json::from_str::<Value>(&stdout)
+                .map_err(|error| format!("{args:?}: {error}\n{stdout}\n{stderr}"))?["performance"]
+                .clone();
             let phases = report["phases"].as_array().ok_or("phases")?;
             assert!(
                 phases.iter().any(|phase| phase["name"] == expected),
@@ -4007,9 +4065,8 @@ mod p8 {
         "sidequest finish other -d text",
     ];
 
-    /// `update` replaces the installed binary from the network. `vdiff` opens a window, and the
-    /// window tests cover it.
-    const NOT_RUN: &[&str] = &["update", "vdiff"];
+    /// `vdiff` opens a window, and the window tests cover it.
+    const NOT_RUN: &[&str] = &["vdiff"];
 
     /// Splits an example into arguments. A comment in parentheses or a pipe ends the command.
     fn example_args(example: &str) -> Vec<String> {
@@ -4126,6 +4183,8 @@ mod p8 {
                 .collect();
             parsed.sort();
             parsed.dedup();
+            // Only the preview can run, because `update` replaces the installed binary.
+            parsed.retain(|args| args.as_slice() != ["update"]);
             for flag in command["input"]["flags"].as_array().into_iter().flatten() {
                 let name = flag["name"].as_str().expect("flag name");
                 // The `tdiff -i` example reads a pipe. tests/cases/review_tdiff_captured.rs runs it.

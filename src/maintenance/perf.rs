@@ -314,8 +314,8 @@ impl Capture {
 
     /// Delivers the report. A capture failure never changes the command result.
     ///
-    /// `-z` adds the report to the JSON result. A file is written for sticky capture, and for
-    /// `-z` on text output such as help, which has no JSON object to hold the report.
+    /// `-z` adds the report to the JSON result. Text output, such as help, moves into a JSON result
+    /// first. Only sticky capture writes a file.
     pub(crate) fn finish(mut self, repo_root: &Path, command: &str, output: &mut CliOutput) {
         let duration_ms = millis(self.started.elapsed().as_nanos());
         let Some(mut recorder) = RECORDER.replace(self.outer.take()) else {
@@ -335,8 +335,11 @@ impl Capture {
             phases: &recorder.phases,
             events: &recorder.events,
         };
-        let returned = self.requested && add_to_result(&mut output.stdout, &report);
-        if returned && !self.sticky {
+        if self.requested && !add_to_result(&mut output.stdout, &report) {
+            move_text_into_result(command, output, self.started.elapsed().as_millis());
+            add_to_result(&mut output.stdout, &report);
+        }
+        if !self.sticky {
             return;
         }
         // `clone`, `uninit`, and commands outside a repository have no `.sd` at this point. The
@@ -354,6 +357,22 @@ impl Capture {
                 Err(error) => format!("soda: performance report not written: {error}\n"),
             });
     }
+}
+
+/// Replaces text output with a JSON result. An interactive session has no text.
+fn move_text_into_result(command: &str, output: &mut CliOutput, timing_ms: u128) {
+    let text = std::mem::take(&mut output.stdout);
+    output.stdout = if output.exit_code == 0 {
+        let data = if text.is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::json!({ "text": text })
+        };
+        crate::cli::success_envelope(command, &data, timing_ms)
+    } else {
+        let error = std::mem::take(&mut output.stderr) + &text;
+        crate::cli::error_envelope(command, error.trim(), None, timing_ms)
+    };
 }
 
 /// Adds the report as the last field of a JSON object and returns false for any other output.

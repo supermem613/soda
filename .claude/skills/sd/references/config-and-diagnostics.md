@@ -122,7 +122,8 @@ sd dev git-interlock enable                     # re-enable raw-Git interlock
 `-z` returns a performance report (`schemaVersion` 1) in the top-level `performance`
 field of the JSON result, on success and on error. It writes no file. Sticky capture
 leaves the result unchanged, writes report files under `<repo>/.sd/perf/`, and prints
-each path to stderr. Text output such as `-h` has no JSON, so `-z` writes a file there:
+each path to stderr. `-z` always returns JSON. Text output, such as `-h` or a piped `sd tdiff`,
+moves to `data.text`. An interactive `sd tdiff -z` returns the result when the session ends:
 
 ```text
 sd status -z            # read .performance in the result (works on any command, with no setup)
@@ -146,6 +147,7 @@ one phase sums, such as one per file.
 sd report create                # create diagnostic zip bundle from journal in system temp
 sd report inspect <zip>         # summarize a diagnostic zip bundle as JSON
 sd update                       # self-update: sync, build, and install the Rust sd binary
+sd update -n                    # preview: checkout path and whether installed sd is current; changes nothing
 sd schema                       # emit full machine-readable command & type catalog
 sd schema -s                    # compact summary: version, command count, command paths
 sd schema <command...>          # emit schema for specific command path(s)

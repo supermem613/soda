@@ -905,11 +905,12 @@ fn assert_worktree_matches_old_tip(
     old_tip: Oid,
 ) -> Result<(), UnsubmitError> {
     let _sample = crate::perf::sample("unsubmit:verify-worktree");
+    let mut clean = crate::git_engine::WorktreeCleanSession::new(repository);
     for entry in &transaction.expected {
         let actual = repository
             .read_worktree_bytes(Path::new(&entry.path))
             .map_err(git_error)?
-            .map(|bytes| repository.clean_worktree_form(Path::new(&entry.path), &bytes))
+            .map(|bytes| clean.clean_worktree_form(Path::new(&entry.path), &bytes))
             .transpose()
             .map_err(git_error)?;
         let expected = entry
@@ -930,13 +931,16 @@ fn assert_worktree_matches_old_tip(
             )));
         }
     }
+    clean.finish().map_err(git_error)?;
+    let expected_paths = transaction
+        .expected
+        .iter()
+        .map(|expected| expected.path.as_str())
+        .collect::<std::collections::HashSet<_>>();
     for entry in repository.worktree_status().map_err(git_error)? {
         if is_workspace_artifact(&entry.path)
             || crate::git_engine::is_nested_repository_entry(&entry.path)
-            || transaction
-                .expected
-                .iter()
-                .any(|expected| expected.path == entry.path)
+            || expected_paths.contains(entry.path.as_str())
         {
             continue;
         }

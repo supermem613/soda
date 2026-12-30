@@ -418,24 +418,6 @@ pub(super) fn prepare_pending_for_history_restore(
     pending_for_restore
 }
 
-pub(super) fn opened_entry(
-    state: &PendingState,
-    repo_root: &Path,
-    requested_path: &str,
-) -> Option<(String, String, String)> {
-    state.changelists.iter().find_map(|(changelist, value)| {
-        value.files.iter().find_map(|file| {
-            (state_relative_path(repo_root, &file.workspace_path) == requested_path).then(|| {
-                (
-                    changelist.clone(),
-                    file.workspace_path.clone(),
-                    file.depot_path.clone(),
-                )
-            })
-        })
-    })
-}
-
 pub(super) fn reject_native_typed_ownership(
     state: &PendingState,
     allow_resolved_text_revert: bool,

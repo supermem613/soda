@@ -52,10 +52,12 @@
       "path": [
         "update"
       ],
-      "help": "Usage: sd update [options]\n\nSync the Soda source checkout and reinstall sd only if needed\n\nOptions:\n  -h  display help for command\n",
+      "help": "Usage: sd update [options]\n\nSync the Soda source checkout and reinstall sd only if needed\n\nOptions:\n  -n  preview without a sync, build, or installation\n  -h  display help for command\n",
       "arguments": [],
       "valueFlags": [],
-      "flags": []
+      "flags": [
+        "-n"
+      ]
     },
     {
       "path": [

@@ -288,14 +288,21 @@
       "effect": "write",
       "input": {
         "positionals": [],
-        "flags": []
+        "flags": [
+          {
+            "name": "-n",
+            "type": "boolean",
+            "summary": "Preview without a sync, build, or installation."
+          }
+        ]
       },
       "output": {
         "documented": true,
         "schema": "UpdateResult"
       },
       "examples": [
-        "update"
+        "update",
+        "update -n"
       ],
       "description": "Sync the Soda source checkout and reinstall sd only if needed",
       "arguments": [],
@@ -304,12 +311,18 @@
           "label": "Self-update",
           "command": "update",
           "explanation": "Sync the source checkout, then build and install sd if the running binary is not current."
+        },
+        {
+          "label": "Preview",
+          "command": "update -n",
+          "explanation": "Show the source checkout and whether the installed sd matches it, and change nothing."
         }
       ],
       "criticalCases": [
         "The update syncs and verifies the resolved Soda source checkout before checking the running binary.",
         "When running the installed sd from Cargo's bin directory and the build inputs and any embedded checkout path match, success reports repoRoot, synced: true, built: false, and installed: false.",
-        "Otherwise, cargo install --path . --locked --bin sd --force uses Cargo's configured install root. Success reports repoRoot, synced: true, built: true, and installed: true. Sync, build, or installation failure returns an error."
+        "Otherwise, cargo install --path . --locked --bin sd --force uses Cargo's configured install root. Success reports repoRoot, synced: true, built: true, and installed: true. Sync, build, or installation failure returns an error.",
+        "The preview finds and verifies the checkout, does not contact a remote, and does not sync, build, or install. It returns dryRun: true, and current tells whether the installed binary matches the local checkout before a sync."
       ],
       "pitfalls": [
         "The update will not preserve uncommitted local changes that would be overwritten by the refresh."

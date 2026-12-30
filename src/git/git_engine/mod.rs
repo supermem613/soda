@@ -1746,6 +1746,7 @@ mod history_and_refs;
 mod index_and_commit;
 mod local_receive;
 mod remotes;
+mod rename_status;
 mod reserved_recovery;
 pub(crate) use reserved_recovery::reserved_soda_path;
 mod strict_http;
