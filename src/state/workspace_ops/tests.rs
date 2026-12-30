@@ -343,6 +343,52 @@ fn reopen_moves_files_and_refuses_same_or_missing_destinations() {
 }
 
 #[test]
+fn assign_files_gives_the_same_state_as_one_assign_for_each_file() {
+    let mut start = assigned_state("feature");
+    for (changelist, path) in [
+        ("default", "a.txt"),
+        ("feature", "b.txt"),
+        ("review", "c.txt"),
+        ("default", "stay.txt"),
+    ] {
+        if !start.changelists.contains_key(changelist) {
+            create_changelist(&mut start, changelist, "", "created").required("create");
+        }
+        let opened = file(path, &format!("//depot/{path}"));
+        open_file(&mut start, changelist, opened, "opened").required("open file");
+    }
+    if crate::workspace::find_opened_file(&start, "src/main.rs").is_none() {
+        let opened = file("src/main.rs", "//depot/src/main.rs");
+        open_file(&mut start, "default", opened, "opened").required("open file");
+    }
+    let paths = ["b.txt", "src/main.rs", "a.txt", "c.txt", "a.txt"].map(str::to_owned);
+
+    let mut one_by_one = start.clone();
+    for path in &paths {
+        assign_file(&mut one_by_one, path, "review", "assigned").required("assign file");
+    }
+    let mut together = start.clone();
+    assert!(
+        assign_files_from_source(&mut together, &paths, "review", None, "assigned")
+            .required("assign files")
+    );
+
+    assert_eq!(together, one_by_one);
+    assert_eq!(together.changelists["review"].files.len(), 4);
+
+    create_changelist(&mut start, "empty", "", "created").required("create");
+    let mut unchanged = start.clone();
+    let settled = ["c.txt".to_owned()];
+    assert!(
+        !assign_files_from_source(&mut unchanged, &settled, "review", None, "assigned")
+            .required("assign settled file")
+    );
+    assert_eq!(unchanged, start, "an empty changelist must stay");
+    let missing = ["a.txt".to_owned(), "missing.txt".to_owned()];
+    assert!(assign_files_from_source(&mut start, &missing, "review", None, "assigned").is_err());
+}
+
+#[test]
 fn assign_file_creates_target_and_moves_normalized_file() {
     let mut state = state();
     let mut opened = file("src/main.rs", "//depot/src/main.rs");

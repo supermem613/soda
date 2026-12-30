@@ -1,8 +1,8 @@
 #[cfg(test)]
 use super::assign_status::record_test_assign_status_file;
 use super::assign_status::{
-    ensure_assign_status_snapshot, opened_file_may_be_native_move,
-    repo_may_have_deleted_tracked_files, AssignHeadCache, AssignStatusSnapshot,
+    ensure_assign_status_snapshot, repo_may_have_deleted_tracked_files, AssignHeadCache,
+    AssignStatusSnapshot, OpenedIndex,
 };
 #[cfg(test)]
 pub(crate) use super::assign_status::{
@@ -697,12 +697,13 @@ pub(super) fn run_assign_with_repository(
         }
     }
 
+    let mut opened_index = OpenedIndex::new(&state, &context.repo_root);
     let mut candidate_paths = Vec::new();
     let mut seen_candidates = HashSet::new();
     for canonical_path in &canonical_paths {
         let requested_path = normalize_workspace_path(canonical_path);
         if seen_candidates.insert(requested_path.clone())
-            && opened_entry(&state, &context.repo_root, &requested_path).is_none()
+            && opened_index.entry(&state, &requested_path).is_none()
         {
             candidate_paths.push(canonical_path.clone());
         }
@@ -751,11 +752,12 @@ pub(super) fn run_assign_with_repository(
     }
 
     let mut stored_paths = Vec::new();
+    let mut seen_stored_paths = HashSet::new();
     let mut files_to_open = Vec::new();
     let mut records = Vec::new();
     for canonical_path in canonical_paths {
         let requested_path = normalize_workspace_path(&canonical_path);
-        let opened = opened_entry(&state, &context.repo_root, &requested_path);
+        let opened = opened_index.entry(&state, &requested_path);
         if default_only {
             let depot_path = opened.as_ref().map_or_else(
                 || {
@@ -766,24 +768,22 @@ pub(super) fn run_assign_with_repository(
                 },
                 |(_, _, depot_path)| depot_path.clone(),
             );
-            let owned_by_other_named = state.changelists.iter().any(|(name, change)| {
-                name != DEFAULT_CHANGELIST
-                    && name != target
-                    && (change.files.iter().any(|file| {
-                        state_relative_path(&context.repo_root, &file.workspace_path)
-                            == requested_path
-                    }) || crate::workspace_ops::has_explicit_chunk_owner(
-                        &state,
-                        &depot_path,
-                        name,
-                    ))
-            });
+            let other_named = |name: &String| name != DEFAULT_CHANGELIST && name != target;
+            let owned_by_other_named = opened_index
+                .rows(&state, &requested_path)
+                .any(|(name, _)| other_named(name))
+                || state.changelists.keys().any(|name| {
+                    other_named(name)
+                        && crate::workspace_ops::has_explicit_chunk_owner(&state, &depot_path, name)
+                });
             if owned_by_other_named {
                 continue;
             }
         }
         let native_move = if opened.is_some() {
-            if opened_file_may_be_native_move(&state, &context.repo_root, &requested_path)
+            if opened_index
+                .rows(&state, &requested_path)
+                .any(|(_, file)| file.action == "add")
                 && (snapshot.is_some()
                     || repo_may_have_deleted_tracked_files(&mut may_have_deleted_tracked, &context))
             {
@@ -811,13 +811,7 @@ pub(super) fn run_assign_with_repository(
                         auto: Some(true),
                         moved_from: None,
                     };
-                    crate::workspace_ops::open_file(
-                        &mut state,
-                        DEFAULT_CHANGELIST,
-                        opened.clone(),
-                        &batch_timestamp,
-                    )
-                    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                    opened_index.open_in_default(&mut state, &opened, &batch_timestamp)?;
                     files_to_open.push(opened);
                     None
                 }
@@ -835,13 +829,7 @@ pub(super) fn run_assign_with_repository(
                         auto: Some(true),
                         moved_from: None,
                     };
-                    crate::workspace_ops::open_file(
-                        &mut state,
-                        DEFAULT_CHANGELIST,
-                        opened.clone(),
-                        &batch_timestamp,
-                    )
-                    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                    opened_index.open_in_default(&mut state, &opened, &batch_timestamp)?;
                     files_to_open.push(opened);
                     None
                 }
@@ -856,13 +844,7 @@ pub(super) fn run_assign_with_repository(
                         &batch_timestamp,
                     )?;
                     if let Some(opened) = opened {
-                        crate::workspace_ops::open_file(
-                            &mut state,
-                            DEFAULT_CHANGELIST,
-                            opened.clone(),
-                            &batch_timestamp,
-                        )
-                        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                        opened_index.open_in_default(&mut state, &opened, &batch_timestamp)?;
                         files_to_open.push(opened);
                     }
                     native_move
@@ -878,19 +860,13 @@ pub(super) fn run_assign_with_repository(
                 &batch_timestamp,
             )?;
             if let Some(opened) = opened {
-                crate::workspace_ops::open_file(
-                    &mut state,
-                    DEFAULT_CHANGELIST,
-                    opened.clone(),
-                    &batch_timestamp,
-                )
-                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                opened_index.open_in_default(&mut state, &opened, &batch_timestamp)?;
                 files_to_open.push(opened);
             }
             native_move
         };
         let Some((mut source, stored_path, _depot_path)) =
-            opened_entry(&state, &context.repo_root, &requested_path)
+            opened_index.entry(&state, &requested_path)
         else {
             if ignore_unopened {
                 continue;
@@ -902,36 +878,23 @@ pub(super) fn run_assign_with_repository(
 
         if let Some(old_path) = native_move {
             let old_normalized = normalize_workspace_path(&old_path);
-            let explicit_move = state.changelists.values().any(|change| {
-                change.files.iter().any(|file| {
+            let explicit_move = opened_index
+                .move_rows(&state, &old_normalized)
+                .any(|(_, file)| {
                     file.action == "move"
-                        && file.moved_from.as_deref().is_some_and(|from| {
-                            normalize_workspace_path(from) == old_normalized
-                                && normalize_workspace_path(&file.workspace_path) == requested_path
-                        })
-                })
-            });
-            if !explicit_move {
-                let explicitly_owned_elsewhere = state.changelists.iter().any(|(name, change)| {
-                    name != DEFAULT_CHANGELIST
-                        && name != target
-                        && change.files.iter().any(|file| {
-                            normalize_workspace_path(&file.workspace_path) == old_normalized
-                                || file.moved_from.as_deref().is_some_and(|from| {
-                                    normalize_workspace_path(from) == old_normalized
-                                })
-                        })
+                        && normalize_workspace_path(&file.workspace_path) == requested_path
                 });
+            if !explicit_move {
+                let source_owners = opened_index
+                    .rows(&state, &old_normalized)
+                    .chain(opened_index.move_rows(&state, &old_normalized))
+                    .map(|(name, _)| name)
+                    .collect::<Vec<_>>();
+                let explicitly_owned_elsewhere = source_owners
+                    .iter()
+                    .any(|name| *name != DEFAULT_CHANGELIST && *name != target);
                 if !explicitly_owned_elsewhere {
-                    let source_opened = state.changelists.values().any(|change| {
-                        change.files.iter().any(|file| {
-                            normalize_workspace_path(&file.workspace_path) == old_normalized
-                                || file.moved_from.as_deref().is_some_and(|from| {
-                                    normalize_workspace_path(from) == old_normalized
-                                })
-                        })
-                    });
-                    if !source_opened {
+                    if source_owners.is_empty() {
                         let (opened, _) = prepare_auto_open_for_assign(
                             &context,
                             &mut snapshot,
@@ -941,55 +904,44 @@ pub(super) fn run_assign_with_repository(
                             &batch_timestamp,
                         )?;
                         if let Some(opened) = opened {
-                            crate::workspace_ops::open_file(
-                                &mut state,
-                                DEFAULT_CHANGELIST,
-                                opened.clone(),
-                                &batch_timestamp,
-                            )
-                            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                            opened_index.open_in_default(&mut state, &opened, &batch_timestamp)?;
                             files_to_open.push(opened);
                         }
                     }
                     if let Some((_source, source_stored_path, _depot_path)) =
-                        opened_entry(&state, &context.repo_root, &old_normalized)
+                        opened_index.entry(&state, &old_normalized)
                     {
-                        if !stored_paths.contains(&source_stored_path) {
+                        if seen_stored_paths.insert(source_stored_path.clone()) {
                             stored_paths.push(source_stored_path);
                         }
                     }
                 }
             }
         }
-        if stored_paths.contains(&stored_path) {
+        if !seen_stored_paths.insert(stored_path.clone()) {
             continue;
         }
         stored_paths.push(stored_path.clone());
         if source == *target {
-            if let Some((name, _)) = state.changelists.iter().find(|(name, change)| {
-                *name != target
-                    && change.files.iter().any(|file| {
-                        state_relative_path(&context.repo_root, &file.workspace_path)
-                            == requested_path
+            if let Some((name, _)) =
+                opened_index
+                    .rows(&state, &requested_path)
+                    .find(|(name, file)| {
+                        *name != target
                             && !crate::workspace_ops::has_explicit_chunk_owner(
                                 &state,
                                 &file.depot_path,
                                 name,
                             )
                     })
-            }) {
+            {
                 source = name.clone();
             }
         }
-        let target_rows = state.changelists.get(target).map_or(0, |change| {
-            change
-                .files
-                .iter()
-                .filter(|file| {
-                    state_relative_path(&context.repo_root, &file.workspace_path) == requested_path
-                })
-                .count()
-        });
+        let target_rows = opened_index
+            .rows(&state, &requested_path)
+            .filter(|(name, _)| *name == target)
+            .count();
         let action = if source == *target && target_rows == 1 {
             "already"
         } else {

@@ -315,23 +315,33 @@ pub fn remove_reverted_files(
     targets: &[RevertTarget],
     timestamp: &str,
 ) -> Result<(), WorkspaceOpError> {
+    let mut opened = BTreeMap::<&str, HashSet<String>>::new();
     for target in targets {
-        let Some(changelist) = state.changelists.get_mut(&target.changelist) else {
+        let Some(changelist) = state.changelists.get(&target.changelist) else {
             return Err(WorkspaceOpError::MissingChangelist(
                 target.changelist.clone(),
             ));
         };
-        let before = changelist.files.len();
-        let normalized = normalize_workspace_path(&target.file.workspace_path);
-        changelist
-            .files
-            .retain(|file| normalize_workspace_path(&file.workspace_path) != normalized);
-        if changelist.files.len() == before {
+        let remaining = opened.entry(&target.changelist).or_insert_with(|| {
+            changelist
+                .files
+                .iter()
+                .map(|file| normalize_workspace_path(&file.workspace_path))
+                .collect()
+        });
+        if !remaining.remove(&normalize_workspace_path(&target.file.workspace_path)) {
             return Err(WorkspaceOpError::FileNotOpened(
                 target.file.workspace_path.clone(),
             ));
         }
-        changelist.updated_at = timestamp.to_owned();
+    }
+    for (name, remaining) in opened {
+        if let Some(changelist) = state.changelists.get_mut(name) {
+            changelist
+                .files
+                .retain(|file| remaining.contains(&normalize_workspace_path(&file.workspace_path)));
+            changelist.updated_at = timestamp.to_owned();
+        }
     }
 
     if let Some(ownership) = state.chunk_ownership.as_mut() {
@@ -365,6 +375,40 @@ pub fn open_file(
         .get_mut(changelist)
         .ok_or_else(|| WorkspaceOpError::MissingChangelist(changelist.to_owned()))?;
     changelist_state.files.push(file);
+    changelist_state.updated_at = timestamp.to_owned();
+    Ok(())
+}
+
+/// Opens several files with one search of the opened files.
+pub(crate) fn open_files(
+    state: &mut PendingState,
+    changelist: &str,
+    files: &[OpenedFile],
+    timestamp: &str,
+) -> Result<(), WorkspaceOpError> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    require_changelist(state, changelist)?;
+    let mut opened = state
+        .changelists
+        .values()
+        .flat_map(|changelist| changelist.files.iter())
+        .map(|file| normalize_workspace_path(&file.workspace_path))
+        .collect::<HashSet<_>>();
+    for file in files {
+        if file.workspace_path.trim().is_empty() || file.depot_path.trim().is_empty() {
+            return Err(WorkspaceOpError::FileNotOpened(file.workspace_path.clone()));
+        }
+        if !opened.insert(normalize_workspace_path(&file.workspace_path)) {
+            return Err(WorkspaceOpError::AlreadyOpened(file.workspace_path.clone()));
+        }
+    }
+    let changelist_state = state
+        .changelists
+        .get_mut(changelist)
+        .ok_or_else(|| WorkspaceOpError::MissingChangelist(changelist.to_owned()))?;
+    changelist_state.files.extend_from_slice(files);
     changelist_state.updated_at = timestamp.to_owned();
     Ok(())
 }
@@ -462,6 +506,10 @@ pub(crate) fn has_explicit_chunk_owner(
         })
 }
 
+pub(crate) fn has_chunk_assignments(state: &PendingState, depot_path: &str) -> bool {
+    !assignments_for(state, depot_path).is_empty()
+}
+
 pub fn whole_file_fallback_cl<'a>(state: &'a PendingState, depot_path: &str) -> &'a str {
     let normalized_path = normalize_workspace_path(depot_path);
     let has_chunk_assignments = state.chunk_ownership.as_ref().is_some_and(|ownership| {
@@ -539,6 +587,97 @@ fn clear_chunk_ownership_for_depot(state: &mut PendingState, depot_path: &str) -
         state.chunk_ownership = None;
     }
     cleared
+}
+
+/// Assigns several files and returns true when the state changed.
+///
+/// WHY: `assign_file_from_source` searches every opened file several times, so one call for each
+/// path of a large changelist was quadratic. A path that is opened once and has no chunk owners
+/// only changes its changelist, so all of those paths leave their changelists in one pass.
+pub(crate) fn assign_files_from_source(
+    state: &mut PendingState,
+    workspace_paths: &[String],
+    destination: &str,
+    selected_source: Option<&str>,
+    timestamp: &str,
+) -> Result<bool, WorkspaceOpError> {
+    let requested = workspace_paths
+        .iter()
+        .map(|path| normalize_workspace_path(path))
+        .collect::<HashSet<_>>();
+    let chunked = state
+        .chunk_ownership
+        .iter()
+        .flat_map(|ownership| ownership.keys())
+        .map(|path| normalize_workspace_path(path))
+        .collect::<HashSet<_>>();
+    let mut rows = HashMap::<String, usize>::new();
+    for file in state.changelists.values().flat_map(|change| &change.files) {
+        let path = normalize_workspace_path(&file.workspace_path);
+        if requested.contains(&path) {
+            *rows.entry(path).or_default() += 1;
+        }
+    }
+    let mut settled = HashSet::<String>::new();
+    let mut moving = HashMap::<String, OpenedFile>::new();
+    for (name, change) in &mut state.changelists {
+        if selected_source.is_some_and(|source| source != name) {
+            continue;
+        }
+        let before = change.files.len();
+        change.files.retain(|file| {
+            let path = normalize_workspace_path(&file.workspace_path);
+            if rows.get(&path) != Some(&1)
+                || chunked.contains(&normalize_workspace_path(&file.depot_path))
+            {
+                return true;
+            }
+            if name == destination {
+                settled.insert(path);
+                return true;
+            }
+            moving.insert(path, file.clone());
+            false
+        });
+        if change.files.len() != before {
+            change.updated_at = timestamp.to_owned();
+        }
+    }
+    let mut assigned = false;
+    // INVARIANT: An assign that moves nothing keeps empty named changelists.
+    let any_move = !moving.is_empty();
+    for workspace_path in workspace_paths {
+        let path = normalize_workspace_path(workspace_path);
+        if settled.contains(&path) {
+            continue;
+        }
+        let Some(mut file) = moving.remove(&path) else {
+            assigned |= assign_file_from_source(
+                state,
+                workspace_path,
+                destination,
+                selected_source,
+                timestamp,
+            )?;
+            continue;
+        };
+        if !state.changelists.contains_key(destination) {
+            create_workspace_changelist(state, destination, "", timestamp)?;
+        }
+        let change = state
+            .changelists
+            .get_mut(destination)
+            .ok_or_else(|| WorkspaceOpError::MissingChangelist(destination.to_owned()))?;
+        file.auto = Some(false);
+        change.files.push(file);
+        change.updated_at = timestamp.to_owned();
+        settled.insert(path);
+        assigned = true;
+    }
+    if any_move {
+        prune_empty_named_changelists(state);
+    }
+    Ok(assigned)
 }
 
 pub(crate) fn assign_file_from_source(

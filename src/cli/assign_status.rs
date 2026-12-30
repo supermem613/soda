@@ -66,54 +66,28 @@ impl AssignStatusSnapshot {
     ) -> Result<Self, CliCommandError> {
         let _sample = crate::perf::sample("git:status");
         let scoped = pathspecs.filter(|specs| !specs.is_empty());
-        let mut options = StatusOptions::new();
-        options
-            .include_untracked(true)
-            .recurse_untracked_dirs(true)
-            .renames_head_to_index(true)
-            .renames_index_to_workdir(true);
-        if let Some(specs) = scoped {
-            options.disable_pathspec_match(true);
-            for spec in specs {
-                options.pathspec(spec);
-            }
-        }
-        let fast_repo = if scoped.is_some() {
-            None
-        } else {
-            context
-                .repository
-                .open_fast_clean_status_repository()
-                .map_err(|error| {
-                    CliCommandError::Failed(format!("could not read worktree status: {error}"))
-                })?
-        };
-        if fast_repo.is_some() {
-            options.no_refresh(true);
-        }
-        let status_repository = fast_repo
-            .as_ref()
-            .unwrap_or_else(|| context.repository.native_repository());
         #[cfg(test)]
         if scoped.is_none() {
             record_test_assign_full_status_scan();
         }
-        let statuses = status_repository
-            .statuses(Some(&mut options))
+        let statuses = context
+            .repository
+            .rename_status_entries(scoped)
             .map_err(|error| {
                 CliCommandError::Failed(format!("could not read worktree status: {error}"))
             })?;
         let mut entries = HashMap::new();
         let mut native_moves = HashMap::new();
         let mut needs_unscoped_rename_check = false;
-        for entry in statuses.iter() {
+        for entry in statuses {
+            let raw_status = entry.status;
             if entry
-                .path()
+                .path
+                .as_deref()
                 .is_ok_and(crate::git_engine::is_nested_repository_entry)
             {
                 continue;
             }
-            let raw_status = entry.status();
             // WHY: A newly added or untracked file inside a scoped directory could be the
             // destination of a cross-directory native move whose source lies outside the scope.
             // Fall back to an unscoped scan only when such a candidate exists.
@@ -123,37 +97,17 @@ impl AssignStatusSnapshot {
             {
                 needs_unscoped_rename_check = true;
             }
-            let rename_delta = if raw_status.contains(Status::WT_RENAMED) {
-                entry.index_to_workdir()
-            } else if raw_status.contains(Status::INDEX_RENAMED) {
-                entry.head_to_index()
-            } else {
-                None
-            };
-            let canonical_path = if let Some(delta) = rename_delta.as_ref() {
-                let path = delta.new_file().path().and_then(|path| path.to_str());
-                match path {
-                    Some(path) => normalize_workspace_path_preserving_case(path),
-                    None => {
-                        return Err(CliCommandError::Failed(
-                            "Git rename destination is missing or is not UTF-8".to_owned(),
-                        ));
-                    }
-                }
-            } else {
-                match entry.path() {
-                    Ok(path) => normalize_workspace_path_preserving_case(path),
-                    Err(error) => {
-                        return Err(CliCommandError::Failed(format!(
-                            "could not read Git worktree path: {error}"
-                        )));
-                    }
+            let canonical_path = match entry.path {
+                Ok(path) => normalize_workspace_path_preserving_case(&path),
+                Err(error) => {
+                    return Err(CliCommandError::Failed(format!(
+                        "could not read Git worktree path: {error}"
+                    )));
                 }
             };
-            let moved_from = rename_delta
-                .as_ref()
-                .and_then(|delta| delta.old_file().path())
-                .and_then(|path| path.to_str())
+            let moved_from = entry
+                .moved_from
+                .as_deref()
                 .map(normalize_workspace_path_preserving_case);
             let normalized = normalize_workspace_path(&canonical_path);
             entries
@@ -272,18 +226,118 @@ fn compute_repo_may_have_deleted_tracked_files(context: &WorkspaceContext) -> bo
     false
 }
 
-pub(super) fn opened_file_may_be_native_move(
-    state: &PendingState,
-    repo_root: &Path,
-    requested_path: &str,
-) -> bool {
-    let requested_normalized = normalize_workspace_path(requested_path);
-    state.changelists.values().any(|change| {
-        change.files.iter().any(|file| {
-            file.action == "add"
-                && normalize_workspace_path(&state_relative_path(repo_root, &file.workspace_path))
-                    == requested_normalized
+/// Finds opened files by path, so an assign of many paths does not search every opened file again
+/// for each path.
+///
+/// INVARIANT: The state only gains files, and only through `open_in_default`, while an index is in
+/// use.
+pub(super) struct OpenedIndex<'a> {
+    repo_root: &'a Path,
+    by_path: BTreeMap<String, Vec<(String, usize)>>,
+    by_move_source: BTreeMap<String, Vec<(String, usize)>>,
+}
+
+impl<'a> OpenedIndex<'a> {
+    pub(super) fn new(state: &PendingState, repo_root: &'a Path) -> Self {
+        let mut index = Self {
+            repo_root,
+            by_path: BTreeMap::new(),
+            by_move_source: BTreeMap::new(),
+        };
+        for (name, change) in &state.changelists {
+            for (position, file) in change.files.iter().enumerate() {
+                index.add(name, position, file);
+            }
+        }
+        index
+    }
+
+    fn add(&mut self, changelist: &str, position: usize, file: &OpenedFile) {
+        self.by_path
+            .entry(state_relative_path(self.repo_root, &file.workspace_path))
+            .or_default()
+            .push((changelist.to_owned(), position));
+        if let Some(from) = file.moved_from.as_deref() {
+            self.by_move_source
+                .entry(normalize_workspace_path(from))
+                .or_default()
+                .push((changelist.to_owned(), position));
+        }
+    }
+
+    /// Lists the opened rows of a path in changelist order.
+    pub(super) fn rows<'s>(
+        &self,
+        state: &'s PendingState,
+        path: &str,
+    ) -> impl Iterator<Item = (&'s String, &'s OpenedFile)> {
+        opened_rows(state, self.by_path.get(path))
+    }
+
+    /// Lists the opened moves whose source is a path.
+    pub(super) fn move_rows<'s>(
+        &self,
+        state: &'s PendingState,
+        source: &str,
+    ) -> impl Iterator<Item = (&'s String, &'s OpenedFile)> {
+        opened_rows(state, self.by_move_source.get(source))
+    }
+
+    /// Returns the changelist, workspace path, and depot path of the first row.
+    pub(super) fn entry(
+        &self,
+        state: &PendingState,
+        path: &str,
+    ) -> Option<(String, String, String)> {
+        self.rows(state, path).next().map(|(name, file)| {
+            (
+                name.clone(),
+                file.workspace_path.clone(),
+                file.depot_path.clone(),
+            )
         })
+    }
+
+    pub(super) fn open_in_default(
+        &mut self,
+        state: &mut PendingState,
+        file: &OpenedFile,
+        timestamp: &str,
+    ) -> Result<(), CliCommandError> {
+        let path = state_relative_path(self.repo_root, &file.workspace_path);
+        let failed = |error: crate::workspace_ops::WorkspaceOpError| {
+            CliCommandError::Failed(error.to_string())
+        };
+        if self.by_path.contains_key(&path) {
+            return Err(failed(
+                crate::workspace_ops::WorkspaceOpError::AlreadyOpened(file.workspace_path.clone()),
+            ));
+        }
+        let change = state
+            .changelists
+            .get_mut(DEFAULT_CHANGELIST)
+            .ok_or_else(|| {
+                failed(crate::workspace_ops::WorkspaceOpError::MissingChangelist(
+                    DEFAULT_CHANGELIST.to_owned(),
+                ))
+            })?;
+        change.files.push(file.clone());
+        change.updated_at = timestamp.to_owned();
+        let position = change.files.len() - 1;
+        self.add(DEFAULT_CHANGELIST, position, file);
+        Ok(())
+    }
+}
+
+fn opened_rows<'s>(
+    state: &'s PendingState,
+    rows: Option<&Vec<(String, usize)>>,
+) -> impl Iterator<Item = (&'s String, &'s OpenedFile)> {
+    let mut rows = rows.cloned().unwrap_or_default();
+    rows.sort();
+    rows.into_iter().filter_map(|(name, position)| {
+        let (name, change) = state.changelists.get_key_value(&name)?;
+        Some((name, change.files.get(position)?))
     })
 }
 
