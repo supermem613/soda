@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 
-use soda_ui_contract::NativeSourceEntry;
+use soda_ui_contract::{NativeSourceEntry, SIDEQUEST_REVIEW_DETAIL};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -97,6 +97,8 @@ pub(crate) fn entry_title_and_subtitle(entry: &NativeSourceEntry) -> (String, St
     let mut meta = Vec::new();
     if entry.id.eq_ignore_ascii_case("working") || entry.id.eq_ignore_ascii_case("working-set") {
         meta.push("Working tree".to_owned());
+    } else if entry.id.starts_with("sidequest:") {
+        meta.push(SIDEQUEST_REVIEW_DETAIL.to_owned());
     } else if let Some(cl) = entry.id.strip_prefix("cl:") {
         meta.push(format!("CL {cl}"));
     } else {
@@ -141,6 +143,8 @@ pub(crate) fn trigger_button_text(
         || entry.id.eq_ignore_ascii_case("working-set")
     {
         "Working".to_owned()
+    } else if entry.id.starts_with("sidequest:") {
+        "Sidequest".to_owned()
     } else if let Some(cl) = entry.id.strip_prefix("cl:") {
         format!("CL {cl}")
     } else {
@@ -166,6 +170,7 @@ pub(crate) fn build_picker_items(
     };
 
     let mut working = Vec::new();
+    let mut sidequests = Vec::new();
     let mut history = Vec::new();
 
     for (index, entry) in entries.iter().enumerate() {
@@ -183,19 +188,23 @@ pub(crate) fn build_picker_items(
         };
         if is_working {
             working.push(item);
+        } else if entry.id.starts_with("sidequest:") {
+            sidequests.push(item);
         } else {
             history.push(item);
         }
     }
 
-    let mut items = Vec::with_capacity(working.len() + history.len() + 2);
-    if !working.is_empty() {
-        items.push(PickerDisplayItem::Header("WORKING CHANGES"));
-        items.extend(working);
-    }
-    if !history.is_empty() {
-        items.push(PickerDisplayItem::Header("HISTORY"));
-        items.extend(history);
+    let mut items = Vec::new();
+    for (heading, group) in [
+        ("WORKING CHANGES", working),
+        ("SIDEQUESTS", sidequests),
+        ("HISTORY", history),
+    ] {
+        if !group.is_empty() {
+            items.push(PickerDisplayItem::Header(heading));
+            items.extend(group);
+        }
     }
     items
 }
@@ -798,7 +807,7 @@ unsafe extern "system" fn popup_wnd_proc(
                         None,
                     ) {
                         state.search_edit.set(edit);
-                        let cue: Vec<u16> = "Find CL or commit: message, hash, or author…"
+                        let cue: Vec<u16> = "Find a CL, sidequest, or commit…"
                             .encode_utf16()
                             .chain([0])
                             .collect();
@@ -1009,9 +1018,7 @@ unsafe fn paint_popup(hdc: windows::Win32::Graphics::Gdi::HDC, client: &RECT, st
                 right: client.right - inset_x,
                 bottom: search_bottom + (36.0 * scale).round() as i32,
             };
-            let mut msg: Vec<u16> = "No matching changelists or commits"
-                .encode_utf16()
-                .collect();
+            let mut msg: Vec<u16> = "No matching sources".encode_utf16().collect();
             DrawTextW(
                 hdc,
                 &mut msg,
@@ -1182,6 +1189,32 @@ mod tests {
                 date: Some("2026-04-12".to_owned()),
             },
         ]
+    }
+
+    #[test]
+    fn sidequest_section_preserves_filtered_source_binding() {
+        let mut entries = sample_entries();
+        entries.push(NativeSourceEntry::new(
+            "sidequest:local",
+            "Sidequest: local",
+        ));
+        let all = build_picker_items(&entries, Some(3), "");
+        assert!(
+            matches!(
+                all.as_slice(),
+                [
+                    PickerDisplayItem::Header("WORKING CHANGES"),
+                    PickerDisplayItem::Entry { source_index: 0, .. },
+                    PickerDisplayItem::Entry { source_index: 1, .. },
+                    PickerDisplayItem::Header("SIDEQUESTS"),
+                    PickerDisplayItem::Entry { source_index: 3, selected: true, subtitle, .. },
+                    PickerDisplayItem::Header("HISTORY"),
+                    PickerDisplayItem::Entry { source_index: 2, .. },
+                ] if subtitle == "Committed + working changes (read-only)"
+            ),
+            "{all:?}"
+        );
+        assert_eq!(build_picker_items(&entries, Some(3), "local"), &all[3..5]);
     }
 
     #[test]

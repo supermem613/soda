@@ -309,7 +309,7 @@ fn sidequest_setup_preserves_managed_hooks_path() {
             "sidequest",
             "start",
             "husky-setup",
-            "-r",
+            "-l",
             sidequests_root_arg.as_str(),
         ],
     );
@@ -341,6 +341,50 @@ fn sidequest_setup_preserves_managed_hooks_path() {
 }
 
 #[test]
+fn sibling_can_refresh_and_finish_after_batch_prunes_first_hook_owner() {
+    let owned = OwnedRoot::new("sibling-hooks");
+    let origin = owned.path.join("origin");
+    let (home, empty_config, _) = isolated_environment(&owned.path);
+    let run =
+        |cwd: &Path, args: &[&str]| successful(cwd, &home, &empty_config, args)["data"].take();
+    commit_initial(&origin, &[("shared.txt", b"base\n")]);
+    run(&origin, &["init"]);
+    let start = |name| {
+        let started = run(&origin, &["sidequest", "start", name, "-s", "off"]);
+        PathBuf::from(started[0]["path"].as_str().expect("child path"))
+    };
+    let alpha = start("alpha");
+    run(
+        &origin,
+        &["config", "set", "sidequest.finishMode", "preserve"],
+    );
+    let beta = start("beta");
+
+    // The first write in each child adopts the shared hook configuration.
+    for (child, text) in [(&alpha, "alpha\n"), (&beta, "beta\n")] {
+        fs::write(child.join("shared.txt"), text).expect("edit shared file");
+        run(child, &["submit", "-d", text.trim()]);
+    }
+    let batch = run(&origin, &["sidequest", "finish", "-a"]);
+    assert_eq!(batch[0]["cleanup"], "pruned", "{batch}");
+    assert_eq!(batch[1]["status"], "needs-refresh", "{batch}");
+
+    let refresh = run(&origin, &["sidequest", "refresh", "beta"]);
+    assert_eq!(refresh["status"], "conflicted", "{refresh}");
+    assert_eq!(run(&beta, &["hooks", "status"])["protected"], true);
+    run(&beta, &["resolve", "shared.txt", "-i"]);
+    let resumed = run(&beta, &["continue"]);
+    let landed = run(&origin, &["sidequest", "finish", "beta"]);
+    assert_eq!(landed[0]["finishMode"], "preserve");
+    assert_eq!(landed[0]["commit"], resumed[0]["tip"]);
+    assert_eq!(
+        fs::read(origin.join("shared.txt")).expect("landed"),
+        b"beta\n"
+    );
+    assert_eq!(run(&origin, &["hooks", "status"])["protected"], true);
+}
+
+#[test]
 fn diverged_baselines_allow_hooks_status_doctor_and_finish() {
     let owned = OwnedRoot::new("sidequest-diverged-baselines");
     let origin = owned.path.join("origin");
@@ -357,7 +401,7 @@ fn diverged_baselines_allow_hooks_status_doctor_and_finish() {
             "sidequest",
             "start",
             "diverged",
-            "-r",
+            "-l",
             sidequests_root_arg.as_str(),
             "-s",
             "off",
@@ -513,7 +557,7 @@ fn sidequest_commands_are_captured_in_journal() {
         &origin,
         &home,
         &empty_config,
-        &["journal", "-c", "sidequest", "-m", "20"],
+        &["journal", "-v", "sidequest", "-m", "20"],
     );
     assert_eq!(
         journal_output.status.code(),

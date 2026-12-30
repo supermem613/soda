@@ -124,7 +124,7 @@ fn remove_keep_preview_and_opens_deletes() -> TestResult {
     let opened_before = fixture.sd_json(&["opened"])?;
 
     assert_ne!(nested_before, sibling_before);
-    let preview = fixture.sd_json(&["remove", "-k", "-n", "-c", "scratch", "Scratchpad/..."])?;
+    let preview = fixture.sd_json(&["remove", "-u", "-n", "-c", "scratch", "Scratchpad/..."])?;
     assert_eq!(
         preview["files"],
         serde_json::json!(["Scratchpad/a.txt", "Scratchpad/nested/b.bin"])
@@ -134,7 +134,7 @@ fn remove_keep_preview_and_opens_deletes() -> TestResult {
     assert_eq!(preview["dryRun"], true);
     assert_eq!(fixture.sd_json(&["opened"])?, opened_before);
 
-    let executed = fixture.sd_json(&["remove", "-k", "-c", "scratch", "Scratchpad/..."])?;
+    let executed = fixture.sd_json(&["remove", "-u", "-c", "scratch", "Scratchpad/..."])?;
     assert_eq!(
         executed["files"],
         serde_json::json!(["Scratchpad/a.txt", "Scratchpad/nested/b.bin"])
@@ -304,7 +304,7 @@ fn remove_selector_guards_and_zero_write_preview() -> TestResult {
         ".git/HEAD",
         ".sd/repo-id",
     ] {
-        let (code, err) = fixture.sd_fail(&["remove", "-k", "-n", bad])?;
+        let (code, err) = fixture.sd_fail(&["remove", "-u", "-n", bad])?;
         assert_eq!(
             code,
             i32::from(soda_rs::INVALID_INPUT_EXIT_CODE),
@@ -312,12 +312,12 @@ fn remove_selector_guards_and_zero_write_preview() -> TestResult {
         );
     }
 
-    let (code, err) = fixture.sd_fail(&["remove", "-k", "-n", "Scratchpad-old/keep.txt"])?;
+    let (code, err) = fixture.sd_fail(&["remove", "-u", "-n", "Scratchpad-old/keep.txt"])?;
     assert_eq!(code, i32::from(soda_rs::INVALID_INPUT_EXIT_CODE));
     assert!(err.contains("not ignored"), "unexpected error: {err}");
 
     let sd_before = fixture.snapshot_sd_tree()?;
-    let _ = fixture.sd_json(&["remove", "-k", "-n", "Scratchpad/..."])?;
+    let _ = fixture.sd_json(&["remove", "-u", "-n", "Scratchpad/..."])?;
     let _ = fixture.sd_json(&["remove", "-n", "Scratchpad-old/keep.txt"])?;
     let sd_after = fixture.snapshot_sd_tree()?;
     assert_eq!(
@@ -338,7 +338,7 @@ fn remove_keep_local_submit_untracks_and_preserves_local_bytes() -> TestResult {
     fixture.sd_json(&["change", "other"])?;
     fixture.sd_json(&["assign", "-c", "other", "Scratchpad-old/keep.txt"])?;
 
-    fixture.sd_json(&["remove", "-k", "-c", "scratch", "Scratchpad/..."])?;
+    fixture.sd_json(&["remove", "-u", "-c", "scratch", "Scratchpad/..."])?;
 
     fixture.write(".gitignore", b"")?;
     let (_, err) = fixture.sd_fail(&["submit", "-c", "scratch", "-d", "Should fail unignored"])?;
@@ -386,7 +386,7 @@ fn remove_keep_local_submit_untracks_and_preserves_local_bytes() -> TestResult {
 fn remove_keep_local_revert_undo_redo_preserves_later_local_edits() -> TestResult {
     let fixture = RemoveFixture::new()?;
     fixture.write("Scratchpad/a.txt", b"initial local\n")?;
-    let removed = fixture.sd_json(&["remove", "-k", "-c", "scratch", "Scratchpad/a.txt"])?;
+    let removed = fixture.sd_json(&["remove", "-u", "-c", "scratch", "Scratchpad/a.txt"])?;
     let remove_event = removed["eventId"]
         .as_str()
         .ok_or("missing remove eventId")?
@@ -451,7 +451,7 @@ fn remove_keep_local_refuses_pack_shelf_and_overlapping_apply_or_restore() -> Te
 
     let local_bytes = b"precious local notes\n";
     fixture.write("Scratchpad/a.txt", local_bytes)?;
-    fixture.sd_json(&["remove", "-k", "-c", "scratch", "Scratchpad/a.txt"])?;
+    fixture.sd_json(&["remove", "-u", "-c", "scratch", "Scratchpad/a.txt"])?;
 
     let bad_dpk = fixture.base.join("should-not-exist.dpk");
     let bad_dpk_str = bad_dpk.to_string_lossy().to_string();

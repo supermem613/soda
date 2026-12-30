@@ -49,8 +49,6 @@ emit `oldPath` for auto-detected moves alongside the destination `path`.
 ```text
 sd change <cl>                     # create a named pending CL
 sd change delete <cl>              # delete a named pending CL
-sd change -b <cl> [-d "<reason>"]  # block (protect) a pending CL from submit
-sd change -a <cl>                  # allow (remove submit protection from) a pending CL
 ```
 
 ## Moving and renaming files (`sd move`)
@@ -79,12 +77,12 @@ Remove clean tracked files from disk and tracking, or stop tracking ignored file
 ```text
 sd remove file.txt                       # delete clean tracked file and open pending delete
 sd remove -n dir/                        # preview recursive tracked removals without writes
-sd remove -k dir/                        # untrack ignored files while preserving local bytes
-sd remove -k -c untrack Scratchpad/...   # assign keep-local deletes to a named pending CL
+sd remove -u dir/                        # untrack ignored files while preserving local bytes
+sd remove -u -c untrack Scratchpad/...   # assign keep-local deletes to a named pending CL
 ```
 
 - Plain mode refuses dirty, staged, non-regular, or shared files and never deletes untracked bytes.
-- `-k` preserves local bytes, requires an active ignore rule (rechecked at `sd submit`), stages no Git change, and stays reversible via `sd revert`, `sd undo`, and `sd redo`.
+- `-u` preserves local bytes, requires an active ignore rule (rechecked at `sd submit`), stages no Git change, and stays reversible via `sd revert`, `sd undo`, and `sd redo`.
 - Keep-local pending entries cannot be packed into `.dpk` archives or saved to shelves.
 
 ## Assigning files and chunks (`sd assign`, `sd chunk`)
@@ -96,8 +94,8 @@ sd assign -c <cl> [-d "<description>"] <files...>
 sd assign -c <cl> ./src/...                 # recursive: all opened files under src/ (including subdirs)
 sd assign -c <cl> ./src/*                   # single directory: direct opened children of src/ only
 sd assign -c <cl> .                         # recursive under cwd
-sd assign -c <cl> -f <file|-> [-0]         # literal batch paths; -0 reads NUL separators
-sd assign -c <cl> -o -i <files...>          # default-CL ownership only; ignore unmatched unopened files
+sd assign -c <cl> -T <file|-> [-0]         # literal batch paths; -0 reads NUL separators
+sd assign -c <cl> -x -i <files...>          # default-CL ownership only; ignore unmatched unopened files
 ```
 
 Bare directories (`sd assign -c <cl> src`) are rejected with a `src/...` hint.
@@ -111,8 +109,14 @@ Assign changed line ranges of a shared file without absorbing other slices:
 ```text
 sd chunks src/app.rs                        # read worktree line ranges and current owners
 sd chunk -c <cl> src/app.rs:10-25           # move lines 10..25 to <cl>
-sd chunk -d src/app.rs:10-25                # unassign lines 10..25 back to default
+sd chunk -u src/app.rs:10-25                # unassign lines 10..25 back to default
 ```
+
+Other changelists keep their chunks when you submit one changelist of a shared
+file. If you edit a chunk after you assign it, `sd opened` names the lines in
+`diagnostics`, and `sd submit` and `sd pack` refuse for the old changelist and
+for `default`. Run `sd chunk -c` to assign the lines again, or `sd chunk -u` to
+release them.
 
 ## Stacked changes and freezing verified work
 
@@ -147,7 +151,7 @@ explicitly isolate failures and rerun the smallest relevant test command first.
 ```text
 sd submit -d "<description>"            # submit default CL as a Git commit
 sd submit -c <cl> -d "<description>"    # submit one named CL without touching other CLs
-sd submit [files...] [-c <cl>] [-d "<description>"] [-f <file|->] [-0] [-o] [-i]
+sd submit [files...] [-c <cl>] [-d "<description>"] [-T <file|->] [-0] [-x] [-i]
                                         # scope the commit by paths; -f batch input, -0 NUL input
 sd submit -p [-s <oid>] [-e <oid|none>] [-b <remote>/<branch>] [-E <id>] # commit, then push
 sd reword -c <cl> -d "<description>"    # update a pending CL description
@@ -155,11 +159,11 @@ sd reword -d "<description>"            # rewrite current HEAD commit message
 sd reword -d "<description>" <rev>      # rewrite commit message (current HEAD)
 ```
 
-For reviewed default edits, run `sd submit -p -n -f <file|-> [-0]`. List both
+For reviewed default edits, run `sd submit -p -n -T <file|-> [-0]`. List both
 names of a move with exact case. Check `data.files`, the raw `worktreeSha256`
 and cleaned `sha256` values, the tree and the bound destination. Stop if
 `approvalToken` is null. Named owners and incomplete moves prevent approval.
-Use the same list with `sd submit -p -A <approvalToken> -f <file|-> [-0] -d "<description>"`.
+Use the same list with `sd submit -p -A <approvalToken> -T <file|-> [-0] -d "<description>"`.
 On a mismatch, review a new preview. Never retry without `-A`.
 
 `alreadyAbsent` skips an unowned path absent from HEAD and disk. It does
@@ -171,7 +175,7 @@ the receipt has `parents: []` and only the approved `committedPaths`.
 
 An actual `sd submit` returns `data[]` rows shaped as
 `{ submittedChange, commit, subject, parents, committedPaths, caseOnlyMoves?, remainingOpened, push? }`.
-Positional paths use opened-file selectors. `-f` reads literal paths.
+Positional paths use opened-file selectors. `-T` reads literal paths.
 For scoped case-only moves, read `caseOnlyMoves[].before` and `.after` for
 exact parent and committed tree names. Do not infer case from `committedPaths`
 on Windows. The same receipt is available in `detail.submit` if push fails.

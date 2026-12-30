@@ -17,7 +17,6 @@ use crate::review_conflict_chunks::{chunks_of, ConflictChunk};
 use crate::review_records::VdiffRecord;
 use crate::review_source::{ResolvedReviewSource, ReviewSourceKind};
 use crate::sidecar::{self, OpenedFile, PendingState};
-use crate::sidequest_registry;
 use crate::workspace::{
     classify_workspace_file, default_pending_state, normalize_workspace_path,
     normalize_workspace_path_preserving_case, DEFAULT_CHANGELIST,
@@ -291,6 +290,27 @@ impl ReviewProviders {
         ))
     }
 
+    pub(crate) fn sidequest_records(
+        &self,
+        name: &str,
+    ) -> Result<Vec<VdiffRecord>, ReviewProviderError> {
+        let root = self.repo_root();
+        let entry = crate::dpk_sidequest::review_source(root, name)
+            .map_err(|error| ReviewProviderError::Invalid(error.to_string()))?
+            .ok_or_else(|| {
+                ReviewProviderError::Invalid(format!("sidequest {name} is no longer active"))
+            })?;
+        let records = crate::dpk_sidequest::review_payload(root, &entry)
+            .map_err(|error| ReviewProviderError::Invalid(error.to_string()))?;
+        Ok(records
+            .into_iter()
+            .filter_map(|row| match row {
+                Value::Object(record) => Some(record),
+                _ => None,
+            })
+            .collect())
+    }
+
     pub fn get_sources(&self) -> Result<Option<Vec<VdiffSource>>, ReviewProviderError> {
         if !self.options.ellipsis_alias {
             return Ok(None);
@@ -313,17 +333,33 @@ impl ReviewProviders {
             }
             Err(error) => return Err(ReviewProviderError::Failed(error.to_string())),
         };
-        Ok(Some(
-            commits
-                .into_iter()
-                .map(|commit| VdiffSource {
-                    id: commit.oid.to_string(),
-                    label: commit.summary,
-                    date: Some(iso_date(commit.author.timestamp_seconds)),
-                    user: Some(commit.author.name),
-                })
-                .collect(),
-        ))
+        let entries = if crate::workspace_init::read_repo_meta_for_repository(repository)
+            .map_err(|error| ReviewProviderError::Failed(error.to_string()))?
+            .is_some()
+        {
+            let caller = crate::workspace_init::review_workspace(self.repo_root())
+                .map_err(|error| ReviewProviderError::Failed(error.to_string()))?;
+            crate::dpk_sidequest::review_entries(&caller)
+                .map_err(|error| ReviewProviderError::Failed(error.to_string()))?
+        } else {
+            Vec::new()
+        };
+        let mut sources = entries
+            .into_iter()
+            .map(|entry| VdiffSource {
+                id: format!("sidequest:{}", entry.name),
+                label: format!("Sidequest: {}", entry.name),
+                date: None,
+                user: None,
+            })
+            .collect::<Vec<_>>();
+        sources.extend(commits.into_iter().map(|commit| VdiffSource {
+            id: commit.oid.to_string(),
+            label: commit.summary,
+            date: Some(iso_date(commit.author.timestamp_seconds)),
+            user: Some(commit.author.name),
+        }));
+        Ok(Some(sources))
     }
 
     pub fn native_blame(
@@ -350,20 +386,8 @@ impl ReviewProviders {
         };
         if self.options.active_diff_options.stream.is_some() {
             let stream = self.stream_name()?;
-            let tip = if stream == "default" {
-                repository.head_commit().map_err(failure)?
-            } else {
-                repository
-                    .resolve_commitish(&stream)
-                    .or_else(|_| repository.resolve_commitish(&format!("refs/sd/streams/{stream}")))
-                    .or_else(|_| repository.resolve_commitish(&format!("refs/heads/{stream}")))
-                    .map_err(failure)?
-            };
-            revision = if old {
-                self.stream_base(&repository, &stream, tip)?
-            } else {
-                Some(tip)
-            };
+            let range = self.stream_range(&repository, &stream)?;
+            revision = if old { range.base } else { Some(range.tip) };
         } else if old {
             if let Some(commit) = revision {
                 revision = repository
@@ -552,13 +576,19 @@ impl ReviewProviders {
             return self.commit_records(repository, commit, requested_path, manifest_only);
         }
 
-        let entries = repository
+        let mut entries = repository
             .diff_commit_to_worktree(
                 repository
                     .head_commit()
                     .map_err(|error| ReviewProviderError::Failed(error.to_string()))?,
             )
             .map_err(|error| ReviewProviderError::Failed(error.to_string()))?;
+        entries.retain(|entry| {
+            !entry
+                .new_path
+                .as_deref()
+                .is_some_and(crate::git_engine::is_nested_repository_entry)
+        });
         let records = self.diff_entries(
             repository,
             &entries,
@@ -660,21 +690,10 @@ impl ReviewProviders {
         let head = repository
             .head_commit()
             .map_err(|error| ReviewProviderError::Failed(error.to_string()))?;
-        let tip = if stream_name == "default" {
-            head
-        } else {
-            repository
-                .resolve_commitish(&stream_name)
-                .or_else(|_| {
-                    repository.resolve_commitish(&format!("refs/sd/streams/{stream_name}"))
-                })
-                .or_else(|_| repository.resolve_commitish(&format!("refs/heads/{stream_name}")))
-                .unwrap_or(head)
-        };
+        let crate::history::StreamRange { base, tip, .. } =
+            self.stream_range(repository, &stream_name)?;
         let default_tip = Some(head);
-        let base = self.stream_base(repository, &stream_name, tip)?;
         let entries = match base {
-            Some(base) if base == tip => Vec::new(),
             Some(base) => repository
                 .diff_commits(base, tip)
                 .map_err(|error| ReviewProviderError::Failed(error.to_string()))?,
@@ -1072,6 +1091,7 @@ impl ReviewProviders {
             let path = entry.path.replace('\\', "/");
             let normalized_path = normalize_workspace_path(&path);
             if is_workspace_path(&path)
+                || crate::git_engine::is_nested_repository_entry(&path)
                 || default_paths.contains(&normalized_path)
                 || phantom_paths.contains(&normalized_path)
             {
@@ -1184,53 +1204,19 @@ impl ReviewProviders {
             .to_owned())
     }
 
-    fn stream_base(
+    fn stream_range(
         &self,
         repository: &GitRepository,
         stream_name: &str,
-        tip: Oid,
-    ) -> Result<Option<Oid>, ReviewProviderError> {
-        if stream_name == "default" {
-            return Ok(None);
-        }
-
-        let registry = sidequest_registry::read_global_sidequests(&self.options.home_dir)
-            .map_err(|error| ReviewProviderError::Failed(error.to_string()))?;
-        if let Some(entry) = registry
-            .sidequests
-            .values()
-            .find(|entry| entry.stream == stream_name && entry.state != "orphaned")
-        {
-            if !entry.origin_ref.is_empty() {
-                if let Ok(origin_tip) = repository.resolve_commitish(&entry.origin_ref) {
-                    if let Ok(base) = repository.merge_base(origin_tip, tip) {
-                        return Ok(Some(base));
-                    }
+    ) -> Result<crate::history::StreamRange, ReviewProviderError> {
+        crate::history::stream_range(repository, &self.options.home_dir, stream_name).map_err(
+            |error| match error {
+                crate::history::HistoryError::Invalid(message) => {
+                    ReviewProviderError::Invalid(message)
                 }
-            }
-            if !entry.base_sha.is_empty() {
-                return repository
-                    .resolve_commitish(&entry.base_sha)
-                    .map(Some)
-                    .map_err(|error| ReviewProviderError::Failed(error.to_string()));
-            }
-        }
-
-        let parsed = self.read_streams_json()?;
-        let base = parsed
-            .get("streams")
-            .and_then(Value::as_object)
-            .and_then(|streams| streams.get(stream_name))
-            .and_then(|stream| stream.get("baseSha"))
-            .and_then(Value::as_str);
-        if let Some(base) = base {
-            return repository
-                .resolve_commitish(base)
-                .map(Some)
-                .map_err(|error| ReviewProviderError::Failed(error.to_string()));
-        }
-
-        Ok(None)
+                error => ReviewProviderError::Failed(error.to_string()),
+            },
+        )
     }
 
     fn read_streams_json(&self) -> Result<Value, ReviewProviderError> {

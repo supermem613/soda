@@ -1138,29 +1138,7 @@ fn doctor_migrates_legacy_config_shelf_undo_and_interlock() {
     )
     .required("write v0 shelf manifest");
 
-    // 3. Legacy array-format undo snapshot manifest
-    let snapshot_dir = paths.journal_undo_snapshots_root().join("snap-legacy-doc");
-    fs::create_dir_all(&snapshot_dir).required("create undo snapshot dir");
-    fs::write(
-        snapshot_dir.join("manifest.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "version": 1,
-            "kind": "soda-undo-snapshot",
-            "createdAt": "2026-01-02T03:04:05Z",
-            "repoRoot": root.to_string_lossy(),
-            "worktree": "default",
-            "head": null,
-            "refName": "refs/heads/main",
-            "stateHash": "state",
-            "workspaceFiles": [],
-            "worktreeFiles": [],
-            "sidequests": []
-        }))
-        .required("serialize legacy undo snapshot manifest"),
-    )
-    .required("write legacy undo snapshot manifest");
-
-    // 4. Legacy .disabled interlock marker
+    // 3. Legacy .disabled interlock marker
     let hooks_dir = paths.git_interlock_hooks_dir();
     let legacy_disabled = hooks_dir.join(".disabled");
     fs::write(&legacy_disabled, "legacy pause\n").required("write legacy .disabled marker");
@@ -1175,10 +1153,6 @@ fn doctor_migrates_legacy_config_shelf_undo_and_interlock() {
         .records
         .iter()
         .any(|item| item["issueKind"] == "shelf-manifest"));
-    assert!(schema_report
-        .records
-        .iter()
-        .any(|item| item["issueKind"] == "undo-snapshot-manifest"));
 
     let interlock_report = git_interlock_check(&root, false, None, None);
     assert!(!interlock_report.ok);
@@ -1203,17 +1177,6 @@ fn doctor_migrates_legacy_config_shelf_undo_and_interlock() {
         shelf.format_version,
         crate::shelf_manifest::CURRENT_FORMAT_VERSION
     );
-
-    let undo_manifest: serde_json::Value = serde_json::from_slice(
-        &fs::read(snapshot_dir.join("manifest.json")).required("read migrated undo manifest"),
-    )
-    .required("parse migrated undo manifest");
-    assert_eq!(undo_manifest["workspaceFiles"], 0);
-    assert_eq!(undo_manifest["worktreeFiles"], 0);
-    assert_eq!(undo_manifest["sidequests"], 0);
-    let parsed_undo = crate::undo::read_snapshot_manifest(&snapshot_dir)
-        .required("normal read succeeds after doctor migrates undo snapshot manifest");
-    assert_eq!(parsed_undo.version, 1);
 
     assert!(!legacy_disabled.exists());
     assert!(hooks_dir.join(".developer-disabled").is_file());

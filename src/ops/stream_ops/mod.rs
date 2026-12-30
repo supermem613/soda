@@ -195,6 +195,7 @@ fn run_compact(
     args: &[String],
     timestamp: &str,
 ) -> Result<Value, StreamOpsError> {
+    let _sample = crate::perf::sample("stream:compact");
     let options = parse_compact_options(args)?;
     if !options.dry_run && options.reason.is_none() && !options.force {
         return Err(StreamOpsError::Invalid(
@@ -215,15 +216,15 @@ fn run_compact(
             "{opened} opened file(s) block stream compact"
         )));
     }
-    if !context
+    let changes = context
         .repository
-        .worktree_status()
-        .map_err(|error| StreamOpsError::Failed(error.to_string()))?
-        .is_empty()
-    {
-        return Err(StreamOpsError::Failed(
-            "dirty worktree blocks stream compact".to_owned(),
-        ));
+        .changes_blocking_update(None)
+        .map_err(|error| StreamOpsError::Failed(error.to_string()))?;
+    if !changes.is_empty() {
+        return Err(StreamOpsError::Failed(format!(
+            "dirty worktree blocks stream compact: {}",
+            changes.join(", ")
+        )));
     }
 
     let (mut state, state_path) = load_streams(context, timestamp)?;
@@ -369,17 +370,17 @@ fn parse_compact_options(args: &[String]) -> Result<CompactOptions, StreamOpsErr
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
-            "-n" | "--dry-run" => options.dry_run = true,
-            "-f" | "--force" => options.force = true,
-            "-d" | "--description" => {
+            "-n" => options.dry_run = true,
+            "-f" => options.force = true,
+            "-d" => {
                 index += 1;
                 options.reason = Some(required_arg(args, index, "-d")?);
             }
-            "-b" | "--base" => {
+            "-r" => {
                 index += 1;
-                options.base = Some(required_arg(args, index, "-b")?);
+                options.base = Some(required_arg(args, index, "-r")?);
             }
-            "-t" | "--threshold" => {
+            "-t" => {
                 index += 1;
                 let value = required_arg(args, index, "-t")?;
                 options.threshold = value.parse::<usize>().map_err(|_| {
@@ -443,7 +444,7 @@ fn resolve_compact_base(
     }
     let branch = state.default_branch.as_deref().ok_or_else(|| {
         StreamOpsError::Failed(
-            "stream compact needs a base tip (upstream, lastPushedTip, or -b)".to_owned(),
+            "stream compact needs a base tip (upstream, lastPushedTip, or -r)".to_owned(),
         )
     })?;
     context
@@ -451,7 +452,7 @@ fn resolve_compact_base(
         .resolve_commitish(&format!("refs/remotes/origin/{branch}"))
         .map_err(|error| {
             StreamOpsError::Failed(format!(
-                "stream compact needs a base tip (upstream, lastPushedTip, or -b): {error}"
+                "stream compact needs a base tip (upstream, lastPushedTip, or -r): {error}"
             ))
         })
 }
@@ -525,9 +526,9 @@ fn parse_rewind_options(args: &[String]) -> Result<RewindOptions, StreamOpsError
     };
     let mut after_options = false;
     for value in args {
-        if !after_options && (value == "-n" || value == "--dry-run") {
+        if !after_options && value == "-n" {
             options.dry_run = true;
-        } else if !after_options && (value == "-f" || value == "--force") {
+        } else if !after_options && value == "-f" {
             options.force = true;
         } else if value == "--" {
             after_options = true;
@@ -614,10 +615,10 @@ fn run_rewind(
         .repository
         .head_commit()
         .map_err(|error| StreamOpsError::Failed(error.to_string()))?;
-    let selected_refs = selected.keys().map(String::as_str).collect::<Vec<_>>();
-    let head_paths = context
+    let selected_paths = selected.keys().map(PathBuf::from).collect::<Vec<_>>();
+    let head_blobs = context
         .repository
-        .tree_contains_paths(head, &selected_refs)
+        .lookup_blobs_at_batch(head, &selected_paths)
         .map_err(|error| StreamOpsError::Failed(error.to_string()))?;
     let mut original = BTreeMap::new();
     for path in selected.keys() {
@@ -640,7 +641,10 @@ fn run_rewind(
     }
     let mut applied = Vec::new();
     for (target, batch_paths) in batches {
-        if let Err(error) = context.repository.checkout_paths_at(target, &batch_paths) {
+        if let Err(error) = context
+            .repository
+            .restore_worktree_paths_at(target, &batch_paths)
+        {
             for path in &batch_paths {
                 applied.push((*path).to_owned());
             }
@@ -652,7 +656,7 @@ fn run_rewind(
         }
     }
     if let Err(error) =
-        reconcile_rewind_pending(context, pending, &selected, &head_paths, timestamp)
+        reconcile_rewind_pending(context, pending, &selected, &head_blobs, timestamp)
     {
         rollback_rewind(context, head, &applied, &original)?;
         return Err(error);
@@ -661,6 +665,7 @@ fn run_rewind(
 }
 
 fn rewind_tree_scope(spec: &str) -> (Option<String>, bool) {
+    let _sample = crate::perf::sample("rewind:select-files");
     if spec == "." || spec == "..." {
         return (None, false);
     }
@@ -728,6 +733,7 @@ fn make_repo_relative_spec(spec: &str, prefix: &str) -> Result<String, StreamOps
 }
 
 fn expand_rewind_spec(spec: &str, paths: &[String]) -> Vec<String> {
+    let _sample = crate::perf::sample("rewind:select-files");
     let mut result = paths
         .iter()
         .filter(|path| {
@@ -774,9 +780,10 @@ fn reconcile_rewind_pending(
     context: &WorkspaceContext,
     mut pending: PendingState,
     selected: &BTreeMap<String, (String, Oid)>,
-    head_paths: &BTreeSet<String>,
+    head_blobs: &BTreeMap<PathBuf, Option<Oid>>,
     timestamp: &str,
 ) -> Result<(), StreamOpsError> {
+    let _sample = crate::perf::sample("rewind:update-pending");
     let already_open = opened_paths(&pending);
     let changelist = pending
         .changelists
@@ -794,17 +801,13 @@ fn reconcile_rewind_pending(
         }
         let file_type = classify_workspace_file(context.repo_root.join(path))
             .map_err(|error| StreamOpsError::Failed(error.to_string()))?;
+        let head_blob = head_blobs.get(Path::new(path)).copied().flatten();
         changelist.files.push(OpenedFile {
             workspace_path: path.clone(),
             depot_path: format!("//depot/{path}"),
-            action: if head_paths.contains(path) {
-                "edit"
-            } else {
-                "add"
-            }
-            .to_owned(),
+            action: if head_blob.is_some() { "edit" } else { "add" }.to_owned(),
             file_type: file_type.as_str().to_owned(),
-            have_rev: "rewind".to_owned(),
+            have_rev: head_blob.map_or_else(|| "0".to_owned(), |blob| blob.to_string()),
             opened_at: timestamp.to_owned(),
             auto: Some(true),
             moved_from: None,
@@ -853,8 +856,8 @@ fn parse_clean_options(args: &[String]) -> Result<(bool, bool), StreamOpsError> 
     let mut include_ignored = false;
     for value in args {
         match value.as_str() {
-            "-n" | "--dry-run" => dry_run = true,
-            "-x" | "--ignored" => include_ignored = true,
+            "-n" => dry_run = true,
+            "-x" => include_ignored = true,
             _ => {
                 return Err(StreamOpsError::Invalid(format!(
                     "unknown clean option '{value}'"
@@ -991,6 +994,7 @@ fn expand_clean_path(
     paths: &mut BTreeSet<String>,
     protected_roots: &[String],
 ) -> Result<(), StreamOpsError> {
+    let _sample = crate::perf::sample("clean:select-files");
     let normalized = candidate.replace('\\', "/");
     if protected_path(&normalized, protected_roots) {
         return Ok(());
@@ -1007,6 +1011,10 @@ fn expand_clean_path(
         )));
     }
     if metadata.is_dir() {
+        // WHY: A nested repository can hold commits that exist nowhere else.
+        if fs::symlink_metadata(absolute.join(".git")).is_ok() {
+            return Ok(());
+        }
         for entry in fs::read_dir(&absolute).map_err(|error| {
             StreamOpsError::Failed(format!(
                 "could not enumerate clean path {normalized}: {error}"
@@ -1081,6 +1089,7 @@ fn clean_recovery_path(
 }
 
 fn archive_bytes(manifest: &DpkManifest, path: &str) -> Result<Vec<u8>, StreamOpsError> {
+    let _sample = crate::perf::sample("archive:write");
     manifest
         .records
         .iter()
@@ -1108,6 +1117,7 @@ fn collect_cleanable_dirs(
     protected_roots: &[String],
     planned_dirs: &mut BTreeSet<String>,
 ) -> Result<bool, StreamOpsError> {
+    let _sample = crate::perf::sample("clean:scan-directories");
     // Nested Git repositories and worktrees own their own .git entry and must
     // not be entered or pruned by sd clean.
     if !rel_dir.is_empty() && fs::symlink_metadata(absolute_dir.join(".git")).is_ok() {
@@ -1180,6 +1190,7 @@ fn remove_planned_directories(
     repo_root: &Path,
     planned_dirs: &[String],
 ) -> Result<Vec<String>, StreamOpsError> {
+    let _sample = crate::perf::sample("clean:remove-directories");
     let mut ordered = planned_dirs.to_vec();
     ordered.sort_by(|left, right| {
         let left_depth = left.split('/').count();

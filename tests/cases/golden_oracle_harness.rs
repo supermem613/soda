@@ -528,7 +528,7 @@ fn parse_lawgiver_semver(raw: &str) -> Result<(u64, u64, u64), String> {
 }
 
 // Guards against local/CI Lawgiver skew: local v0.2.1 silently passed
-// soda/wide-directory and soda/module-cycle while Linux CI running v0.4.0 failed.
+// soda/module-cycle while Linux CI running v0.4.0 failed.
 #[test]
 fn lawgiver_installed_version_matches_ci_minimum_floor() {
     const MIN_LAWGIVER_VERSION: (u64, u64, u64) = (0, 4, 0);

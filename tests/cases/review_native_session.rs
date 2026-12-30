@@ -54,8 +54,7 @@ fn live_repo_with_opened(changelist: Option<&str>) -> (Fixture, String) {
     workspace_init::initialize(&root, "2026-01-01T00:00:00.000Z")
         .expect("initialize soda workspace");
     fs::write(root.join("tracked.txt"), "after\n").expect("write worktree change");
-    let status =
-        soda_rs::status::run(&["--summary".to_owned()], &root).expect("read fixture worktree");
+    let status = soda_rs::status::run(&["-s".to_owned()], &root).expect("read fixture worktree");
     let worktree = status["summary"]["worktree"]
         .as_str()
         .expect("fixture worktree name");
@@ -494,8 +493,7 @@ fn history_source_repo() -> (Fixture, String, String) {
     workspace_init::initialize(&root, "2026-01-01T00:00:00.000Z")
         .expect("initialize soda workspace");
     fs::write(root.join("tracked.txt"), "history-worktree\n").expect("write worktree change");
-    let status =
-        soda_rs::status::run(&["--summary".to_owned()], &root).expect("read fixture worktree");
+    let status = soda_rs::status::run(&["-s".to_owned()], &root).expect("read fixture worktree");
     let worktree = status["summary"]["worktree"]
         .as_str()
         .expect("fixture worktree name");
@@ -629,7 +627,7 @@ fn live_history_rejects_unadvertised_oid() {
 #[test]
 fn live_history_bypasses_pending_changelist_name() {
     let (fixture, first, _) = history_source_repo();
-    let status = soda_rs::status::run(&["--summary".to_owned()], &fixture.0).expect("worktree");
+    let status = soda_rs::status::run(&["-s".to_owned()], &fixture.0).expect("worktree");
     let worktree = status["summary"]["worktree"]
         .as_str()
         .expect("worktree name");
@@ -805,8 +803,7 @@ fn history_empty_repo() -> (Fixture, String, String) {
         .expect("commit empty history");
     workspace_init::initialize(&root, "2026-01-01T00:00:00.000Z")
         .expect("initialize soda workspace");
-    let status =
-        soda_rs::status::run(&["--summary".to_owned()], &root).expect("read fixture worktree");
+    let status = soda_rs::status::run(&["-s".to_owned()], &root).expect("read fixture worktree");
     let worktree = status["summary"]["worktree"]
         .as_str()
         .expect("fixture worktree name");
@@ -1041,7 +1038,7 @@ fn live_restore_prepare_keeps_history_when_working_set_body_fails() {
         .open(fixture.0.join("tracked.txt"))
         .expect("hold exclusive read lock on worktree file");
     let status =
-        soda_rs::status::run(&["--summary".to_owned()], &fixture.0).expect("read fixture worktree");
+        soda_rs::status::run(&["-s".to_owned()], &fixture.0).expect("read fixture worktree");
     let worktree = status["summary"]["worktree"]
         .as_str()
         .expect("fixture worktree name");
@@ -1340,7 +1337,7 @@ fn live_history_commit_keeps_prepared_second_selected_body_after_blob_removed() 
 fn restore_keeps_selected_second_working_set_body() {
     let (fixture, oid) = history_two_file_repo();
     let status =
-        soda_rs::status::run(&["--summary".to_owned()], &fixture.0).expect("read fixture worktree");
+        soda_rs::status::run(&["-s".to_owned()], &fixture.0).expect("read fixture worktree");
     let worktree = status["summary"]["worktree"]
         .as_str()
         .expect("fixture worktree name");
@@ -1460,8 +1457,7 @@ fn native_assignment_refuses_changed_targets_and_reports_backend_failure() {
         fs::read(fixture.0.join("tracked.txt")).expect("read current file"),
         b"external update\n"
     );
-    let status =
-        soda_rs::status::run(&["--summary".to_owned()], &fixture.0).expect("read worktree");
+    let status = soda_rs::status::run(&["-s".to_owned()], &fixture.0).expect("read worktree");
     let store = WorkspaceStore::new(
         WorkspacePaths::new(fixture.0.join(".sd")),
         status["summary"]["worktree"].as_str().expect("worktree"),
@@ -1527,7 +1523,7 @@ fn native_assign_lists_all_pending_changelists_and_assigns_multiple_files() {
     use soda_ui_contract::{NativeActionResult, NativeFileAction};
 
     let (fixture, _) = live_repo();
-    let status = soda_rs::status::run(&["--summary".to_owned()], &fixture.0).expect("worktree");
+    let status = soda_rs::status::run(&["-s".to_owned()], &fixture.0).expect("worktree");
     let store = WorkspaceStore::new(
         WorkspacePaths::new(fixture.0.join(".sd")),
         status["summary"]["worktree"]
@@ -1609,7 +1605,7 @@ fn native_changelist_actions_require_current_membership_confirmation() {
         .inspect_file_actions()
         .expect("original CL confirmation");
     assert_eq!(context.changelist_files, ["tracked.txt"]);
-    let status = soda_rs::status::run(&["--summary".to_owned()], &fixture.0).expect("worktree");
+    let status = soda_rs::status::run(&["-s".to_owned()], &fixture.0).expect("worktree");
     let store = WorkspaceStore::new(
         WorkspacePaths::new(fixture.0.join(".sd")),
         status["summary"]["worktree"]
@@ -1664,7 +1660,7 @@ fn native_merge_actions_require_exact_reference_chunk_and_conflict_revision() {
     use soda_ui_contract::{NativeActionResult, NativeFileAction};
 
     let (fixture, head) = live_repo();
-    let status = soda_rs::status::run(&["--summary".to_owned()], &fixture.0).expect("worktree");
+    let status = soda_rs::status::run(&["-s".to_owned()], &fixture.0).expect("worktree");
     let path = WorkspacePaths::new(fixture.0.join(".sd")).conflicts_path(
         status["summary"]["worktree"]
             .as_str()
@@ -2154,7 +2150,7 @@ fn staged_conflict_apply_writes_resolution_and_rejects_stale_or_incomplete_draft
     use soda_ui_contract::{NativeActionResult, NativeFileAction};
 
     let (fixture, _) = live_repo();
-    let status = soda_rs::status::run(&["--summary".to_owned()], &fixture.0).expect("worktree");
+    let status = soda_rs::status::run(&["-s".to_owned()], &fixture.0).expect("worktree");
     let worktree = status["summary"]["worktree"]
         .as_str()
         .expect("worktree name");
@@ -2249,7 +2245,7 @@ fn staged_conflict_apply_writes_resolution_and_rejects_stale_or_incomplete_draft
 fn staged_manual_edit_preserves_utf8_bom_lf_and_rejects_conflict_markers() {
     use soda_ui_contract::{NativeActionResult, NativeFileAction};
     let (fixture, _) = live_repo();
-    let status = soda_rs::status::run(&["--summary".to_owned()], &fixture.0).expect("worktree");
+    let status = soda_rs::status::run(&["-s".to_owned()], &fixture.0).expect("worktree");
     let worktree = status["summary"]["worktree"]
         .as_str()
         .expect("worktree name");

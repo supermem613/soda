@@ -3,11 +3,11 @@ use std::ops::Range;
 use ratatui_core::layout::{Constraint, Direction, Layout, Rect};
 use ratatui_core::style::{Color, Modifier, Style};
 use ratatui_core::terminal::Frame;
-use ratatui_core::text::{Line, Span};
+use ratatui_core::text::{Line, Span, Text};
 use ratatui_widgets::block::Block;
 use ratatui_widgets::borders::Borders;
 use ratatui_widgets::clear::Clear;
-use ratatui_widgets::list::{List, ListItem};
+use ratatui_widgets::list::{List, ListItem, ListState};
 use ratatui_widgets::paragraph::{Paragraph, Wrap};
 use soda_ui_contract::{
     file_title, fold_label, FindMatch, NativeInlineThread, RowKind, SourceLine, SyntaxKind,
@@ -15,6 +15,7 @@ use soda_ui_contract::{
 };
 
 use crate::review_file_navigation::ReviewPathTreeFlatRow;
+use crate::review_native_session::SourceIdentity;
 use crate::review_tdiff::sanitize_terminal_text;
 
 use super::app::{FocusPane, LayoutRegions, TdiffApp, TdiffModal, TdiffTheme};
@@ -1081,36 +1082,61 @@ fn render_status_bar(frame: &mut Frame<'_>, area: Rect, app: &TdiffApp, palette:
 fn render_modal(frame: &mut Frame<'_>, area: Rect, modal: &TdiffModal, palette: &Palette) {
     match modal {
         TdiffModal::SourcePicker { items, selected } => {
-            let rect = centered_rect(area, 76, 65);
-            frame.render_widget(Clear, rect);
+            let mut rect = centered_rect(area, 76, 65);
             let block = Block::default()
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(palette.active_border))
                 .title(" Switch Source / History (Enter select · Esc close) ");
-            let inner = block.inner(rect);
-            frame.render_widget(block, rect);
+            let available = block.inner(rect);
 
-            let list_items: Vec<ListItem<'_>> = items
-                .iter()
-                .enumerate()
-                .map(|(idx, item)| {
-                    let style = if idx == *selected {
-                        Style::default()
-                            .bg(palette.selected_bg)
-                            .fg(palette.fg)
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().fg(palette.fg)
-                    };
-                    let text = format!(
-                        "{}  [{}]",
-                        sanitize_terminal_text(&item.label),
-                        sanitize_terminal_text(&item.detail)
+            let mut rows = Vec::new();
+            let mut state = ListState::default();
+            let mut last_heading = None;
+            for (idx, item) in items.iter().enumerate() {
+                let heading = match item.identity {
+                    SourceIdentity::WorkingSet => "WORKING CHANGES",
+                    SourceIdentity::Sidequest { .. } => "SIDEQUESTS",
+                    SourceIdentity::History { .. } | SourceIdentity::Unspecified => "HISTORY",
+                };
+                if last_heading != Some(heading) {
+                    rows.push(
+                        ListItem::new(heading).style(
+                            Style::default()
+                                .fg(palette.active_border)
+                                .add_modifier(Modifier::BOLD),
+                        ),
                     );
-                    ListItem::new(text).style(style)
-                })
-                .collect();
-            frame.render_widget(List::new(list_items), inner);
+                    last_heading = Some(heading);
+                }
+                if idx == *selected {
+                    state.select(Some(rows.len()));
+                }
+                let label = sanitize_terminal_text(&item.label);
+                let detail = sanitize_terminal_text(&item.detail);
+                let sidequest = matches!(item.identity, SourceIdentity::Sidequest { .. });
+                // Ratatui omits an entire list item if it is taller than the viewport.
+                let text = if sidequest && available.height > 1 {
+                    Text::from(format!("  {label}\n    {detail}"))
+                } else {
+                    Text::from(format!("  {label}  [{detail}]"))
+                };
+                if sidequest && text.width() > usize::from(available.width) {
+                    rect.x = area.x;
+                    rect.width = area.width;
+                }
+                rows.push(ListItem::new(text));
+            }
+            let inner = block.inner(rect);
+            frame.render_widget(Clear, rect);
+            frame.render_widget(block, rect);
+            let list = List::new(rows)
+                .style(Style::default().fg(palette.fg))
+                .highlight_style(
+                    Style::default()
+                        .bg(palette.selected_bg)
+                        .add_modifier(Modifier::BOLD),
+                );
+            frame.render_stateful_widget(list, inner, &mut state);
         }
 
         TdiffModal::AssignPicker {

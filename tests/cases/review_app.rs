@@ -49,8 +49,8 @@ fn fixture() -> (
         .to_string();
     soda_rs::workspace_init::initialize(&root, "2026-09-30T00:00:00.000Z")
         .expect("initialize Soda");
-    let status = soda_rs::status::run(&["--summary".to_owned()], &root)
-        .expect("read review workspace status");
+    let status =
+        soda_rs::status::run(&["-s".to_owned()], &root).expect("read review workspace status");
     let worktree = status["summary"]["worktree"]
         .as_str()
         .expect("review worktree name");

@@ -6,7 +6,7 @@ pub(super) fn path_id(path: &Path, file_url: bool) -> String {
     let mut digest = Sha256::new();
     digest.update(if file_url { b"file\0" } else { b"path\0" });
     digest.update(path.as_os_str().as_encoded_bytes());
-    history_and_refs::digest_to_hex(&digest.finalize())
+    digest_to_hex(&digest.finalize())
 }
 
 pub(super) fn file_endpoint_path(address: &str) -> Option<PathBuf> {

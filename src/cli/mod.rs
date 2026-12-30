@@ -9,15 +9,14 @@ use crate::shelf::{ShelfAction, ShelfArchive, ShelfFileRecord, ShelfFileType, Sh
 use crate::shelf_manifest::ShelfManifestEntry;
 use crate::sidecar::{OpenedFile, PendingState};
 use crate::snapshot::{
-    assert_snapshot_ownership_supported, capture_snapshot, capture_snapshot_scoped,
-    read_scoped_sidequests, SnapshotCaptureInput,
+    assert_snapshot_ownership_supported, capture_history_snapshot, read_scoped_sidequests,
+    SnapshotCaptureInput,
 };
 use crate::undo::{
-    begin_history_restore_with_drift, history_restore_journal_path, prepare_history_restore,
-    read_history, read_snapshot_manifest, read_undo_retention,
-    record_successful_mutation_with_retention, recover_history_restore,
-    recover_redo_retaining_stashes_with_lock, redo_retention_journal_path, snapshot_path,
-    validate_event_id, HistoryDirection, SnapshotLabel, UndoOperation, UndoSnapshotRef, UndoStatus,
+    begin_history_restore_with_drift, prepare_history_restore, read_history, read_restore_record,
+    read_snapshot_manifest, read_undo_retention, record_successful_mutation_with_retention,
+    resume_history_restore, snapshot_path, validate_event_id, HistoryDirection, SnapshotLabel,
+    UndoOperation, UndoSnapshotRef, UndoStashEntry, UndoStatus,
 };
 use crate::workspace::{
     classify_workspace_file, find_opened_file, normalize_workspace_path,
@@ -114,10 +113,10 @@ Commands:
   annotate <path>                       Read native HEAD line attribution
   chunk -c <changelist> <file>:<start>-<end>
                                          Assign changed chunks to a changelist
-  chunk -d <file>:<start>-<end>         Return changed chunks to default
+  chunk -u <file>:<start>-<end>         Return changed chunks to default
   chunks [<path>]                       Read changed chunk ownership
   conflicts                             Read native whole-file conflicts
-  resolve <file> -u|-i|-b               Resolve one native index conflict
+  resolve <file> -u|-i|-r base          Resolve one native index conflict
   merge <stream> [-f]                   Merge a local named stream
   merge continue                        Finalize a resolved stream merge
   merge abort                           Abort and restore a stream merge
@@ -169,7 +168,7 @@ Commands:
   schema [path...] [-s]                 Emit the machine-readable command catalog
   doctor [fix]                          Check repository health
   report <create|inspect>               Create or inspect a diagnostic bundle
-  recovery [scan|export|import|fix]     Inspect or repair stale checkout state
+  recovery [scan|export|import|fix|shelve] Inspect or repair stale checkout state
   repair [-n] [-p]                      Repair the default stream from upstream
   sidequest <verb> [name]               Manage sidequest worktrees
   rewind [-n] [-f] <path-or-pattern>...  Restore tracked files from a revision
@@ -276,6 +275,7 @@ pub(crate) fn render_non_interactive_preprocessed_at<P: AsRef<Path>>(
 }
 
 pub(crate) fn preflight_public_command(args: &[String], started_at: Instant) -> Option<CliOutput> {
+    let _sample = crate::perf::sample("runtime:preflight");
     if let Some(command) = args.first() {
         let global_text_command = matches!(command.as_str(), "-h" | "-V");
         if !global_text_command && !is_public_dispatch_command(command) {
@@ -316,11 +316,48 @@ pub(crate) fn preflight_public_command(args: &[String], started_at: Instant) -> 
     None
 }
 
+/// Stops a command before it reads or changes a workspace in a format that this binary does not
+/// support. The commands in the list repair, explain, or replace sd.
+pub(crate) fn refuse_format_mismatch(
+    repo_root: &Path,
+    args: &[String],
+    started_at: Instant,
+) -> Option<CliOutput> {
+    let command = args.first()?;
+    if matches!(
+        command.as_str(),
+        "doctor" | "help" | "schema" | "report" | "update" | "-h" | "-V"
+    ) || args.iter().any(|arg| arg == "-h")
+    {
+        return None;
+    }
+    let mismatch = crate::workspace_init::format_mismatch(repo_root)?;
+    Some(CliOutput {
+        stdout: format!(
+            "{{\"ok\":false,\"command\":\"{}\",\"schemaVersion\":{},\"timingMs\":{},\"error\":\"{}\",\"hint\":\"{}\",\"reason\":\"{}\",\"foundVersion\":{},\"requiredVersion\":{}}}\n",
+            escape_json(command),
+            SCHEMA_VERSION,
+            started_at.elapsed().as_millis(),
+            escape_json(&format!("soda: {}", mismatch.error())),
+            escape_json(mismatch.hint()),
+            mismatch.reason(),
+            mismatch.found,
+            crate::workspace_init::META_VERSION,
+        ),
+        stderr: String::new(),
+        exit_code: COMMAND_ERROR_EXIT_CODE,
+    })
+}
+
 pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
     repo_root: P,
     args: Vec<String>,
     started_at: Instant,
 ) -> CliOutput {
+    let mut phases = crate::perf::Steps::start("runtime:build-context");
+    if let Some(output) = refuse_format_mismatch(repo_root.as_ref(), &args, started_at) {
+        return output;
+    }
     if args
         .first()
         .is_some_and(|command| matches!(command.as_str(), "submit" | "revert"))
@@ -522,6 +559,7 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
         drop(discovered_repository);
         (None, None)
     };
+    phases.next("runtime:command");
     let mut post_fingerprint_unchanged: Option<bool> = None;
     let mut output = (|| -> CliOutput {
         match args.as_slice() {
@@ -821,6 +859,7 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
             [command, ..] => unknown_command_output(command, started_at),
         }
     })();
+    phases.next("runtime:finish");
     if let Some(message) = &staging_message {
         output.stderr.push_str("soda: ");
         output.stderr.push_str(message);
@@ -1076,6 +1115,7 @@ fn prepare_staged_index_with_repository(
     read_only: bool,
     provided_repository: Option<GitRepository>,
 ) -> Result<(Option<String>, Option<GitRepository>), crate::git_engine::GitRepositoryError> {
+    let _sample = crate::perf::sample("runtime:check-staged-index");
     if args.is_empty()
         || matches!(args[0].as_str(), "-h" | "-V" | "help" | "schema" | "clone")
         || (args[0] == "init" && args.len() > 1)
@@ -1222,15 +1262,19 @@ pub fn extract_global_config_overrides(
 ) -> Result<(Vec<String>, crate::config::CliConfigOverrides), String> {
     let mut overrides = crate::config::CliConfigOverrides::default();
     let mut index = 0;
-    while index < args.len() && args[index] == "-g" {
+    let command = crate::perf::command_start(args);
+    while index < command {
         index += 1;
+        if crate::perf::is_capture_flag(&args[index - 1]) {
+            continue;
+        }
         let Some(pair) = args.get(index) else {
             return Err("missing -g value (expected <key>=<value>).".to_owned());
         };
         crate::config::parse_cli_override(pair, &mut overrides)?;
         index += 1;
     }
-    Ok((args[index..].to_vec(), overrides))
+    Ok((args[command..].to_vec(), overrides))
 }
 
 pub(crate) fn preprocess_public_args_inner(
@@ -1254,8 +1298,7 @@ pub(crate) fn preprocess_public_args_inner(
             index += 1;
             continue;
         }
-        let sidequest_sparse_paths = remaining.first().is_some_and(|first| first == "sidequest");
-        if arg == "-Z" || (arg == "-z" && !sidequest_sparse_paths) {
+        if crate::perf::is_capture_flag(arg) {
             index += 1;
             continue;
         }
@@ -1271,7 +1314,7 @@ pub(crate) fn preprocess_public_args_inner(
 fn is_public_long_flag(arg: &str) -> bool {
     arg.strip_prefix("--")
         .and_then(|suffix| suffix.chars().next())
-        .is_some_and(|character| character.is_ascii_alphabetic())
+        .is_some_and(|character| character.is_ascii_alphabetic() || character == '_')
 }
 
 fn is_public_multi_character_short_flag(arg: &str) -> bool {
@@ -1335,11 +1378,7 @@ pub(crate) fn public_flag_error(args: &[String], flag: &str, started_at: Instant
 }
 
 fn command_name_from_args(args: &[String]) -> Option<&str> {
-    let mut index = 0;
-    while index < args.len() && args[index] == "-g" {
-        index = (index + 2).min(args.len());
-    }
-    args[index..]
+    args[crate::perf::command_start(args)..]
         .iter()
         .take_while(|arg| arg.as_str() != "--")
         .find(|arg| !arg.starts_with('-'))
@@ -1366,6 +1405,7 @@ fn prepare_lifecycle_dispatch(
     repo_root: &Path,
     discovered_repository: Option<&GitRepository>,
 ) -> Result<Option<LifecycleDispatch>, String> {
+    let _sample = crate::perf::sample("hook:prepare");
     if !matches!(command, "pull" | "sync" | "stream") {
         return Ok(None);
     }
@@ -1419,6 +1459,7 @@ fn attach_lifecycle_hook(
     open_repository: Option<&GitRepository>,
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<(Value, Option<crate::hook_protocol::HookResultV1>), String> {
+    let _sample = crate::perf::sample("hook:finish");
     let Some(lifecycle) = lifecycle else {
         return Ok((data.clone(), None));
     };
@@ -1541,6 +1582,7 @@ impl RuntimeJournalCapture {
         started_at: Instant,
         diagnostics: &mut Vec<String>,
     ) -> Option<Self> {
+        let _sample = crate::perf::sample("journal:start");
         let adopted_context = match discovered_repository {
             Some(repository) => {
                 crate::workspace_init::resolve_diagnostic_repository_context_with_repository(
@@ -1644,6 +1686,7 @@ impl RuntimeJournalCapture {
     }
 
     fn finish(mut self, output: &CliOutput, hook_journal: &[JournalLifecycleHook]) -> Vec<String> {
+        let _sample = crate::perf::sample("journal:finish");
         let status = if output.exit_code == SUCCESS_EXIT_CODE {
             JournalStatus::Ok
         } else {
@@ -1795,6 +1838,7 @@ fn success_envelope_with_hook(
     timing_ms: u128,
     hook: Option<&crate::hook_protocol::HookResultV1>,
 ) -> String {
+    let _sample = crate::perf::sample("runtime:write-json");
     let Some(hook) = hook else {
         return success_envelope(command, data, timing_ms);
     };

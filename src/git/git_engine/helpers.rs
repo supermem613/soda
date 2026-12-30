@@ -1552,14 +1552,23 @@ impl CheckoutAttrCache {
         repository: &Repository,
         path: &Path,
     ) -> Result<CheckoutFormAttributes, GitRepositoryError> {
-        if self.all_benign {
+        if self.has_no_attribute_source(path) {
             return Ok(CheckoutFormAttributes::default());
         }
+        read_checkout_form_attributes(repository, path, self.flags)
+    }
+
+    /// Reports that no attribute file can give `path` a checkout-form attribute. A `false`
+    /// result only means that libgit2 must decide.
+    pub(super) fn has_no_attribute_source(&mut self, path: &Path) -> bool {
+        if self.all_benign {
+            return true;
+        }
         if self.always_fallback {
-            return read_checkout_form_attributes(repository, path, self.flags);
+            return false;
         }
         let Some(raw) = path.to_str() else {
-            return read_checkout_form_attributes(repository, path, self.flags);
+            return false;
         };
         let normalized = raw.replace('\\', "/");
         let components = normalized.split('/').collect::<Vec<_>>();
@@ -1568,11 +1577,11 @@ impl CheckoutAttrCache {
                 .iter()
                 .any(|component| component.is_empty() || *component == "." || *component == "..")
         {
-            return read_checkout_form_attributes(repository, path, self.flags);
+            return false;
         }
 
         if self.dir_has_gitattributes("") {
-            return read_checkout_form_attributes(repository, path, self.flags);
+            return false;
         }
         let mut prefix = String::new();
         for component in &components[..components.len() - 1] {
@@ -1581,11 +1590,11 @@ impl CheckoutAttrCache {
             }
             prefix.push_str(component);
             if self.dir_has_gitattributes(&prefix) {
-                return read_checkout_form_attributes(repository, path, self.flags);
+                return false;
             }
         }
 
-        Ok(CheckoutFormAttributes::default())
+        true
     }
 
     fn dir_has_gitattributes(&mut self, dir: &str) -> bool {
@@ -1959,4 +1968,14 @@ impl CheckoutConversionCache {
         self.filter_drivers.insert(name.to_owned(), driver.clone());
         Ok(driver)
     }
+}
+
+pub(crate) fn digest_to_hex(digest: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(digest.len() * 2);
+    for &byte in digest {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
 }

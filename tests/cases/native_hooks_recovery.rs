@@ -834,6 +834,45 @@ fn worktrees_contain_root(worktrees: &Value, root: &Path) -> bool {
 }
 
 #[test]
+fn adopting_hooks_keeps_a_branch_dispatcher_above_a_detached_worktree() -> TestResult {
+    let fixture = Fixture::new()?;
+    let repository = Repository::open(&fixture.root)?;
+    let commit = repository.head()?.peel_to_commit()?;
+    let adopt = |name: &str| -> TestResult<PathBuf> {
+        let root = fixture.base.join(name);
+        let branch = repository.branch(name, &commit, false)?;
+        let mut options = WorktreeAddOptions::new();
+        options.reference(Some(branch.get()));
+        repository.worktree(name, &root, Some(&options))?;
+        fixture.cli(&root, &["init"])?;
+        Ok(root)
+    };
+    let stable = adopt("stable")?;
+    // The stable worktree adopted the linked dispatcher while it was still attached.
+    Repository::open(&fixture.linked)?.set_head_detached(commit.id())?;
+    let adopter = adopt("adopter")?;
+    let status = fixture.cli(&fixture.root, &["hooks", "status"])?;
+    assert_eq!(status["protected"], true, "{status}");
+    let metadata: Value = serde_json::from_slice(&fs::read(Fixture::metadata_path(&stable))?)?;
+    let hooks = Path::new(
+        metadata["resolvedHooksPath"]
+            .as_str()
+            .ok_or("stable hooks")?,
+    );
+    fs::write(hooks.join("prior.path"), slash_path(&fixture.prior))?;
+    let rejected = fixture.output(&fixture.root, &["hooks", "status"])?;
+    assert_eq!(
+        rejected.status.code(),
+        Some(1),
+        "{}",
+        output_text(&rejected)
+    );
+    assert!(output_text(&rejected).contains("invalid Git interlock prior-hook pointer"));
+    assert!(lifecycle_hook_path(&adopter, "post-commit").is_err());
+    Ok(())
+}
+
+#[test]
 fn fresh_baseline_stays_protected_after_adopting_another_worktree() -> TestResult {
     let fixture = Fixture::new()?;
     soda_rs::hook_recovery::recover(

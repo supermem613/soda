@@ -29,8 +29,8 @@ These commands create or remove the `.sd/` workspace through the shared `initial
 | Command | Summary |
 | --- | --- |
 | `sd init` | Adopt a directory or existing Git repository and create `.sd/`. |
-| `sd clone [-b <branch>] [-d <depth>] <remote> [dir]` | Clone a remote repository and adopt it in one step. Omitting `dir` derives the target folder name from the remote URL. |
-| `sd connect <remote>` | Connect an existing repository to a local or bare remote and adopt it. |
+| `sd clone [-b <branch>] [-m <count>] <remote> [dir]` | Clone a remote repository and adopt it in one step. Omitting `dir` derives the target folder name from the remote URL. |
+| `sd connect <remote> [path]` | Connect an existing repository to a local or bare remote and adopt it. |
 | `sd uninit` | Remove managed Git interlock hooks and the repo `.sd/` workspace, restoring the prior `core.hooksPath` when valid. |
 
 ## Status, history, and inspection
@@ -42,13 +42,13 @@ Read-only commands never mutate workspace state.
 | `sd status` | Fast local snapshot of the current stream, branch, remote bind, changelists, opened counts, conflicts, shelves, and divergence. |
 | `sd opened [path]` | List opened files grouped by pending changelist; optionally filter by directory or selector (`src/`, `src/...`, `src/*`, `.`). |
 | `sd chunks [paths...]` | List per-chunk ownership for opened text files. |
-| `sd diff [paths...]` | Emit a structured, lossless change bundle for opened files, revision ranges (`-i` / `-t`), or a stream (`-s <name>`). |
+| `sd diff [paths...]` | Emit a structured, lossless change bundle for opened files, revision ranges (`-r` / `-t`), or a stream (`-s <name>`). |
 | `sd tdiff` | Review a diff synchronously in the terminal. |
 | `sd vdiff` | Open the working diff and history in the native Windows visual diff viewer. |
-| `sd history [options] [paths...]` | Show stream history and bounded submitted commits. `-o` inspects the live push destination, even with `-b`, and returns `pushEndpointId` for `-E`. `-o -a` reports `destinationExists` and uses the destination tip if present. Otherwise it excludes commits reachable from all advertised branch heads. `-o -n` requires an absent branch. Offline `-r` and `-l` return a null ID. `-l` refuses a tracking ref from a different fetch URL. `-f/-0` read literal filters. Renames match either name before `-m` limits the result. |
+| `sd history [options] [paths...]` | Show stream history and bounded submitted commits. `-u` inspects the live push destination, even with `-b`, and returns `pushEndpointId` for `-E`. `-u -t` reports `destinationExists` and uses the destination tip if present. Otherwise it excludes commits reachable from all advertised branch heads. `-u -x` requires an absent branch. Offline `-r` and `-l` return a null ID. `-l` refuses a tracking ref from a different fetch URL. `-T/-0` read literal filters. Renames match either name before `-m` limits the result. |
 | `sd describe <rev...>` | Describe one or more submitted commits. |
 | `sd annotate <path[@rev]>` | Attribute each line of a file to the commit that last changed it. |
-| `sd files [options] [patterns...]` | List tracked files. `-s` requires a path, selector, or `-f` list. Use `-0` for NUL delimiters, `-r` for a revision, `-u` for a live upstream fetch, or `-p` to inspect the live push endpoint. `-p` returns file owners, local HEAD, remote binding, tip, ahead/behind counts, and endpoint identity. |
+| `sd files [options] [patterns...]` | List tracked files. `-s` requires a path, selector, or `-T` list. Use `-0` for NUL delimiters, `-r` for a revision, `-u` for a live upstream fetch, or `-p` to inspect the live push endpoint. `-p` returns file owners, local HEAD, remote binding, tip, ahead/behind counts, and endpoint identity. |
 | `sd print <path[@rev]>` | Print file contents at a specific revision. |
 | `sd filelog <selectors...>` | Show revision history for matching tracked files. |
 | `sd materialize <path>` | Return base (`HEAD`) and changelist-owned post-image bytes for one file or selected DPK archive. |
@@ -63,16 +63,16 @@ Soda tracks multiple named, stackable changelists over one working tree with chu
 | --- | --- |
 | `sd change <name>` | Create or protect/unprotect a named pending changelist. |
 | `sd change delete <name>` | Delete a named pending changelist. |
-| `sd assign [-c <cl>] [-d "<description>"] [-f <file|->] [-0] [-o] [-i] [files...]` | Move opened files between pending changelists; batch literal paths from `-f`, use `-0` for NUL input, `-o` for default-CL ownership only, and `-i` to ignore unmatched unopened files. |
+| `sd assign [-c <cl>] [-d "<description>"] [-T <file|->] [-0] [-x] [-i] [files...]` | Move opened files between pending changelists; batch literal paths from `-T`, use `-0` for NUL input, `-x` for default-CL ownership only, and `-i` to ignore unmatched unopened files. |
 | `sd move [-f] [-n] [-c <cl>] <source...> <destination>` | Move or rename files or directories across disk and pending state, including case-only renames. |
-| `sd remove [-k] [-n] [-c <cl>] <path...>` | Remove tracked files from disk and tracking, or keep local bytes (`-k`, ignore rule required) until submit. |
+| `sd remove [-u] [-n] [-c <cl>] <path...>` | Remove tracked files from disk and tracking, or keep local bytes (`-u`, ignore rule required) until submit. |
 | `sd chunk -c <cl> <file:start-end>` | Assign changed line ranges of a file to a changelist. |
-| `sd submit [files...] [-c <cl>] [-d "<msg>"] [-f <file\|->] [-0] [-o] [-i] [-p] [-s <oid>] [-e <oid\|none>] [-b <remote>/<branch>] [-E <id>]` | Positional paths use opened-file selectors. `-f` reads literal paths. `-p` also pushes. With `-p`, use `-s` for the expected parent, `-e` for the remote tip, `-b` for the binding, and `-E` for the inspected push destination. With `-p -s`, Soda publishes only the new commit if its paths match the selection and none remain open. |
-| `sd unsubmit` | Reopen the last local submit, or the verified unpublished range, back into a pending changelist. |
+| `sd submit [files...] [-c <cl>] [-d "<msg>"] [-T <file\|->] [-0] [-x] [-i] [-p] [-s <oid>] [-e <oid\|none>] [-b <remote>/<branch>] [-E <id>]` | Positional paths use opened-file selectors. `-T` reads literal paths. `-p` also pushes. With `-p`, use `-s` for the expected parent, `-e` for the remote tip, `-b` for the binding, and `-E` for the inspected push destination. With `-p -s`, Soda publishes only the new commit if its paths match the selection and none remain open. |
+| `sd unsubmit` | Reopen the last local submit, or the verified unpublished range, back into a pending changelist. Works on the default stream and on named streams. `sd undo` puts the commits back. |
 | `sd reword` | Reword a pending changelist description or rewrite the current `HEAD` commit message. |
 | `sd revert [paths...]` | Discard pending changes (`-c <cl>` / `-a`) or revert a submitted change into a new pending changelist. |
 | `sd rewind <selectors@rev>` | Rewind tracked files to a past revision while leaving `HEAD` unmoved. |
-| `sd clean` | Remove untracked files and empty directories after writing a recovery snapshot archive for files (`-x` also removes ignored files and empty directories). |
+| `sd clean` | Remove untracked files and empty directories after writing a recovery snapshot archive for files (`-x` also removes ignored files and empty directories). Nested Git repositories are kept. |
 
 ## Streams and remote sync
 
@@ -88,7 +88,7 @@ Every worktree is always on a stream. `default` is the base stream and the only 
 | `sd stream unbind` | Clear a named stream bind, or restore `default` to `init.defaultBranch`. |
 | `sd stream compact` | Collapse unpushed commits on the current stream onto a verified base tip while preserving tree bytes. |
 | `sd pull` | Reconcile the current stream inbound without publishing. Use `-f` to back up local work and adopt the exact remote tip. |
-| `sd push` | Publish the current stream. `-n` reads `pushEndpointId` and the live `remoteTip` without updating tracking refs. An absent branch has no `remoteTip`. Use `-E <id>` to require the destination from preview or live `history -o`, `-s <oid>` for the exact local HEAD (40 hex digits, nonzero), `-e <oid\|none>` for the remote tip, `-b <remote>/<branch>` for the binding, `-f` for a lease-protected rewrite, or `-t <target>` for explicit PR target provenance. |
+| `sd push` | Publish the current stream. `-n` reads `pushEndpointId` and the live `remoteTip` without updating tracking refs. An absent branch has no `remoteTip`. Use `-E <id>` to require the destination from preview or live `history -u`, `-s <oid>` for the exact local HEAD (40 hex digits, nonzero), `-e <oid\|none>` for the remote tip, `-b <remote>/<branch>` for the binding, `-f` for a lease-protected rewrite, or `-t <target>` for explicit PR target provenance. |
 | `sd sync` | Reconcile inbound and publish the current stream (`pull` then `push`). Pass `-k` to skip lifecycle hooks for one run. |
 
 On `default`, bind a remote with `sd stream bind origin/main`, then run argumentless `sd pull` and `sd push`. Explicit branch arguments on `default` (such as `sd push main` or `sd pull main`) are rejected to prevent accidental cross-branch publication.
@@ -102,7 +102,7 @@ Conflicts are stored as structured records rather than aborting a rebase into a 
 | Command | Summary |
 | --- | --- |
 | `sd conflicts` | List carried conflicts recorded by a stream pull or merge. |
-| `sd resolve <path> [-u|-i|-b]` | Accept an edited conflict file, select a conflict side, or accept an edited dependent file touched by the active merge. |
+| `sd resolve <path> [-u|-i|-r base]` | Accept an edited conflict file, select a conflict side, or accept an edited dependent file touched by the active merge. |
 | `sd continue` | Continue the resolved transaction while retaining unrelated staged and working edits uncommitted. |
 | `sd abort` | Abort the active conflict transaction and restore the pre-transaction worktree. |
 | `sd merge <stream>` | Merge a local stream into the current stream. |
@@ -119,6 +119,7 @@ Sidequests isolate work in disposable worktrees tied to a stream. On Windows ReF
 | Command | Summary |
 | --- | --- |
 | `sd sidequest <action>` | Manage sidequests: `start`, `list`, `path`, `status`, `inspect`, `review`, `refresh`, `finish`, `close`, `abandon`, `diagnose`, and `recover`. |
+| `sd sidequest list -a` | List the sidequests of every repository from any directory. |
 | `sd sidequest reclaim` | Reclaim registered orphan sidequests from the repository or profile scope. |
 
 In a PR-backed sidequest, ordinary `sd sync` pulls and pushes only on the bound source branch. Explicit `sd pull <target>` is permitted only when `<target>` matches the recorded PR target on the bound remote. Once `sd push` publishes the sidequest, close it with `sd sidequest close <name>` after review or discard it with `sd sidequest abandon <name>`.
@@ -146,18 +147,18 @@ See [`PACK-FORMAT.md`](./PACK-FORMAT.md) and [`AGENTIC.md`](./AGENTIC.md) for pa
 
 | Command | Summary |
 | --- | --- |
-| `sd journal` | Inspect, export, or import local journal operation history. |
-| `sd undo <event-id>` | Undo a captured local `sd` operation by journal event ID. |
+| `sd journal` | Inspect local journal operation history. Use `sd report create` to package journal evidence. |
+| `sd undo <event-id>` | Undo a captured local `sd` operation by journal event ID. It refuses to remove published commits. |
 | `sd redo <event-id>` | Redo an operation previously undone with `sd undo`. |
-| `sd recovery` | Inspect, export, import, or repair explicit Soda recovery artifacts. |
-| `sd doctor [fix]` | Verify environment, hooks, worktree ledgers, sidequest state, and schemas. `sd doctor fix` applies safe repairs. |
+| `sd recovery` | Inspect, export, import, or repair explicit Soda recovery artifacts. `sd recovery shelve <event-id>` turns work that undo or redo set aside into a shelf. |
+| `sd doctor [fix] [-w <directory>]` | Verify environment, hooks, worktree ledgers, sidequest state, and schemas. `sd doctor fix` applies safe repairs. `-w` runs in each sd repository below the directory, at any depth. |
 | `sd repair` | Preview or execute a safe `default`-stream repair transaction. |
 | `sd hooks status` | Report live managed-hooks state without auto-reconciling contention. |
 | `sd hooks rebind` | Back up and rebind valid copied hook provenance to the current checkout. |
 | `sd report create` | Create a diagnostic report zip archive in the system temp directory. |
 | `sd report inspect <zip>` | Inspect a diagnostic report bundle. |
 | `sd config` | Get, set, list, migrate, and manage profile, workspace, and repo-default Soda settings. |
-| `sd update` | Sync the local Soda source checkout and reinstall `sd` with Cargo. |
+| `sd update` | Sync the local Soda source checkout and reinstall `sd` with Cargo only if needed. |
 | `sd schema` | Emit the machine-readable command and type catalog (`-s` for summary). |
 | `sd help [command]` | Show human-readable help for a command or topic. |
 

@@ -19,13 +19,6 @@ pub(super) struct ModuleId(pub(super) usize);
 pub(super) struct ThingId(pub(super) usize);
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub(super) enum VisibilityScope {
-    Public,
-    CrateOrSuper,
-    Private,
-}
-
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(super) enum ThingKind {
     Struct,
     Other,
@@ -41,12 +34,7 @@ pub(super) struct FieldInfo {
 pub(super) struct ModuleNode {
     pub(super) full_path: String,
     pub(super) parent: Option<ModuleId>,
-    pub(super) children: Vec<ModuleId>,
     pub(super) child_by_name: BTreeMap<String, ModuleId>,
-    pub(super) visibility: VisibilityScope,
-    pub(super) file_index: usize,
-    pub(super) decl_line: usize,
-    pub(super) decl_column: usize,
     pub(super) items_by_name: BTreeMap<String, ThingId>,
     pub(super) imports: BTreeMap<String, ImportTarget>,
     pub(super) reexports: BTreeMap<String, ImportTarget>,
@@ -80,13 +68,6 @@ pub(super) struct Thing {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct WorkingFn {
-    pub(super) home: ModuleId,
-    pub(super) visibility: VisibilityScope,
-    pub(super) is_wrapper: bool,
-}
-
-#[derive(Clone, Debug)]
 pub(super) struct Reference {
     pub(super) from_module: ModuleId,
     pub(super) from_thing: Option<ThingId>,
@@ -111,7 +92,6 @@ pub(super) struct FieldAccess {
 pub(super) struct CrateModel {
     pub(super) modules: Vec<ModuleNode>,
     pub(super) things: Vec<Thing>,
-    pub(super) working_fns: Vec<WorkingFn>,
     pub(super) references: Vec<Reference>,
     pub(super) field_accesses: Vec<FieldAccess>,
 }
@@ -144,7 +124,6 @@ impl CrateModel {
         let mut model = Self {
             modules: Vec::new(),
             things: Vec::new(),
-            working_fns: Vec::new(),
             references: Vec::new(),
             field_accesses: Vec::new(),
         };
@@ -154,12 +133,7 @@ impl CrateModel {
         model.modules.push(ModuleNode {
             full_path: root_name,
             parent: None,
-            children: Vec::new(),
             child_by_name: BTreeMap::new(),
-            visibility: VisibilityScope::Public,
-            file_index: root_file_index,
-            decl_line: 1,
-            decl_column: 1,
             items_by_name: BTreeMap::new(),
             imports: BTreeMap::new(),
             reexports: BTreeMap::new(),
@@ -233,26 +207,18 @@ impl CrateModel {
             } else {
                 format!("{parent_full}::{mod_name}")
             };
-            let visibility = visibility_scope(&item_mod.vis);
-            let span_start = item_mod.ident.span().start();
 
             if let Some((_, inline_items)) = &item_mod.content {
                 let child_id = ModuleId(self.modules.len());
                 self.modules.push(ModuleNode {
                     full_path,
                     parent: Some(module_id),
-                    children: Vec::new(),
                     child_by_name: BTreeMap::new(),
-                    visibility,
-                    file_index,
-                    decl_line: span_start.line,
-                    decl_column: span_start.column + 1,
                     items_by_name: BTreeMap::new(),
                     imports: BTreeMap::new(),
                     reexports: BTreeMap::new(),
                     glob_targets: Vec::new(),
                 });
-                self.modules[module_id.0].children.push(child_id);
                 self.modules[module_id.0]
                     .child_by_name
                     .insert(mod_name.clone(), child_id);
@@ -269,29 +235,16 @@ impl CrateModel {
                 &item_mod.attrs,
                 ctx.by_canonical,
             );
-            let child_file_index = resolved_file.unwrap_or(file_index);
-            let (decl_line, decl_column) = if resolved_file.is_some() {
-                (1, 1)
-            } else {
-                (span_start.line, span_start.column + 1)
-            };
-
             let child_id = ModuleId(self.modules.len());
             self.modules.push(ModuleNode {
                 full_path,
                 parent: Some(module_id),
-                children: Vec::new(),
                 child_by_name: BTreeMap::new(),
-                visibility,
-                file_index: child_file_index,
-                decl_line,
-                decl_column,
                 items_by_name: BTreeMap::new(),
                 imports: BTreeMap::new(),
                 reexports: BTreeMap::new(),
                 glob_targets: Vec::new(),
             });
-            self.modules[module_id.0].children.push(child_id);
             self.modules[module_id.0]
                 .child_by_name
                 .insert(mod_name, child_id);
@@ -394,11 +347,6 @@ impl CrateModel {
                     self.modules[module_id.0]
                         .items_by_name
                         .insert(item_fn.sig.ident.to_string(), thing_id);
-                    self.working_fns.push(WorkingFn {
-                        home: module_id,
-                        visibility: visibility_scope(&item_fn.vis),
-                        is_wrapper: is_delegation_wrapper(&item_fn.block),
-                    });
                 }
                 syn::Item::Const(item_const) if !is_test_only(&item_const.attrs) => {
                     let thing_id = self.add_thing(Thing {
@@ -534,7 +482,6 @@ impl CrateModel {
             let Some(owner_id) = self.resolve_type_thing(module_id, &item_impl.self_ty) else {
                 continue;
             };
-            let owner_home = self.things[owner_id.0].home;
             let is_struct = self.things[owner_id.0].kind == ThingKind::Struct;
             let valid_fields: HashSet<String> = self.things[owner_id.0]
                 .fields
@@ -550,11 +497,6 @@ impl CrateModel {
                 if is_test_only(&method.attrs) {
                     continue;
                 }
-                self.working_fns.push(WorkingFn {
-                    home: owner_home,
-                    visibility: visibility_scope(&method.vis),
-                    is_wrapper: is_delegation_wrapper(&method.block),
-                });
 
                 if !is_struct || !has_self_receiver(&method.sig) {
                     continue;
@@ -720,16 +662,6 @@ impl CrateModel {
             return Some((current, None));
         }
         Some((current, None))
-    }
-
-    pub(super) fn is_ancestor(&self, ancestor: ModuleId, mut descendant: ModuleId) -> bool {
-        while let Some(parent) = self.modules[descendant.0].parent {
-            if parent == ancestor {
-                return true;
-            }
-            descendant = parent;
-        }
-        false
     }
 
     pub(super) fn thing_display(&self, thing_id: ThingId) -> String {
@@ -1514,14 +1446,6 @@ fn explicit_path_attr(attrs: &[syn::Attribute]) -> Option<String> {
     None
 }
 
-fn visibility_scope(vis: &syn::Visibility) -> VisibilityScope {
-    match vis {
-        syn::Visibility::Public(_) => VisibilityScope::Public,
-        syn::Visibility::Restricted(_) => VisibilityScope::CrateOrSuper,
-        syn::Visibility::Inherited => VisibilityScope::Private,
-    }
-}
-
 fn is_test_only(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| {
         if attr.path().is_ident("test") {
@@ -1724,40 +1648,6 @@ fn body_touches_self_field(block: &syn::Block, valid_fields: &HashSet<String>) -
     };
     finder.visit_block(block);
     finder.found
-}
-
-fn is_delegation_wrapper(block: &syn::Block) -> bool {
-    if block.stmts.len() != 1 {
-        return false;
-    }
-    let expr = match &block.stmts[0] {
-        syn::Stmt::Expr(expr, None) => unwrap_expr(expr),
-        syn::Stmt::Expr(syn::Expr::Return(ret), _) => match ret.expr.as_deref() {
-            Some(inner) => unwrap_expr(inner),
-            None => return false,
-        },
-        _ => return false,
-    };
-    match expr {
-        syn::Expr::Call(call) => call.args.iter().all(is_trivial_forwarding_arg),
-        syn::Expr::MethodCall(call) => {
-            is_trivial_forwarding_arg(&call.receiver)
-                && call.args.iter().all(is_trivial_forwarding_arg)
-        }
-        _ => false,
-    }
-}
-
-fn is_trivial_forwarding_arg(expr: &syn::Expr) -> bool {
-    match unwrap_expr(expr) {
-        syn::Expr::Path(_) => true,
-        syn::Expr::Field(field) => is_trivial_forwarding_arg(&field.base),
-        syn::Expr::Reference(reference) => is_trivial_forwarding_arg(&reference.expr),
-        syn::Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Deref(_)) => {
-            is_trivial_forwarding_arg(&unary.expr)
-        }
-        _ => false,
-    }
 }
 
 fn receiver_is_mutable(sig: &syn::Signature) -> bool {

@@ -25,6 +25,7 @@ pub(super) fn materialization_remove_batch(
     root: &Path,
     paths: &[&Path],
 ) -> Result<(), GitRepositoryError> {
+    let _sample = crate::perf::sample("git:checkout");
     let mut existing = Vec::new();
     for &path in paths {
         match std::fs::symlink_metadata(root.join(path)) {
@@ -72,6 +73,7 @@ impl GitRepository {
         new_target: Oid,
         expected_old: Option<Oid>,
     ) -> Result<GitReference, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:update-ref");
         let reference_name = cas_reference_name(name)?;
         let target = self
             ._repository
@@ -165,6 +167,7 @@ impl GitRepository {
         new_target: Oid,
         expected_old: Option<Oid>,
     ) -> Result<GitReference, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:update-ref");
         let reference_name = cas_reference_name(name)?;
         let target = self
             ._repository
@@ -567,6 +570,32 @@ impl GitRepository {
         Ok(())
     }
 
+    pub(crate) fn replay_source(&self, id: Oid) -> Result<GitCommit, GitRepositoryError> {
+        let commit = self.commit_start(id)?;
+        let header = commit.raw_header_bytes();
+        if header
+            .split(|byte| *byte == b'\n')
+            .any(|line| line.starts_with(b"gpgsig ") || line.starts_with(b"gpgsig-sha256 "))
+        {
+            return Err(index_input_error(&format!(
+                "cannot rebase signed commit {id}"
+            )));
+        }
+        commit_value(&commit)
+    }
+
+    pub(crate) fn replay_resolution_tree(
+        &self,
+        tree: Oid,
+        paths: &[String],
+    ) -> Result<Oid, GitRepositoryError> {
+        // Intermediate commits must not publish an index ahead of the original child HEAD.
+        self.with_discarded_index(|| {
+            self.stage_resolved_paths(paths)?;
+            self.write_tree_with_index_paths(tree, paths)
+        })
+    }
+
     pub fn rebase_onto(
         &self,
         new_base: Oid,
@@ -696,6 +725,25 @@ impl GitRepository {
         target: Oid,
         paths: &[P],
     ) -> Result<(), GitRepositoryError> {
+        self.materialize_paths_at(target, paths, true)
+    }
+
+    /// Writes a batch of paths at `target` to the worktree and leaves the repository index as it is.
+    pub(crate) fn restore_worktree_paths_at<P: AsRef<Path>>(
+        &self,
+        target: Oid,
+        paths: &[P],
+    ) -> Result<(), GitRepositoryError> {
+        self.materialize_paths_at(target, paths, false)
+    }
+
+    fn materialize_paths_at<P: AsRef<Path>>(
+        &self,
+        target: Oid,
+        paths: &[P],
+        publish_index: bool,
+    ) -> Result<(), GitRepositoryError> {
+        let _sample = crate::perf::sample("git:checkout");
         if paths.is_empty() {
             return Ok(());
         }
@@ -706,7 +754,7 @@ impl GitRepository {
             validated.push(path);
         }
         self.commit_start(target)?;
-        self.with_index_transaction(|| {
+        let materialize = || {
             let root = self
                 .info
                 .worktree
@@ -724,7 +772,51 @@ impl GitRepository {
                 return Ok(());
             }
             self.materialize_checkout_locked_scopes(target, &validated, None, None, false)
-        })
+        };
+        if publish_index {
+            self.with_index_transaction(materialize)
+        } else {
+            self.with_discarded_index(materialize)
+        }
+    }
+
+    /// Runs a checkout against a private copy of the index, then drops the copy.
+    /// WHY: Checkout code records every written path in its index. Publishing that record would
+    /// stage the paths, and Soda would then back up the index and unstage them again.
+    fn with_discarded_index<T>(
+        &self,
+        operation: impl FnOnce() -> Result<T, GitRepositoryError>,
+    ) -> Result<T, GitRepositoryError> {
+        let index_error = |error| GitRepositoryError::Index(error_details(error));
+        let mut original = self._repository.index().map_err(index_error)?;
+        let git_dir = self._repository.path();
+        let directory = git_dir.join(format!("index.doctor-{}.tmp", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).map_err(|error| index_file_error(&directory, error))?;
+        let private_index = directory.join("index");
+        let result = (|| {
+            match std::fs::copy(git_dir.join("index"), &private_index) {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(index_file_error(&private_index, error)),
+            }
+            let mut private = git2::Index::open(&private_index).map_err(index_error)?;
+            self._repository
+                .set_index(&mut private)
+                .map_err(index_error)?;
+            let edited = operation();
+            let restored = self
+                ._repository
+                .set_index(&mut original)
+                .map_err(index_error);
+            let value = edited?;
+            restored?;
+            Ok(value)
+        })();
+        let cleanup = std::fs::remove_dir_all(&directory)
+            .map_err(|error| index_file_error(&directory, error));
+        let value = result?;
+        cleanup?;
+        Ok(value)
     }
 
     pub fn set_head_detached(&self, target: Oid) -> Result<(), GitRepositoryError> {
@@ -809,6 +901,7 @@ impl GitRepository {
     }
 
     pub(super) fn checkout_clean_admission(&self) -> Result<(), GitRepositoryError> {
+        let _sample = crate::perf::sample("git:diff-worktree");
         let admission = Self::discover(&self.info.git_dir)?;
         let odb = admission
             ._repository
@@ -856,21 +949,12 @@ impl GitRepository {
         Ok(())
     }
 
-    pub(crate) fn ensure_clean_worktree_for_checkout(&self) -> Result<(), GitRepositoryError> {
-        let dirty = self
-            .worktree_status_for_checkout_admission()?
-            .into_iter()
-            .filter(|entry| {
-                !entry.ignored
-                    && entry.path != ".sd"
-                    && !entry.path.starts_with(".sd/")
-                    && !entry.path.starts_with(".sd\\")
-            })
-            .filter(|entry| {
-                entry.conflicted || !entry.staged.is_empty() || !entry.worktree.is_empty()
-            })
-            .map(|entry| entry.path)
-            .collect::<Vec<_>>();
+    pub(crate) fn ensure_clean_worktree_for_checkout(
+        &self,
+        target: Oid,
+    ) -> Result<(), GitRepositoryError> {
+        let entries = self.worktree_status_for_checkout_admission()?;
+        let dirty = self.blocking_paths(entries, Some(target))?;
         if dirty.is_empty() {
             Ok(())
         } else {
@@ -1516,7 +1600,32 @@ impl GitRepository {
         target: Oid,
         attached: bool,
     ) -> Result<(), GitRepositoryError> {
-        self.checkout_reference_at(reference_name, Some(expected), expected, target, attached)
+        self.checkout_reference_at(
+            reference_name,
+            Some(expected),
+            expected,
+            target,
+            attached,
+            None,
+        )
+    }
+
+    pub(crate) fn checkout_sidequest_cas(
+        &self,
+        origin_ref: &str,
+        expected: Oid,
+        stream_ref: &str,
+        stream_tip: Oid,
+        target: Oid,
+    ) -> Result<(), GitRepositoryError> {
+        self.checkout_reference_at(
+            origin_ref,
+            Some(expected),
+            expected,
+            target,
+            origin_ref.starts_with("refs/heads/"),
+            Some((stream_ref, stream_tip)),
+        )
     }
 
     pub(crate) fn checkout_reference_at(
@@ -1526,12 +1635,30 @@ impl GitRepository {
         expected_head: Oid,
         target: Oid,
         attached: bool,
+        source_ref: Option<(&str, Oid)>,
     ) -> Result<(), GitRepositoryError> {
         // Lock references before index.lock (RepoRef < GitIndex) so refs never
         // advance before index publication succeeds.
         let mut transaction = OwnedReferenceTransaction::new(self)?;
         transaction.lock_ref("HEAD", GitRepositoryError::Head)?;
         transaction.lock_ref(reference_name, GitRepositoryError::Reference)?;
+        if let Some((source, source_tip)) = source_ref {
+            transaction.lock_ref(source, GitRepositoryError::Reference)?;
+            let head = self
+                ._repository
+                .find_reference("HEAD")
+                .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+            if self.resolve_reference_oid(source)? != source_tip
+                || head
+                    .symbolic_target()
+                    .map_err(|error| GitRepositoryError::Head(error_details(error)))?
+                    != attached.then_some(reference_name)
+            {
+                return Err(index_input_error(
+                    "sidequest or origin checkout changed before finish",
+                ));
+            }
+        }
         let actual = match self._repository.find_reference(reference_name) {
             Ok(reference) => Some(reference.target().ok_or_else(|| {
                 GitRepositoryError::Reference(GitErrorDetails {
@@ -1551,10 +1678,13 @@ impl GitRepository {
             }));
         }
 
+        if source_ref.is_some() && target == expected_head {
+            return self.ensure_clean_worktree_for_checkout(target);
+        }
         let mut materialized_worktree = false;
         let index_publish = self.with_index_transaction(|| {
             // WHY: Validates clean-filter admission and dirty worktree state in one pass.
-            self.ensure_clean_worktree_for_checkout()?;
+            self.ensure_clean_worktree_for_checkout(target)?;
             self.materialize_checkout_locked(target, Path::new(""), Some(target), None, true)?;
             materialized_worktree = true;
             Ok::<(), GitRepositoryError>(())
@@ -1629,6 +1759,7 @@ impl GitRepository {
         &self,
         paths: &[String],
     ) -> Result<PathBuf, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:unstage-index");
         for path in paths {
             validate_repository_relative_path(Path::new(path))?;
         }
@@ -1785,6 +1916,7 @@ impl GitRepository {
         head: &str,
         ref_name: Option<&str>,
     ) -> Result<(), GitRepositoryError> {
+        let _sample = crate::perf::sample("git:restore-head");
         let oid = Oid::from_str(head).map_err(|error| {
             GitRepositoryError::Head(GitErrorDetails {
                 code: "InvalidObjectId".to_owned(),
@@ -1825,6 +1957,27 @@ impl GitRepository {
         Ok(())
     }
 
+    /// Returns to a branch that has no commit yet. Worktree files stay, because an unborn branch
+    /// tracks nothing and Git holds no older content for them.
+    pub(crate) fn restore_unborn_head(&self, ref_name: &str) -> Result<(), GitRepositoryError> {
+        let _sample = crate::perf::sample("git:restore-head");
+        let head_error = |error| GitRepositoryError::Head(error_details(error));
+        self._repository.set_head(ref_name).map_err(head_error)?;
+        match self._repository.find_reference(ref_name) {
+            Ok(mut branch) => branch.delete().map_err(head_error)?,
+            Err(error) if error.code() == ErrorCode::NotFound => {}
+            Err(error) => return Err(head_error(error)),
+        }
+        let mut index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        index
+            .clear()
+            .and_then(|()| index.write())
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))
+    }
+
     pub fn validate_stream_refs(
         &self,
         streams: &BTreeMap<String, String>,
@@ -1849,6 +2002,7 @@ impl GitRepository {
         current: &BTreeMap<String, String>,
         restored: &BTreeMap<String, String>,
     ) -> Result<usize, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:update-ref");
         self.validate_stream_refs(restored)?;
         let mut changed = 0;
 

@@ -57,13 +57,7 @@ pub fn native_requires_windows(_context: &str) -> bool {
 
 #[cfg(windows)]
 fn windows_source_identity(identity: &WindowsSourceIdentity) -> NativeSourceIdentity {
-    match identity {
-        WindowsSourceIdentity::WorkingSet => NativeSourceIdentity::WorkingSet,
-        WindowsSourceIdentity::History { oid } => {
-            NativeSourceIdentity::History { oid: oid.clone() }
-        }
-        WindowsSourceIdentity::Unspecified => NativeSourceIdentity::Unspecified,
-    }
+    identity.clone()
 }
 
 #[cfg(windows)]
@@ -308,6 +302,17 @@ fn spawn_native_source_runtime_with_diagnostics(
                                 Ok(_) => {}
                                 Err(error) => return Err(error.to_string()),
                             }
+                        }
+                    }
+                    SourceLiveCommand::RequestSidequest { name, source_identity, binding_revision, inventory_revision, generation } => {
+                        if session.source_owner_matches(&source_identity, binding_revision, inventory_revision)
+                            && generation > session.snapshot().generation {
+                            let result = session.select_sidequest_source(&name);
+                            let mut adopt = native_source_adopt(&mut session)?;
+                            if let Err(error) = result {
+                                adopt.adopt.error = Some(error.to_string());
+                            }
+                            pending.lock().map_err(|_| "native adopt queue is poisoned".to_owned())?.push_back(adopt);
                         }
                     }
                     SourceLiveCommand::RequestHistory {
@@ -612,6 +617,7 @@ fn wait_for_native_ready(
     ready_path: &Path,
     log_path: &Path,
 ) -> Result<Value, String> {
+    let _sample = crate::perf::sample("review:wait-window");
     // 10s accommodates cold Win32 DirectWrite/UI startup while bounding wedged workers.
     const NATIVE_READY_TIMEOUT: Duration = Duration::from_secs(10);
     if let Some(result) = read_native_ready_payload(ready_path, child.id(), log_path)? {
@@ -780,6 +786,7 @@ fn forward_global_config_overrides(command: &mut windows_spawn::Command) {
 
 #[cfg(windows)]
 fn spawn_native_live_worker(working_dir: &Path, source_args: &[String]) -> Result<Value, String> {
+    let _sample = crate::perf::sample("review:start-worker");
     let ready_path = native_ready_path()?;
     let _ready_guard = TempFileGuard::new(ready_path.clone());
     let ready_signal =
@@ -797,16 +804,15 @@ fn spawn_native_live_worker(working_dir: &Path, source_args: &[String]) -> Resul
     let mut command = windows_spawn::Command::new(executable);
     forward_global_config_overrides(&mut command);
     command
-        .arg("vdiff")
-        .arg("--__native-vdiff-worker")
-        .arg("--__ready-file")
+        .arg("native-vdiff-worker")
+        .arg("ready-file")
         .arg(&ready_path)
         .current_dir(working_dir)
         .stdin(windows_spawn::Stdio::null())
         .stdout(windows_spawn::Stdio::null())
         .stderr(windows_spawn::Stdio::from(log));
     for argument in source_args {
-        command.arg("--__source-arg").arg(argument);
+        command.arg("source-arg").arg(argument);
     }
     let mut child = command
         .spawn_with(
@@ -828,6 +834,7 @@ fn spawn_native_captured_worker(
     working_dir: &Path,
     records: &[serde_json::Value],
 ) -> Result<Value, String> {
+    let _sample = crate::perf::sample("review:start-worker");
     let ready_path = native_ready_path()?;
     let _ready_guard = TempFileGuard::new(ready_path.clone());
     let ready_signal =
@@ -855,11 +862,10 @@ fn spawn_native_captured_worker(
     let mut command = windows_spawn::Command::new(executable);
     forward_global_config_overrides(&mut command);
     command
-        .arg("vdiff")
-        .arg("--__native-vdiff-worker")
-        .arg("--__ready-file")
+        .arg("native-vdiff-worker")
+        .arg("ready-file")
         .arg(&ready_path)
-        .arg("--__capture-file")
+        .arg("capture-file")
         .arg(&capture_path)
         .current_dir(working_dir)
         .stdin(windows_spawn::Stdio::null())
@@ -1059,10 +1065,10 @@ pub fn run(
         if !after_double_dash && argument == "--" {
             after_double_dash = true;
             live_args.push(argument.clone());
-        } else if !after_double_dash && argument == "-r" {
+        } else if !after_double_dash && argument == "-t" {
             if register_dpk {
                 return Err(ReviewVdiffError::Invalid(
-                    "soda: vdiff -r may be specified only once.".to_owned(),
+                    "soda: vdiff -t may be specified only once.".to_owned(),
                 ));
             }
             register_dpk = true;
@@ -1086,12 +1092,12 @@ pub fn run(
     }
     if register_dpk && unregister_dpk {
         return Err(ReviewVdiffError::Invalid(
-            "soda: vdiff -r and -u cannot be combined.".to_owned(),
+            "soda: vdiff -t and -u cannot be combined.".to_owned(),
         ));
     }
     if register_dpk || unregister_dpk {
         if no_window || !live_args.is_empty() {
-            let flag = if register_dpk { "-r" } else { "-u" };
+            let flag = if register_dpk { "-t" } else { "-u" };
             return Err(ReviewVdiffError::Invalid(format!(
                 "soda: vdiff {flag} cannot be combined with other options or targets."
             )));

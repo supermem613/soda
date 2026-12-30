@@ -576,7 +576,10 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                             ..Default::default()
                         };
                         GetGUIThreadInfo(GetWindowThreadProcessId(pane, None), &mut focus).unwrap();
-                        assert_eq!(focus.hwndFocus, pane);
+                        assert_eq!(
+                            focus.hwndFocus, pane,
+                            "activation must give the focus back to the diff pane for {label}"
+                        );
                         assert_eq!(
                             SendInput(&keyboard, std::mem::size_of::<INPUT>() as i32),
                             keyboard.len() as u32

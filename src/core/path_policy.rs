@@ -131,7 +131,7 @@ pub struct CommandPathPolicy {
     pub family: PathPolicyFamily,
 }
 
-pub const COMMAND_PATH_POLICIES: [CommandPathPolicy; 53] = [
+pub const COMMAND_PATH_POLICIES: [CommandPathPolicy; 50] = [
     CommandPathPolicy {
         command: &["schema"],
         argument: "path",
@@ -223,16 +223,6 @@ pub const COMMAND_PATH_POLICIES: [CommandPathPolicy; 53] = [
         family: PathPolicyFamily::Identifier,
     },
     CommandPathPolicy {
-        command: &["journal"],
-        argument: "-o",
-        family: PathPolicyFamily::FilesystemArtifact,
-    },
-    CommandPathPolicy {
-        command: &["journal"],
-        argument: "-i",
-        family: PathPolicyFamily::FilesystemArtifact,
-    },
-    CommandPathPolicy {
         command: &["init"],
         argument: "path",
         family: PathPolicyFamily::RepoWorktreePath,
@@ -265,16 +255,6 @@ pub const COMMAND_PATH_POLICIES: [CommandPathPolicy; 53] = [
     CommandPathPolicy {
         command: &["change"],
         argument: "cl",
-        family: PathPolicyFamily::Identifier,
-    },
-    CommandPathPolicy {
-        command: &["change"],
-        argument: "-b",
-        family: PathPolicyFamily::Identifier,
-    },
-    CommandPathPolicy {
-        command: &["change"],
-        argument: "-a",
         family: PathPolicyFamily::Identifier,
     },
     CommandPathPolicy {
@@ -339,6 +319,11 @@ pub const COMMAND_PATH_POLICIES: [CommandPathPolicy; 53] = [
     },
     CommandPathPolicy {
         command: &["recovery"],
+        argument: "event-id",
+        family: PathPolicyFamily::Identifier,
+    },
+    CommandPathPolicy {
+        command: &["recovery"],
         argument: "-o",
         family: PathPolicyFamily::FilesystemArtifact,
     },
@@ -359,12 +344,12 @@ pub const COMMAND_PATH_POLICIES: [CommandPathPolicy; 53] = [
     },
     CommandPathPolicy {
         command: &["sidequest"],
-        argument: "-r",
+        argument: "-l",
         family: PathPolicyFamily::RepoWorktreePath,
     },
     CommandPathPolicy {
         command: &["sidequest"],
-        argument: "-o",
+        argument: "-O",
         family: PathPolicyFamily::Identifier,
     },
     CommandPathPolicy {
@@ -755,71 +740,105 @@ pub(crate) fn repo_relative_literal_for_root(
     repo_root: &Path,
     requested_root: &Path,
 ) -> Result<String, RepoRelativeLiteralError> {
-    let canonical_repo_root = repo_root.canonicalize().map_err(|error| {
-        RepoRelativeLiteralError::Failed(format!("could not resolve repository root: {error}"))
-    })?;
-    let canonical_cwd = requested_root.canonicalize().map_err(|error| {
-        RepoRelativeLiteralError::Failed(format!("could not resolve invocation directory: {error}"))
-    })?;
-    let normalized = raw_path.replace('\\', "/");
-    let (depot_anchored, cleaned) = match normalized.strip_prefix("//depot/") {
-        Some(rest) => (true, rest),
-        None => (false, normalized.as_str()),
-    };
-    if !depot_anchored && Path::new(cleaned).is_absolute() {
-        let normalized_abs = normalize_path(Path::new(cleaned));
-        let relative = crate::git_engine::rel_repo_path(&normalized_abs, repo_root);
-        if relative == ".." || relative.starts_with("../") {
-            let canonical_rel =
-                crate::git_engine::rel_repo_path(&normalized_abs, &canonical_repo_root);
-            if canonical_rel == ".." || canonical_rel.starts_with("../") {
-                return Err(RepoRelativeLiteralError::Invalid(format!(
-                    "path '{raw_path}' must stay inside the repository"
-                )));
-            }
-            return Ok(if canonical_rel == "." {
-                String::new()
-            } else {
-                canonical_rel
-            });
-        }
-        return Ok(if relative == "." {
-            String::new()
-        } else {
-            relative
-        });
+    LiteralRoots::resolve(repo_root, requested_root)?.repo_relative_literal(raw_path)
+}
+
+/// Canonical roots for a path list. Resolving them once keeps a long list off the filesystem.
+pub(crate) struct LiteralRoots<'a> {
+    repo_root: &'a Path,
+    canonical_repo_root: PathBuf,
+    canonical_cwd: PathBuf,
+}
+
+impl<'a> LiteralRoots<'a> {
+    pub(crate) fn resolve(
+        repo_root: &'a Path,
+        requested_root: &Path,
+    ) -> Result<Self, RepoRelativeLiteralError> {
+        let canonical_repo_root = repo_root.canonicalize().map_err(|error| {
+            RepoRelativeLiteralError::Failed(format!("could not resolve repository root: {error}"))
+        })?;
+        let canonical_cwd = requested_root.canonicalize().map_err(|error| {
+            RepoRelativeLiteralError::Failed(format!(
+                "could not resolve invocation directory: {error}"
+            ))
+        })?;
+        Ok(Self {
+            repo_root,
+            canonical_repo_root,
+            canonical_cwd,
+        })
     }
-    let anchor = if depot_anchored {
-        &canonical_repo_root
-    } else {
-        &canonical_cwd
-    };
-    let joined = anchor.join(cleaned);
-    let mut absolute = PathBuf::new();
-    for component in joined.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !absolute.pop() {
+
+    pub(crate) fn repo_relative_literal(
+        &self,
+        raw_path: &str,
+    ) -> Result<String, RepoRelativeLiteralError> {
+        let Self {
+            repo_root,
+            canonical_repo_root,
+            canonical_cwd,
+        } = self;
+        let normalized = raw_path.replace('\\', "/");
+        let (depot_anchored, cleaned) = match normalized.strip_prefix("//depot/") {
+            Some(rest) => (true, rest),
+            None => (false, normalized.as_str()),
+        };
+        if !depot_anchored && Path::new(cleaned).is_absolute() {
+            let normalized_abs = normalize_path(Path::new(cleaned));
+            let relative = crate::git_engine::rel_repo_path(&normalized_abs, repo_root);
+            if relative == ".." || relative.starts_with("../") {
+                let canonical_rel =
+                    crate::git_engine::rel_repo_path(&normalized_abs, canonical_repo_root);
+                if canonical_rel == ".." || canonical_rel.starts_with("../") {
                     return Err(RepoRelativeLiteralError::Invalid(format!(
                         "path '{raw_path}' must stay inside the repository"
                     )));
                 }
+                return Ok(if canonical_rel == "." {
+                    String::new()
+                } else {
+                    canonical_rel
+                });
             }
-            component => absolute.push(component.as_os_str()),
+            return Ok(if relative == "." {
+                String::new()
+            } else {
+                relative
+            });
         }
+        let anchor = if depot_anchored {
+            canonical_repo_root
+        } else {
+            canonical_cwd
+        };
+        let joined = anchor.join(cleaned);
+        let mut absolute = PathBuf::new();
+        for component in joined.components() {
+            match component {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    if !absolute.pop() {
+                        return Err(RepoRelativeLiteralError::Invalid(format!(
+                            "path '{raw_path}' must stay inside the repository"
+                        )));
+                    }
+                }
+                component => absolute.push(component.as_os_str()),
+            }
+        }
+        let relative = absolute.strip_prefix(canonical_repo_root).map_err(|_| {
+            RepoRelativeLiteralError::Invalid(format!(
+                "path '{raw_path}' must stay inside the repository"
+            ))
+        })?;
+        relative
+            .to_str()
+            .map(|path| path.replace('\\', "/"))
+            .ok_or_else(|| {
+                RepoRelativeLiteralError::Invalid(format!("path '{raw_path}' is not valid UTF-8"))
+            })
     }
-    let relative = absolute.strip_prefix(&canonical_repo_root).map_err(|_| {
-        RepoRelativeLiteralError::Invalid(format!(
-            "path '{raw_path}' must stay inside the repository"
-        ))
-    })?;
-    relative
-        .to_str()
-        .map(|path| path.replace('\\', "/"))
-        .ok_or_else(|| {
-            RepoRelativeLiteralError::Invalid(format!("path '{raw_path}' is not valid UTF-8"))
-        })
 }
 
 fn segment_has_wildcard(segment: &str) -> bool {
@@ -1043,7 +1062,7 @@ mod path_policy_tests {
 
     #[test]
     fn command_path_policy_table_matches_typescript_rows() {
-        assert_eq!(COMMAND_PATH_POLICIES.len(), 53);
+        assert_eq!(COMMAND_PATH_POLICIES.len(), 50);
         assert_eq!(COMMAND_PATH_POLICIES[0].command, ["schema"]);
         assert_eq!(COMMAND_PATH_POLICIES[0].argument, "path");
         assert_eq!(
@@ -1056,9 +1075,24 @@ mod path_policy_tests {
             COMMAND_PATH_POLICIES[8].family,
             PathPolicyFamily::Identifier
         );
-        assert_eq!(COMMAND_PATH_POLICIES[52].command, ["shelf", "delete"]);
-        assert_eq!(COMMAND_PATH_POLICIES[52].argument, "id");
-        assert_eq!(COMMAND_PATH_POLICIES[52].family, PathPolicyFamily::ShelfId);
+        assert_eq!(COMMAND_PATH_POLICIES[49].command, ["shelf", "delete"]);
+        assert_eq!(COMMAND_PATH_POLICIES[49].argument, "id");
+        assert_eq!(COMMAND_PATH_POLICIES[49].family, PathPolicyFamily::ShelfId);
+    }
+
+    #[test]
+    fn command_path_policy_switches_are_published() {
+        for policy in COMMAND_PATH_POLICIES
+            .iter()
+            .filter(|policy| policy.argument.starts_with('-'))
+        {
+            assert!(
+                crate::command_contract::accepts_switch(policy.command, policy.argument),
+                "{:?} has no switch {}",
+                policy.command,
+                policy.argument
+            );
+        }
     }
 
     #[test]

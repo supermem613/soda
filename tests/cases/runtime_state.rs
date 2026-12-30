@@ -437,9 +437,12 @@ fn captured_runtime_state_handoffs_match_frozen_reference() {
             normalized_runtime_state(expected_opened, &repo),
             "{id} opened envelope differs from the captured TypeScript reader"
         );
+        // Version 2 stores undo data as recovery images. The captured reference predates it.
+        let mut expected_state = scenario["state"].clone();
+        expected_state["workspace"]["repoMeta"]["version"] = json!(2);
         assert_eq!(
             normalized_runtime_state(repo.logical_state(), &repo),
-            normalized_runtime_state(scenario["state"].clone(), &repo),
+            normalized_runtime_state(expected_state, &repo),
             "{id} logical runtime state differs from the captured TypeScript snapshot"
         );
 
@@ -533,7 +536,7 @@ fn invalid_doctor_inputs_preserve_worktree_and_workspace() {
     for (args, error) in [
         (
             vec!["doctor", "bogus"],
-            "soda: usage: sd doctor [fix [-p <user-hook-directory> -o <external-backup>]]",
+            "soda: usage: sd doctor [fix] [-w <directory>], or sd doctor fix -p <user-hook-directory> -o <external-backup>",
         ),
         (
             vec!["doctor", "fix", "extra"],

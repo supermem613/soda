@@ -16,6 +16,8 @@ struct CommandContract {
     arguments: Vec<ArgumentContract>,
     #[serde(rename = "valueFlags")]
     value_flags: Vec<String>,
+    /// Switches that take no value. With `value_flags`, this is every switch of the command.
+    flags: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -31,6 +33,12 @@ pub(crate) struct ArityError {
     pub missing_parameter: Option<String>,
 }
 
+fn catalog() -> Result<&'static Catalog, &'static String> {
+    CATALOG
+        .get_or_init(|| serde_json::from_str(CATALOG_JSON).map_err(|error| error.to_string()))
+        .as_ref()
+}
+
 pub(crate) fn render_help(args: &[String]) -> Option<&'static str> {
     if !args
         .iter()
@@ -39,10 +47,7 @@ pub(crate) fn render_help(args: &[String]) -> Option<&'static str> {
     {
         return None;
     }
-    let catalog = CATALOG
-        .get_or_init(|| serde_json::from_str(CATALOG_JSON).map_err(|error| error.to_string()))
-        .as_ref()
-        .ok()?;
+    let catalog = catalog().ok()?;
     catalog
         .commands
         .iter()
@@ -62,17 +67,14 @@ pub(crate) fn validate(args: &[String]) -> Result<(), ArityError> {
     let Some(command) = args.first() else {
         return Ok(());
     };
-    if matches!(command.as_str(), "-h" | "-V" | "help") {
+    if matches!(command.as_str(), "-h" | "-V") {
         return Ok(());
     }
-    let catalog = CATALOG
-        .get_or_init(|| serde_json::from_str(CATALOG_JSON).map_err(|error| error.to_string()))
-        .as_ref()
-        .map_err(|error| ArityError {
-            command: command.clone(),
-            message: format!("soda: internal error: command contract catalog is invalid: {error}"),
-            missing_parameter: None,
-        })?;
+    let catalog = catalog().map_err(|error| ArityError {
+        command: command.clone(),
+        message: format!("soda: internal error: command contract catalog is invalid: {error}"),
+        missing_parameter: None,
+    })?;
     let Some(contract) = catalog
         .commands
         .iter()
@@ -88,6 +90,23 @@ pub(crate) fn validate(args: &[String]) -> Result<(), ArityError> {
     else {
         return Ok(());
     };
+    if let Some((old, new)) = retired_switch(args, contract) {
+        return Err(ArityError {
+            command: command.clone(),
+            message: format!("soda: {command} {old} is now {new}. Use {new}."),
+            missing_parameter: None,
+        });
+    }
+    if let Some(unknown) = unknown_switch(&args[contract.path.len()..], contract) {
+        return Err(ArityError {
+            command: command.clone(),
+            message: format!(
+                "soda: unknown switch {unknown} for 'sd {}'. Put -- before a path that starts with -.",
+                contract.path.join(" ")
+            ),
+            missing_parameter: None,
+        });
+    }
     if contract.arguments.is_empty() {
         if let Some(subcommand) = args
             .get(contract.path.len())
@@ -109,7 +128,7 @@ pub(crate) fn validate(args: &[String]) -> Result<(), ArityError> {
     let positionals = positional_count(&args[contract.path.len()..], &contract.value_flags);
     if contract.path.as_slice() == ["assign"]
         && positionals == 0
-        && !slice_has_flag(&args[contract.path.len()..], &contract.value_flags, "-f")
+        && !slice_has_flag(&args[contract.path.len()..], &contract.value_flags, "-T")
     {
         return Err(ArityError {
             command: command.clone(),
@@ -133,16 +152,102 @@ pub(crate) fn validate(args: &[String]) -> Result<(), ArityError> {
     let variadic = contract.arguments.iter().any(|argument| argument.variadic);
     if !variadic && positionals > contract.arguments.len() {
         let display_name = contract.path.last().unwrap_or(command);
+        // WHY: `-z <path>` selected sparse paths up to 1.26.1, so an old call leaves its path here.
+        let sparse_hint = if args.starts_with(&["sidequest".to_owned(), "start".to_owned()]) {
+            " Select each sparse path with -w <path>."
+        } else {
+            ""
+        };
         return Err(ArityError {
             command: command.clone(),
             message: format!(
-                "soda: too many arguments for '{display_name}'. Expected {} arguments but got {positionals}.",
+                "soda: too many arguments for '{display_name}'. Expected {} arguments but got {positionals}.{sparse_hint}",
                 contract.arguments.len()
             ),
             missing_parameter: None,
         });
     }
     Ok(())
+}
+
+/// Returns the first switch that the catalog does not publish for this command.
+///
+/// WHY: Each command has its own parser. Some took an unknown switch as a name or a pattern, so
+/// `sd init -j` created a directory. One check before every parser keeps the catalog complete.
+fn unknown_switch<'a>(args: &'a [String], contract: &CommandContract) -> Option<&'a str> {
+    let mut index = 0;
+    while let Some(argument) = args.get(index) {
+        if argument == "--" {
+            break;
+        }
+        if contract.value_flags.contains(argument) {
+            index += 2;
+            continue;
+        }
+        let is_switch = argument.len() == 2
+            && argument.starts_with('-')
+            && argument
+                .chars()
+                .nth(1)
+                .is_some_and(|letter| letter.is_ascii_alphanumeric());
+        if is_switch && !contract.flags.contains(argument) {
+            return Some(argument);
+        }
+        index += 1;
+    }
+    None
+}
+
+/// Switches that changed in 1.28.0 and 1.29.0 because their letter has a different shared meaning.
+///
+/// An old call stops here and names the new switch. The old letter is never an alias.
+const RETIRED_SWITCHES: &[(&[&str], &str, &str)] = &[
+    (&["assign"], "-f", "-T"),
+    (&["assign"], "-o", "-x"),
+    (&["chunk"], "-d", "-u"),
+    (&["clone"], "-d", "-m"),
+    (&["config"], "-g", "-s"),
+    (&["conflicts"], "-c", "-l"),
+    (&["diff"], "-i", "-r"),
+    (&["files"], "-f", "-T"),
+    (&["history"], "-a", "-t"),
+    (&["history"], "-f", "-T"),
+    (&["history"], "-n", "-x"),
+    (&["history"], "-o", "-u"),
+    (&["journal"], "-c", "-v"),
+    (&["materialize"], "-r", "-s"),
+    (&["pull"], "-r", "-R"),
+    (&["push"], "-r", "-R"),
+    (&["remove"], "-k", "-u"),
+    (&["resolve"], "-a", "-r"),
+    (&["resolve"], "-b", "-r base"),
+    (&["resolve"], "-c", "-l"),
+    (&["shelf", "restore"], "-k", "-p"),
+    (&["sidequest"], "-o", "-O"),
+    (&["sidequest"], "-r", "-l"),
+    (&["sidequest", "start"], "-m", "-p"),
+    (&["stream", "compact"], "-b", "-r"),
+    (&["submit"], "-f", "-T"),
+    (&["submit"], "-o", "-x"),
+    (&["sync"], "-r", "-R"),
+    (&["vdiff"], "-r", "-t"),
+];
+
+fn retired_switch(
+    args: &[String],
+    contract: &CommandContract,
+) -> Option<(&'static str, &'static str)> {
+    RETIRED_SWITCHES
+        .iter()
+        .find(|(path, old, _)| {
+            path.len() <= args.len()
+                && path
+                    .iter()
+                    .zip(args)
+                    .all(|(expected, actual)| expected == actual)
+                && slice_has_flag(&args[path.len()..], &contract.value_flags, old)
+        })
+        .map(|(_, old, new)| (*old, *new))
 }
 
 fn slice_has_flag(args: &[String], value_flags: &[String], flag: &str) -> bool {
@@ -222,6 +327,48 @@ pub(crate) fn has_flag(args: &[String], flag: &str) -> Result<bool, String> {
     Ok(false)
 }
 
+#[derive(Debug)]
+pub(crate) enum CliCommandError {
+    Invalid(String),
+    Failed(String),
+    FailedWithHint {
+        error: String,
+        hint: &'static str,
+    },
+    FailedWithDetail {
+        error: String,
+        hint: &'static str,
+        detail: String,
+    },
+}
+
+impl CliCommandError {
+    pub(crate) fn message(&self) -> String {
+        match self {
+            Self::Invalid(message) | Self::Failed(message) => message.clone(),
+            Self::FailedWithHint { error, hint } | Self::FailedWithDetail { error, hint, .. } => {
+                format!("{error} {hint}")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn accepts_switch(path: &[&str], switch: &str) -> bool {
+    catalog()
+        .expect("read the command contract catalog")
+        .commands
+        .iter()
+        .find(|command| command.path == path)
+        .is_some_and(|command| {
+            command
+                .flags
+                .iter()
+                .chain(&command.value_flags)
+                .any(|flag| flag == switch)
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{has_flag, validate};
@@ -235,6 +382,21 @@ mod tests {
             .map(str::to_owned)
             .to_vec();
         assert!(!has_flag(&description, "-n").expect("read reword flags"));
+    }
+
+    #[test]
+    fn retired_switches_are_gone_and_their_replacements_are_published() {
+        for (path, old, new) in super::RETIRED_SWITCHES {
+            let new = new.split(' ').next().unwrap_or(new);
+            // `sidequest start` uses the switches of `sidequest`.
+            let path = if path[0] == "sidequest" {
+                &path[..1]
+            } else {
+                path
+            };
+            assert!(!super::accepts_switch(path, old), "{path:?} {old}");
+            assert!(super::accepts_switch(path, new), "{path:?} {new}");
+        }
     }
 
     #[test]
@@ -291,31 +453,5 @@ mod tests {
             has_flag(&dry_run_named_sd, "-n").expect("check -n after positional named `sd`"),
             "positional `sd` must never swallow a following `-n` flag"
         );
-    }
-}
-
-#[derive(Debug)]
-pub(crate) enum CliCommandError {
-    Invalid(String),
-    Failed(String),
-    FailedWithHint {
-        error: String,
-        hint: &'static str,
-    },
-    FailedWithDetail {
-        error: String,
-        hint: &'static str,
-        detail: String,
-    },
-}
-
-impl CliCommandError {
-    pub(crate) fn message(&self) -> String {
-        match self {
-            Self::Invalid(message) | Self::Failed(message) => message.clone(),
-            Self::FailedWithHint { error, hint } | Self::FailedWithDetail { error, hint, .. } => {
-                format!("{error} {hint}")
-            }
-        }
     }
 }

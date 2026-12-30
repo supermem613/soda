@@ -9,7 +9,7 @@ pub(super) fn failed(error: impl std::fmt::Display) -> CliCommandError {
 pub(super) fn mismatch() -> CliCommandError {
     publication_error(crate::remote_sync::RemoteSyncError::Publication(
         "refused",
-        "submit approval mismatch; review 'sd submit -p -n -f <file|->' again".to_owned(),
+        "submit approval mismatch; review 'sd submit -p -n -T <file|->' again".to_owned(),
     ))
 }
 

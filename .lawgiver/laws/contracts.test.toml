@@ -192,3 +192,167 @@ pub fn ok_unix() {
 }
 """
 expect_lines = [2, 11]
+
+[[case]]
+name = "flags a command that redefines a global switch"
+law = "soda/no-global-switch-reuse"
+file = "src/schema_catalog.json"
+code = """
+{
+  "globalFlags": [{ "name": "-z" }],
+  "commands": [
+    { "path": ["sidequest"], "input": { "flags": [
+      { "name": "-w" },
+      { "name": "-z" },
+      { "name": "-g" }
+    ] } }
+  ]
+}
+"""
+expect_lines = [6, 7]
+
+[[case]]
+name = "flags a global switch in the contract catalog"
+law = "soda/no-global-switch-reuse"
+file = "src/command_contract_catalog.json"
+code = """
+{ "commands": [ { "path": ["sidequest"], "valueFlags": [
+  "-w",
+  "-Z"
+] } ] }
+"""
+expect_lines = [3]
+
+[[case]]
+name = "flags a shared switch with another value, meaning, or no value"
+law = "soda/shared-switch-meaning"
+file = "src/schema_catalog.json"
+code = """
+{ "commands": [ { "path": ["sample"], "input": { "flags": [
+  { "name": "-n", "type": "boolean", "summary": "Exclude remote commits." },
+  { "name": "-n", "type": "string", "value": "<x>", "summary": "Preview." },
+  { "name": "-m", "type": "string", "value": "<key=value>", "summary": "Maximum." },
+  { "name": "-d", "type": "string", "summary": "Reason." },
+  { "name": "-c", "type": "boolean", "summary": "List chunks." },
+  { "name": "-0", "type": "boolean" },
+  { "name": "-f", "type": "string", "value": "<file|->", "summary": "Force a read from a file." },
+  { "name": "-k", "type": "boolean", "summary": "Keep the shelf." },
+  { "name": "-o", "type": "string", "value": "<id>", "summary": "Export for an owner." },
+  { "name": "-a", "type": "string", "value": "<ref>", "summary": "Accept all." },
+  { "name": "-b", "type": "string", "value": "<rev>", "summary": "Branch tip." },
+  { "name": "-r", "type": "string", "value": "<remote>", "summary": "Remote revision." },
+  { "name": "-R", "type": "boolean", "summary": "Recursive." },
+  { "name": "-T", "type": "string", "value": "<bytes>", "summary": "Read a path threshold." }
+] } } ] }
+"""
+expect_lines = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+
+[[case]]
+name = "allows shared switches with their one meaning and unshared letters"
+law = "soda/shared-switch-meaning"
+file = "src/schema_catalog.json"
+code = """
+{ "commands": [ { "path": ["sample"], "input": { "flags": [
+  { "name": "-n", "type": "boolean", "summary": "With -p, preview the result." },
+  { "name": "-m", "type": "string", "value": "<count>", "summary": "Max commits." },
+  { "name": "-d", "type": "string", "value": "<text>", "summary": "Optional reason." },
+  { "name": "-c", "type": "string", "value": "<cl>", "summary": "Target changelist." },
+  { "name": "-0", "type": "boolean", "summary": "Read NUL-separated paths." },
+  { "name": "-E", "type": "string", "value": "<id>", "summary": "Require the pushEndpointId." },
+  { "name": "-B", "type": "boolean", "summary": "Require a stored or tracked binding." },
+  { "name": "-f", "type": "boolean", "summary": "Force the merge." },
+  { "name": "-T", "type": "string", "value": "<file|->", "summary": "Read literal paths from a file." },
+  { "name": "-k", "type": "boolean", "summary": "Skip lifecycle hooks for this command." },
+  { "name": "-o", "type": "string", "value": "<file>", "summary": "Output path." },
+  { "name": "-a", "type": "boolean", "summary": "Revert all files." },
+  { "name": "-b", "type": "string", "value": "<branch>", "summary": "Require this branch." },
+  { "name": "-r", "type": "string", "value": "<rev>", "summary": "From this revision." },
+  { "name": "-r", "type": "string", "value": "<rev|none>", "summary": "Base revision." },
+  { "name": "-R", "type": "string", "value": "<remote>", "summary": "Remote to use." },
+  { "name": "-s", "type": "string", "value": "<mode>", "summary": "Anything." }
+] } } ] }
+"""
+expect = "pass"
+
+[[case]]
+name = "flags a command parser that reads the capture flag"
+law = "soda/capture-flag-reserved"
+file = "src/workflows/sample.rs"
+code = """
+fn parse(flag: &str) -> bool {
+    flag == "-z"
+}
+
+#[cfg(test)]
+mod tests {
+    fn sample() -> &'static str {
+        "-z"
+    }
+}
+"""
+expect_lines = [2]
+
+[[case]]
+name = "allows the capture owner to read the capture flag"
+law = "soda/capture-flag-reserved"
+file = "src/maintenance/perf.rs"
+code = """
+fn is_capture_flag(flag: &str) -> bool {
+    matches!(flag, "-z" | "-Z")
+}
+"""
+expect = "pass"
+
+[[case]]
+name = "flags published long and multiple-letter switches"
+law = "soda/single-letter-switches"
+file = "src/schema_catalog.json"
+code = """
+{
+  "globalFlags": [
+    { "name": "--home" }
+  ],
+  "commands": [ { "path": ["diff"], "input": { "flags": [
+    { "name": "-c" },
+    { "name": "-cl" },
+    { "name": "-0" }
+  ] } } ]
+}
+"""
+expect_lines = [3, 7]
+
+[[case]]
+name = "flags long and multiple-letter names in a switch parser"
+law = "soda/single-letter-switches"
+file = "src/ops/sample.rs"
+code = """
+fn parse(flag: &str) -> bool {
+    match flag {
+        "-n" => true,
+        "--dry-run" => true,
+        "-dry" => true,
+        "--__worker" => true,
+        "--" | "---" => false,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    fn rejected() -> &'static str {
+        "--unknown"
+    }
+}
+"""
+expect_lines = [4, 5, 6]
+
+[[case]]
+name = "allows long arguments for another program"
+law = "soda/single-letter-switches"
+file = "src/maintenance/sample.rs"
+code = """
+fn arguments() -> [&'static str; 3] {
+    ["install", "--path", "--locked"]
+}
+"""
+expect = "pass"

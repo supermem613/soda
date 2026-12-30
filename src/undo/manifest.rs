@@ -12,7 +12,20 @@ pub fn snapshot_manifest_path(snapshot: impl AsRef<Path>) -> PathBuf {
     }
 }
 
+fn is_manifest_file(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == "manifest.json")
+}
+
+fn read_image_manifest(path: &Path) -> Result<SnapshotManifest, UndoError> {
+    let manifest = image::Image::load(path)?.manifest();
+    validate_manifest(path, &manifest)?;
+    Ok(manifest)
+}
+
 pub fn read_snapshot_manifest(snapshot: impl AsRef<Path>) -> Result<SnapshotManifest, UndoError> {
+    if snapshot.as_ref().is_file() && !is_manifest_file(snapshot.as_ref()) {
+        return read_image_manifest(snapshot.as_ref());
+    }
     let (mut manifest, counts) = read_snapshot_manifest_metadata(snapshot.as_ref())?;
     let path = snapshot_manifest_path(snapshot);
     let root = path.parent().ok_or_else(|| {
@@ -51,6 +64,15 @@ pub fn read_snapshot_manifest(snapshot: impl AsRef<Path>) -> Result<SnapshotMani
 pub(super) fn read_snapshot_manifest_metadata(
     snapshot: impl AsRef<Path>,
 ) -> Result<(SnapshotManifest, SnapshotFileCounts), UndoError> {
+    if snapshot.as_ref().is_file() && !is_manifest_file(snapshot.as_ref()) {
+        let manifest = read_image_manifest(snapshot.as_ref())?;
+        let counts = SnapshotFileCounts {
+            workspace_files: manifest.workspace_files.len(),
+            worktree_files: manifest.worktree_files.len(),
+            sidequests: manifest.sidequests.len(),
+        };
+        return Ok((manifest, counts));
+    }
     let path = snapshot_manifest_path(snapshot);
     let (mut value, existed) = sidecar::read_json_strict(&path, Value::Null)?;
     if !existed {
@@ -76,65 +98,22 @@ pub(super) fn read_snapshot_manifest_metadata(
     Ok((manifest, counts))
 }
 
-pub(crate) fn inspect_legacy_undo_snapshot_manifests(
-    paths: &crate::workspace_paths::WorkspacePaths,
-) -> Result<Vec<PathBuf>, UndoError> {
-    let snapshots_root = paths.journal_undo_snapshots_root();
-    let entries = match fs::read_dir(&snapshots_root) {
-        Ok(entries) => entries,
-        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(source) => {
-            return Err(SidecarError::Read {
-                path: snapshots_root,
-                source,
-            }
-            .into())
-        }
-    };
-    let mut legacy = Vec::new();
-    for entry in entries.flatten() {
-        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            continue;
-        }
-        let manifest_path = entry.path().join("manifest.json");
-        let (value, existed) = sidecar::read_json_strict(&manifest_path, Value::Null)?;
-        if !existed {
-            continue;
-        }
-        if value.get("workspaceFiles").is_some_and(Value::is_array)
-            || value.get("worktreeFiles").is_some_and(Value::is_array)
-            || value.get("sidequests").is_some_and(Value::is_array)
-        {
-            let manifest: SnapshotManifest = sidecar::parse_json_value(&manifest_path, &value)?;
-            validate_manifest(&manifest_path, &manifest)?;
-            legacy.push(manifest_path);
-        }
+/// Reads a version 1 folder. The oldest folders list their files in the manifest itself.
+pub(super) fn read_folder_manifest(folder: &Path) -> Result<SnapshotManifest, UndoError> {
+    if folder.is_file() {
+        return read_snapshot_manifest(folder);
     }
-    legacy.sort();
-    Ok(legacy)
-}
-
-pub(crate) fn migrate_legacy_undo_snapshot_manifests_for_doctor(
-    paths: &crate::workspace_paths::WorkspacePaths,
-) -> Result<Vec<PathBuf>, UndoError> {
-    let legacy = inspect_legacy_undo_snapshot_manifests(paths)?;
-    for manifest_path in &legacy {
-        let (value, existed) = sidecar::read_json_strict(manifest_path, Value::Null)?;
-        if !existed {
-            continue;
-        }
-        let manifest: SnapshotManifest = sidecar::parse_json_value(manifest_path, &value)?;
-        validate_manifest(manifest_path, &manifest)?;
-        let snapshot_dir = manifest_path.parent().ok_or_else(|| {
-            validation(
-                manifest_path,
-                "snapshot",
-                "manifest needs a parent directory".to_owned(),
-            )
-        })?;
-        write_snapshot_manifest(snapshot_dir, &manifest)?;
+    let path = folder.join("manifest.json");
+    let (value, existed) = sidecar::read_json_strict(&path, Value::Null)?;
+    let lists_files = ["workspaceFiles", "worktreeFiles", "sidequests"]
+        .iter()
+        .any(|field| value.get(field).is_some_and(Value::is_array));
+    if !existed || !lists_files {
+        return read_snapshot_manifest(folder);
     }
-    Ok(legacy)
+    let manifest = sidecar::parse_json_value(&path, &value)?;
+    validate_manifest(&path, &manifest)?;
+    Ok(manifest)
 }
 
 pub(super) fn snapshot_payload_references(
@@ -287,7 +266,9 @@ pub(super) fn validate_snapshot_count(
     Ok(())
 }
 
-pub fn write_snapshot_manifest(
+/// Writes a version 1 folder for tests. The product only reads this format.
+#[cfg(test)]
+pub(crate) fn write_snapshot_manifest(
     snapshot: impl AsRef<Path>,
     manifest: &SnapshotManifest,
 ) -> Result<(), UndoError> {
@@ -323,45 +304,8 @@ pub fn write_snapshot_manifest(
     value["workspaceFiles"] = Value::from(manifest.workspace_files.len());
     value["worktreeFiles"] = Value::from(manifest.worktree_files.len());
     value["sidequests"] = Value::from(sidequests);
-    if let Some(root) = path.parent() {
-        if let Some(payload_bytes) = measure_declared_payload_bytes(root, manifest) {
-            value["totalBytes"] = Value::from(payload_bytes);
-            if let Ok(serialized) = serde_json::to_vec_pretty(&value) {
-                value["totalBytes"] =
-                    Value::from(payload_bytes.saturating_add(serialized.len() as u64 + 1));
-            }
-        }
-    }
     sidecar::write_json_atomic(&path, &value)?;
     Ok(())
-}
-
-fn measure_declared_payload_bytes(root: &Path, manifest: &SnapshotManifest) -> Option<u64> {
-    let mut total = 0u64;
-    for reference in manifest
-        .workspace_files
-        .iter()
-        .chain(manifest.worktree_files.iter())
-        .chain(manifest.sidequests.iter())
-    {
-        let target = reference
-            .rel
-            .split('/')
-            .fold(root.to_path_buf(), |acc, part| acc.join(part));
-        let meta = fs::metadata(&target).ok()?;
-        if !meta.is_file() {
-            return None;
-        }
-        total = total.saturating_add(meta.len());
-    }
-    Some(total)
-}
-
-pub(super) fn read_persisted_snapshot_bytes(snapshot: &Path) -> Option<u64> {
-    let manifest_path = snapshot_manifest_path(snapshot);
-    let raw = fs::read(&manifest_path).ok()?;
-    let value: Value = serde_json::from_slice(&raw).ok()?;
-    value.get("totalBytes").and_then(Value::as_u64)
 }
 
 pub(super) fn validate_history(path: &Path, history: &UndoHistory) -> Result<(), UndoError> {
@@ -521,91 +465,6 @@ pub(super) fn validation(path: &Path, field: &'static str, reason: String) -> Un
         path: path.to_path_buf(),
         field,
         reason,
-    }
-}
-
-pub(super) fn empty_history_restore_journal() -> HistoryRestoreJournal {
-    HistoryRestoreJournal {
-        version: HISTORY_RESTORE_JOURNAL_VERSION,
-        direction: HistoryDirection::Undo,
-        event_id: String::new(),
-        history_path: String::new(),
-        snapshot_dir: String::new(),
-        phase: HistoryRestoreJournalPhase::Prepared,
-        history_before: UndoHistory::default(),
-        history_after: UndoHistory::default(),
-    }
-}
-
-pub(super) fn empty_redo_retention_journal() -> RedoRetentionJournal {
-    RedoRetentionJournal {
-        version: REDO_RETENTION_JOURNAL_VERSION,
-        history_path: String::new(),
-        phase: RedoRetentionJournalPhase::Prepared,
-        history_before: UndoHistory::default(),
-        history_after: UndoHistory::default(),
-        cleanup_roots: Vec::new(),
-    }
-}
-
-pub(super) fn validate_history_restore_journal(
-    path: &Path,
-    journal: &HistoryRestoreJournal,
-) -> Result<(), UndoError> {
-    validate_version(path, journal.version, HISTORY_RESTORE_JOURNAL_VERSION)?;
-    validate_non_empty(path, "eventId", &journal.event_id)?;
-    validate_non_empty(path, "historyPath", &journal.history_path)?;
-    validate_non_empty(path, "snapshotDir", &journal.snapshot_dir)?;
-    validate_history(path, &journal.history_before)?;
-    validate_history(path, &journal.history_after)?;
-    Ok(())
-}
-
-pub(super) fn validate_redo_retention_journal(
-    path: &Path,
-    journal: &RedoRetentionJournal,
-) -> Result<(), UndoError> {
-    validate_version(path, journal.version, REDO_RETENTION_JOURNAL_VERSION)?;
-    validate_non_empty(path, "historyPath", &journal.history_path)?;
-    validate_history(path, &journal.history_before)?;
-    validate_history(path, &journal.history_after)?;
-    for cleanup_root in &journal.cleanup_roots {
-        let cleanup_root = cleanup_root.to_str().ok_or_else(|| {
-            validation(path, "cleanupRoot", "path must be valid UTF-8".to_owned())
-        })?;
-        validate_non_empty(path, "cleanupRoot", cleanup_root)?;
-        if cleanup_root.contains('\0') {
-            return Err(validation(
-                path,
-                "cleanupRoot",
-                "path must not contain NUL".to_owned(),
-            ));
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn remove_history_restore_journal(path: &Path) -> Result<(), UndoError> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(source) => Err(UndoError::JournalIo {
-            path: path.to_path_buf(),
-            operation: "remove",
-            source,
-        }),
-    }
-}
-
-pub(super) fn remove_redo_retention_journal(path: &Path) -> Result<(), UndoError> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(source) => Err(UndoError::RedoRetentionJournalIo {
-            path: path.to_path_buf(),
-            operation: "remove",
-            source,
-        }),
     }
 }
 

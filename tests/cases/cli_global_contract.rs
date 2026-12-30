@@ -46,7 +46,7 @@ fn binary_global_config_overrides_work_and_reject_removed_home_and_policy_locks(
             "config",
             "get",
             "user.name",
-            "-g",
+            "-s",
         ])
         .output()
         .expect("run sd -g config get");

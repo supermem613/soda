@@ -14,8 +14,6 @@ use crate::sidecar::{self, SidecarError};
 pub const UNDO_VERSION: u32 = 1;
 pub const SNAPSHOT_VERSION: u32 = 1;
 pub const SNAPSHOT_KIND: &str = "soda-undo-snapshot";
-pub const HISTORY_RESTORE_JOURNAL_VERSION: u32 = 1;
-pub const REDO_RETENTION_JOURNAL_VERSION: u32 = 1;
 /// Measured on active repo after excluding derived files: avg snapshot is 250 KiB (max 2.4 MiB).
 /// Retaining 25 undo entries (50 snapshots) and capping at 128 MiB covers typical work (~12.5 MiB)
 /// with generous headroom for large edits while avoiding multi-hundred-MiB accumulation.
@@ -289,18 +287,7 @@ pub enum UndoError {
     MissingSnapshotManifest {
         path: PathBuf,
     },
-    MissingHistoryRestoreJournal {
-        path: PathBuf,
-    },
-    MissingRedoRetentionJournal {
-        path: PathBuf,
-    },
     JournalIo {
-        path: PathBuf,
-        operation: &'static str,
-        source: io::Error,
-    },
-    RedoRetentionJournalIo {
         path: PathBuf,
         operation: &'static str,
         source: io::Error,
@@ -314,10 +301,6 @@ pub enum UndoError {
         path: PathBuf,
         operation: &'static str,
         source: io::Error,
-    },
-    RedoRetentionRecoveryConflict {
-        path: PathBuf,
-        reason: &'static str,
     },
 }
 
@@ -347,20 +330,6 @@ impl fmt::Display for UndoError {
                     path.display()
                 )
             }
-            Self::MissingHistoryRestoreJournal { path } => {
-                write!(
-                    formatter,
-                    "history restore journal is missing at {}",
-                    path.display()
-                )
-            }
-            Self::MissingRedoRetentionJournal { path } => {
-                write!(
-                    formatter,
-                    "redo retention journal is missing at {}",
-                    path.display()
-                )
-            }
             Self::JournalIo {
                 path,
                 operation,
@@ -368,15 +337,6 @@ impl fmt::Display for UndoError {
             } => write!(
                 formatter,
                 "could not {operation} history restore journal {}: {source}",
-                path.display()
-            ),
-            Self::RedoRetentionJournalIo {
-                path,
-                operation,
-                source,
-            } => write!(
-                formatter,
-                "could not {operation} redo retention journal {}: {source}",
                 path.display()
             ),
             Self::SnapshotCleanupIo {
@@ -397,13 +357,6 @@ impl fmt::Display for UndoError {
                 "could not {operation} undo hygiene path {}: {source}",
                 path.display()
             ),
-            Self::RedoRetentionRecoveryConflict { path, reason } => {
-                write!(
-                    formatter,
-                    "redo retention recovery conflict at {}: {reason}",
-                    path.display()
-                )
-            }
         }
     }
 }
@@ -413,7 +366,6 @@ impl std::error::Error for UndoError {
         match self {
             Self::Sidecar(error) => Some(error),
             Self::JournalIo { source, .. }
-            | Self::RedoRetentionJournalIo { source, .. }
             | Self::SnapshotCleanupIo { source, .. }
             | Self::HygieneIo { source, .. } => Some(source),
             _ => None,
@@ -566,107 +518,6 @@ pub enum HistoryDirection {
     Redo,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum HistoryRestoreJournalPhase {
-    Prepared,
-    PayloadApplied,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct HistoryRestoreJournal {
-    pub version: u32,
-    pub direction: HistoryDirection,
-    #[serde(rename = "eventId")]
-    pub event_id: String,
-    #[serde(rename = "historyPath")]
-    pub history_path: String,
-    #[serde(rename = "snapshotDir")]
-    pub snapshot_dir: String,
-    pub phase: HistoryRestoreJournalPhase,
-    #[serde(rename = "historyBefore")]
-    pub history_before: UndoHistory,
-    #[serde(rename = "historyAfter")]
-    pub history_after: UndoHistory,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum HistoryRestoreRecoveryOutcome {
-    Completed,
-    AlreadyCompleted,
-}
-
-pub fn history_restore_journal_path(history_path: impl AsRef<Path>) -> PathBuf {
-    history_path
-        .as_ref()
-        .with_file_name("restore-transaction.json")
-}
-
-pub fn read_history_restore_journal(
-    path: impl AsRef<Path>,
-) -> Result<HistoryRestoreJournal, UndoError> {
-    let path = path.as_ref();
-    let (journal, existed) = sidecar::read_json_strict(path, empty_history_restore_journal())?;
-    if !existed {
-        return Err(UndoError::MissingHistoryRestoreJournal {
-            path: path.to_path_buf(),
-        });
-    }
-    validate_history_restore_journal(path, &journal)?;
-    Ok(journal)
-}
-
-pub fn write_history_restore_journal(
-    path: impl AsRef<Path>,
-    journal: &HistoryRestoreJournal,
-) -> Result<(), UndoError> {
-    let path = path.as_ref();
-    validate_history_restore_journal(path, journal)?;
-    sidecar::write_json_atomic(path, journal)?;
-    Ok(())
-}
-
-pub fn recover_history_restore(
-    history_path: impl AsRef<Path>,
-    lock_dir: impl AsRef<Path>,
-) -> Result<HistoryRestoreRecoveryOutcome, HistoryRestoreTransactionError> {
-    let history_path = history_path.as_ref().to_path_buf();
-    read_supported_history_restore_journal(&history_path)?;
-    let mut lock = LockGuard::acquire(lock_dir).map_err(HistoryRestoreTransactionError::Acquire)?;
-    let journal_path = history_restore_journal_path(&history_path);
-    let journal = read_supported_history_restore_journal(&history_path)?;
-    let history = read_history(&history_path).map_err(HistoryRestoreTransactionError::History)?;
-
-    if journal.phase != HistoryRestoreJournalPhase::PayloadApplied {
-        return Err(HistoryRestoreTransactionError::RecoveryConflict {
-            path: journal_path,
-            reason: "payload completion was not durably recorded",
-        });
-    }
-    if history == journal.history_after {
-        remove_history_restore_journal(&journal_path)
-            .map_err(HistoryRestoreTransactionError::Cleanup)?;
-        lock.release()
-            .map_err(HistoryRestoreTransactionError::Release)?;
-        return Ok(HistoryRestoreRecoveryOutcome::AlreadyCompleted);
-    }
-
-    if history != journal.history_before {
-        return Err(HistoryRestoreTransactionError::RecoveryConflict {
-            path: history_path,
-            reason: "history changed outside the recorded restore transaction",
-        });
-    }
-
-    write_history(&history_path, &journal.history_after)
-        .map_err(HistoryRestoreTransactionError::Write)?;
-    remove_history_restore_journal(&journal_path)
-        .map_err(HistoryRestoreTransactionError::Cleanup)?;
-    lock.release()
-        .map_err(HistoryRestoreTransactionError::Release)?;
-    Ok(HistoryRestoreRecoveryOutcome::Completed)
-}
-
 #[derive(Debug, Eq, PartialEq)]
 pub enum HistoryMoveError {
     MissingEventId {
@@ -797,10 +648,12 @@ impl From<UndoError> for HistoryRestorePlanError {
 pub struct HistoryRestoreTransaction {
     lock: LockGuard,
     history_path: PathBuf,
-    journal_path: PathBuf,
     history: UndoHistory,
     history_after: UndoHistory,
     plan: HistoryRestorePlan,
+    restore: UndoSnapshotRef,
+    /// Kept files that an interrupted run already took away from the working files.
+    saved_files: Vec<(PathBuf, Vec<u8>)>,
     pending_drift: Option<PendingHistoryDriftCapture>,
 }
 
@@ -822,7 +675,6 @@ pub enum HistoryRestoreTransactionError {
     Write(UndoError),
     Journal(UndoError),
     Cleanup(UndoError),
-    RecoveryConflict { path: PathBuf, reason: &'static str },
     Release(LockReleaseError),
 }
 
@@ -834,13 +686,6 @@ impl fmt::Display for HistoryRestoreTransactionError {
             Self::Journal(error) | Self::Cleanup(error) => error.fmt(formatter),
             Self::Plan(error) => error.fmt(formatter),
             Self::Move(error) => error.fmt(formatter),
-            Self::RecoveryConflict { path, reason } => {
-                write!(
-                    formatter,
-                    "history restore recovery conflict at {}: {reason}",
-                    path.display()
-                )
-            }
             Self::Release(error) => error.fmt(formatter),
         }
     }
@@ -854,7 +699,6 @@ impl std::error::Error for HistoryRestoreTransactionError {
             Self::Journal(error) | Self::Cleanup(error) => Some(error),
             Self::Plan(error) => Some(error),
             Self::Move(error) => Some(error),
-            Self::RecoveryConflict { .. } => None,
             Self::Release(error) => Some(error),
         }
     }
@@ -877,28 +721,18 @@ pub fn begin_history_restore(
     let mut history_after = history.clone();
     move_history_entry(&mut history_after, direction, event_id)
         .map_err(HistoryRestoreTransactionError::Move)?;
-    let journal_path = history_restore_journal_path(&history_path);
-    write_history_restore_journal(
-        &journal_path,
-        &HistoryRestoreJournal {
-            version: HISTORY_RESTORE_JOURNAL_VERSION,
-            direction,
-            event_id: event_id.to_owned(),
-            history_path: history_path.to_string_lossy().into_owned(),
-            snapshot_dir: plan.snapshot_dir.to_string_lossy().into_owned(),
-            phase: HistoryRestoreJournalPhase::Prepared,
-            history_before: history.clone(),
-            history_after: history_after.clone(),
-        },
-    )
-    .map_err(HistoryRestoreTransactionError::Journal)?;
+    let restore = match direction {
+        HistoryDirection::Undo => plan.operation.before.clone(),
+        HistoryDirection::Redo => plan.operation.after.clone(),
+    };
     Ok(HistoryRestoreTransaction {
         lock,
         history_path,
-        journal_path,
         history,
         history_after,
         plan,
+        restore,
+        saved_files: Vec::new(),
         pending_drift: None,
     })
 }
@@ -925,13 +759,14 @@ pub fn begin_history_restore_with_drift(
         current_state_hash,
         current_snapshot,
     );
-    let (plan, pending_drift) = match transition {
+    let (plan, restore, pending_drift) = match transition {
         Ok(transition) => (
             history_restore_plan(
                 direction,
                 transition.operation,
                 &transition.restore_snapshot,
             )?,
+            transition.restore_snapshot,
             None,
         ),
         Err(HistoryMoveError::MissingDriftSnapshot {
@@ -959,6 +794,7 @@ pub fn begin_history_restore_with_drift(
             };
             (
                 history_restore_plan(direction, operation, &restore_snapshot)?,
+                restore_snapshot,
                 Some(PendingHistoryDriftCapture {
                     direction,
                     event_id: event_id.to_owned(),
@@ -969,20 +805,59 @@ pub fn begin_history_restore_with_drift(
         }
         Err(error) => return Err(HistoryRestoreTransactionError::Move(error)),
     };
-    let journal_path = history_restore_journal_path(&history_path);
-    let transaction = HistoryRestoreTransaction {
+    Ok(HistoryRestoreTransaction {
         lock,
         history_path,
-        journal_path,
         history,
         history_after,
         plan,
+        restore,
+        saved_files: Vec::new(),
         pending_drift,
+    })
+}
+
+/// Repeats an interrupted restore. `set_aside` is the state of the files now, which can hold work
+/// from after the interruption. The history names it before any file changes.
+pub fn resume_history_restore(
+    history_path: impl AsRef<Path>,
+    lock_dir: impl AsRef<Path>,
+    record: RestoreRecord,
+    set_aside: UndoStashEntry,
+) -> Result<HistoryRestoreTransaction, HistoryRestoreTransactionError> {
+    let history_path = history_path.as_ref().to_path_buf();
+    let direction = record.direction;
+    preflight_history_ownership(&history_path, direction, &record.operation.event_id)?;
+    let lock = LockGuard::acquire(lock_dir).map_err(HistoryRestoreTransactionError::Acquire)?;
+    assert_history_workspace_ownership_supported(&history_path)
+        .map_err(HistoryRestoreTransactionError::History)?;
+    let mut history =
+        read_history(&history_path).map_err(HistoryRestoreTransactionError::History)?;
+    let saved_files =
+        read_kept_files(&history_path, &record).map_err(HistoryRestoreTransactionError::Journal)?;
+    let plan = history_restore_plan(direction, record.operation.clone(), &record.restore)?;
+    history.stashes.get_or_insert_default().push(set_aside);
+    let mut history_after = history.clone();
+    move_history_entry(&mut history_after, direction, &record.operation.event_id)
+        .map_err(HistoryRestoreTransactionError::Move)?;
+    let moved = match direction {
+        HistoryDirection::Undo => history_after.redo.last_mut(),
+        HistoryDirection::Redo => history_after.undo.last_mut(),
     };
-    if transaction.pending_drift.is_none() {
-        transaction.write_prepared_journal()?;
+    if let Some(moved) = moved {
+        *moved = record.operation;
     }
-    Ok(transaction)
+    write_history(&history_path, &history).map_err(HistoryRestoreTransactionError::Write)?;
+    Ok(HistoryRestoreTransaction {
+        lock,
+        history_path,
+        history,
+        history_after,
+        plan,
+        restore: record.restore,
+        saved_files,
+        pending_drift: None,
+    })
 }
 
 impl HistoryRestoreTransaction {
@@ -1013,7 +888,27 @@ impl HistoryRestoreTransaction {
         self.history_after = history_after;
         self.plan.operation = transition.operation;
         self.pending_drift = None;
-        self.write_prepared_journal()
+        Ok(())
+    }
+
+    pub(crate) fn saved_files(&self) -> &[(PathBuf, Vec<u8>)] {
+        &self.saved_files
+    }
+
+    /// Records the restore. Call it after every check and before the first change.
+    pub(crate) fn start(
+        &self,
+        pending: &sidecar::PendingState,
+        kept: &[(PathBuf, Vec<u8>)],
+    ) -> Result<(), UndoError> {
+        write_restore_record(
+            &self.history_path,
+            self.plan.direction,
+            &self.plan.operation,
+            &self.restore,
+            pending,
+            kept,
+        )
     }
 
     pub fn complete_after_restore(
@@ -1031,43 +926,14 @@ impl HistoryRestoreTransaction {
         self.lock
             .refresh()
             .map_err(HistoryRestoreTransactionError::Refresh)?;
-        let journal = HistoryRestoreJournal {
-            version: HISTORY_RESTORE_JOURNAL_VERSION,
-            direction: self.plan.direction,
-            event_id: self.plan.operation.event_id.clone(),
-            history_path: self.history_path.to_string_lossy().into_owned(),
-            snapshot_dir: self.plan.snapshot_dir.to_string_lossy().into_owned(),
-            phase: HistoryRestoreJournalPhase::PayloadApplied,
-            history_before: self.history.clone(),
-            history_after: self.history_after.clone(),
-        };
-        write_history_restore_journal(&self.journal_path, &journal)
-            .map_err(HistoryRestoreTransactionError::Journal)?;
         write_history(&self.history_path, &self.history_after)
             .map_err(HistoryRestoreTransactionError::Write)?;
-        remove_history_restore_journal(&self.journal_path)
+        remove_restore_record(&self.history_path)
             .map_err(HistoryRestoreTransactionError::Cleanup)?;
         self.lock
             .release()
             .map_err(HistoryRestoreTransactionError::Release)?;
         Ok(self.plan.operation)
-    }
-
-    fn write_prepared_journal(&self) -> Result<(), HistoryRestoreTransactionError> {
-        write_history_restore_journal(
-            &self.journal_path,
-            &HistoryRestoreJournal {
-                version: HISTORY_RESTORE_JOURNAL_VERSION,
-                direction: self.plan.direction,
-                event_id: self.plan.operation.event_id.clone(),
-                history_path: self.history_path.to_string_lossy().into_owned(),
-                snapshot_dir: self.plan.snapshot_dir.to_string_lossy().into_owned(),
-                phase: HistoryRestoreJournalPhase::Prepared,
-                history_before: self.history.clone(),
-                history_after: self.history_after.clone(),
-            },
-        )
-        .map_err(HistoryRestoreTransactionError::Journal)
     }
 }
 
@@ -1152,26 +1018,14 @@ fn preflight_history_ownership(
         .into_iter()
         .chain(operation.stash.as_ref())
     {
-        let workspace = Path::new(&snapshot.file).join("workspace");
-        assert_workspace_ownership_supported(&workspace)
-            .map_err(|reason| validation(&workspace, "ownership", reason))
+        let location = Path::new(&snapshot.file);
+        RecoveryPayload::open(location)
+            .map_err(HistoryRestoreTransactionError::History)?
+            .assert_ownership_supported()
+            .map_err(|reason| validation(location, "ownership", reason))
             .map_err(HistoryRestoreTransactionError::History)?;
     }
     Ok(())
-}
-
-fn read_supported_history_restore_journal(
-    history_path: &Path,
-) -> Result<HistoryRestoreJournal, HistoryRestoreTransactionError> {
-    assert_history_workspace_ownership_supported(history_path)
-        .map_err(HistoryRestoreTransactionError::History)?;
-    let journal = read_history_restore_journal(history_restore_journal_path(history_path))
-        .map_err(HistoryRestoreTransactionError::Journal)?;
-    let workspace = Path::new(&journal.snapshot_dir).join("workspace");
-    assert_workspace_ownership_supported(&workspace)
-        .map_err(|reason| validation(&workspace, "ownership", reason))
-        .map_err(HistoryRestoreTransactionError::History)?;
-    Ok(journal)
 }
 
 pub(crate) fn assert_native_ownership_fields(
@@ -1214,20 +1068,15 @@ pub(crate) fn assert_snapshot_ownership_supported(
     snapshot_dir: &Path,
     manifest: &SnapshotManifest,
 ) -> Result<(), String> {
+    let payload = RecoveryPayload::open(snapshot_dir).map_err(|error| error.to_string())?;
     for reference in &manifest.workspace_files {
-        let parts = reference.rel.split('/').collect::<Vec<_>>();
-        if matches!(
-            parts.as_slice(),
-            [
-                "workspace",
-                "worktrees",
-                _,
-                "pending.json" | "carry-journal.json"
-            ]
-        ) {
+        if payload::is_worktree_state(&reference.rel) {
             validate_archive_path(&reference.rel).map_err(|error| error.to_string())?;
-            let path = snapshot_dir.join(parts.iter().collect::<PathBuf>());
-            assert_ownership_file_supported(&path, false)?;
+            let path = payload.label(&reference.rel);
+            let bytes = payload
+                .read(&reference.rel)
+                .map_err(|error| format!("cannot inspect {}: {error}", path.display()))?;
+            assert_ownership_bytes_supported(&path, &bytes)?;
         }
     }
     Ok(())
@@ -1239,7 +1088,11 @@ fn assert_ownership_file_supported(path: &Path, optional: bool) -> Result<(), St
         Err(error) if optional && error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(format!("cannot inspect {}: {error}", path.display())),
     };
-    let value: Value = serde_json::from_slice(&bytes)
+    assert_ownership_bytes_supported(path, &bytes)
+}
+
+fn assert_ownership_bytes_supported(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let value: Value = serde_json::from_slice(bytes)
         .map_err(|error| format!("cannot inspect {}: {error}", path.display()))?;
     assert_native_ownership_fields(
         value.get("ownership").is_some(),
@@ -1410,27 +1263,41 @@ pub fn move_history_entry_with_drift(
     })
 }
 
+mod image;
+mod interrupted_v1;
 mod manifest;
+mod payload;
+mod pins;
+mod restore_record;
 mod retention;
+mod upgrade;
+pub(crate) use image::{blob_id, write_recovery_image, ImageEntry};
+pub(crate) use manifest::append_canonical_json;
+#[cfg(test)]
+pub(crate) use manifest::write_snapshot_manifest;
 use manifest::*;
-pub(crate) use manifest::{
-    append_canonical_json, inspect_legacy_undo_snapshot_manifests,
-    migrate_legacy_undo_snapshot_manifests_for_doctor,
+pub use manifest::{read_snapshot_manifest, snapshot_manifest_path};
+pub(crate) use payload::RecoveryPayload;
+pub(crate) use pins::{pin_image, protects, remove_all_pins, saved_state_reference, unpin_images};
+use restore_record::*;
+pub use restore_record::{
+    read_restore_record, restore_record_path, settle_restore_record, KeptFile, RestoreRecord,
+    RESTORE_RECORD_VERSION,
 };
-pub use manifest::{read_snapshot_manifest, snapshot_manifest_path, write_snapshot_manifest};
+pub(crate) use retention::remove_set_aside;
 use retention::*;
 pub use retention::{
-    cleanup_snapshot_roots, discard_redo_retaining_stashes,
-    discard_redo_retaining_stashes_and_cleanup_at_path,
-    discard_redo_retaining_stashes_and_cleanup_with_lock, discard_redo_retaining_stashes_at_path,
-    enforce_undo_retention, evict_undo_history, inspect_undo_retention,
-    read_redo_retention_journal, reclaim_undo_hygiene, record_successful_mutation_with_lock,
-    record_successful_mutation_with_retention, recover_redo_retaining_stashes,
-    recover_redo_retaining_stashes_with_lock, redo_retention_journal_path, scan_undo_hygiene,
-    write_redo_retention_journal, MutationHistoryTransactionError, RedoRetentionJournal,
-    RedoRetentionJournalPhase, RedoRetentionTransactionError, UndoRetentionPrune,
-    UndoRetentionScan,
+    cleanup_snapshot_roots, discard_redo_retaining_stashes, enforce_undo_retention,
+    evict_undo_history, inspect_undo_retention, reclaim_undo_hygiene,
+    record_successful_mutation_with_retention, scan_undo_hygiene, MutationHistoryTransactionError,
+    UndoRetentionPrune, UndoRetentionScan,
+};
+pub(crate) use upgrade::{
+    operations_to_convert, repair_undo_storage, scan_undo_storage, upgrade_undo_storage,
+    UndoStorageChange,
 };
 
+#[cfg(test)]
+mod image_tests;
 #[cfg(test)]
 mod tests;

@@ -55,7 +55,7 @@ struct Snapshot {
     head: Oid,
     refs: BTreeMap<String, String>,
     index: Vec<u8>,
-    pending: Vec<u8>,
+    pending: Option<Vec<u8>>,
     files: BTreeMap<String, Vec<u8>>,
 }
 
@@ -90,7 +90,11 @@ fn snapshot(root: &Path, pending_path: &Path) -> Snapshot {
         head,
         refs,
         index: fs::read(repository.path().join("index")).expect("read raw source index"),
-        pending: fs::read(pending_path).expect("read pending and chunk assignments"),
+        pending: match fs::read(pending_path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => panic!("read pending and chunk assignments: {error}"),
+        },
         files: inventory(root),
     }
 }
@@ -100,6 +104,7 @@ struct Fixture {
     origin: PathBuf,
     child: PathBuf,
     output: PathBuf,
+    home: PathBuf,
     base: Oid,
     pending_path: PathBuf,
     baseline: BTreeMap<String, Vec<u8>>,
@@ -248,6 +253,7 @@ impl Fixture {
             origin,
             child,
             output,
+            home,
             base,
             pending_path,
             baseline,
@@ -416,4 +422,447 @@ fn public_sidequest_pack_restores_net_state_and_preserves_source() {
     let current = read_archive(&current_path).expect("read current sidequest archive");
     assert_eq!(current.manifest.records, archive.manifest.records);
     assert_eq!(snapshot(&fixture.child, &fixture.pending_path), before);
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct PublicFileRow {
+    action: String,
+    diff: String,
+    file_type: String,
+    additions: u64,
+    deletions: u64,
+    old_path: String,
+    new_path: String,
+}
+
+fn public_diff_rows(diff: &Value) -> BTreeMap<String, PublicFileRow> {
+    diff["data"]
+        .as_array()
+        .expect("public diff envelope data")
+        .iter()
+        .filter(|record| record["kind"] == "file")
+        .map(|record| {
+            let path = record["path"]
+                .as_str()
+                .expect("public diff file path")
+                .to_owned();
+            (
+                path,
+                PublicFileRow {
+                    action: record["action"]
+                        .as_str()
+                        .expect("public diff file action")
+                        .to_owned(),
+                    diff: record["diff"]
+                        .as_str()
+                        .expect("public diff text")
+                        .to_owned(),
+                    file_type: record["type"]
+                        .as_str()
+                        .expect("public diff file type")
+                        .to_owned(),
+                    additions: record["additions"].as_u64().expect("public diff additions"),
+                    deletions: record["deletions"].as_u64().expect("public diff deletions"),
+                    old_path: record["oldPath"]
+                        .as_str()
+                        .expect("public diff old path")
+                        .to_owned(),
+                    new_path: record["newPath"]
+                        .as_str()
+                        .expect("public diff new path")
+                        .to_owned(),
+                },
+            )
+        })
+        .collect()
+}
+
+type Payload = BTreeMap<String, (DpkAction, Option<Vec<u8>>, Option<Vec<u8>>)>;
+
+fn expected_payload(fixture: &Fixture) -> Payload {
+    fixture
+        .baseline
+        .iter()
+        .filter_map(|(path, old)| match fixture.expected.get(path) {
+            Some(new) if old == new => None,
+            Some(new) => Some((
+                path.clone(),
+                (DpkAction::Edit, Some(old.clone()), Some(new.clone())),
+            )),
+            None => Some((path.clone(), (DpkAction::Delete, Some(old.clone()), None))),
+        })
+        .chain(
+            fixture
+                .expected
+                .iter()
+                .filter(|(path, _)| !fixture.baseline.contains_key(*path))
+                .map(|(path, new)| (path.clone(), (DpkAction::Add, None, Some(new.clone())))),
+        )
+        .collect()
+}
+
+fn archive_payload(archive: &soda_rs::dpk::DpkArchive) -> Payload {
+    archive
+        .manifest
+        .records
+        .iter()
+        .map(|record| {
+            let path = record
+                .depot_path
+                .strip_prefix("//depot/")
+                .expect("depot path")
+                .to_owned();
+            (
+                path,
+                (
+                    record.action.clone(),
+                    record.orig.clone(),
+                    record.changed.clone(),
+                ),
+            )
+        })
+        .collect()
+}
+
+fn assert_child_pending_payload(diff: &Value, expected: &Payload) {
+    let actual = public_diff_rows(diff);
+    assert!(
+        actual.contains_key("raw-000.txt"),
+        "missing child pending payload: raw-000.txt"
+    );
+    for (path, (action, _, _)) in expected {
+        let row = actual
+            .get(path)
+            .unwrap_or_else(|| panic!("missing child pending payload: {path}"));
+        assert_eq!(
+            row.action,
+            action.as_str(),
+            "missing child pending payload: {path}"
+        );
+    }
+}
+
+fn assert_sidequest_diff_meta(
+    diff: &Value,
+    name: &str,
+    base: Oid,
+    child_tip: Oid,
+    origin_ref: &str,
+    origin_tip: Oid,
+    stale: bool,
+) {
+    let data = diff["data"].as_array().expect("public diff envelope data");
+    let meta = data
+        .first()
+        .and_then(Value::as_object)
+        .expect("public diff meta");
+    let sidequest = meta
+        .get("sidequest")
+        .and_then(Value::as_object)
+        .expect("missing meta.sidequest");
+    assert_eq!(sidequest["name"].as_str(), Some(name));
+    assert_eq!(sidequest["base"].as_str(), Some(base.to_string().as_str()));
+    assert_eq!(
+        sidequest["childTip"].as_str(),
+        Some(child_tip.to_string().as_str())
+    );
+    assert_eq!(sidequest["originRef"].as_str(), Some(origin_ref));
+    assert_eq!(
+        sidequest["originTip"].as_str(),
+        Some(origin_tip.to_string().as_str())
+    );
+    assert_eq!(sidequest["stale"].as_bool(), Some(stale));
+    assert_eq!(sidequest["readOnly"].as_bool(), Some(true));
+}
+
+fn fixture_origin_ref(fixture: &Fixture) -> String {
+    let registry_path = fixture.home.join(".sd").join("sidequests.json");
+    let registry: Value =
+        serde_json::from_slice(&fs::read(registry_path).expect("read sidequest registry"))
+            .expect("parse sidequest registry");
+    registry["sidequests"][NAME]["originRef"]
+        .as_str()
+        .expect("sidequest originRef")
+        .to_owned()
+}
+
+fn commit_origin(root: &Path, message: &str) -> Oid {
+    let repository = Repository::open(root).expect("open origin for divergence commit");
+    let mut index = repository.index().expect("origin divergence index");
+    index
+        .add_all(["*"], IndexAddOption::DEFAULT, None)
+        .expect("stage origin divergence");
+    index.write().expect("persist origin divergence index");
+    let tree_id = index.write_tree().expect("origin divergence tree");
+    let tree = repository
+        .find_tree(tree_id)
+        .expect("read origin divergence tree");
+    let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+        .expect("origin divergence signature");
+    let parent = repository
+        .head()
+        .expect("origin divergence HEAD")
+        .peel_to_commit()
+        .expect("origin divergence parent");
+    repository
+        .commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            message,
+            &tree,
+            &[&parent],
+        )
+        .expect("origin divergence commit")
+}
+
+#[test]
+fn sidequest_payload_named_and_current_match_saved_pack() {
+    let fixture = Fixture::new();
+    let expected = expected_payload(&fixture);
+    let origin_ref = fixture_origin_ref(&fixture);
+
+    for (variant, diverged) in [("equal", false), ("diverged", true)] {
+        let mut origin_tip = fixture.base;
+        if diverged {
+            fs::remove_file(fixture.origin.join("caller-dirty.txt")).expect("remove caller edit");
+            fs::write(
+                fixture.origin.join("origin-only.txt"),
+                b"origin diverged committed payload",
+            )
+            .expect("write diverged origin payload");
+            origin_tip = commit_origin(&fixture.origin, "diverge origin");
+        }
+        let origin_pending =
+            workspace_init::cli_workspace(&fixture.origin, format!("{variant}-origin"))
+                .expect("open origin workspace")
+                .store
+                .pending_path();
+        fs::write(
+            fixture.origin.join("caller-dirty.txt"),
+            b"caller-local untracked payload",
+        )
+        .expect("write caller dirty file");
+        let origin_before = snapshot(&fixture.origin, &origin_pending);
+        let child_before = snapshot(&fixture.child, &fixture.pending_path);
+        assert!(
+            origin_before.files.contains_key("caller-dirty.txt"),
+            "caller dirty isolation file missing"
+        );
+
+        let archive_path = fixture.output.join(format!("{variant}.dpk"));
+        let packed = success(
+            &fixture.origin,
+            &[
+                "pack".into(),
+                "-s".into(),
+                NAME.into(),
+                "-o".into(),
+                archive_path.to_str().expect("archive path").into(),
+            ],
+        );
+        assert_eq!(packed["data"][0]["fileCount"], expected.len());
+        let archive = read_archive(&archive_path).expect("read sidequest backup");
+        assert_eq!(archive_payload(&archive), expected);
+
+        let named = success(
+            &fixture.origin,
+            &[
+                "diff".into(),
+                "-s".into(),
+                NAME.into(),
+                "-v".into(),
+                "full".into(),
+            ],
+        );
+        let current = success(
+            &fixture.child,
+            &[
+                "diff".into(),
+                "-s".into(),
+                ".".into(),
+                "-v".into(),
+                "full".into(),
+            ],
+        );
+        let dpk = success(
+            &fixture.origin,
+            &[
+                "diff".into(),
+                "-v".into(),
+                "full".into(),
+                "-p".into(),
+                archive_path.to_str().expect("archive path").into(),
+            ],
+        );
+
+        assert_child_pending_payload(&named, &expected);
+        assert_child_pending_payload(&current, &expected);
+        assert_child_pending_payload(&dpk, &expected);
+
+        let named_rows = public_diff_rows(&named);
+        let current_rows = public_diff_rows(&current);
+        let dpk_rows = public_diff_rows(&dpk);
+        assert_eq!(
+            named_rows, dpk_rows,
+            "{variant}: named and saved-pack rows differ"
+        );
+        assert_eq!(
+            current_rows, dpk_rows,
+            "{variant}: current and saved-pack rows differ"
+        );
+
+        for rows in [&named_rows, &current_rows, &dpk_rows] {
+            assert!(
+                !rows.contains_key("caller-dirty.txt"),
+                "{variant}: caller payload leaked"
+            );
+            assert!(
+                !rows.contains_key("origin-only.txt"),
+                "{variant}: origin payload leaked"
+            );
+            assert!(
+                !rows.contains_key("ignored/kept.bin"),
+                "{variant}: ignored payload leaked"
+            );
+            assert!(
+                !rows.contains_key("revert.txt"),
+                "{variant}: net reversion remained"
+            );
+        }
+
+        for diff in [&named, &current] {
+            assert_sidequest_diff_meta(
+                diff,
+                NAME,
+                fixture.base,
+                child_before.head,
+                &origin_ref,
+                origin_tip,
+                diverged,
+            );
+        }
+        assert_eq!(
+            snapshot(&fixture.child, &fixture.pending_path),
+            child_before
+        );
+        assert_eq!(snapshot(&fixture.origin, &origin_pending), origin_before);
+    }
+}
+
+#[test]
+fn sidequest_payload_viewers_switch_sources_without_switching_checkout() {
+    use soda_rs::review_native_session::{NativeReviewSession, SourceIdentity};
+    let fixture = Fixture::new();
+    let before = snapshot(&fixture.child, &fixture.pending_path);
+    let expected = expected_payload(&fixture);
+    let label = format!("Sidequest: {NAME}");
+    for (root, selector) in [(&fixture.origin, NAME), (&fixture.child, ".")] {
+        let args = ["-s".to_owned(), selector.to_owned()];
+        let text = soda_rs::review_tdiff::run(&args, root, None).expect("terminal preview");
+        assert!(
+            text.contains("raw-000.txt"),
+            "terminal omitted untracked sidequest payload"
+        );
+        let mut session = NativeReviewSession::open_live(root, &args).expect("native preview");
+        let state = session.snapshot();
+        assert!(!session.supports_actions());
+        assert_eq!(
+            state.source_identity,
+            SourceIdentity::Sidequest { name: NAME.into() }
+        );
+        assert_eq!(state.bound_history_oid, None);
+        assert_eq!(state.files.len(), expected.len());
+        for file in &state.files {
+            let (action, old, new) = &expected[&file.path];
+            assert_eq!(file.action, action.as_str());
+            assert!(session.select_file(&file.path, Some(&file.cl)));
+            let body = session
+                .hydrate_selected(state.generation)
+                .expect("hydrate")
+                .expect("review image");
+            if body["type"] == "text" {
+                for (field, image) in [("oldContent", old), ("newContent", new)] {
+                    assert_eq!(
+                        body[field].as_str().expect("text image").as_bytes(),
+                        image.as_deref().unwrap_or_default(),
+                        "{} {field}",
+                        file.path
+                    );
+                }
+            }
+        }
+    }
+    let mut session = NativeReviewSession::open_live(&fixture.origin, &[]).expect("Working");
+    assert_eq!(
+        session.snapshot().source_identity,
+        SourceIdentity::WorkingSet
+    );
+    session.refresh_history_catalogue().expect("picker");
+    assert_eq!(session.snapshot().sources[0].label, label);
+    let working = session.snapshot().files;
+    session
+        .select_sidequest_source(NAME)
+        .expect("select sidequest");
+    assert_eq!(session.snapshot().files.len(), expected.len());
+    assert!(session
+        .inspect_file_actions()
+        .expect_err("read-only")
+        .to_string()
+        .contains("read-only"));
+    assert!(session
+        .request_history_source(&format!("sidequest:{NAME}"))
+        .is_err());
+    session.refresh().expect("stay on sidequest");
+    assert_eq!(
+        session.snapshot().source_identity,
+        SourceIdentity::Sidequest { name: NAME.into() }
+    );
+    session
+        .restore_history_working_set()
+        .expect("restore Working");
+    assert_eq!(session.snapshot().files, working);
+    assert!(session.supports_actions());
+    assert_eq!(snapshot(&fixture.child, &fixture.pending_path), before);
+}
+
+#[test]
+fn sidequest_payload_missing_and_ambiguous_sources_never_show_the_caller() {
+    let fixture = Fixture::new();
+    let registry_path = fixture.home.join(".sd").join("sidequests.json");
+    let mut registry: Value =
+        serde_json::from_slice(&fs::read(&registry_path).expect("registry")).expect("JSON");
+    let mut duplicate = registry["sidequests"][NAME].clone();
+    duplicate["name"] = "other".into();
+    registry["sidequests"]["other"] = duplicate;
+    fs::write(
+        &registry_path,
+        serde_json::to_vec(&registry).expect("registry"),
+    )
+    .expect("duplicate");
+    let ambiguous = render_at(&fixture.child, ["diff", "-s", "."]);
+    assert_eq!(ambiguous.exit_code, 1);
+    assert!(
+        ambiguous.stdout.contains("ambiguous"),
+        "{}",
+        ambiguous.stdout
+    );
+    registry["sidequests"]
+        .as_object_mut()
+        .expect("entries")
+        .remove("other");
+    registry["sidequests"][NAME]["path"] = fixture
+        .root
+        .join("missing")
+        .to_string_lossy()
+        .as_ref()
+        .into();
+    fs::write(
+        &registry_path,
+        serde_json::to_vec(&registry).expect("registry"),
+    )
+    .expect("missing path");
+    let missing = render_at(&fixture.origin, ["diff", "-s", NAME]);
+    assert_eq!(missing.exit_code, 1);
+    assert!(missing.stdout.contains("missing"), "{}", missing.stdout);
 }

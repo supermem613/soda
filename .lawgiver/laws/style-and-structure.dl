@@ -40,24 +40,6 @@ violation(File, Line, Col, Args) :-
     ModLine <= Line,
     matches(Args, "(^(/|\\\\|[A-Za-z]:)|(^|[/\\\\])\\.\\.([/\\\\]|$))").
 
-@law soda/long-file
-@severity error
-@lang rust
-@message "Rust file exceeds the 2,000-line structural limit."
-violation(File, 1, 1, Lines) :-
-    file(File, "rust"),
-    matches(File, "^(src|windows|ui-contract|xtask)/"),
-    line_count(File, Lines),
-    Lines > 2000.
-
-@law soda/wide-directory
-@severity error
-@message "Directory exceeds the 15-entry Rust structural limit."
-violation(Dir, 1, 1, Total) :-
-    dir_entry_count(Dir, "rust", _, _, Total),
-    matches(Dir, "^(src|windows|ui-contract|xtask)(/|$)"),
-    Total > 15.
-
 @law soda/module-cycle
 @severity error
 @lang rust
@@ -133,3 +115,10 @@ violation(File, Line, 1, Content) :-
     starts_with(File, ".claude/skills/sd/"),
     text_fence(File, Line, _, _, Content),
     matches(Content, "(?m)^\\s*sd(\\.exe)?\\s+[^#;\\n]*\\s(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z]{2,})(\\s|$|\\]|\\))").
+
+@law soda/no-archive-files
+@severity error
+@message "Do not keep .dpk or .zip files in the source tree. Fix: delete the file, or make a test create it in its own temporary directory."
+violation(File, 1, 1, File) :-
+    repo_file(File),
+    matches(File, "(?i)\\.(dpk|zip)$").

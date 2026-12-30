@@ -159,6 +159,7 @@ pub(crate) fn run_setup(
     mode: Option<&str>,
     sparse_paths: &[String],
 ) -> SetupOutcome {
+    let _sample = crate::perf::sample("sidequest:run-setup");
     if mode == Some("off") {
         return setup_outcome("skipped", "sidequest.setup is off", None, None, None, None);
     }

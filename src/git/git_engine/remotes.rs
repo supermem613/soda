@@ -93,7 +93,7 @@ pub(super) fn endpoint_id(address: &str) -> Option<String> {
         let path = Path::new(address).canonicalize().ok()?;
         return Some(local_receive::path_id(&path, false));
     }
-    Some(history_and_refs::digest_to_hex(&digest.finalize()))
+    Some(digest_to_hex(&digest.finalize()))
 }
 
 impl GitRepository {
@@ -604,6 +604,7 @@ impl GitRepository {
     }
 
     pub fn prune_remote(&self, remote_name: &str) -> Result<(), GitRepositoryError> {
+        let _sample = crate::perf::sample("git:connect");
         if remote_name.is_empty() {
             return Err(empty_remote_name_error());
         }
@@ -1126,6 +1127,7 @@ pub(super) fn clone_single_branch_into(
     depth: Option<i32>,
     trace: Option<std::sync::Arc<crate::transport_trace::TransportTrace>>,
 ) -> Result<(), GitRepositoryError> {
+    let _sample = crate::perf::sample("git:clone");
     let repository = Repository::init(destination)
         .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
     #[cfg(windows)]
@@ -1756,6 +1758,7 @@ fn fetch_remote_with_provider(
     trace: Option<std::sync::Arc<crate::transport_trace::TransportTrace>>,
     inspection: Option<&PublicationEndpoint>,
 ) -> Result<FetchedRefs, GitRepositoryError> {
+    let _sample = crate::perf::sample("git:fetch");
     let remote_url = remote.url().ok().map(str::to_owned);
     if let Some(trace) = &trace {
         trace.operation_start(
@@ -1881,6 +1884,7 @@ pub(super) fn push_remote_with_provider(
     trust: Option<ssh_transport::SshTrust>,
     trace: Option<std::sync::Arc<crate::transport_trace::TransportTrace>>,
 ) -> Result<(), GitRepositoryError> {
+    let _sample = crate::perf::sample("git:push");
     let PushGuards {
         lease,
         pinned_dst,

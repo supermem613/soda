@@ -395,6 +395,13 @@ pub enum SourceLiveCommand {
         binding_revision: u64,
         inventory_revision: u64,
     },
+    RequestSidequest {
+        name: String,
+        source_identity: SourceIdentity,
+        binding_revision: u64,
+        inventory_revision: u64,
+        generation: u64,
+    },
     RequestHistory {
         oid: String,
         source_identity: SourceIdentity,
@@ -958,6 +965,7 @@ struct State {
     conflict_draft: RefCell<Option<crate::conflict_draft::ConflictDraft>>,
     review: ReviewPanel,
     last_normal_rect: Cell<Option<RECT>>,
+    focus_before_deactivation: Cell<HWND>,
     placement_saver: Option<WindowPlacementSaver>,
 }
 

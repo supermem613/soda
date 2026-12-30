@@ -12,7 +12,7 @@ pub fn run(args: &[String], cli_version: &str, timing_ms: u128) -> Result<String
     let mut prefix = Vec::new();
     for arg in args {
         match arg.as_str() {
-            "-s" | "--summary" => summary = true,
+            "-s" => summary = true,
             flag if flag.starts_with('-') => {
                 return Err(SchemaError::Invalid(format!(
                     "unknown schema flag '{flag}'. usage: sd schema [path...] [-s]"
@@ -277,7 +277,7 @@ pub(crate) mod tests {
 
     #[test]
     fn schema_path_filter_returns_matching_commands() {
-        let stdout = run(&["doctor".to_owned(), "--summary".to_owned()], "0.1.0", 1)
+        let stdout = run(&["doctor".to_owned(), "-s".to_owned()], "0.1.0", 1)
             .required("schema doctor summary");
         let value: Value = serde_json::from_str(&stdout).required("parse filtered schema");
         assert_eq!(value["commandCount"], 1);

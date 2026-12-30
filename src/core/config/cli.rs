@@ -17,6 +17,7 @@ pub(super) struct ParsedConfigArgs {
     pub(super) operands: Vec<String>,
     pub(super) scope: Option<ConfigScopeArg>,
     pub(super) show_origin: bool,
+    pub(super) preview: bool,
 }
 
 pub(super) struct ConfigPaths {
@@ -28,6 +29,7 @@ pub(super) struct ConfigPaths {
 }
 
 pub fn run_cli(repo_root: &Path, args: &[String]) -> Result<Value, ConfigCommandError> {
+    let _sample = crate::perf::sample("config:run");
     let parsed = parse_args(args)?;
     let workspace_required = parsed.operation == "migrate"
         || parsed.scope == Some(ConfigScopeArg::Workspace)
@@ -87,6 +89,7 @@ pub(super) fn run_parsed(
     repository_root: Option<PathBuf>,
     read_git_config: bool,
 ) -> Result<Value, ConfigCommandError> {
+    let workspace_root = paths.workspace_root.clone();
     let mut resolver = ConfigResolver::new(paths.home_dir, paths.workspace_root, BTreeMap::new())
         .with_repository_root(repository_root)
         .with_git_root(paths.git_root)
@@ -95,10 +98,19 @@ pub(super) fn run_parsed(
         resolver = resolver.with_git_config(true);
     }
     let scope = parsed.scope;
+    let applies_repo_defaults = parsed.operation == "repo-defaults"
+        && parsed.operands.first().map(String::as_str) == Some("apply");
+    // Without this check, `config set -n` would write the value.
+    if parsed.preview && !applies_repo_defaults {
+        return Err(invalid(
+            "config -n is only for repo-defaults apply.",
+            "Use sd config repo-defaults apply -n.",
+        ));
+    }
     match parsed.operation.as_str() {
         "list" => {
             if !parsed.operands.is_empty() {
-                return Err(invalid_usage("Usage: config list [-p|-e] [-g]"));
+                return Err(invalid_usage("Usage: config list [-p|-e] [-s]"));
             }
             let entries = match scope {
                 Some(ConfigScopeArg::Profile) => resolver.for_profile().resolve_all(),
@@ -112,7 +124,7 @@ pub(super) fn run_parsed(
         }
         "get" => {
             if parsed.operands.len() != 1 {
-                return Err(invalid_usage("Usage: config get <key> [-p|-e] [-g]"));
+                return Err(invalid_usage("Usage: config get <key> [-p|-e] [-s]"));
             }
             let key = parse_key(&parsed.operands[0])?;
             let entry = match scope {
@@ -366,6 +378,17 @@ pub(super) fn run_parsed(
                         "sourcePath": path.to_string_lossy(),
                     })]))
                 }
+                "apply" => {
+                    if parsed.operands.len() != 1 || scope.is_some() {
+                        return Err(invalid_usage("Usage: config repo-defaults apply [-n]"));
+                    }
+                    let workspace_root = workspace_root.ok_or_else(|| {
+                        ConfigCommandError::Failed(
+                            "repo-defaults apply requires a repository worktree".to_owned(),
+                        )
+                    })?;
+                    repo_defaults::apply(&resolver, &workspace_root, parsed.preview)
+                }
                 operation => Err(invalid(
                     &format!("soda: unknown repo-defaults operation \"{operation}\"."),
                     "Use one of: list, set, unset, remove, apply.",
@@ -384,6 +407,7 @@ pub(super) fn parse_args(args: &[String]) -> Result<ParsedConfigArgs, ConfigComm
     let mut operands = Vec::new();
     let mut scope = None;
     let mut show_origin = false;
+    let mut preview = false;
 
     for argument in args {
         match argument.as_str() {
@@ -399,7 +423,8 @@ pub(super) fn parse_args(args: &[String]) -> Result<ParsedConfigArgs, ConfigComm
                 }
                 scope = Some(ConfigScopeArg::Workspace);
             }
-            "-g" => show_origin = true,
+            "-s" => show_origin = true,
+            "-n" => preview = true,
             argument if argument.starts_with('-') => {
                 return Err(invalid(
                     &format!("unknown config option \"{argument}\"."),
@@ -416,6 +441,7 @@ pub(super) fn parse_args(args: &[String]) -> Result<ParsedConfigArgs, ConfigComm
         operands,
         scope,
         show_origin,
+        preview,
     })
 }
 
@@ -443,6 +469,8 @@ pub(super) fn validate_set(
     key: ConfigKey,
     value: &str,
 ) -> Result<(), ConfigCommandError> {
+    key.validate_sidequest_mode(value)
+        .map_err(|message| invalid(&format!("config key {key} {message}"), ""))?;
     if key == ConfigKey::DoctorIndexLockStaleHours {
         parse_index_lock_stale_age(value)
             .map_err(|message| invalid(&format!("config key {key} {message}"), ""))?;
@@ -692,6 +720,16 @@ impl ConfigFile {
                     .get_or_insert_with(SidequestConfig::default)
                     .setup = Some(value.to_owned())
             }
+            ConfigKey::SidequestIntegrationMode => {
+                self.sidequest
+                    .get_or_insert_with(SidequestConfig::default)
+                    .integration_mode = Some(value.to_owned())
+            }
+            ConfigKey::SidequestFinishMode => {
+                self.sidequest
+                    .get_or_insert_with(SidequestConfig::default)
+                    .finish_mode = Some(value.to_owned())
+            }
             ConfigKey::SidequestSparse => {
                 self.sidequest
                     .get_or_insert_with(SidequestConfig::default)
@@ -782,6 +820,14 @@ impl ConfigFile {
             }
             ConfigKey::SidequestRoot => self.sidequest.as_mut().map(|value| value.root = None),
             ConfigKey::SidequestSetup => self.sidequest.as_mut().map(|value| value.setup = None),
+            ConfigKey::SidequestIntegrationMode => self
+                .sidequest
+                .as_mut()
+                .map(|value| value.integration_mode = None),
+            ConfigKey::SidequestFinishMode => self
+                .sidequest
+                .as_mut()
+                .map(|value| value.finish_mode = None),
             ConfigKey::SidequestSparse => self.sidequest.as_mut().map(|value| value.sparse = None),
             ConfigKey::SidequestFinishCheck => self
                 .sidequest

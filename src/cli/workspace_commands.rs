@@ -883,62 +883,18 @@ pub(super) fn parse_history_move_args(
         .ok_or(CliCommandError::Invalid(usage))
 }
 
-pub(super) fn capture_history_snapshot(
-    context: &WorkspaceContext,
-    pending: &PendingState,
-    snapshot_dir: &Path,
-    recorded_at: &str,
-    worktree_paths: Option<&[String]>,
-) -> Result<UndoSnapshotRef, String> {
-    let repository_info = context.repository.info();
-    let sidequests_json = match context
-        .profile_dir
-        .as_ref()
-        .map_err(|error| error.to_string())?
-    {
-        Some(profile_dir) => {
-            let sidequests_path = profile_dir.join("sidequests.json");
-            read_scoped_sidequests(&sidequests_path, &context.repo_root)
-                .map_err(|error| error.to_string())?
-        }
-        None => Vec::new(),
-    };
-    let input = SnapshotCaptureInput {
-        workspace_root: &context.store.workspace_root(),
-        repo_root: &context.repo_root,
-        worktree: &context.worktree,
-        head: repository_info.head.as_deref(),
-        ref_name: repository_info.head_name.as_deref(),
-        created_at: recorded_at,
-        pending,
-        sidequests_json: &sidequests_json,
-        state_info: None,
-    };
-    let manifest = match worktree_paths {
-        Some(paths) => capture_snapshot_scoped(snapshot_dir, &input, paths),
-        None => capture_snapshot(snapshot_dir, &input),
-    }
-    .map_err(|error| error.to_string())?;
-    let rel = snapshot_dir
-        .file_name()
-        .ok_or_else(|| {
-            format!(
-                "undo snapshot path has no event component: {}",
-                snapshot_dir.display()
-            )
-        })?
-        .to_string_lossy()
-        .into_owned();
-    Ok(UndoSnapshotRef {
-        file: snapshot_dir.to_string_lossy().into_owned(),
-        rel,
-        state_hash: manifest.state_hash,
-    })
-}
-
 pub(super) fn cleanup_history_snapshot(snapshot_dir: &Path) -> Result<(), String> {
-    match fs::remove_dir_all(snapshot_dir) {
-        Ok(()) => Ok(()),
+    let removed = if snapshot_dir.is_file() {
+        fs::remove_file(snapshot_dir)
+    } else {
+        fs::remove_dir_all(snapshot_dir)
+    };
+    match removed {
+        Ok(()) => crate::undo::unpin_images(
+            snapshot_dir.parent().unwrap_or(snapshot_dir),
+            &[snapshot_dir.to_path_buf()],
+        )
+        .map_err(|error| error.to_string()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!(
             "could not remove temporary undo snapshot {}: {error}",
@@ -1023,12 +979,30 @@ pub(super) fn run_history_move(
     direction: HistoryDirection,
 ) -> Result<Value, CliCommandError> {
     let (event_id, dry_run) = parse_history_move_args(args, direction)?;
-    let context = workspace_context(repo_root)?;
+    let (context, unfinished) =
+        crate::workspace_init::cli_workspace_for_history_move(repo_root, timestamp_now()?)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    if let Some(record) = &unfinished {
+        let same = record.direction == direction && record.operation.event_id == event_id;
+        // Another worktree of this repository has the files that are in a mixed state.
+        if !same || dry_run || record.operation.worktree != context.worktree {
+            return Err(CliCommandError::Failed(format!(
+                "{} in worktree {}",
+                record.refusal(),
+                record.operation.worktree
+            )));
+        }
+    }
     let history_path = context.store.undo_history_path();
     let history =
         read_history(&history_path).map_err(|error| CliCommandError::Failed(error.to_string()))?;
     let plan = prepare_history_restore(&history, direction, &event_id)
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    // An unfinished restore passed this check before it moved the branch.
+    if unfinished.is_none() {
+        crate::unsubmit::assert_history_move_allowed(&context, direction, &plan.operation)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    }
     let source_snapshot = match direction {
         HistoryDirection::Undo => &plan.operation.after,
         HistoryDirection::Redo => &plan.operation.before,
@@ -1038,7 +1012,7 @@ pub(super) fn run_history_move(
     assert_snapshot_ownership_supported(Path::new(&source_snapshot.file), &manifest)
         .map_err(CliCommandError::Failed)?;
     let timestamp = timestamp_now()?;
-    let pending = context
+    let mut pending = context
         .store
         .read(timestamp.clone())
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
@@ -1063,6 +1037,16 @@ pub(super) fn run_history_move(
     source_worktree_paths.sort();
     source_worktree_paths.dedup();
     let preserve_unscoped_worktree = preserves_unscoped_revert_worktree(&plan.operation);
+    // Set aside every file that the repeated restore can replace.
+    let mut captured_paths = source_worktree_paths.clone();
+    if let Some(record) = &unfinished {
+        captured_paths.extend(record.kept.iter().filter_map(|file| {
+            let path = file.path.strip_prefix(&context.repo_root).ok()?;
+            Some(path.to_string_lossy().replace('\\', "/"))
+        }));
+        captured_paths.sort();
+        captured_paths.dedup();
+    }
     let current_snapshot_dir = if dry_run {
         std::env::temp_dir().join(format!("soda-rs-history-preview-{}", Uuid::new_v4()))
     } else {
@@ -1078,7 +1062,11 @@ pub(super) fn run_history_move(
         &pending,
         &current_snapshot_dir,
         &timestamp,
-        preserve_unscoped_worktree.then_some(source_worktree_paths.as_slice()),
+        preserve_unscoped_worktree.then_some(captured_paths.as_slice()),
+        &crate::snapshot::CaptureReuse {
+            also: &captured_paths,
+            ..Default::default()
+        },
     ) {
         Ok(snapshot) => snapshot,
         Err(error) => {
@@ -1103,18 +1091,37 @@ pub(super) fn run_history_move(
         ));
     }
 
-    if !drifted {
+    let resumed = unfinished.is_some();
+    if !drifted && !resumed {
         cleanup_history_snapshot(&current_snapshot_path).map_err(CliCommandError::Failed)?;
     }
-    let current_snapshot = drifted.then_some(current_snapshot);
-    let transaction = match begin_history_restore_with_drift(
-        &history_path,
-        context.store.undo_lock_path(),
-        direction,
-        &event_id,
-        &current_state_hash,
-        current_snapshot,
-    ) {
+    let started = match unfinished {
+        Some(record) => {
+            pending = record.pending.clone();
+            let set_aside = UndoStashEntry {
+                event_id: format!("{event_id}-interrupted-{}", Uuid::new_v4()),
+                command: plan.operation.command.clone(),
+                recorded_at: plan.operation.recorded_at.clone(),
+                discarded_at: timestamp.clone(),
+                stash: current_snapshot,
+            };
+            resume_history_restore(
+                &history_path,
+                context.store.undo_lock_path(),
+                record,
+                set_aside,
+            )
+        }
+        None => begin_history_restore_with_drift(
+            &history_path,
+            context.store.undo_lock_path(),
+            direction,
+            &event_id,
+            &current_state_hash,
+            drifted.then_some(current_snapshot),
+        ),
+    };
+    let transaction = match started {
         Ok(transaction) => transaction,
         Err(error) => {
             let error = error.to_string();
@@ -1129,7 +1136,7 @@ pub(super) fn run_history_move(
     } else {
         None
     };
-    let target_worktree_paths = transaction
+    let mut target_worktree_paths = transaction
         .plan()
         .manifest
         .worktree_files
@@ -1137,6 +1144,17 @@ pub(super) fn run_history_move(
         .filter_map(|reference| reference.rel.strip_prefix("worktree/"))
         .map(str::to_owned)
         .collect::<Vec<_>>();
+    // INVARIANT: A file that the target commit holds is part of the target state, even when the saved
+    // state lists only changed files. Without this, redo of a submitted add deletes the file.
+    target_worktree_paths.extend(
+        context
+            .repository
+            .paths_in_commit(
+                transaction.plan().manifest.head.as_deref(),
+                &source_worktree_paths,
+            )
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?,
+    );
     let pending_for_restore = prepare_pending_for_history_restore(
         &pending,
         &context.repo_root,
@@ -1162,7 +1180,12 @@ pub(super) fn run_history_move(
 
     let (_, operation) =
         restore_history_transaction_with_options(transaction, &input, preserve_unscoped_worktree)
-            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            .map_err(|error| {
+            CliCommandError::Failed(match read_restore_record(&history_path) {
+                Ok(Some(record)) => format!("{error}. {}", record.refusal()),
+                _ => error.to_string(),
+            })
+        })?;
     Ok(history_move_output(
         direction,
         &operation,
@@ -1196,7 +1219,20 @@ pub(super) fn capture_revert_snapshot(
         }
         None => Vec::new(),
     };
-    let manifest = capture_snapshot_scoped(
+    // The before image has the same lifetime, so the after image stores only the difference.
+    let base = match label {
+        SnapshotLabel::After => Some(
+            snapshot_path(
+                context.store.workspace_root(),
+                event_id,
+                SnapshotLabel::Before,
+            )
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?,
+        )
+        .filter(|path| path.is_file()),
+        SnapshotLabel::Before | SnapshotLabel::Current => None,
+    };
+    let manifest = crate::snapshot::capture_snapshot_reusing(
         &snapshot_dir,
         &SnapshotCaptureInput {
             workspace_root: &workspace_root,
@@ -1209,7 +1245,12 @@ pub(super) fn capture_revert_snapshot(
             sidequests_json: &sidequests_json,
             state_info: None,
         },
-        worktree_paths,
+        Some(worktree_paths),
+        &crate::snapshot::CaptureReuse {
+            files: None,
+            base: base.as_deref(),
+            also: &[],
+        },
     )
     .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     let rel = snapshot_dir
@@ -1248,6 +1289,7 @@ pub(super) fn looks_like_revision(candidate: &str) -> bool {
 }
 
 pub(super) fn run_reference_transaction_phase(
+    repository: &crate::git_engine::GitRepository,
     repo_root: &Path,
     phase: &str,
     old_oid: &str,
@@ -1255,7 +1297,8 @@ pub(super) fn run_reference_transaction_phase(
     reference: &str,
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<(), String> {
-    let result = crate::hook_protocol::run_guard_hook_result(
+    let result = crate::hook_protocol::run_guard_hook_result_with_repository(
+        repository,
         repo_root,
         "reference-transaction",
         [phase.to_owned()],
@@ -1276,6 +1319,7 @@ pub(super) fn run_reference_transaction_phase(
 }
 
 pub(super) fn reference_transaction_failure_with_abort(
+    repository: &crate::git_engine::GitRepository,
     repo_root: &Path,
     old_oid: &str,
     new_oid: &str,
@@ -1284,6 +1328,7 @@ pub(super) fn reference_transaction_failure_with_abort(
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> String {
     match run_reference_transaction_phase(
+        repository,
         repo_root,
         "aborted",
         old_oid,

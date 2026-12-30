@@ -80,8 +80,9 @@ and staged 3-way conflict-resolution engines used by `sd vdiff`:
 - **Search & sources**: `/` filters the file tree; `f` or `Ctrl+F` opens
   find-in-file (auto-expanding folds when jumping to hidden matches, `Alt+C`
   toggles case sensitivity, `Enter`/`F3` and `Shift+F3` step matches); `h` opens
-  the history/working-set source picker; `u`/`F5` reloads and `L` toggles live
-  filesystem watch.
+  the source picker; `u`/`F5` reloads and `L` toggles live filesystem watch.
+  Under **Sidequests**, select **Sidequest: <name>** to review committed and
+  working changes together. This view is read-only.
 - **Review actions & conflicts**: `a` assigns a file to a changelist, `c` moves a
   chunk, `r` reverts a file, `K` reverts the chunk at cursor, `R` reverts a
   changelist, `s` submits a changelist, `b`/`B` open new/old blame,
@@ -102,14 +103,14 @@ sd vdiff                         # canonical entry: working diff now, history af
 sd vdiff -w                      # return source metadata without opening a window
 sd vdiff -p diff.json            # open a captured bundle read-only
 sd vdiff foo.dpk                 # open a portable pack read-only
-sd vdiff -r                      # register sd vdiff as the Windows .dpk handler
+sd vdiff -t                      # register sd vdiff as the Windows .dpk handler
 sd vdiff -u                      # unregister the Windows .dpk handler
 sd vdiff .                       # exact-source deep link: current stream
 sd vdiff ...                     # compatibility deep link: preload history
 sd vdiff ... -m 50               # preload up to 50 history entries (default 25)
 ```
 
-`sd vdiff -o <file>` is unsupported and returns an explicit error. Use `sd diff`
+`sd vdiff` has no static export. The old `-o <file>` returns an error. Use `sd diff`
 to capture JSON, then open it with `sd vdiff -p <file>` or `sd diff | sd vdiff -i`.
 Portable DPK inputs remain supported with `sd vdiff <file.dpk>`.
 
@@ -118,6 +119,12 @@ working set and reports native readiness without waiting for commit-history
 enumeration. The live source picker then gains recent history in place without
 changing the selected working source. Optional history failure leaves the
 working diff usable.
+
+**Working** is the default source. The **Sidequests** section appears between
+**Working Changes** and **History** when active local sidequests are available.
+From the origin, select **Sidequest: <name>** to see the net effect of commits
+and working changes, including nonignored untracked files. This read-only view
+does not switch or modify either checkout.
 
 Exact source selectors remain supported as deep links. `sd vdiff .` targets the
 current stream. A bare target tries stream first and then a commit-ish or pending
@@ -135,7 +142,7 @@ and no History pane. DPK input opens in the native viewer.
 End-of-line-only differences (CRLF versus LF) are ignored, matching git's
 `--ignore-cr-at-eol`, so a pack differing only in line endings renders as no
 change. The launch command returns after native readiness; closing the viewer
-ends its worker process. On Windows, `sd vdiff -r` registers per-user `.dpk`
+ends its worker process. On Windows, `sd vdiff -t` registers per-user `.dpk`
 shell association under `HKCU\Software\Classes` (`"<sd.exe>" vdiff -- "%1"` and
 embedded `DefaultIcon`) and reports any conflicting Windows `UserChoice`
 override; `sd vdiff -u` removes that registration. Use `--` before a positional
@@ -201,15 +208,15 @@ sd diff -v stat                 # compact per-file counts
 sd diff -v patch                # unified hunks without full file images
 sd diff -v full                 # full-content view (default)
 sd diff -c <cl> -v stat         # compact counts for one CL or commit
-sd diff -i <a> -t <b> -v patch  # patch hunks for a committed range
+sd diff -r <a> -t <b> -v patch  # patch hunks for a committed range
 sd diff -p <file.dpk> -v stat   # compact counts for a portable pack
 sd diff -- <path>
 sd diff -c <cl> -- <path>
 sd diff .          # opened files under the invocation directory
 sd diff src/...    # opened files under src recursively
 sd diff src        # rejected: a bare directory is not a selector, use sd diff src/...
-sd diff -i <a> -t <b>          # committed delta between two revisions (read-only)
-sd diff -i <a> -t <b> src/...  # narrow the range diff to a pathspec
+sd diff -r <a> -t <b>          # committed delta between two revisions (read-only)
+sd diff -r <a> -t <b> src/...  # narrow the range diff to a pathspec
 sd diff -p <file.dpk>          # diff the reconstructed contents of a portable pack (read-only)
 ```
 
@@ -217,13 +224,13 @@ For ordinary diffs and `-c` selections, `--` ends option parsing. One path
 may follow it, including a name that starts with a dash. Omit the path to keep
 the current mode's normal selection.
 
-`-i <rev>` switches `sd diff` into a read-only two-revision mode: it reports
+`-r <rev>` switches `sd diff` into a read-only two-revision mode: it reports
 the committed delta from `<rev>` to `-t <rev>`, defaulting `-t` to `HEAD`.
 This is the structured substitute for `git diff <a> <b>` and `git diff <a>..<b>`.
 Each revision resolves through the same rev parser the rest of soda uses, so
 branch names, tags, and `HEAD~n` all work. A trailing pathspec narrows the
-range to the named files. `-i` cannot be combined with `-c`, `-s`, or
-a DPK source, and `-t` requires `-i`. Because it never inspects the
+range to the named files. `-r` cannot be combined with `-c`, `-s`, or
+a DPK source, and `-t` requires `-r`. Because it never inspects the
 working tree, the current-vs-worktree comparison stays on `sd diff -- <path>`.
 
 The native output identifies the resolved base and tip in its meta record.
@@ -232,6 +239,39 @@ Pending changes and index contents do not enter the range. Multiple selectors
 can narrow the range. Exact paths, recursive `dir/...` selectors, and
 wildcards follow the existing path rules. `.` and `...` resolve from the
 invocation directory.
+
+`-s <name>` shows a stream preview. Use `.` for the current stream.
+
+For an active local sidequest, `sd diff -s <name>` (and `-s .` from the child)
+uses the same read-only net payload as `sd pack -s <name>`: it requires a unique
+merge base with the immediate local origin at the recorded origin ref, with no
+fetch or remote lookup. It combines the committed sidequest tip with every
+pending changelist and every nonignored untracked file in the final endpoint;
+net reversions disappear and an unchanged sidequest yields no file changes.
+The result is the net payload from that base to the sidequest's live source
+state, not a merge-base stream summary with pending state omitted.
+
+The sidequest meta record carries `source:"sidequest"`,
+`previewKind:"sidequest"`, the sidequest name/ID, base/head, origin ref/head,
+and `sidequest.stale`. The stale flag is true when the live origin tip no longer
+matches the recorded base. You can still review a stale sidequest. A missing
+origin ref, ambiguous registration, a paused refresh, a missing worktree, or a
+registration that no longer matches the worktree stops the preview.
+No checkout or mutation occurs.
+
+For another named stream, the base remains its unique merge base with the
+default stream. The base of `default` is its upstream, and the command fails if
+there is no upstream. The ordinary stream meta record has `previewKind: "stream"`
+and `previewStream`. PR-backed sidequests keep their remote-backed stream behavior.
+
+For ordinary streams, a path narrows the result. `-s` cannot be combined with
+`-c`, `-r`, or `-p`.
+
+`sd vdiff -s <name>` and `sd tdiff -s <name>` use the same active-local-sidequest
+net payload and ordinary-stream base/tip rules. For ordinary streams, they also
+show pending changes for the current stream. Active local sidequest review is
+read-only; it does not switch checkout or mutate the child/origin. If `default`
+has no upstream, its ordinary stream preview shows every file as added.
 
 `-p <file.dpk>` reads a portable pack directly and reports the change it
 carries, reconstructing each file's unified diff from the pack's original and
@@ -253,7 +293,8 @@ supported selectors are:
 - worktree diffs (`sd diff`);
 - pending path diffs (`sd diff <path>`);
 - changelists or commits (`sd diff -c <cl|sha>`);
-- committed ranges (`sd diff -i <a> -t <b>`);
+- committed ranges (`sd diff -r <a> -t <b>`);
+- streams (`sd diff -s <name>`);
 - portable packs (`sd diff -p <file.dpk>`).
 
 Examples:
@@ -263,7 +304,7 @@ sd diff -v stat                 # compact per-file counts
 sd diff -v patch                # unified hunks without full file images
 sd diff -v full                 # complete full-content view
 sd diff -c <cl> -v stat         # compact counts for one CL or commit
-sd diff -i <a> -t <b> -v patch  # hunks for a committed range
+sd diff -r <a> -t <b> -v patch  # hunks for a committed range
 sd diff -p <file.dpk> -v stat   # compact counts for a portable pack
 ```
 
@@ -384,7 +425,7 @@ visualizer never has to track this itself.
 
 ```bash
 sd chunk -c <cl> <file>:<a>-<b>   # assign the chunk(s) in worktree lines a..b to <cl>
-sd chunk -d <file>:<a>-<b>        # unassign those chunk(s) back to default
+sd chunk -u <file>:<a>-<b>        # unassign those chunk(s) back to default
 ```
 
 - The range selects **whole chunks**: any change chunk whose worktree lines
@@ -457,7 +498,7 @@ same chunk model (e.g. `sd chunks <file>`); the bundle simply folds it into
 2. JOIN by path; align each diff @@ hunk to the chunk covering its + span
 3. RENDER each chunk colored by its owning cl; show CL lanes
 4. User drags chunk (path, worktreeStart..end) onto a CL lane
-5. POST sd chunk -c <cl> <path>:<worktreeStart>-<end>     (or -d to unassign)
+5. POST sd chunk -c <cl> <path>:<worktreeStart>-<end>     (or -u to unassign)
 6. Re-GET sd diff (or sd chunks for just ownership) to repaint; diff text is unchanged
 ```
 
@@ -498,9 +539,12 @@ These hold by construction; build on them rather than re-deriving them.
 4. **Worktree coordinates everywhere.** `sd diff` (+ side), `sd chunks`, and
    `sd chunk` all use 1-based worktree line numbers. One coordinate space.
 5. **Content-anchored ownership.** A chunk keeps its CL across unrelated edits
-   that shift its position. If the user edits the chunk's own content so it no
-   longer matches, that assignment falls back to `default`; `sd opened` surfaces
-   a one-line warning. `sd chunks` will simply report the chunk as `default`.
+   that shift its position, and when a submit of another changelist moves HEAD.
+   If the user edits the chunk's own content, `sd chunks` reports it as
+   `default`, but the old changelist keeps a claim on those lines. `sd opened`
+   and `sd status` name the lines in `diagnostics`. `sd submit` and `sd pack`
+   refuse for that changelist and for `default` until `sd chunk -c` or
+   `sd chunk -u` decides the owner. They never omit the lines silently.
 6. **Reads never mutate.** `sd diff`, `sd chunks`, `sd opened` are side-effect
    free. Only `sd chunk` / `sd assign` / `sd revert` / `sd submit` change state.
 
@@ -530,7 +574,7 @@ These hold by construction; build on them rather than re-deriving them.
 | `sd vdiff [-p <file>\|-i]` | native visual diff surface | native live window by default; captured `sd diff` JSON and DPK inputs accepted read-only |
 | `sd chunks [<file>]` | chunk ownership (focused) | `ChunkView[]` (7 fields) |
 | `sd chunk -c <cl> <file>:<a>-<b>` | assign chunk(s) | `ChunkResult` |
-| `sd chunk -d <file>:<a>-<b>` | unassign chunk(s) | `ChunkResult` |
+| `sd chunk -u <file>:<a>-<b>` | unassign chunk(s) | `ChunkResult` |
 | `sd opened [<path>] [-a] [-c <cl>]` | files by CL (+ chunk label, stale warnings); an optional path scopes to one subtree | `OpenedFile[]` |
 | `sd submit -c <cl> -d <msg>` | commit one CL's blobs | submit result |
 

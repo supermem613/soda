@@ -25,7 +25,7 @@ Soda initializes Git in place, so the Git directory stays `<repo>/.git` and the 
   streams.json           # schemaVersion 3: active stream and explicit remote bindings
   cl-counter             # Monotonically incrementing pending changelist number
   git-hooks/             # Managed hooks guarding raw git commit and git push
-  perf/                  # Optional JSON perf-breakdown traces (when -z or dev perf is active)
+  perf/                  # Optional JSON perf-breakdown traces (when sd dev perf is on)
   shelves/<id>.dpk       # Immutable DPK archive per shelf (no git stash or hidden refs)
   worktrees/<wt>/
     pending.json         # Named pending changelists (default + numbered)
@@ -58,7 +58,10 @@ See [`GIT-INTERLOCK.md`](./GIT-INTERLOCK.md) for the full hook coexistence and l
 - Removes unexpected top-level `.sd/` files, links, and directories, including nonempty directories. Link targets stay intact. Plain `sd doctor` reports these entries without changing them.
 - Reclaims verified orphan worktree ledgers and verified merged sidequest residue.
 - Migrates supported legacy pending state and restores missing workspace filesystem parity.
+- Upgrades undo data in an older format. See [`JOURNAL.md`](./JOURNAL.md#undo-storage).
 - Retains pending changelist files, live reviews, open review tasks, selected hook dispatchers, unverified atomic temp files, and unknown recovery artifacts for manual inspection.
+
+`sd doctor -w <directory>` checks each sd repository below a directory, at any depth, and `sd doctor fix -w <directory>` repairs them one at a time. A failure in one repository does not stop the others. The search skips hidden directories, links, and `node_modules`, and does not look inside a repository that it found.
 
 For `default`-stream structural recovery, use `sd repair`.
 

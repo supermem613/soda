@@ -23,9 +23,9 @@ When `sd merge <stream>` reports conflicts, resolve every recorded conflict
 before finalizing:
 
 ```text
-sd conflicts -c                       # inspect conflict files and per-chunk IDs
-sd resolve <path> -u|-i|-b            # resolve whole file (current / incoming / base)
-sd resolve <path> -c <id> -a <ref>    # resolve one conflict chunk by ref
+sd conflicts -l                       # inspect conflict files and per-chunk IDs
+sd resolve <path> -u|-i|-r base            # resolve whole file (current / incoming / base)
+sd resolve <path> -l <id> -r <ref>    # resolve one conflict chunk by ref
 sd merge continue                     # finalize the two-parent stream merge (or `sd continue`)
 ```
 
@@ -42,7 +42,7 @@ Role mapping during `sd merge <stream>`:
 | --- | --- | --- |
 | `current` | `-u` | Active stream receiving the merge |
 | `incoming` | `-i` | Source `<stream>` being merged in |
-| `base` | `-b` | Common ancestor |
+| `base` | `-r base` | Common ancestor |
 
 ## Record remote ancestry without changing tree bytes (`sd merge ancestry`)
 

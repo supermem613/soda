@@ -3,6 +3,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
+// Rebuilds this crate when another checkout reuses its target directory. See .cargo/config.toml.
+const _: Option<&str> = option_env!("SODA_WORKSPACE_ROOT");
+
 const CHECKOUT_FILTER_SOURCE: &[u8] = include_bytes!("checkout_filter_fixture.rs");
 const PROCESS_PROBE_SOURCE: &[u8] = include_bytes!("process_probe_fixture.rs");
 

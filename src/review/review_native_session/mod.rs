@@ -63,12 +63,7 @@ pub struct NativeReviewInventoryFile {
     pub hydrated: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum SourceIdentity {
-    WorkingSet,
-    History { oid: String },
-    Unspecified,
-}
+pub use soda_ui_contract::ContractSourceIdentity as SourceIdentity;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SourceSelectionOutcome {
@@ -192,16 +187,23 @@ impl NativeReviewSession {
         let request = review_tdiff::parse_request(args)?;
         let (mut options, active, repository) =
             review_tdiff::provider_options_for_request_with_repository(working_dir, &request)?;
-        let history_selector =
-            request.history_alias || matches!(&active, ReviewActiveSource::WorkingTree);
+        let sidequest = match &active {
+            ReviewActiveSource::Sidequest(name) => Some(name.clone()),
+            _ => None,
+        };
+        let history_selector = request.history_alias
+            || sidequest.is_some()
+            || matches!(&active, ReviewActiveSource::WorkingTree);
         if history_selector {
             options.ellipsis_alias = true;
         }
         let providers = create_vdiff_providers(options.clone());
-        let records = providers
-            .get_manifest_with_repository(&repository)
-            .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
-        let sources = if request.history_alias {
+        let records = match sidequest.as_deref() {
+            Some(name) => providers.sidequest_records(name),
+            None => providers.get_manifest_with_repository(&repository),
+        }
+        .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
+        let sources = if request.history_alias || sidequest.is_some() {
             providers
                 .get_sources_with_repository(&repository)
                 .map_err(|error| NativeReviewSessionError::new(error.to_string()))?
@@ -226,13 +228,19 @@ impl NativeReviewSession {
             binding_revision: 1,
             inventory_revision: 1,
             source_request_revision: 0,
-            source_identity: SourceIdentity::WorkingSet,
+            source_identity: sidequest.map_or(SourceIdentity::WorkingSet, |name| {
+                SourceIdentity::Sidequest { name }
+            }),
             loading: false,
             error: None,
             comments: OfflineCommentStore::new(),
             providers: Some(providers),
             action_options: Some(options),
-            action_source: active,
+            action_source: if history_selector {
+                ReviewActiveSource::HistoryWorkingSet
+            } else {
+                active
+            },
             records,
             bound_history_oid: None,
             pending_history_oid: None,
@@ -245,7 +253,9 @@ impl NativeReviewSession {
     }
 
     pub fn prepare_initial_presentation(&mut self) -> Result<(), NativeReviewSessionError> {
-        if self.accepted_selected_body.is_none() && self.bound_history_oid.is_none() {
+        if self.accepted_selected_body.is_none()
+            && self.source_identity == SourceIdentity::WorkingSet
+        {
             let providers = self.providers.as_ref().ok_or_else(|| {
                 NativeReviewSessionError::new("initial live presentation requires its provider")
             })?;
@@ -287,6 +297,11 @@ impl NativeReviewSession {
             ));
         }
         if let NativeContextAction::Blame { old } = action {
+            if matches!(self.source_identity, SourceIdentity::Sidequest { .. }) {
+                return Err(NativeReviewSessionError::new(
+                    "sidequest payload has no working-set attribution",
+                ));
+            }
             let content = if old { old_content } else { new_content };
             let providers = self.providers.as_ref().ok_or_else(|| {
                 NativeReviewSessionError::new(
@@ -609,6 +624,7 @@ impl NativeReviewSession {
     ) -> crate::review_export::ReviewExportResult {
         let (source_label, source_revision) = match &self.source_identity {
             SourceIdentity::History { oid } => (format!("commit:{oid}"), oid.clone()),
+            SourceIdentity::Sidequest { name } => (format!("sidequest:{name}"), name.clone()),
             SourceIdentity::WorkingSet => ("working".to_owned(), "working".to_owned()),
             SourceIdentity::Unspecified => {
                 if let Some(oid) = self.bound_history_oid.as_deref() {
@@ -684,7 +700,39 @@ impl NativeReviewSession {
         })
     }
 
+    fn reload_sidequest(&self) -> Result<Vec<VdiffRecord>, NativeReviewSessionError> {
+        let SourceIdentity::Sidequest { name } = &self.source_identity else {
+            return Err(NativeReviewSessionError::new("not reviewing a sidequest"));
+        };
+        let records = self
+            .providers
+            .as_ref()
+            .ok_or_else(|| NativeReviewSessionError::new("no live source"))?
+            .sidequest_records(name)
+            .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
+        let entry_id = |rows: &[VdiffRecord]| {
+            rows.first()
+                .and_then(|meta| meta.get("sidequest"))
+                .and_then(|entry| entry.get("entryId"))
+                .cloned()
+        };
+        if entry_id(&records) != entry_id(&self.records) {
+            return Err(NativeReviewSessionError::new(
+                "sidequest instance changed; select the source again",
+            ));
+        }
+        Ok(records)
+    }
+
     fn fresh_context_body(&self, file: &str, cl: &str) -> Result<Value, NativeReviewSessionError> {
+        if matches!(self.source_identity, SourceIdentity::Sidequest { .. }) {
+            return file_record(&self.reload_sidequest()?, file, cl)
+                .cloned()
+                .map(Value::Object)
+                .ok_or_else(|| {
+                    NativeReviewSessionError::new("sidequest file changed; refresh the source")
+                });
+        }
         let providers = self.providers.as_ref().ok_or_else(|| {
             NativeReviewSessionError::new("native context requires its live provider")
         })?;
@@ -736,12 +784,13 @@ impl NativeReviewSession {
     }
 
     pub fn supports_actions(&self) -> bool {
-        matches!(
-            self.action_source,
-            ReviewActiveSource::WorkingTree
-                | ReviewActiveSource::PendingChangelist(_)
-                | ReviewActiveSource::HistoryWorkingSet
-        )
+        self.source_identity == SourceIdentity::WorkingSet
+            && matches!(
+                self.action_source,
+                ReviewActiveSource::WorkingTree
+                    | ReviewActiveSource::PendingChangelist(_)
+                    | ReviewActiveSource::HistoryWorkingSet
+            )
     }
 
     pub fn inline_notes_snapshot(&self) -> soda_ui_contract::NativeInlineNotesSnapshot {
@@ -1358,13 +1407,7 @@ pub type NativeLiveInventory = (
 pub fn to_contract_source_identity(
     identity: &SourceIdentity,
 ) -> soda_ui_contract::ContractSourceIdentity {
-    match identity {
-        SourceIdentity::WorkingSet => soda_ui_contract::ContractSourceIdentity::WorkingSet,
-        SourceIdentity::History { oid } => {
-            soda_ui_contract::ContractSourceIdentity::History { oid: oid.clone() }
-        }
-        SourceIdentity::Unspecified => soda_ui_contract::ContractSourceIdentity::Unspecified,
-    }
+    identity.clone()
 }
 
 pub fn project_live_files(
@@ -1477,4 +1520,87 @@ pub fn live_watch_refresh_required(
 }
 
 #[cfg(test)]
-mod inline_and_chunk_tests;
+mod inline_and_chunk_tests {
+    use super::{project_inline_thread_summary, splice_chunk_revert};
+    use crate::review_export::{
+        ReviewMessageRole, ReviewTask, ReviewTaskStatus, ReviewThreadMessage,
+    };
+    use soda_ui_contract::NativeNoteSide;
+
+    #[test]
+    fn splice_chunk_revert_handles_replace_insert_delete_and_guards() {
+        let old = "a\nb\nc\nd\n";
+        let new = "a\nB1\nB2\nc\nd\n";
+        assert_eq!(
+            splice_chunk_revert(old, new, 1, 2, 1, 3).unwrap(),
+            "a\nb\nc\nd\n"
+        );
+
+        let inserted = "a\nextra\nb\n";
+        assert_eq!(
+            splice_chunk_revert("a\nb\n", inserted, 1, 1, 1, 2).unwrap(),
+            "a\nb\n"
+        );
+
+        let deleted = "a\nc\n";
+        assert_eq!(
+            splice_chunk_revert("a\nb\nc\n", deleted, 1, 2, 1, 1).unwrap(),
+            "a\nb\nc\n"
+        );
+
+        assert!(splice_chunk_revert(old, new, 2, 2, 1, 1).is_err());
+        assert!(splice_chunk_revert(old, new, 0, 99, 0, 1).is_err());
+        assert!(splice_chunk_revert("a\nb\n", "a\nb\n", 0, 1, 0, 1).is_err());
+    }
+
+    #[test]
+    fn project_inline_thread_summary_counts_open_notes_and_orders_current_file() {
+        let make_task =
+            |id: &str, file: &str, side: &str, start: u64, end: u64, status| ReviewTask {
+                task_id: id.to_owned(),
+                thread_id: id.to_owned(),
+                status,
+                anchor: Some(serde_json::json!({
+                    "file": file,
+                    "side": side,
+                    "startLine": start,
+                    "endLine": end,
+                })),
+                messages: vec![ReviewThreadMessage {
+                    message_id: format!("m-{id}"),
+                    ts: "2026-01-01T00:00:00Z".to_owned(),
+                    role: ReviewMessageRole::Human,
+                    actor: "human".to_owned(),
+                    body: format!("body-{id}"),
+                }],
+                body: format!("body-{id}"),
+                created_at: "2026-01-01T00:00:00Z".to_owned(),
+                updated_at: "2026-01-01T00:00:00Z".to_owned(),
+                actor: Some("human".to_owned()),
+                last_message: Some(format!("body-{id}")),
+                last_role: Some(ReviewMessageRole::Human),
+            };
+        let tasks = vec![
+            make_task("t2", "src/a.rs", "new", 10, 12, ReviewTaskStatus::Active),
+            make_task("t1", "src/a.rs", "old", 3, 3, ReviewTaskStatus::Active),
+            make_task("t3", "src/a.rs", "new", 5, 5, ReviewTaskStatus::Resolved),
+            make_task("t4", "src/b.rs", "new", 1, 2, ReviewTaskStatus::Active),
+        ];
+
+        let (threads, open_count, per_file) = project_inline_thread_summary("src/a.rs", &tasks);
+        assert_eq!(open_count, 3);
+        assert_eq!(
+            per_file,
+            vec![("src/a.rs".to_owned(), 2), ("src/b.rs".to_owned(), 1)]
+        );
+        assert_eq!(threads.len(), 3);
+        assert_eq!(threads[0].id, "t1");
+        assert_eq!(threads[0].side, NativeNoteSide::Old);
+        assert!(!threads[0].resolved);
+        assert_eq!(threads[1].id, "t3");
+        assert!(threads[1].resolved);
+        assert_eq!(threads[2].id, "t2");
+        assert_eq!(threads[2].start_line, 10);
+        assert_eq!(threads[2].end_line, 12);
+    }
+}

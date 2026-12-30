@@ -46,7 +46,7 @@ worktree. `sd stream switch default` returns to the base stream.
   `-f`, push enforces fast-forward ancestry and fails closed on lease drift.
 - `sd push -b <remote>/<branch>` verifies that the stream binding matches the
   supplied remote and branch before fetch/push.
-- `sd push -n` and live `sd history -o` inspect the effective push address
+- `sd push -n` and live `sd history -u` inspect the effective push address
   after Git URL rewrites. They return `pushEndpoint` for display and
   `pushEndpointId` for `-E`. Neither updates tracking refs or `FETCH_HEAD`.
   For an absent branch, preview omits `remoteTip` and history returns `base: null`.
@@ -135,8 +135,8 @@ refresh-first:
 ```bash
 sd pull                                     # argumentless bound-branch pull
 sd pull main                                # exact recorded PR target from the bound remote
-sd conflicts -c                       # if branch divergence is reported
-sd resolve <path> -u                 # or -i / -b
+sd conflicts -l                       # if branch divergence is reported
+sd resolve <path> -u                 # or -i / -r base
 sd continue                                 # only after resolving reported conflicts
 sd push                                     # argumentless push to the preserved review binding
 ```
@@ -413,24 +413,24 @@ create it. Stale-remote refusal stays on the existing fast-forward push path.
 
 ### Publish to the inspected destination
 
-For a new branch, `sd history -o` shows all local history. Use
-`sd history -o -n` to exclude commits reachable from any branch advertised
+For a new branch, `sd history -u` shows all local history. Use
+`sd history -u -x` to exclude commits reachable from any branch advertised
 by the push destination. This downloads missing branch history without
 updating tracking refs. It does not use tags. `base` remains null. The
 command fails if the destination branch exists or you use `-l` or `-r`.
 
-If you do not know whether the branch exists, run `sd history -o -a -b origin/main`.
+If you do not know whether the branch exists, run `sd history -u -t -b origin/main`.
 Soda reads the advertised branches once and downloads missing history for all
 of them. If `destinationExists` is true, only the destination tip limits the
-range (`base..head`). Otherwise Soda uses the same range as `-o -n`.
-Do not combine `-a` with `-n`, `-l`, or `-r`.
+range (`base..head`). Otherwise Soda uses the same range as `-u -x`.
+Do not combine `-t` with `-x`, `-l`, or `-r`.
 
-Use `sd history -o -B -a` to require a stored stream binding or branch
-tracking. `-B` also works with live `-o` or `-o -n`, not `-l` or `-r`.
+Use `sd history -u -B -t` to require a stored stream binding or branch
+tracking. `-B` also works with live `-u` or `-u -x`, not `-l` or `-r`.
 An unbound read stops before network access (`detail.code: unbound`).
 A failed remote read (`inspectionFailed`) does not prove branch absence.
 
-For recovery, use `sd files -s -p -B -H -f paths.txt`. This returns `files`
+For recovery, use `sd files -s -p -B -H -T paths.txt`. This returns `files`
 and full-history `commits` for the same paths from one observation of the
 push destination. Either name of a rename matches. A new branch excludes
 ancestry on sibling branches. Soda does not update tracking refs. Omit `-H`
@@ -452,8 +452,8 @@ dropping `-E`. On a mismatch, review the new destination before you retry.
 To publish only the edits you reviewed in the default changelist:
 
 ```text
-sd submit -p -n -f paths.txt
-sd submit -p -A <approvalToken> -f paths.txt -d "Publish reviewed edits"
+sd submit -p -n -T paths.txt
+sd submit -p -A <approvalToken> -T paths.txt -d "Publish reviewed edits"
 ```
 
 Review `data.files`, `tree`, and the destination before you use `data.approvalToken`.
@@ -472,15 +472,15 @@ and remote tip. A mismatch stops the submit before the local commit.
 If the push fails after commit, check `detail.submit` and retry only the push.
 
 Both commands require a stored stream binding or configured branch tracking.
-Use `sd files -s -p -B -f paths.txt` for the same rule without preparing a
+Use `sd files -s -p -B -T paths.txt` for the same rule without preparing a
 commit. An `origin` remote alone is not a binding.
 
 For a bound branch with no local commit (`headState: unborn`, `head: null`)
 and no destination branch (`destinationExists: false`), use both guards:
 
 ```text
-sd submit -p -n -s none -e none -f paths.txt
-sd submit -p -A <approvalToken> -s none -e none -f paths.txt -d "First commit"
+sd submit -p -n -s none -e none -T paths.txt
+sd submit -p -A <approvalToken> -s none -e none -T paths.txt -d "First commit"
 ```
 
 If either branch appears before approval, review again. The first commit has
@@ -499,9 +499,14 @@ The default transport and pull/clone behavior do not change.
 For a named changelist or a check that does not guard file contents:
 
 ```text
-sd files -s -p -f paths.txt -b origin/main
-sd submit -p -f paths.txt -d "Publish selected edits" -s <head> -b <remote>/<remoteBranch> -e <remoteTip> -E <pushEndpointId>
+sd files -s -p -T paths.txt -b origin/main
+sd submit -p -T paths.txt -d "Publish selected edits" -s <head> -b <remote>/<remoteBranch> -e <remoteTip> -E <pushEndpointId>
 ```
+
+`-b` takes `<branch>` or `<remote>/<branch>`. A plain branch uses the remote that
+the stream is bound to. If the text before the first `/` is a configured remote,
+`-b` reads it as the remote. Otherwise the whole value is the branch name. A plain
+branch on an unbound stream is an error.
 
 Review `files[].owners` before the submit. These are file memberships, not a
 lock on the edits. Check `sd chunks` for shared files. Pass the same path list
@@ -535,6 +540,7 @@ a commit, inspect the destination and retry only the push.
   `sd submit` finalizes a 2-parent commit. Merging through a branch also still
   works: publish stream B to its branch `b`, switch to stream A, then `sd pull b`
   to integrate B's commits into A through the union engine.
+  Use `sd merge default` to merge the local default branch.
 
 `sd pull <branch>` refuses if the current worktree has opened files (the same
 guard as a stream switch): submit or revert first, so an integrate never strands
@@ -716,7 +722,7 @@ cd "$(sd sidequest path pr-review | jq -r .data[0].path)"
 # ...edit, sd submit...
 sd sync                                     # bound-source pull + bound-review push
 sd pull main                                # separate explicit recorded-target pull
-sd conflicts -c
+sd conflicts -l
 sd resolve <path> -u
 sd continue
 sd push                                     # argumentless push to the bound review branch

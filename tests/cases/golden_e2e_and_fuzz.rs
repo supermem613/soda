@@ -760,7 +760,7 @@ fn p3_fuzz_inspection_rev_and_diff_selectors() -> TestResult {
     let mut oracle = BoundaryOracle::new(&fixture)?;
     for value in &hostile_pool(0x5033_0003, &fixture.outside) {
         oracle.reject(&["describe", value])?;
-        oracle.reject(&["diff", "-i", value])?;
+        oracle.reject(&["diff", "-r", value])?;
         if !matches!(value.as_str(), "stat" | "patch" | "full") {
             oracle.reject(&["diff", "-v", value])?;
         }
@@ -820,8 +820,8 @@ fn p5_fuzz_stream_and_remote_names() -> TestResult {
     for value in &hostile_pool(0x5035_0005, &fixture.outside) {
         oracle.reject(&["stream", "switch", value])?;
         oracle.reject(&["stream", "delete", value])?;
-        oracle.reject(&["push", "-r", value])?;
-        oracle.reject(&["pull", "-r", value])?;
+        oracle.reject(&["push", "-R", value])?;
+        oracle.reject(&["pull", "-R", value])?;
     }
     for name in ["", "stream name;$(echo fuzz)", "../outside", "bad\0name"] {
         oracle.reject(&["stream", "create", name])?;

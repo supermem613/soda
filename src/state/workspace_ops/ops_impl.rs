@@ -774,6 +774,46 @@ pub fn file_has_visible_chunks_for_changelist_from_repository(
     file_visible_for_changelist_from_repository(state, changelist, file, repository)
 }
 
+/// Warns about lines that a changelist lost because they were edited after their assignment.
+pub fn edited_chunk_warnings(
+    state: &PendingState,
+    repository: &GitRepository,
+) -> Result<Vec<String>, GitRepositoryError> {
+    let mut seen = BTreeSet::new();
+    let mut warnings = Vec::new();
+    for file in state.changelists.values().flat_map(|value| &value.files) {
+        let assignments = assignments_for(state, &file.depot_path);
+        if assignments.is_empty()
+            || !matches!(file.action.as_str(), "edit" | "move")
+            || file.file_type != "text"
+            || !seen.insert(normalize_workspace_path(&file.depot_path))
+        {
+            continue;
+        }
+        let head_path = repository_relative_path(repository, file.head_workspace_path());
+        let work_path = repository_relative_path(repository, &file.workspace_path);
+        let (Some(head), Some(work)) = (
+            repository.read_head_worktree_form(&head_path)?,
+            repository.read_worktree_bytes(&work_path)?,
+        ) else {
+            continue;
+        };
+        let hunks = crate::workspace_ops::chunk_carry::undecided_hunks(
+            &crate::chunks::align_lines(&head, &work),
+            assignments,
+            DEFAULT_CL,
+        );
+        if !hunks.is_empty() {
+            warnings.push(crate::workspace_ops::chunk_carry::edited_hunks_message(
+                "chunk ownership needs a decision",
+                &file.workspace_path,
+                &hunks,
+            ));
+        }
+    }
+    Ok(warnings)
+}
+
 pub fn chunk_for_file(
     state: &PendingState,
     depot_path: &str,
@@ -862,6 +902,12 @@ pub fn assign_chunk(
 
     let ownership = state.chunk_ownership.get_or_insert_with(BTreeMap::new);
     let assignments = ownership.entry(depot_path.to_owned()).or_default();
+    crate::workspace_ops::chunk_carry::forget_edited_claims(
+        &aligned,
+        assignments,
+        segment_head_start,
+        segment_head_lines.len(),
+    );
     if effective_fallback != DEFAULT_CHANGELIST {
         let mut change_idx = 0usize;
         for segment in &aligned {
@@ -1063,12 +1109,19 @@ pub fn unassign_chunk(
         });
     };
     let before = assignments.len();
+    let forgotten = crate::workspace_ops::chunk_carry::forget_edited_claims(
+        &crate::chunks::align_lines(head, work),
+        assignments,
+        segment.head_start,
+        segment.head_lines.len(),
+    );
     let affected_changelists = assignments
         .iter()
         .filter(|assignment| {
             usize::try_from(assignment.head_start).ok() == Some(segment.head_start)
                 && usize::try_from(assignment.head_lines).ok() == Some(segment.head_lines.len())
         })
+        .chain(&forgotten)
         .map(|assignment| assignment.cl.clone())
         .collect::<BTreeSet<_>>();
     assignments.retain(|assignment| {

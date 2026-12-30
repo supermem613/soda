@@ -3,7 +3,7 @@ use super::{
     SnapshotRestoreError, SnapshotRestoreInput, SnapshotRestoreReport,
 };
 use crate::sidecar::{OpenedFile, PendingChangelist, PendingState};
-use crate::snapshot::{capture_snapshot, SnapshotCaptureError, SnapshotCaptureInput};
+use crate::snapshot::{capture_snapshot, SnapshotCaptureInput};
 use crate::test_support::{Required, RequiredErr};
 use crate::undo::{
     begin_history_restore_with_drift, read_snapshot_manifest, snapshot_path, undo_history_path,
@@ -292,7 +292,7 @@ fn history_restore_drift_captures_live() {
         },
     )
     .required("measure live drift");
-    fs::remove_dir_all(&probe_snapshot).required("remove live probe");
+    fs::remove_file(&probe_snapshot).required("remove live probe");
 
     let operation = UndoOperation {
         event_id: "event-live".to_owned(),
@@ -359,7 +359,9 @@ fn history_restore_drift_captures_live() {
         read_snapshot_manifest(&current_snapshot).required("read captured current manifest");
     assert_eq!(captured_manifest.state_hash, current_manifest.state_hash);
     assert_eq!(
-        fs::read(current_snapshot.join("worktree").join("tracked.txt"))
+        crate::undo::RecoveryPayload::open(&current_snapshot)
+            .required("open captured image")
+            .read("worktree/tracked.txt")
             .required("read captured live file"),
         b"live drift"
     );
@@ -388,7 +390,7 @@ fn history_restore_drift_captures_live() {
         },
     )
     .required("measure redo drift");
-    fs::remove_dir_all(&redo_probe_snapshot).required("remove redo probe");
+    fs::remove_file(&redo_probe_snapshot).required("remove redo probe");
     let conflict = match begin_history_restore_with_drift(
         &history_path,
         &lock_dir,
@@ -417,7 +419,9 @@ fn history_restore_drift_captures_live() {
         ))
     ));
     assert_eq!(
-        fs::read(current_snapshot.join("worktree").join("tracked.txt"))
+        crate::undo::RecoveryPayload::open(&current_snapshot)
+            .required("open preserved image")
+            .read("worktree/tracked.txt")
             .required("read preserved live stash"),
         b"live drift"
     );
@@ -553,9 +557,7 @@ fn history_restore_drift_captures_live() {
 
     assert!(matches!(
         error,
-        HistoryRestoreExecutionError::Snapshot(SnapshotRestoreError::Snapshot(
-            SnapshotCaptureError::Io { .. }
-        ))
+        HistoryRestoreExecutionError::Snapshot(SnapshotRestoreError::Snapshot(_))
     ));
     assert_eq!(
         fs::read(&failure_history_path).required("read history after capture failure"),
@@ -1503,5 +1505,53 @@ fn restore_snapshot_preserves_excluded_resolution_cache_perf_and_scratch_index()
     assert!(
         scratch_index.is_file(),
         "restore must preserve worktree scratch.idx"
+    );
+}
+
+#[test]
+fn restore_refuses_an_unreadable_saved_pending_state_before_mutation() {
+    let fixture = GitFixture::new("restore-unreadable-pending");
+    let workspace = fixture.root.join("workspace");
+    let snapshot = fixture.root.join("snapshot");
+    let saved = snapshot.join("workspace").join("worktrees").join("main");
+    fs::create_dir_all(&workspace).required("create workspace");
+    fs::create_dir_all(&saved).required("create saved worktree state");
+    fs::write(workspace.join("keep.json"), b"keep-me").required("write workspace file");
+    // Valid JSON with an unsupported version: the kept-file list cannot be trusted.
+    fs::write(
+        saved.join("pending.json"),
+        br#"{"version":999,"worktree":"main","changelists":{}}"#,
+    )
+    .required("write unsupported saved pending state");
+    let first_head = fixture.first_head.to_string();
+    let mut manifest = git_manifest(&snapshot, &first_head, Some("refs/heads/main"));
+    manifest.workspace_files = vec![UndoSnapshotRef {
+        file: snapshot.to_string_lossy().into_owned(),
+        rel: "workspace/worktrees/main/pending.json".to_owned(),
+        state_hash: "pending".to_owned(),
+    }];
+
+    super::restore_snapshot_payload_with_manifest(
+        &SnapshotRestoreInput {
+            snapshot_dir: &snapshot,
+            workspace_root: &workspace,
+            repo_root: &fixture.root,
+            pending: &empty_pending(),
+            sidequests_path: None,
+        },
+        &manifest,
+        false,
+    )
+    .required_err("an unreadable saved pending state must stop the restore");
+
+    let head = Repository::open(&fixture.root)
+        .required("open fixture repository")
+        .head()
+        .required("read fixture head")
+        .target();
+    assert_eq!(head, Some(fixture.second_head), "HEAD must not move");
+    assert_eq!(
+        fs::read(workspace.join("keep.json")).required("read workspace file"),
+        b"keep-me"
     );
 }

@@ -613,6 +613,7 @@ pub(crate) fn configured_hooks_paths_for_repository(
     repository: &GitRepository,
     repository_root: &Path,
 ) -> Result<Vec<(PathBuf, PathBuf)>, GitInterlockError> {
+    let _sample = crate::perf::sample("hook:inspect-interlock");
     configured_hooks_paths_with_local_override(repository, repository_root, false, None)
 }
 
@@ -620,6 +621,7 @@ pub(crate) fn preflight_uninit_hooks_paths(
     repository: &GitRepository,
     repository_root: &Path,
 ) -> Result<Vec<(PathBuf, PathBuf)>, GitInterlockError> {
+    let _sample = crate::perf::sample("hook:inspect-interlock");
     let workspace = WorkspacePaths::from_repo_root(repository_root);
     let managed_path = absolute_path(&workspace.git_interlock_hooks_dir())?;
     let local_hooks_path = repository
@@ -790,6 +792,7 @@ fn disable_developer_git_interlock_unlocked(
     root: &Path,
     reason: &str,
 ) -> Result<GitInterlockDeveloperInspection, GitInterlockError> {
+    let _sample = crate::perf::sample("hook:remove-interlock");
     let workspace = WorkspacePaths::from_repo_root(root);
     let hooks_dir = workspace.git_interlock_hooks_dir();
     reject_legacy_disabled_marker(&hooks_dir)?;
@@ -815,6 +818,7 @@ pub fn enable_developer_git_interlock<P: AsRef<Path>>(
 fn enable_developer_git_interlock_unlocked(
     root: &Path,
 ) -> Result<GitInterlockDeveloperInspection, GitInterlockError> {
+    let _sample = crate::perf::sample("hook:install-interlock");
     let workspace = WorkspacePaths::from_repo_root(root);
     let hooks_dir = workspace.git_interlock_hooks_dir();
     reject_legacy_disabled_marker(&hooks_dir)?;
@@ -1211,6 +1215,7 @@ fn install_git_interlock_unlocked_with_repository(
     repository: &GitRepository,
     root: &Path,
 ) -> Result<GitInterlockInspection, GitInterlockError> {
+    let _sample = crate::perf::sample("hook:install-interlock");
     let workspace = WorkspacePaths::from_repo_root(root);
     let hooks_dir = workspace.git_interlock_hooks_dir();
     preflight_managed_installation_provenance(&workspace)?;
@@ -1839,6 +1844,7 @@ pub fn uninstall_git_interlock<P: AsRef<Path>>(
 fn uninstall_git_interlock_unlocked(
     repository_root: &Path,
 ) -> Result<GitInterlockUninstall, GitInterlockError> {
+    let _sample = crate::perf::sample("hook:remove-interlock");
     let (repository, root) = open_repository(repository_root)?;
     let workspace = WorkspacePaths::from_repo_root(&root);
     let hooks_dir = workspace.git_interlock_hooks_dir();
@@ -1958,10 +1964,12 @@ fn open_repository(path: &Path) -> Result<(GitRepository, PathBuf), GitInterlock
 }
 
 fn set_effective_hooks_path(repo_root: &Path, value: &str) -> Result<(), GitInterlockError> {
+    let _sample = crate::perf::sample("git:write-config");
     Ok(GitRepository::discover(repo_root)?.set_local_config_value("core.hooksPath", value)?)
 }
 
 fn unset_effective_hooks_path(repo_root: &Path) -> Result<(), GitInterlockError> {
+    let _sample = crate::perf::sample("git:write-config");
     Ok(GitRepository::discover(repo_root)?.unset_local_config_value("core.hooksPath")?)
 }
 

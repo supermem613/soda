@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::error::Error;
 use std::fmt::Display;
 use std::fs;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 use zip::ZipArchive;
@@ -679,6 +680,388 @@ mod p5 {
         Ok(())
     }
 
+    /// A rewind changes only the worktree and the pending list, so `revert` can always go back.
+    /// Adds one commit with one new file to `main` in the remote repository.
+    fn publish_remote_file(fixture: &OracleFixture, path: &str) -> TestResult {
+        let remote = Repository::open(&fixture.origin)?;
+        let parent = remote.find_reference("refs/heads/main")?.peel_to_commit()?;
+        let mut update = git2::build::TreeUpdateBuilder::new();
+        update.upsert(path, remote.blob(b"incoming\n")?, git2::FileMode::Blob);
+        let tree = remote.find_tree(update.create_updated(&remote, &parent.tree()?)?)?;
+        let author = parent.author();
+        remote.commit(
+            Some("refs/heads/main"),
+            &author,
+            &author,
+            path,
+            &tree,
+            &[&parent],
+        )?;
+        Ok(())
+    }
+
+    fn run_ok(fixture: &OracleFixture, args: &[&str]) -> TestResult<Value> {
+        let (code, stdout, stderr) = fixture.raw(args);
+        assert_eq!(code, 0, "{args:?}: {stdout}{stderr}");
+        Ok(serde_json::from_str(&stdout)?)
+    }
+
+    fn run_refused(fixture: &OracleFixture, args: &[&str], reason: &str) {
+        let (code, stdout, _) = fixture.raw(args);
+        assert_ne!(code, 0, "{args:?}: {stdout}");
+        assert!(stdout.contains(reason), "{args:?}: {stdout}");
+        assert!(!stdout.contains("guarded operation"), "{args:?}: {stdout}");
+    }
+
+    fn submit_file(fixture: &OracleFixture, path: &str, text: &str) -> TestResult {
+        let full = fixture.root.join(path);
+        fs::create_dir_all(full.parent().ok_or("fixture file has no parent")?)?;
+        fs::write(full, text)?;
+        run_ok(fixture, &["submit", "-d", path])?;
+        Ok(())
+    }
+
+    fn write_nested_repository(root: &Path) -> TestResult {
+        Repository::init(root.join("nested"))?;
+        fs::write(root.join("nested/own.txt"), "own\n")?;
+        Ok(())
+    }
+
+    fn require_nested_repository(root: &Path, label: &str) -> TestResult {
+        let own = fs::read_to_string(root.join("nested/own.txt"))?;
+        assert_eq!(own, "own\n", "{label}");
+        Repository::open(root.join("nested"))?;
+        Ok(())
+    }
+
+    /// An untracked nested repository must stop an update only when the update would write to it.
+    #[test]
+    fn p5_pull_keeps_an_untracked_nested_repository() -> TestResult {
+        for stream in [None, Some("topic")] {
+            for (incoming, allowed) in [
+                ("incoming.txt", true),
+                ("nested/own.txt", false),
+                ("NESTED/other.txt", false),
+                ("nested", false),
+            ] {
+                for diverged in [false, true] {
+                    let label = format!("{stream:?} {incoming} diverged={diverged}");
+                    let fixture = OracleFixture::new("p5-pull-nested")?;
+                    run_ok(&fixture, &["pull"])?;
+                    if let Some(stream) = stream {
+                        run_ok(&fixture, &["stream", "create", stream])?;
+                    }
+                    if diverged {
+                        submit_file(&fixture, "local.txt", "local\n")?;
+                    }
+                    publish_remote_file(&fixture, incoming)?;
+                    write_nested_repository(&fixture.root)?;
+                    if allowed {
+                        run_ok(&fixture, &["pull"])?;
+                        assert!(fixture.root.join(incoming).is_file(), "{label}");
+                    } else {
+                        run_refused(&fixture, &["pull"], "nested/");
+                    }
+                    require_nested_repository(&fixture.root, &label)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn p5_stream_commands_work_beside_a_nested_repository() -> TestResult {
+        for (path, allowed) in [("source.txt", true), ("nested/own.txt", false)] {
+            let fixture = OracleFixture::new("p5-streams-nested")?;
+            run_ok(&fixture, &["stream", "create", "source"])?;
+            submit_file(&fixture, path, "source\n")?;
+            run_ok(&fixture, &["stream", "switch", "default"])?;
+            run_ok(&fixture, &["stream", "create", "topic"])?;
+            submit_file(&fixture, "topic.txt", "topic\n")?;
+            submit_file(&fixture, "last.txt", "last\n")?;
+            let _ = fs::remove_dir(fixture.root.join("nested"));
+            write_nested_repository(&fixture.root)?;
+
+            let undone = run_ok(&fixture, &["unsubmit"])?;
+            let changelist = undone["data"]["changelist"].as_str().ok_or("changelist")?;
+            run_refused(&fixture, &["merge", "source"], "opened file(s)");
+            run_ok(&fixture, &["submit", "-c", changelist, "-d", "last"])?;
+            if allowed {
+                run_ok(&fixture, &["stream", "switch", "source"])?;
+                run_ok(&fixture, &["stream", "switch", "topic"])?;
+                run_ok(&fixture, &["merge", "source"])?;
+                run_ok(&fixture, &["continue"])?;
+                assert!(fixture.root.join(path).is_file());
+            } else {
+                run_refused(&fixture, &["stream", "switch", "source"], "nested/");
+                run_refused(&fixture, &["merge", "source"], "nested/");
+            }
+            require_nested_repository(&fixture.root, path)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn p5_sidequest_finish_keeps_a_nested_repository_in_the_origin() -> TestResult {
+        for (path, allowed) in [("side.txt", true), ("nested/own.txt", false)] {
+            let fixture = OracleFixture::new("p5-finish-nested")?;
+            let started = run_ok(
+                &fixture,
+                &[
+                    "-g",
+                    "sidequest.integrationMode=merge",
+                    "sidequest",
+                    "start",
+                    "side",
+                ],
+            )?;
+            let side = started["data"][0]["path"]
+                .as_str()
+                .ok_or_else(|| format!("sidequest path: {started}"))?;
+            let side = Path::new(side);
+            let file = side.join(path);
+            fs::create_dir_all(file.parent().ok_or("sidequest file has no parent")?)?;
+            fs::write(file, "side\n")?;
+            let (code, stdout, stderr) =
+                run_in_process_cli(side, &fixture.home, ["submit", "-d", "side"]);
+            assert_eq!(code, 0, "{stdout}{stderr}");
+            write_nested_repository(&fixture.root)?;
+            let finish = ["sidequest", "finish", "side", "-d", "done"];
+            if allowed {
+                run_ok(&fixture, &finish)?;
+                assert!(fixture.root.join(path).is_file());
+            } else {
+                run_refused(&fixture, &finish, "nested/");
+            }
+            require_nested_repository(&fixture.root, path)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn p5_sidequest_oracle_local_finish_does_not_publish() -> TestResult {
+        for preserve in [false, true] {
+            let fixture = OracleFixture::new("p5-local-finish")?;
+            let remote = Repository::open_bare(&fixture.origin)?;
+            let before = remote.refname_to_id("refs/heads/main")?;
+            let repo = Repository::open(&fixture.root)?;
+            let base = repo.head()?.peel_to_commit()?.id();
+            let started = run_ok(&fixture, &["sidequest", "start", "linear", "-s", "off"])?;
+            let side = Path::new(
+                started["data"][0]["path"]
+                    .as_str()
+                    .ok_or("sidequest path")?,
+            );
+            fs::write(side.join("local.txt"), "local\n")?;
+            let (code, out, err) =
+                run_in_process_cli(side, &fixture.home, ["submit", "-d", "local"]);
+            assert_eq!(code, 0, "{out}{err}");
+            let expected = Repository::open(side)?.head()?.peel_to_commit()?.id();
+            assert_ne!(expected, before);
+            let mut args = vec!["sidequest", "finish", "linear"];
+            if preserve {
+                args.extend(["-F", "preserve"]);
+            }
+            run_ok(&fixture, &args)?;
+            let landed = repo.head()?.peel_to_commit()?;
+            assert_eq!(landed.tree_id(), repo.find_commit(expected)?.tree_id());
+            if preserve {
+                assert_eq!(landed.id(), expected);
+            } else {
+                assert_eq!(landed.parent_count(), 1);
+                assert_eq!(landed.parent_id(0)?, base);
+                assert_ne!(landed.id(), expected);
+            }
+            assert_eq!(remote.refname_to_id("refs/heads/main")?, before);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn p5_merge_accepts_the_default_stream() -> TestResult {
+        let fixture = OracleFixture::new("p5-merge-default")?;
+        run_ok(&fixture, &["stream", "create", "topic"])?;
+        submit_file(&fixture, "topic.txt", "topic\n")?;
+        run_ok(&fixture, &["stream", "switch", "default"])?;
+        submit_file(&fixture, "main.txt", "main\n")?;
+        run_ok(&fixture, &["stream", "switch", "topic"])?;
+        run_ok(&fixture, &["merge", "default"])?;
+        run_ok(&fixture, &["continue"])?;
+        assert!(fixture.root.join("main.txt").is_file());
+        let repository = Repository::open(&fixture.root)?;
+        let head = repository.head()?.peel_to_commit()?;
+        let main = repository.find_reference("refs/heads/main")?.target();
+        assert_eq!(Some(head.parent_id(1)?), main);
+        assert_eq!(
+            run_ok(&fixture, &["merge", "default"])?["data"][0]["status"],
+            "ahead"
+        );
+        Ok(())
+    }
+
+    fn stream_heads(fixture: &OracleFixture) -> TestResult<[String; 3]> {
+        let repository = Repository::open(&fixture.root)?;
+        assert!(repository.head_detached()?);
+        let head = repository.head()?.target().ok_or("detached HEAD")?;
+        let reference = repository.find_reference("refs/sd/streams/topic")?;
+        let reference = reference.target().ok_or("stream reference")?;
+        let state: Value = serde_json::from_str(&fs::read_to_string(fixture.root.join(STREAMS))?)?;
+        let tip = state["streams"]["topic"]["tip"]
+            .as_str()
+            .unwrap_or_default();
+        Ok([head.to_string(), reference.to_string(), tip.to_owned()])
+    }
+
+    #[test]
+    fn p5_unsubmit_works_on_a_named_stream() -> TestResult {
+        let fixture = OracleFixture::new("p5-unsubmit-named")?;
+        run_ok(&fixture, &["stream", "create", "topic"])?;
+        let base = stream_heads(&fixture)?;
+        submit_file(&fixture, "one.txt", "one\n")?;
+        let one = stream_heads(&fixture)?;
+        submit_file(&fixture, "two.txt", "two\n")?;
+        let result = run_ok(&fixture, &["unsubmit"])?;
+        assert_eq!(stream_heads(&fixture)?, one);
+        assert_eq!(result["data"]["reopened"]["total"], 1);
+        let changelist = result["data"]["changelist"].as_str().ok_or("changelist")?;
+        run_ok(&fixture, &["submit", "-c", changelist, "-d", "again"])?;
+        let two = stream_heads(&fixture)?;
+        assert_ne!(two, one);
+
+        let preview = run_ok(&fixture, &["unsubmit", "-a", "-n"])?;
+        assert_eq!(preview["data"]["removedCommits"], 2);
+        run_ok(&fixture, &["unsubmit", "-a"])?;
+        assert_eq!(stream_heads(&fixture)?, base);
+        for path in ["one.txt", "two.txt"] {
+            assert!(fixture.root.join(path).is_file(), "{path}");
+        }
+        let history: Value = serde_json::from_str(&fs::read_to_string(
+            fixture.root.join(".sd/journal/undo/history.json"),
+        )?)?;
+        let last = history["undo"].as_array().and_then(|undo| undo.last());
+        let event = last
+            .and_then(|operation| operation["eventId"].as_str())
+            .ok_or("unsubmit event")?;
+        run_ok(&fixture, &["undo", event])?;
+        assert_eq!(stream_heads(&fixture)?, two);
+        run_ok(&fixture, &["redo", event])?;
+        assert_eq!(stream_heads(&fixture)?, base);
+        Ok(())
+    }
+
+    /// A stop between the reference, HEAD, and stream-tip writes must be recoverable.
+    #[test]
+    fn p5_unsubmit_resumes_on_a_named_stream_after_each_partial_write() -> TestResult {
+        for moved in 0..=3 {
+            let fixture = OracleFixture::new("p5-unsubmit-resume")?;
+            run_ok(&fixture, &["stream", "create", "topic"])?;
+            let parent = stream_heads(&fixture)?;
+            submit_file(&fixture, "one.txt", "one\n")?;
+            let old = stream_heads(&fixture)?;
+            let repository = Repository::open(&fixture.root)?;
+            let old_oid = git2::Oid::from_str(&old[0])?;
+            let parent_oid = git2::Oid::from_str(&parent[0])?;
+            let blob = repository
+                .find_commit(old_oid)?
+                .tree()?
+                .get_name("one.txt")
+                .ok_or("submitted file")?
+                .id();
+            let operation = Uuid::new_v4().to_string();
+            let recovery = format!("refs/sd/recovery/unsubmit/{operation}");
+            repository.reference(&recovery, old_oid, false, "test")?;
+            let transaction = serde_json::json!({
+                "version": 1, "operationId": operation,
+                "targetRef": "refs/sd/streams/topic", "stream": "topic",
+                "oldTip": old[0], "parent": parent[0],
+                "expected": [{
+                    "path": "one.txt", "action": "add", "oldBlob": blob.to_string(),
+                    "parentBlob": null, "type": "text",
+                }],
+                "changelist": format!("unsubmit-{operation}"),
+                "recoveryRef": recovery, "phase": "prepared",
+                "createdAt": "1700000000", "updatedAt": "1700000000",
+            });
+            if moved > 0 {
+                repository.reference("refs/sd/streams/topic", parent_oid, true, "test")?;
+            }
+            if moved > 1 {
+                repository.set_head_detached(parent_oid)?;
+            }
+            if moved > 2 {
+                let path = fixture.root.join(STREAMS);
+                let mut state: Value = serde_json::from_str(&fs::read_to_string(&path)?)?;
+                state["streams"]["topic"]["tip"] = serde_json::json!(parent[0]);
+                fs::write(path, state.to_string())?;
+            }
+            let path = fixture
+                .root
+                .join(".sd/worktrees/main/unsubmit-transaction.json");
+            fs::write(path, transaction.to_string())?;
+            run_ok(&fixture, &["unsubmit"])?;
+            assert_eq!(stream_heads(&fixture)?, parent, "moved={moved}");
+            let opened = run_ok(&fixture, &["opened"])?;
+            assert!(opened.to_string().contains("one.txt"), "{opened}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn p5_rewind_leaves_the_index_alone_and_revert_restores_head() -> TestResult {
+        let fixture = OracleFixture::new("p5-rewind-revert")?;
+        let read = || -> TestResult<String> {
+            Ok(fs::read_to_string(fixture.root.join("tracked.txt"))?.replace("\r\n", "\n"))
+        };
+        let base = Repository::open(&fixture.root)?
+            .head()?
+            .target()
+            .ok_or("base commit")?;
+        fs::write(fixture.root.join("tracked.txt"), b"tip\n")?;
+        let (code, stdout, stderr) = fixture.raw(&["submit", "-d", "tip"]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        let head_blob = Repository::open(&fixture.root)?
+            .head()?
+            .peel_to_tree()?
+            .get_path(Path::new("tracked.txt"))?
+            .id()
+            .to_string();
+        let git_dir = fixture.root.join(".git");
+        let index = fs::read(git_dir.join("index"))?;
+
+        let (code, stdout, stderr) = fixture.raw(&["rewind", &format!("tracked.txt@{base}")]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        assert_eq!(read()?, "base\n");
+        assert_eq!(stderr, "", "a rewind must not report unstaged paths");
+        assert_eq!(fs::read(git_dir.join("index"))?, index);
+        let leftovers = fs::read_dir(&git_dir)?
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("index."))
+            .collect::<Vec<_>>();
+        assert_eq!(leftovers, Vec::<String>::new());
+
+        let pending_path = fixture.root.join(".sd/worktrees/main/pending.json");
+        let mut pending: Value = serde_json::from_slice(&fs::read(&pending_path)?)?;
+        let file = pending["changelists"]["default"]["files"][0].clone();
+        assert_eq!(file["action"], "edit", "{pending}");
+        assert_eq!(file["haveRev"], head_blob.as_str(), "{pending}");
+        let (code, stdout, stderr) = fixture.raw(&["revert", "tracked.txt"]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        assert_eq!(read()?, "tip\n");
+
+        // Older versions and applied packs store a name instead of a blob ID.
+        for symbolic in ["rewind", "head"] {
+            fixture.raw(&["rewind", &format!("tracked.txt@{base}")]);
+            pending = serde_json::from_slice(&fs::read(&pending_path)?)?;
+            pending["changelists"]["default"]["files"][0]["haveRev"] = symbolic.into();
+            fs::write(&pending_path, serde_json::to_vec_pretty(&pending)?)?;
+            let (code, stdout, stderr) = fixture.raw(&["revert", "tracked.txt"]);
+            assert_eq!(code, 0, "{symbolic}: {stdout}\n{stderr}");
+            assert_eq!(read()?, "tip\n", "{symbolic}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn p5_empty_pushurl_checks_fallback_destinations() -> TestResult {
         let fixture = OracleFixture::new("p5-empty-pushurl")?;
@@ -708,7 +1091,7 @@ mod p5 {
         local
             .config()?
             .set_str("url.other.git.pushInsteadOf", url)?;
-        for args in [&["push", "-n"][..], &["history", "-o", "-b", "origin/main"]] {
+        for args in [&["push", "-n"][..], &["history", "-u", "-b", "origin/main"]] {
             let (code, out, _) = fixture.raw(args);
             assert!(code == 1 && out.contains("push endpoint changed"), "{out}");
         }
@@ -732,7 +1115,7 @@ mod p5 {
             .as_str()
             .ok_or("missing endpoint ID")?;
         assert!(preview["data"][0].get("remoteTip").is_none());
-        assert_ne!(fixture.raw(&["history", "-o", "-l"]).0, 0);
+        assert_ne!(fixture.raw(&["history", "-u", "-l"]).0, 0);
         fs::write(fixture.root.join("tracked.txt"), PENDING_BYTES)?;
         let (code, out, err) = fixture.raw(&[
             "submit",
@@ -795,7 +1178,7 @@ mod p5 {
         assert_eq!(code, 0, "{out} {err}");
         let head = local.refname_to_id("HEAD")?;
         assert!(local.find_commit(sibling).is_err());
-        let auto = ["history", "-o", "-a", "-b", "origin/main"];
+        let auto = ["history", "-u", "-t", "-b", "origin/main"];
         let (code, out, err) = fixture.raw(&auto);
         assert_eq!(code, 0, "{out} {err}");
         let absent: Value = serde_json::from_str(&out)?;
@@ -805,7 +1188,7 @@ mod p5 {
         assert!(absent["pushEndpointId"].is_string());
         assert_eq!(absent.get("base"), Some(&Value::Null));
         assert!(local.find_reference("refs/remotes/origin/sibling").is_err());
-        let (code, out, err) = fixture.raw(&["history", "-o", "-n"]);
+        let (code, out, err) = fixture.raw(&["history", "-u", "-x"]);
         assert_eq!(code, 0, "{out} {err}");
         let result: Value = serde_json::from_str(&out)?;
         let data = &result["data"];
@@ -823,9 +1206,9 @@ mod p5 {
         assert_eq!(shared["data"]["destinationExists"], false);
         assert!(local.find_reference("refs/remotes/origin/sibling").is_err());
         for (args, count) in [
-            (vec!["history", "-o", "-n", "tracked.txt"], 0),
-            (vec!["history", "-o", "tracked.txt"], 1),
-            (vec!["history", "-o", "-r", "none", "tracked.txt"], 1),
+            (vec!["history", "-u", "-x", "tracked.txt"], 0),
+            (vec!["history", "-u", "tracked.txt"], 1),
+            (vec!["history", "-u", "-r", "none", "tracked.txt"], 1),
         ] {
             let (code, out, err) = fixture.raw(&args);
             assert_eq!(code, 0, "{out} {err}");
@@ -845,7 +1228,7 @@ mod p5 {
         assert_eq!(present["base"], unrelated.to_string());
         assert_eq!(present["head"], head.to_string());
         assert_eq!(present["pushEndpointId"], absent["pushEndpointId"]);
-        let (code, out, err) = fixture.raw(&["history", "-o"]);
+        let (code, out, err) = fixture.raw(&["history", "-u"]);
         assert_eq!(code, 0, "{out} {err}");
         let plain: Value = serde_json::from_str(&out)?;
         assert!(plain["data"].get("destinationExists").is_none());
@@ -855,7 +1238,7 @@ mod p5 {
             .ok_or("commits")?
             .iter()
             .any(|row| row["commit"] == parent.id().to_string()));
-        let (code, out, err) = fixture.raw(&["history", "-o", "-n"]);
+        let (code, out, err) = fixture.raw(&["history", "-u", "-x"]);
         assert_eq!(code, 1, "{out} {err}");
         assert!(out.contains("requires an absent remote branch"), "{out}");
         Ok(())
@@ -947,6 +1330,26 @@ mod p5 {
         Ok(())
     }
 
+    /// `-b` is a guard, so a plain branch on an unbound stream stops and names the full form.
+    #[test]
+    fn p5_plain_branch_guard_needs_a_bound_remote() -> TestResult {
+        let fixture = OracleFixture::new("p5-plain-branch-guard")?;
+        for args in [
+            &["push", "-b", "main"][..],
+            &["history", "-u", "-b", "main"],
+            &["files", "-s", "-p", "-b", "main", "tracked.txt"],
+            &["submit", "-p", "-d", "guarded", "-b", "main", "tracked.txt"],
+        ] {
+            let (code, out, err) = fixture.raw(args);
+            assert_eq!(code, 1, "{args:?}: {out} {err}");
+            assert!(
+                out.contains("-b main needs a bound remote; use -b <remote>/main"),
+                "{args:?}: {out} {err}"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn p5_files_push_status_requires_status_mode_and_a_path() -> TestResult {
         let fixture = OracleFixture::new("p5-files-push-status-usage")?;
@@ -954,7 +1357,7 @@ mod p5 {
             (&["files", "-p", "tracked.txt"][..], "-p requires -s"),
             (
                 &["files", "-s", "-p"][..],
-                "files -s requires at least one path/pattern or -f",
+                "files -s requires at least one path/pattern or -T",
             ),
         ] {
             let (code, out, err) = fixture.raw(args);
@@ -1005,7 +1408,7 @@ mod p5 {
     fn p5_endpoint_lease_checks_the_rewritten_address_before_contact() -> TestResult {
         let fixture = OracleFixture::new("p5-endpoint-guard")?;
         let local = Repository::open(&fixture.root)?;
-        let (code, out, err) = fixture.raw(&["history", "-o"]);
+        let (code, out, err) = fixture.raw(&["history", "-u"]);
         assert_eq!(code, 0, "{out} {err}");
         let history: Value = serde_json::from_str(&out)?;
         let id = history["data"]["pushEndpointId"]
@@ -1069,8 +1472,8 @@ mod p5 {
             .to_string();
         assert_eq!(remote_tip, expected);
         for args in [
-            &["history", "-o", "-l"][..],
-            &["history", "-o", "-r", "none"],
+            &["history", "-u", "-l"][..],
+            &["history", "-u", "-r", "none"],
         ] {
             let (code, out, err) = fixture.raw(args);
             assert_eq!(code, 0, "{out} {err}");
@@ -1248,13 +1651,13 @@ mod p5 {
         assert_eq!(code, 0, "{out} {err}");
         let list = fixture.root.join("paths.txt");
         fs::write(&list, "TRACKED.txt\n")?;
-        let (code, out, err) = fixture.raw(&["submit", "-p", "-n", "-f", "paths.txt"]);
+        let (code, out, err) = fixture.raw(&["submit", "-p", "-n", "-T", "paths.txt"]);
         assert_eq!(code, 0, "{out} {err}");
         let partial: Value = serde_json::from_str(&out)?;
         assert_eq!(partial["data"]["files"][0]["status"], "refused");
         assert_eq!(partial["data"]["files"][0]["source"], "tracked.txt");
         fs::write(&list, "tracked.txt\nTRACKED.txt\n")?;
-        let (code, out, err) = fixture.raw(&["submit", "-p", "-n", "-f", "paths.txt"]);
+        let (code, out, err) = fixture.raw(&["submit", "-p", "-n", "-T", "paths.txt"]);
         assert_eq!(code, 0, "{out} {err}");
         let complete: Value = serde_json::from_str(&out)?;
         assert_eq!(complete["data"]["files"][0]["destination"], "TRACKED.txt");
@@ -1277,7 +1680,7 @@ mod p5 {
             &tip.to_string(),
             "-e",
             &tip.to_string(),
-            "-f",
+            "-T",
             "paths.txt",
             "-A",
             token,
@@ -1702,7 +2105,7 @@ mod p6 {
                         let result = match action {
                             P6Action::ShelfShow => self.fixture.raw(&["shelf", "show", id]),
                             P6Action::ShelfRestore => {
-                                self.fixture.raw(&["shelf", "restore", id, "-k"])
+                                self.fixture.raw(&["shelf", "restore", id, "-p"])
                             }
                             _ => self.fixture.raw(&["shelf", "delete", id]),
                         };
@@ -1840,6 +2243,44 @@ mod p6 {
     }
 
     #[test]
+    fn p6_sidequest_oracle_merge_review_matches_the_saved_payload() -> TestResult {
+        let fixture = OracleFixture::new("p6-sidequest-review")?;
+        let run = |args: &[&str]| -> TestResult<Value> {
+            let (code, out, err) = fixture.raw(args);
+            assert_eq!(code, 0, "{args:?}: {out}{err}");
+            Ok(serde_json::from_str::<Value>(&out)?["data"].clone())
+        };
+        let start = run(&[
+            "-g",
+            "sidequest.integrationMode=merge",
+            "sidequest",
+            "start",
+            "saved",
+            "-s",
+            "off",
+        ])?;
+        let child = Path::new(start[0]["path"].as_str().ok_or("child path")?);
+        fs::write(child.join("tracked.txt"), b"child\n")?;
+        fs::write(fixture.root.join("tracked.txt"), b"caller\n")?;
+        let live = run(&["diff", "-s", "saved", "-v", "full"])?;
+        let archive = fixture.base.join("saved.dpk");
+        let path = archive.to_str().ok_or("archive path")?;
+        run(&["pack", "-s", "saved", "-o", path])?;
+        let saved = run(&["diff", "-p", path, "-v", "full"])?;
+        let manifest = read_archive(&archive)?.manifest;
+        assert_eq!(live[0]["base"], manifest.provenance["sourceBase"]);
+        assert!(matches!(manifest.records.as_slice(), [record]
+            if record.orig.as_deref() == Some(b"base\n") && record.changed.as_deref() == Some(b"child\n")));
+        assert_eq!(live[1]["oldContent"], "base\n");
+        assert_eq!(live[1]["newContent"], "child\n");
+        for field in ["path", "action", "diff"] {
+            assert_eq!(live[1][field], saved[1][field], "{field}");
+        }
+        assert_eq!(fs::read(fixture.root.join("tracked.txt"))?, b"caller\n");
+        Ok(())
+    }
+
+    #[test]
     fn p6_branch_pack_uses_live_common_base_without_publishing_or_importing_remote_edits(
     ) -> TestResult {
         let fixture = OracleFixture::new("p6-outgoing")?;
@@ -1922,7 +2363,7 @@ mod p6 {
     fn p6_branch_pack_refuses_keep_local_removals() -> TestResult {
         let fixture = OracleFixture::new("p6-untrack")?;
         fs::write(fixture.root.join(".gitignore"), b"tracked.txt\n")?;
-        let (code, out, err) = fixture.raw(&["remove", "-k", "tracked.txt"]);
+        let (code, out, err) = fixture.raw(&["remove", "-u", "tracked.txt"]);
         assert_eq!(code, 0, "{out} {err}");
         let output = fixture.base.join("untrack.dpk");
         let (code, out, err) = fixture.raw(&[
@@ -1936,6 +2377,30 @@ mod p6 {
         assert_eq!(code, 1, "{out} {err}");
         assert!(out.contains("keep-local"), "{out}");
         assert!(!output.exists());
+        Ok(())
+    }
+
+    /// A pack without lines that its changelist owned must not report success.
+    #[test]
+    fn p6_changelist_pack_refuses_to_omit_edited_lines() -> TestResult {
+        let fixture = OracleFixture::new("p6-edited-hunk")?;
+        let path = fixture.root.join("tracked.txt");
+        let (code, out, err) = fixture.raw(&["init"]);
+        assert_eq!(code, 0, "{out} {err}");
+        fs::write(&path, b"owned\n")?;
+        let assign = ["chunk", "-c", "one", "tracked.txt:1-1"];
+        assert_eq!(fixture.raw(&assign).0, 0);
+        fs::write(&path, b"owned\nedited later\n")?;
+        let output = fixture.base.join("one.dpk");
+        let args = ["pack", "one", "-o", output.to_str().ok_or("archive path")?];
+        let (code, out, err) = fixture.raw(&args);
+        assert_eq!(code, 1, "{out} {err}");
+        assert!(out.contains("1-2 (one)"), "must name the lines: {out}");
+        assert!(!output.exists());
+        assert_eq!(fixture.raw(&assign).0, 0);
+        let (code, out, err) = fixture.raw(&args);
+        assert_eq!(code, 0, "{out} {err}");
+        assert!(output.exists());
         Ok(())
     }
 
@@ -2319,6 +2784,160 @@ mod p7 {
         Ok(())
     }
 
+    /// A stopped undo leaves files in a mixed state, so the scan must name the command that ends it.
+    #[test]
+    fn p7_recovery_scan_reports_a_stopped_undo_until_it_finishes() -> TestResult {
+        let fixture = OracleFixture::new("p7-stopped-undo")?;
+        let sd = |args: &[&str], expected: i32| -> TestResult<Value> {
+            let (code, stdout, stderr) = fixture.raw(args);
+            assert_eq!(code, expected, "{args:?}: {stdout} {stderr}");
+            Ok(serde_json::from_str(&stdout)?)
+        };
+        fs::write(fixture.root.join("tracked.txt"), "next\n")?;
+        sd(&["submit", "-d", "next"], 0)?;
+        let history: Value = serde_json::from_str(&fs::read_to_string(
+            fixture.root.join(".sd/journal/undo/history.json"),
+        )?)?;
+        let event = history["undo"][0]["eventId"].as_str().ok_or("event")?;
+        let lock = fixture.root.join(".git/index.lock");
+        fs::write(&lock, b"")?;
+        sd(&["undo", event], 1)?;
+        fs::remove_file(&lock)?;
+
+        let scan = sd(&["recovery", "scan"], 0)?;
+        assert_eq!(scan["data"]["count"], 1, "{scan}");
+        let entry = &scan["data"]["restores"][0];
+        assert_eq!(entry["eventId"], event, "{scan}");
+        assert_eq!(entry["recoveryCommand"], format!("sd undo {event}"));
+
+        sd(&["undo", event], 0)?;
+        let scan = sd(&["recovery", "scan"], 0)?;
+        assert_eq!(scan["data"]["restores"], serde_json::json!([]), "{scan}");
+        assert_eq!(scan["data"]["count"], 0, "{scan}");
+        // Undo of a submit makes the submitted edit open work again.
+        let opened = sd(&["opened"], 0)?;
+        assert!(opened.to_string().contains("tracked.txt"), "{opened}");
+        Ok(())
+    }
+
+    /// Other tools add Git worktrees that sd never set up. They use the hooks of the main worktree.
+    #[test]
+    fn p7_doctor_accepts_a_git_worktree_that_shares_the_managed_hooks() -> TestResult {
+        let fixture = OracleFixture::new("p7-plain-worktree")?;
+        fs::write(fixture.root.join("tracked.txt"), "one\n")?;
+        let (code, stdout, _) = fixture.raw(&["submit", "-d", "one"]);
+        assert_eq!(code, 0, "{stdout}");
+        let interlock_ok = || -> TestResult<bool> {
+            let (_, stdout, _) = fixture.raw(&["doctor"]);
+            let doctor: Value = serde_json::from_str(&stdout)?;
+            let records = doctor["data"].as_array().ok_or("doctor records")?;
+            Ok(records.iter().all(|item| item["name"] != "git-interlock"))
+        };
+        assert!(interlock_ok()?);
+
+        let repository = git2::Repository::open(&fixture.root)?;
+        let linked = fixture.base.join("linked");
+        repository.worktree("linked", &linked, None)?;
+        assert!(!linked.join(".sd").exists());
+        assert!(interlock_ok()?);
+
+        // A worktree that sd set up and that lost its record is still a problem.
+        fs::create_dir(linked.join(".sd"))?;
+        assert!(!interlock_ok()?);
+        fs::remove_dir(linked.join(".sd"))?;
+
+        // The same applies when the main worktree lost the record.
+        let record = fixture.root.join(".sd/git-hooks-meta.json");
+        let bytes = fs::read(&record)?;
+        fs::remove_file(&record)?;
+        assert!(!interlock_ok()?);
+        fs::write(&record, bytes)?;
+        assert!(interlock_ok()?);
+        Ok(())
+    }
+
+    /// One damaged entry must not hide the other recovery data, and its shelf must not be written.
+    #[test]
+    fn p7_recovery_scan_reports_damaged_set_aside_work() -> TestResult {
+        let fixture = OracleFixture::new("p7-set-aside-damaged")?;
+        let sd = |args: &[&str], expected: i32| -> TestResult<Value> {
+            let (code, stdout, stderr) = fixture.raw(args);
+            assert_eq!(code, expected, "{args:?}: {stdout} {stderr}");
+            Ok(serde_json::from_str(&stdout)?)
+        };
+        let history = || -> TestResult<Value> {
+            let path = fixture.root.join(".sd/journal/undo/history.json");
+            Ok(serde_json::from_str(&fs::read_to_string(path)?)?)
+        };
+        fs::write(fixture.root.join("tracked.txt"), "one\n")?;
+        sd(&["submit", "-d", "one"], 0)?;
+        let before = history()?;
+        let event = before["undo"][0]["eventId"].as_str().ok_or("event")?;
+        fs::write(fixture.root.join("tracked.txt"), "newer work\n")?;
+        sd(&["undo", event], 0)?;
+        sd(&["submit", "-d", "ends the redo step"], 0)?;
+        let after = history()?;
+        let saved = after["stashes"][0]["stash"]["file"]
+            .as_str()
+            .ok_or("saved file")?;
+        let bytes = fs::read(saved)?;
+        fs::write(saved, &bytes[..bytes.len() - 3])?;
+
+        let scan = sd(&["recovery", "scan"], 0)?;
+        let entry = &scan["data"]["setAside"][0];
+        assert_eq!(entry["eventId"], event, "{scan}");
+        assert!(entry["error"].is_string(), "{scan}");
+        sd(&["recovery", "shelve", event], 1)?;
+        let shelves = sd(&["shelf", "list"], 0)?;
+        assert_eq!(shelves["data"], serde_json::json!([]), "{shelves}");
+        assert_eq!(history()?["stashes"][0]["eventId"], event);
+
+        fs::write(saved, bytes)?;
+        let shelved = sd(&["recovery", "shelve", event], 0)?;
+        assert_eq!(shelved["data"][0]["fileCount"], 1, "{shelved}");
+        assert!(!Path::new(saved).exists());
+        Ok(())
+    }
+
+    /// An export has no undo data, so an import must not change the format version of the repository.
+    #[test]
+    fn p7_recovery_import_keeps_the_format_version_of_the_repository() -> TestResult {
+        let fixture = OracleFixture::new("p7-import-format")?;
+        let sd = |args: &[&str]| -> TestResult {
+            let (code, stdout, stderr) = fixture.raw(args);
+            assert_eq!(code, 0, "{args:?}: {stdout} {stderr}");
+            Ok(())
+        };
+        let exported = fixture.home.join("export.zip");
+        sd(&["recovery", "export", "-o", &exported.to_string_lossy()])?;
+        // An older sd wrote version 1.
+        let old = fixture.home.join("old-export.zip");
+        let mut source = zip::ZipArchive::new(fs::File::open(&exported)?)?;
+        let mut target = zip::ZipWriter::new(fs::File::create(&old)?);
+        let mut changed = 0;
+        for index in 0..source.len() {
+            let mut entry = source.by_index(index)?;
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes)?;
+            if entry.name() == "workspace/meta.json" {
+                let mut metadata: Value = serde_json::from_slice(&bytes)?;
+                metadata["version"] = 1.into();
+                bytes = serde_json::to_vec(&metadata)?;
+                changed += 1;
+            }
+            target.start_file(entry.name(), zip::write::SimpleFileOptions::default())?;
+            target.write_all(&bytes)?;
+        }
+        target.finish()?;
+        assert_eq!(changed, 1);
+        sd(&["recovery", "import", "-i", &old.to_string_lossy()])?;
+        sd(&["status"])?;
+        let metadata: Value =
+            serde_json::from_slice(&fs::read(fixture.root.join(".sd/meta.json"))?)?;
+        assert_eq!(metadata["version"], 2);
+        Ok(())
+    }
+
     #[test]
     fn p7_journal_and_undo_defaults_match_measured_retention_caps() -> TestResult {
         let fixture = OracleFixture::new("p7-journal-retention-defaults")?;
@@ -2608,6 +3227,30 @@ mod p8 {
         }
     }
 
+    /// The global switches work in any order before the command.
+    #[test]
+    fn p8_global_switches_work_in_any_order() -> TestResult {
+        let fixture = OracleFixture::new("p8-switch-order")?;
+        for prefix in [
+            &["-z", "-g", "user.name=first"][..],
+            &["-g", "user.name=first", "-z"][..],
+            &["-z", "-g", "user.name=first", "-g", "user.name=second"][..],
+        ] {
+            let args = [prefix, &["status"][..]].concat();
+            let (code, stdout, stderr) = fixture.raw(&args);
+            assert_eq!(code, 0, "{args:?}: {stdout} {stderr}");
+            let output: Value = serde_json::from_str(&stdout)?;
+            assert_eq!(output["command"], "status", "{args:?}");
+            assert!(output["performance"].is_object(), "{args:?}");
+        }
+        // The value after -g is a value even when it looks like the capture flag.
+        let (code, stdout, _) = fixture.raw(&["-g", "-z", "status"]);
+        assert_ne!(code, 0);
+        let output: Value = serde_json::from_str(&stdout)?;
+        assert!(output["performance"].is_null(), "{output}");
+        Ok(())
+    }
+
     #[test]
     fn p8_spec_bfs_and_calibration() {
         let laws = laws();
@@ -2818,6 +3461,789 @@ mod p8 {
         Ok(())
     }
 
+    /// `-z` returns the report in the result, and sticky capture writes a file instead.
+    #[test]
+    fn p8_performance_capture_returns_the_report_in_the_result() -> TestResult {
+        let fixture = OracleFixture::new("p8-perf")?;
+        let perf_dir = fixture.root.join(".sd").join("perf");
+        let report_count = || fs::read_dir(&perf_dir).map_or(0, |entries| entries.count());
+        let captured = |args: &[&str]| -> TestResult<Value> {
+            let before = report_count();
+            let (code, stdout, stderr) = fixture.raw(args);
+            assert_eq!(code, 0, "{args:?}\n{stdout}\n{stderr}");
+            let envelope: Value = serde_json::from_str(&stdout)?;
+            assert_eq!(envelope["ok"], true, "{envelope}");
+            assert!(envelope.get("data").is_some(), "{envelope}");
+            assert_eq!(report_count(), before, "{args:?} must not write a file");
+            assert!(!stderr.contains("perf"), "{args:?}\n{stderr}");
+            let report = envelope["performance"].clone();
+            assert_eq!(report["schemaVersion"], 1, "{report}");
+            assert_eq!(report["exitCode"], 0, "{report}");
+            Ok(report)
+        };
+        let has_phase = |report: &Value, name: &str| {
+            report["phases"].as_array().is_some_and(|phases| {
+                phases
+                    .iter()
+                    .any(|phase| phase["name"] == name && phase["durationMs"].is_number())
+            })
+        };
+
+        for args in [["-z", "status"], ["status", "-z"], ["status", "-Z"]] {
+            let report = captured(&args)?;
+            assert_eq!(report["command"], "status", "{report}");
+            assert!(has_phase(&report, "runtime:build-context"), "{report}");
+            assert!(has_phase(&report, "runtime:command"), "{report}");
+        }
+
+        fs::write(fixture.root.join("tracked.txt"), b"changed\n")?;
+        let report = captured(&["submit", "-d", "perf capture", "-z"])?;
+        for phase in [
+            "submit:reconcile",
+            "submit:undo-before",
+            "submit:commit",
+            "git:write-pack",
+            "submit:undo-after",
+        ] {
+            assert!(has_phase(&report, phase), "missing {phase}: {report}");
+        }
+        assert!(
+            report["events"].as_array().is_some_and(|events| events
+                .iter()
+                .any(|event| event["name"] == "submit:files" && event["value"] == 1)),
+            "{report}"
+        );
+
+        let (code, stdout, stderr) = fixture.raw(&["diff", "missing.txt", "-z"]);
+        assert_ne!(code, 0);
+        let failed: Value = serde_json::from_str(&stdout)?;
+        assert_eq!(failed["ok"], false, "{stderr}");
+        assert_eq!(failed["performance"]["exitCode"], code, "{failed}");
+
+        // Help is text, so the report still needs a file.
+        let before = report_count();
+        let (_, stdout, stderr) = fixture.raw(&["status", "-h", "-z"]);
+        assert!(format!("{stdout}{stderr}").contains("Usage: sd status"));
+        assert!(
+            stderr.lines().any(|line| line.ends_with(".json")),
+            "{stderr}"
+        );
+        assert_eq!(report_count(), before + 1);
+
+        assert_eq!(fixture.raw(&["dev", "perf", "on"]).0, 0);
+        for (args, returned) in [(&["status"][..], false), (&["status", "-z"], true)] {
+            let before = report_count();
+            let (_, stdout, stderr) = fixture.raw(args);
+            assert_eq!(report_count(), before + 1, "{args:?}\n{stderr}");
+            let envelope: Value = serde_json::from_str(&stdout)?;
+            assert_eq!(
+                envelope.get("performance").is_some(),
+                returned,
+                "{envelope}"
+            );
+            let path = Path::new(stderr.lines().last().ok_or("report path")?);
+            let report: Value = serde_json::from_slice(&fs::read(path)?)?;
+            assert_eq!(report["command"], "status", "{report}");
+        }
+        assert_eq!(fixture.raw(&["dev", "perf", "off"]).0, 0);
+        let before = report_count();
+        assert_eq!(fixture.raw(&["status"]).0, 0);
+        assert_eq!(report_count(), before);
+        Ok(())
+    }
+
+    /// Each command family must name its slow step, so a report explains where the time went.
+    #[test]
+    fn p8_performance_capture_names_the_slow_step_of_each_command_family() -> TestResult {
+        let fixture = OracleFixture::new("p8-perf-families")?;
+        // The in-process CLI resolves a relative output path against the test process directory.
+        let archive = fixture
+            .root
+            .join(".sd")
+            .join("out.dpk")
+            .to_string_lossy()
+            .into_owned();
+        fs::write(fixture.root.join("tracked.txt"), b"changed\n")?;
+        for (args, expected) in [
+            (&["status"][..], "git:status"),
+            (&["opened"], "git:status"),
+            (&["diff"], "git:diff-worktree"),
+            (&["tdiff"], "review:render"),
+            (&["history"], "git:walk-history"),
+            (&["annotate", "tracked.txt"], "git:blame"),
+            (&["files", "..."], "git:list-tree"),
+            (&["config", "list"], "config:run"),
+            (&["journal"], "journal:read"),
+            (&["recovery"], "recovery:scan"),
+            (&["doctor"], "doctor:git-index"),
+            (&["hooks", "status"], "hook:inspect-interlock"),
+            (&["sidequest", "list"], "sidequest:load-registry"),
+            (&["pack", "-o", &archive], "archive:write"),
+            (&["shelf", "save"], "shelf:verify"),
+            (&["stream", "create", "topic"], "stream:create"),
+            (&["uninit"], "file:remove-tree"),
+        ] {
+            let mut captured = args.to_vec();
+            captured.push("-z");
+            let (_, stdout, stderr) = fixture.raw(&captured);
+            // `tdiff` prints text for a person, so its report is in a file.
+            let report: Value = if args == ["tdiff"] {
+                let path = stderr.lines().last().ok_or("report path")?;
+                serde_json::from_slice(&fs::read(path)?)?
+            } else {
+                serde_json::from_str::<Value>(&stdout)
+                    .map_err(|error| format!("{args:?}: {error}\n{stdout}\n{stderr}"))?
+                    ["performance"]
+                    .clone()
+            };
+            let phases = report["phases"].as_array().ok_or("phases")?;
+            assert!(
+                phases.iter().any(|phase| phase["name"] == expected),
+                "{args:?} is missing {expected}: {report}"
+            );
+            assert!(
+                phases.iter().all(|phase| phase["selfMs"].is_number()),
+                "{args:?}: {report}"
+            );
+            if args == ["uninit"] {
+                // Capture must not restore the directory that the command removed.
+                assert!(!fixture.root.join(".sd").exists());
+            }
+        }
+        Ok(())
+    }
+
+    /// `-z` means performance capture on every command, and `-w` selects sparse paths.
+    #[test]
+    fn p8_capture_flag_has_one_meaning_and_sidequest_sparse_paths_use_w() -> TestResult {
+        let catalog: Value = serde_json::from_str(include_str!("../../src/schema_catalog.json"))?;
+        for command in catalog["commands"].as_array().ok_or("commands")? {
+            for flag in command["input"]["flags"].as_array().into_iter().flatten() {
+                assert_ne!(flag["name"], "-z", "{} redefines -z", command["path"]);
+            }
+        }
+
+        let fixture = OracleFixture::new("p8-sparse-flag")?;
+        for path in ["src/kept.txt", "docs/kept.txt", "other/skipped.txt"] {
+            let path = fixture.root.join(path);
+            fs::create_dir_all(path.parent().ok_or("parent")?)?;
+            fs::write(path, b"text\n")?;
+        }
+        let (code, stdout, stderr) = fixture.raw(&["submit", "-d", "folders"]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        let children = fixture
+            .base
+            .join("sidequests")
+            .to_string_lossy()
+            .into_owned();
+
+        // The old form must stop before it creates a full checkout, and it must name the new flag.
+        let (code, stdout, _) = fixture.raw(&[
+            "sidequest",
+            "start",
+            "old",
+            "-l",
+            &children,
+            "-s",
+            "off",
+            "-z",
+            "src",
+        ]);
+        assert_ne!(code, 0, "{stdout}");
+        assert!(stdout.contains("-w <path>"), "{stdout}");
+        assert!(!Path::new(&children).join("old").exists());
+
+        let (code, stdout, stderr) = fixture.raw(&[
+            "sidequest",
+            "start",
+            "sparse",
+            "-l",
+            &children,
+            "-s",
+            "off",
+            "-w",
+            "src",
+            "-w",
+            "docs",
+            "-z",
+        ]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        let envelope: Value = serde_json::from_str(&stdout)?;
+        assert_eq!(
+            envelope["performance"]["command"], "sidequest",
+            "{envelope}"
+        );
+        let child = Path::new(&children).join("sparse");
+        assert!(child.join("src/kept.txt").is_file());
+        assert!(child.join("docs/kept.txt").is_file());
+        assert!(!child.join("other").exists());
+        Ok(())
+    }
+
+    /// A switch that lost its letter must stop the command and name the new switch.
+    #[test]
+    fn p8_retired_switches_stop_and_name_the_new_switch() -> TestResult {
+        let fixture = OracleFixture::new("p8-retired-switches")?;
+        for (args, old, new) in [
+            (&["chunk", "-d", "tracked.txt:1-1"][..], "-d", "-u"),
+            (&["clone", "-d", "1", "missing", "copy"], "-d", "-m"),
+            (&["config", "get", "user.name", "-g"], "-g", "-s"),
+            (&["conflicts", "-c"], "-c", "-l"),
+            (&["history", "-u", "-n"], "-n", "-x"),
+            (&["journal", "-c", "submit"], "-c", "-v"),
+            (&["resolve", "tracked.txt", "-c", "id", "-u"], "-c", "-l"),
+            (&["sidequest", "start", "child", "-m", "a=b"], "-m", "-p"),
+            (&["assign", "-f", "list"], "-f", "-T"),
+            (&["assign", "-o", "tracked.txt"], "-o", "-x"),
+            (&["diff", "-i", "HEAD"], "-i", "-r"),
+            (&["files", "-s", "-f", "list"], "-f", "-T"),
+            (&["history", "-a"], "-a", "-t"),
+            (&["history", "-f", "list"], "-f", "-T"),
+            (&["history", "-o"], "-o", "-u"),
+            (&["materialize", "tracked.txt", "-r", "1"], "-r", "-s"),
+            (&["pull", "-r", "origin"], "-r", "-R"),
+            (&["push", "-r", "origin"], "-r", "-R"),
+            (&["remove", "-k", "tracked.txt"], "-k", "-u"),
+            (&["resolve", "tracked.txt", "-a", "main"], "-a", "-r"),
+            (&["resolve", "tracked.txt", "-b"], "-b", "-r base"),
+            (&["shelf", "restore", "-k"], "-k", "-p"),
+            (&["sidequest", "list", "-o", "me"], "-o", "-O"),
+            (&["sidequest", "start", "child", "-r", "dir"], "-r", "-l"),
+            (&["stream", "compact", "-b", "HEAD"], "-b", "-r"),
+            (&["submit", "-f", "list"], "-f", "-T"),
+            (&["submit", "-o"], "-o", "-x"),
+            (&["sync", "-r", "origin"], "-r", "-R"),
+            (&["vdiff", "-r"], "-r", "-t"),
+        ] {
+            let (code, stdout, _) = fixture.raw(args);
+            assert_ne!(code, 0, "{args:?}\n{stdout}");
+            let expected = format!("{old} is now {new}. Use {new}.");
+            assert!(stdout.contains(&expected), "{args:?}\n{stdout}");
+        }
+        // The value of another switch and a path after `--` are not switches.
+        for args in [
+            &["journal", "-v", "-c"][..],
+            &["history", "-u", "-r", "none", "--", "-n"],
+        ] {
+            let (_, stdout, _) = fixture.raw(args);
+            assert!(!stdout.contains("is now"), "{args:?}\n{stdout}");
+        }
+
+        let children = fixture
+            .base
+            .join("sidequests")
+            .to_string_lossy()
+            .into_owned();
+        let (code, stdout, stderr) = fixture.raw(&[
+            "sidequest",
+            "start",
+            "child",
+            "-l",
+            &children,
+            "-s",
+            "off",
+            "-p",
+            "run.host=test",
+        ]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        let (code, stdout, stderr) = fixture.raw(&["sidequest", "list"]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        let envelope: Value = serde_json::from_str(&stdout)?;
+        assert_eq!(
+            envelope["data"][0]["metadata"]["run.host"], "test",
+            "{envelope}"
+        );
+        Ok(())
+    }
+
+    /// These two fields show which sidequests need a refresh and which ones nobody continued.
+    #[test]
+    fn p8_sidequest_list_reports_origin_drift_and_last_activity() -> TestResult {
+        let fixture = OracleFixture::new("p8-list-activity")?;
+        let children = fixture.base.join("children");
+        let run = |cwd: &Path, args: &[&str]| -> TestResult<Value> {
+            let (code, stdout, stderr) =
+                crate::support::native_cli::run_in_process_cli(cwd, &fixture.home, args);
+            assert_eq!(code, 0, "{args:?}: {stdout}\n{stderr}");
+            Ok(serde_json::from_str::<Value>(&stdout)?["data"].clone())
+        };
+        let submit = |cwd: &Path, text: &str| -> TestResult {
+            fs::write(cwd.join("tracked.txt"), text)?;
+            run(cwd, &["submit", "-d", text])?;
+            Ok(())
+        };
+        let fields = || -> TestResult<(Value, Value)> {
+            let record = run(&fixture.root, &["sidequest", "list"])?[0].clone();
+            Ok((
+                record["originAhead"].clone(),
+                record["lastActivity"].clone(),
+            ))
+        };
+        let children = children.to_str().ok_or("children")?;
+        run(&fixture.root, &["init"])?;
+        let started = run(
+            &fixture.root,
+            &["sidequest", "start", "child", "-l", children, "-s", "off"],
+        )?;
+        let child = Path::new(started[0]["path"].as_str().ok_or("path")?).to_path_buf();
+        assert_eq!(started[0]["integrationMode"], "rebase");
+        assert_eq!(started[0]["finishMode"], "squash");
+        let status = run(
+            &fixture.root,
+            &[
+                "-g",
+                "sidequest.integrationMode=merge",
+                "-g",
+                "sidequest.finishMode=preserve",
+                "sidequest",
+                "status",
+                "child",
+            ],
+        )?;
+        assert_eq!(status[0]["integrationMode"], started[0]["integrationMode"]);
+        assert_eq!(status[0]["finishMode"], "squash");
+        assert_eq!(fields()?.0, 0);
+
+        submit(&fixture.root, "origin one\n")?;
+        submit(&fixture.root, "origin two\n")?;
+        submit(&child, "child\n")?;
+        let (ahead, activity) = fields()?;
+        assert_eq!(ahead, 2);
+        // The last commit of the sidequest changed this line, so both commands show its time.
+        let lines = run(&child, &["annotate", "tracked.txt"])?;
+        assert!(activity.is_string(), "{activity}");
+        assert_eq!(activity, lines[0]["date"]);
+
+        // A lost ref must not stop the list.
+        git2::Repository::open(&fixture.root)?
+            .find_reference("refs/sd/streams/child")?
+            .delete()?;
+        assert_eq!(fields()?, (2.into(), Value::Null));
+        Ok(())
+    }
+
+    /// The registry holds the sidequests of every repository. Only `-a` shows them all.
+    #[test]
+    fn p8_sidequest_list_all_shows_each_repository_from_any_directory() -> TestResult {
+        let first = OracleFixture::new("p8-list-all-first")?;
+        let second = OracleFixture::new("p8-list-all-second")?;
+        let outside = first.base.join("outside");
+        fs::create_dir_all(&outside)?;
+        let children = first.base.join("children");
+        let children = children.to_str().ok_or("children")?;
+        let run = |cwd: &Path, args: &[&str]| -> TestResult<Value> {
+            let (code, stdout, stderr) =
+                crate::support::native_cli::run_in_process_cli(cwd, &first.home, args);
+            assert_eq!(code, 0, "{args:?}: {stdout}\n{stderr}");
+            Ok(serde_json::from_str::<Value>(&stdout)?["data"].clone())
+        };
+        for (fixture, name, owner) in [(&first, "one", "alice"), (&second, "two", "bob")] {
+            run(&fixture.root, &["init"])?;
+            run(
+                &fixture.root,
+                &[
+                    "sidequest",
+                    "start",
+                    name,
+                    "-l",
+                    children,
+                    "-s",
+                    "off",
+                    "-O",
+                    owner,
+                ],
+            )?;
+        }
+        let list = |cwd: &Path, switches: &[&str]| -> TestResult<Vec<(String, String)>> {
+            let data = run(cwd, &[&["sidequest", "list"], switches].concat())?;
+            let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+            let records = data.as_array().ok_or("records")?;
+            for record in records {
+                let root = Path::new(record["repoRoot"].as_str().ok_or("repoRoot")?);
+                let owner = if record["name"] == "one" {
+                    &first
+                } else {
+                    &second
+                };
+                assert_eq!(root.canonicalize()?, owner.root.canonicalize()?);
+            }
+            Ok(records
+                .iter()
+                .map(|record| (text(&record["name"]), text(&record["scope"])))
+                .collect())
+        };
+        let entry = |name: &str, scope: &str| (name.to_owned(), scope.to_owned());
+
+        assert_eq!(list(&first.root, &[])?, [entry("one", "repo-local")]);
+        assert_eq!(
+            list(&first.root, &["-a"])?,
+            [entry("one", "repo-local"), entry("two", "global")]
+        );
+        assert!(list(&outside, &[])?.is_empty());
+        assert_eq!(
+            list(&outside, &["-a"])?,
+            [entry("one", "global"), entry("two", "global")]
+        );
+        assert_eq!(
+            list(&outside, &["-a", "-O", "bob"])?,
+            [entry("two", "global")]
+        );
+        assert_eq!(list(&outside, &["-O", "bob", "-a"])?.len(), 1);
+        for bad in [["-a", "-a"], ["-a", "extra"]] {
+            let args = [&["sidequest", "list"][..], &bad].concat();
+            assert_ne!(first.raw(&args).0, 0, "{args:?}");
+        }
+        Ok(())
+    }
+
+    /// `set` only saves a profile template. `apply` is the step that gives it an effect.
+    #[test]
+    fn p8_repo_defaults_apply_writes_only_missing_workspace_values() -> TestResult {
+        let fixture = OracleFixture::new("p8-repo-defaults")?;
+        let run = |args: &[&str], wanted: i32| -> TestResult<Value> {
+            let (code, out, err) = fixture.raw(args);
+            assert_eq!(code, wanted, "{args:?}: {out} {err}");
+            Ok(serde_json::from_str(&out)?)
+        };
+        let actions = |value: &Value| -> Vec<(String, String, String)> {
+            let text =
+                |record: &Value, name: &str| record[name].as_str().unwrap_or_default().to_owned();
+            value["data"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|record| {
+                    (
+                        text(record, "key"),
+                        text(record, "value"),
+                        text(record, "action"),
+                    )
+                })
+                .collect()
+        };
+        let apply = ["config", "repo-defaults", "apply"];
+        let preview = ["config", "repo-defaults", "apply", "-n"];
+        // The fixture starts with an origin.
+        Repository::open(&fixture.root)?.remote_delete("origin")?;
+        let no_origin = run(&apply, 1)?;
+        assert!(no_origin["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("no origin remote")));
+
+        Repository::open(&fixture.root)?.remote("origin", "git@github.com:owner/repo.git")?;
+        assert_eq!(actions(&run(&apply, 0)?), []);
+        for (pattern, key, value) in [
+            ("github.com/owner/*", "sidequest.root", "first"),
+            ("github.com/owner/*", "sidequest.setup", "off"),
+            ("https://github.com/owner/repo", "sidequest.root", "second"),
+            ("github.com/other/*", "sidequest.sparse", "docs"),
+        ] {
+            run(
+                &["config", "repo-defaults", "set", "-p", pattern, key, value],
+                0,
+            )?;
+        }
+        run(&["config", "set", "sidequest.setup", "auto"], 0)?;
+        let config = fixture.root.join(".sd").join("config.json");
+        let before = fs::read(&config)?;
+        let rows = |action: &str| {
+            [
+                ("sidequest.root", "second", action),
+                ("sidequest.setup", "off", "skip-existing"),
+            ]
+            .map(|(key, value, action)| (key.to_owned(), value.to_owned(), action.to_owned()))
+        };
+        assert_eq!(actions(&run(&preview, 0)?), rows("would-apply"));
+        assert_eq!(fs::read(&config)?, before, "preview must not write");
+        assert_eq!(actions(&run(&apply, 0)?), rows("applied"));
+        let read = |key: &str| run(&["config", "get", key, "-e"], 0);
+        assert_eq!(read("sidequest.root")?["data"][0]["value"], "second");
+        assert_eq!(read("sidequest.setup")?["data"][0]["value"], "auto");
+        let applied = fs::read(&config)?;
+        assert_eq!(actions(&run(&apply, 0)?), rows("skip-existing"));
+        assert_eq!(
+            fs::read(&config)?,
+            applied,
+            "a repeated apply must not write"
+        );
+
+        // `-n` must never let another operation write.
+        run(&["config", "set", "sidequest.setup", "off", "-n"], 1)?;
+        assert_eq!(fs::read(&config)?, applied);
+        Ok(())
+    }
+
+    /// Calls for the published switches that no help example uses. Each switch must be in an
+    /// example or in this list, so a switch with no code cannot be published.
+    const SWITCH_CALLS: &[&str] = &[
+        "doctor -w missing-directory",
+        "repair -p",
+        "opened -a",
+        "move -f tracked.txt moved.txt",
+        "revert -c default",
+        "revert -f tracked.txt",
+        "assign -c default -d text tracked.txt",
+        "assign -c default -x -i -T paths.txt -0",
+        "resolve tracked.txt -r base",
+        "merge -f topic",
+        "stream bind origin/main -k",
+        "stream compact -t 100 -f",
+        "diff -c default",
+        "tdiff -c HEAD",
+        "tdiff ... -m 1",
+        "submit -c default -d text",
+        "submit -d text -x -i -T paths.txt -0",
+        "submit -n -p -T paths.txt -e none -s none -b main -d text",
+        "submit -p -T paths.txt -A token -E id -d text",
+        "push -s HEAD -E id",
+        "status -s",
+        "config list -e",
+        "journal -m 1 -s 2025-01-01T00:00:00Z -v submit -t ok",
+        "sync -R origin -f",
+        "rewind -f tracked.txt@HEAD",
+        "filelog -m 1 tracked.txt",
+        "sidequest start other -l quests -s off",
+        "sidequest metadata other -u key",
+        "sidequest finish other -d text",
+    ];
+
+    /// `update` replaces the installed binary from the network. `vdiff` opens a window, and the
+    /// window tests cover it.
+    const NOT_RUN: &[&str] = &["update", "vdiff"];
+
+    /// Splits an example into arguments. A comment in parentheses or a pipe ends the command.
+    fn example_args(example: &str) -> Vec<String> {
+        let mut args = Vec::new();
+        let mut current = String::new();
+        let mut quote = None;
+        for character in example.chars() {
+            match (quote, character) {
+                (Some(open), _) if open == character => quote = None,
+                (None, '\'' | '"') => quote = Some(character),
+                (None, ' ') => {
+                    if !current.is_empty() {
+                        args.push(std::mem::take(&mut current));
+                    }
+                }
+                (None, '(' | '|') if current.is_empty() => return args,
+                _ => current.push(character),
+            }
+        }
+        if !current.is_empty() {
+            args.push(current);
+        }
+        args
+    }
+
+    /// An example can fail because its file or stream does not exist. It must not fail because
+    /// the command does not know its own documented form.
+    fn has_no_code(output: &str) -> bool {
+        let output = output.to_lowercase();
+        output.contains("\"soda: usage:")
+            || output.contains("\"usage:")
+            || output.contains("unexpected argument")
+            || output.split("unknown ").skip(1).any(|rest| {
+                let mut words = rest.split(|character: char| !character.is_ascii_alphabetic());
+                // Some messages name the command first, for example "unknown metadata flag".
+                words.by_ref().take(5).any(|word| {
+                    matches!(
+                        word,
+                        "switch"
+                            | "flag"
+                            | "option"
+                            | "argument"
+                            | "operation"
+                            | "command"
+                            | "subcommand"
+                            | "topic"
+                    )
+                })
+            })
+    }
+
+    #[test]
+    fn p8_no_code_rule_finds_the_known_cases() {
+        for output in [
+            r#"{"error":"soda: usage: diff [<path>...]"}"#,
+            r#"{"error":"soda: unknown metadata flag -i"}"#,
+            r#"{"error":"soda: unknown repo-defaults operation \"apply\"."}"#,
+            r#"{"error":"soda: unknown 'sd sidequest' subcommand 'x'."}"#,
+            "unknown topic: edit",
+        ] {
+            assert!(has_no_code(output), "{output}");
+        }
+        for output in [
+            r#"{"error":"soda: unknown stream feature-x"}"#,
+            r#"{"error":"soda: unknown changelist <cl>"}"#,
+        ] {
+            assert!(!has_no_code(output), "{output}");
+        }
+    }
+
+    /// The help showed four features that had no code. Run each documented call to prevent that.
+    #[test]
+    fn p8_every_documented_call_and_switch_has_code() -> TestResult {
+        let fixture = OracleFixture::new("p8-documented-schema")?;
+        let (_, schema, _) = fixture.raw(&["schema"]);
+        let schema: Value = serde_json::from_str(&schema)?;
+        let mut failures = Vec::new();
+        let mut calls = 0;
+        for command in schema["commands"].as_array().expect("commands") {
+            let path = command["path"]
+                .as_array()
+                .expect("path")
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" ");
+            if NOT_RUN.contains(&path.as_str()) {
+                continue;
+            }
+            let belongs = |call: &str| {
+                call.strip_prefix(&path)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+            };
+            let strings = |value: &Value| -> Vec<String> {
+                value.as_str().map(str::to_owned).into_iter().collect()
+            };
+            let mut documented: Vec<String> = Vec::new();
+            for example in command["examples"].as_array().into_iter().flatten() {
+                documented.extend(strings(example));
+            }
+            for example in command["labeledExamples"].as_array().into_iter().flatten() {
+                documented.extend(strings(&example["command"]));
+            }
+            assert!(!documented.is_empty(), "{path} has no example");
+            documented.extend(
+                SWITCH_CALLS
+                    .iter()
+                    .filter(|call| belongs(call))
+                    .map(|call| (*call).to_owned()),
+            );
+            let mut parsed: Vec<Vec<String>> = documented
+                .iter()
+                .map(|call| example_args(call.strip_prefix("sd ").unwrap_or(call)))
+                .collect();
+            parsed.sort();
+            parsed.dedup();
+            for flag in command["input"]["flags"].as_array().into_iter().flatten() {
+                let name = flag["name"].as_str().expect("flag name");
+                // The `tdiff -i` example reads a pipe. tests/cases/review_tdiff_captured.rs runs it.
+                let piped = path == "tdiff" && name == "-i";
+                if !piped && !parsed.iter().any(|args| args.iter().any(|arg| arg == name)) {
+                    failures.push(format!("{path} {name}: no example or SWITCH_CALLS entry"));
+                }
+            }
+
+            // One example must not change the result of an example of another command.
+            let fixture = OracleFixture::new("p8-documented")?;
+            fs::write(fixture.root.join("paths.txt"), "tracked.txt\0")?;
+            for args in &mut parsed {
+                // `-T -` reads the standard input of the test program.
+                if let Some(index) = args.iter().position(|arg| arg == "-T") {
+                    args[index + 1] = "paths.txt".to_owned();
+                }
+                // The in-process CLI resolves a relative `-o` against the test program's directory,
+                // so an example would write into this repository.
+                if let Some(index) = args.iter().position(|arg| arg == "-o") {
+                    let name = args[index + 1]
+                        .rsplit(['/', '\\'])
+                        .next()
+                        .unwrap_or("output");
+                    args[index + 1] = fixture.base.join(name).to_string_lossy().into_owned();
+                }
+                let args: Vec<_> = args.iter().map(String::as_str).collect();
+                let (code, stdout, stderr) = fixture.raw(&args);
+                calls += 1;
+                let output = stdout + &stderr;
+                if code != 0 && has_no_code(&output) {
+                    failures.push(format!("sd {}: {}", args.join(" "), output.trim()));
+                }
+            }
+        }
+        assert!(calls > 200, "only {calls} calls");
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        Ok(())
+    }
+
+    /// Every command must refuse a switch that the catalog does not publish. Before 1.29.0 some
+    /// parsers took it as a name, so `sd init -j` created a directory.
+    #[test]
+    fn p8_every_command_refuses_an_unpublished_switch() -> TestResult {
+        let fixture = OracleFixture::new("p8-unpublished-switch")?;
+        let (code, stdout, stderr) = fixture.raw(&["schema"]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        let schema: Value = serde_json::from_str(&stdout)?;
+        let commands = schema["commands"].as_array().expect("commands");
+        assert!(commands.len() > 50, "{}", commands.len());
+        for command in commands {
+            let path: Vec<_> = command["path"]
+                .as_array()
+                .expect("path")
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            let mut args = path.clone();
+            args.push("-j");
+            let (code, stdout, stderr) = fixture.raw(&args);
+            // `help` writes its errors to stderr.
+            let output = stdout + &stderr;
+            assert_ne!(code, 0, "{args:?}\n{output}");
+            assert!(output.contains("unknown switch -j"), "{args:?}\n{output}");
+        }
+        Ok(())
+    }
+
+    /// The documented `-e` must work through the public CLI, which rejects every long flag.
+    #[test]
+    fn p8_sidequest_start_binds_to_an_existing_pr_stream_with_e() -> TestResult {
+        let fixture = OracleFixture::new("p8-existing-stream")?;
+        for args in [
+            &["stream", "create", "review"][..],
+            &["stream", "switch", "default"],
+        ] {
+            let (code, stdout, stderr) = fixture.raw(args);
+            assert_eq!(code, 0, "{stdout}\n{stderr}");
+        }
+        let children = fixture
+            .base
+            .join("sidequests")
+            .to_string_lossy()
+            .into_owned();
+        let start = |name: &str| {
+            fixture.raw(&[
+                "sidequest",
+                "start",
+                name,
+                "-l",
+                &children,
+                "-s",
+                "off",
+                "-e",
+                "review",
+            ])
+        };
+        let (code, stdout, _) = start("unbound");
+        assert_ne!(code, 0, "{stdout}");
+        assert!(
+            stdout.contains("stream review is not PR-backed"),
+            "{stdout}"
+        );
+
+        let streams_path = fixture.root.join(".sd/streams.json");
+        let mut streams: Value = serde_json::from_slice(&fs::read(&streams_path)?)?;
+        streams["streams"]["review"]["remoteBranch"] = "review".into();
+        streams["streams"]["review"]["pr"] =
+            serde_json::json!({ "sourceRef": "refs/heads/review" });
+        fs::write(&streams_path, serde_json::to_vec_pretty(&streams)?)?;
+        let (code, stdout, stderr) = start("bound");
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        let envelope: Value = serde_json::from_str(&stdout)?;
+        assert_eq!(envelope["data"][0]["stream"], "review", "{envelope}");
+        assert!(Path::new(&children).join("bound/tracked.txt").is_file());
+        Ok(())
+    }
+
     #[test]
     fn p8_sidequest_command_captured_in_journal() -> TestResult {
         let fixture = OracleFixture::new("p8-sq-journal")?;
@@ -2852,10 +4278,12 @@ mod p8 {
         let fixture = OracleFixture::new("p8-finish-recovery")?;
         let children = fixture.base.join("sidequests");
         let (code, stdout, stderr) = fixture.raw(&[
+            "-g",
+            "sidequest.integrationMode=merge",
             "sidequest",
             "start",
             "guarded-finish",
-            "-r",
+            "-l",
             children.to_str().ok_or("UTF-8 sidequest root")?,
             "-s",
             "off",
@@ -2889,4 +4317,43 @@ mod p8 {
         }
         Ok(())
     }
+}
+
+/// The handlers themselves reject long names, not only the public argument check.
+#[test]
+fn p5_p8_command_handlers_accept_only_single_letter_switches(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!(
+        "soda-p5_p8_command_handlers_accept_only_single_letter_switches-{}",
+        uuid::Uuid::new_v4()
+    ));
+    fs::create_dir_all(&root)?;
+    git2::Repository::init(&root)?;
+    soda_rs::lifecycle::init(&root, &[])?;
+    let args = |values: &[&str]| {
+        values
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert!(soda_rs::schema::run(&args(&["-s"]), "0", 0).is_ok());
+    let error = soda_rs::schema::run(&args(&["--summary"]), "0", 0).unwrap_err();
+    assert!(
+        format!("{error:?}").contains("unknown schema flag"),
+        "{error:?}"
+    );
+    for (command, flag) in [
+        ("rewind", "--dry-run"),
+        ("rewind", "--force"),
+        ("clean", "--dry-run"),
+        ("clean", "--ignored"),
+    ] {
+        let error = soda_rs::stream_ops::run(command, &args(&[flag]), &root).unwrap_err();
+        assert!(
+            error.to_string().contains("option"),
+            "{command} {flag}: {error}"
+        );
+    }
+    fs::remove_dir_all(&root)?;
+    Ok(())
 }

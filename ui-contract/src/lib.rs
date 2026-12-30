@@ -27,6 +27,9 @@ pub use reviewed::{
 
 use std::fmt;
 
+/// Scope of a sidequest source in the native and terminal review pickers.
+pub const SIDEQUEST_REVIEW_DETAIL: &str = "Committed + working changes (read-only)";
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeSourceEntry {
     pub id: String,

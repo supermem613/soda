@@ -68,18 +68,7 @@ fn extract_projection(args: &[String]) -> Result<(DiffProjection, Vec<String>), 
             cleaned.extend(args[index..].iter().cloned());
             break;
         }
-        if matches!(
-            argument,
-            "-c" | "--changelist"
-                | "-s"
-                | "--stream"
-                | "-i"
-                | "--from"
-                | "-t"
-                | "--to"
-                | "-p"
-                | "--from-dpk"
-        ) {
+        if matches!(argument, "-c" | "-s" | "-r" | "-t" | "-p") {
             cleaned.push(args[index].clone());
             if let Some(value) = args.get(index + 1) {
                 cleaned.push(value.clone());
@@ -124,6 +113,9 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, DiffError> {
     let args = args.as_slice();
     if let Some(range) = parse_revision_range(args)? {
         return render_committed_range(&range, requested_root, projection);
+    }
+    if let Some((stream, selectors)) = parse_stream_selector(args)? {
+        return render_stream_diff(stream, &selectors, requested_root, projection);
     }
     if let Some(path) = parse_dpk_path(args)? {
         let value = dpk_diff::render(&path, requested_root).map_err(|error| match error {
@@ -247,7 +239,7 @@ fn parse_revision_range(args: &[String]) -> Result<Option<RevisionRange>, DiffEr
     let has_range_option = args
         .iter()
         .take_while(|argument| argument.as_str() != "--")
-        .any(|argument| matches!(argument.as_str(), "-i" | "-t"));
+        .any(|argument| matches!(argument.as_str(), "-r" | "-t"));
     if !has_range_option {
         return Ok(None);
     }
@@ -263,8 +255,8 @@ fn parse_revision_range(args: &[String]) -> Result<Option<RevisionRange>, DiffEr
             break;
         }
         match argument {
-            "-i" | "-t" => {
-                let is_base = argument == "-i";
+            "-r" | "-t" => {
+                let is_base = argument == "-r";
                 let endpoint = if is_base { &mut base } else { &mut tip };
                 if endpoint.is_some() {
                     return Err(DiffError::Invalid("usage: diff".to_owned()));
@@ -276,7 +268,7 @@ fn parse_revision_range(args: &[String]) -> Result<Option<RevisionRange>, DiffEr
                 *endpoint = Some(value.clone());
                 index += 1;
             }
-            "-c" | "--changelist" | "-s" | "--stream" | "-p" | "--from-dpk" => {
+            "-c" | "-s" | "-p" => {
                 return Err(DiffError::Invalid(
                     "range diff cannot be combined with -c, -s, or -p".to_owned(),
                 ));
@@ -290,13 +282,105 @@ fn parse_revision_range(args: &[String]) -> Result<Option<RevisionRange>, DiffEr
     }
 
     let Some(base) = base else {
-        return Err(DiffError::Invalid("-t requires -i".to_owned()));
+        return Err(DiffError::Invalid("-t requires -r".to_owned()));
     };
     Ok(Some(RevisionRange {
         base,
         tip,
         selectors,
     }))
+}
+
+fn parse_stream_selector(args: &[String]) -> Result<Option<(&str, Vec<String>)>, DiffError> {
+    let (options, terminated) = match args.iter().position(|argument| argument == "--") {
+        Some(index) => (&args[..index], &args[index + 1..]),
+        None => (args, &[][..]),
+    };
+    if !options.iter().any(|argument| argument == "-s") {
+        return Ok(None);
+    }
+    let mut stream = None;
+    let mut selectors = Vec::new();
+    let mut options = options.iter();
+    while let Some(argument) = options.next() {
+        if argument == "-s" && stream.is_none() {
+            let name = options
+                .next()
+                .filter(|name| !name.is_empty() && !name.starts_with('-'))
+                .ok_or_else(|| DiffError::Invalid("-s requires a stream name or .".to_owned()))?;
+            stream = Some(name.as_str());
+        } else if argument.starts_with('-') {
+            return Err(DiffError::Invalid(
+                "-s accepts one stream and cannot be combined with -c or -p".to_owned(),
+            ));
+        } else {
+            selectors.push(argument.clone());
+        }
+    }
+    selectors.extend(terminated.iter().cloned());
+    Ok(stream.map(|stream| (stream, selectors)))
+}
+
+fn render_stream_diff(
+    stream: &str,
+    selectors: &[String],
+    requested_root: &Path,
+    projection: DiffProjection,
+) -> Result<Value, DiffError> {
+    let discovered = GitRepository::discover(requested_root)
+        .map_err(|error| DiffError::Failed(error.to_string()))?;
+    if let Some(entry) = crate::dpk_sidequest::review_source(requested_root, stream)
+        .map_err(|error| DiffError::Invalid(error.to_string()))?
+    {
+        let mut records = crate::dpk_sidequest::review_payload(requested_root, &entry)
+            .map_err(|error| DiffError::Invalid(error.to_string()))?;
+        if !selectors.is_empty() {
+            let paths: Vec<_> = records
+                .iter()
+                .filter_map(|row| row["path"].as_str().map(str::to_owned))
+                .collect();
+            let patterns = selectors
+                .iter()
+                .map(|raw| range_selector_pattern(raw, &discovered, requested_root, &paths, &[]))
+                .collect::<Result<Vec<_>, _>>()?;
+            records.retain(|row| {
+                row["path"].as_str().is_none_or(|path| {
+                    patterns
+                        .iter()
+                        .any(|pattern| crate::files::glob_match(pattern, path))
+                })
+            });
+        }
+        let value = Value::Array(records);
+        return Ok(if projection == DiffProjection::Full {
+            value
+        } else {
+            project_dpk_records(&value, projection)
+        });
+    }
+    let home_dir =
+        crate::config::platform_home_dir().map_err(|error| DiffError::Failed(error.to_string()))?;
+    let range =
+        crate::history::stream_range(&discovered, &home_dir, stream).map_err(
+            |error| match error {
+                crate::history::HistoryError::Invalid(message) => DiffError::Invalid(message),
+                error => DiffError::Failed(error.to_string()),
+            },
+        )?;
+    let base = range.base.ok_or_else(|| {
+        DiffError::Invalid(format!(
+            "stream {} has no upstream to compare with; use sd diff for pending changes or sd diff -r <rev> for commits",
+            range.name
+        ))
+    })?;
+    render_commit_pair(
+        &discovered,
+        (base, range.tip),
+        Some(&range.name),
+        selectors,
+        requested_root,
+        projection,
+    )
 }
 
 fn render_worktree_diff(
@@ -315,8 +399,8 @@ fn render_worktree_diff(
         .info()
         .head
         .as_deref()
-        .ok_or_else(|| DiffError::Failed("the repository has no HEAD commit".to_owned()))?;
-    let head = Oid::from_str(head)
+        .map(Oid::from_str)
+        .transpose()
         .map_err(|error| DiffError::Failed(format!("could not read HEAD commit: {error}")))?;
     let pending = read_pending_state(&discovered)?;
     let opened_dir_exists = |relative_dir: &str| {
@@ -431,22 +515,32 @@ fn render_worktree_diff(
         None
     };
 
-    let entries = match scoped_pathspecs.as_deref() {
+    let mut entries = match scoped_pathspecs.as_deref() {
         Some([]) => Vec::new(),
         Some(pathspecs) => discovered
             .diff_commit_to_worktree_scoped(head, pathspecs, true)
             .map_err(|error| DiffError::Failed(error.to_string()))?,
         None => discovered
-            .diff_commit_to_worktree(head)
+            .diff_commit_to_worktree_scoped(head, &[], false)
             .map_err(|error| DiffError::Failed(error.to_string()))?,
     };
+    entries.retain(|entry| {
+        !entry
+            .new_path
+            .as_deref()
+            .is_some_and(crate::git_engine::is_nested_repository_entry)
+    });
     let patches = if selected_cl.is_some() || entries.is_empty() {
         BTreeMap::new()
     } else {
         let repository = discovered.native_repository();
-        let tree = repository
-            .find_commit(head)
-            .and_then(|commit| commit.tree())
+        let tree = head
+            .map(|head| {
+                repository
+                    .find_commit(head)
+                    .and_then(|commit| commit.tree())
+            })
+            .transpose()
             .map_err(|error| DiffError::Failed(format!("could not read HEAD tree: {error}")))?;
         let patch_pathspecs: Option<Vec<&str>> = (!path_filters.is_empty()).then(|| {
             entries
@@ -467,14 +561,14 @@ fn render_worktree_diff(
         });
         match patch_pathspecs.as_deref() {
             Some([]) => BTreeMap::new(),
-            Some(specs) => native_patch_bodies(repository, &tree, Some(specs))?,
-            None => native_patch_bodies(repository, &tree, None)?,
+            Some(specs) => native_patch_bodies(repository, tree.as_ref(), Some(specs))?,
+            None => native_patch_bodies(repository, tree.as_ref(), None)?,
         }
     };
 
     let mut records = vec![json!({
         "kind": "meta",
-        "head": head.to_string(),
+        "head": head.map(|head| head.to_string()),
         "previewKind": "worktree",
         "readOnly": true,
     })];
@@ -609,6 +703,7 @@ enum CommittedDiffMode<'a> {
     Range {
         base: &'a str,
         selectors: &'a [String],
+        stream: Option<&'a str>,
     },
 }
 
@@ -626,16 +721,34 @@ fn render_committed_range(
     let tip = discovered.resolve_commitish(tip_name).map_err(|error| {
         DiffError::Invalid(format!("cannot resolve revision {tip_name}: {error}"))
     })?;
-    let entries = discovered
+    render_commit_pair(
+        &discovered,
+        (base, tip),
+        None,
+        &range.selectors,
+        requested_root,
+        projection,
+    )
+}
+
+fn render_commit_pair(
+    repository: &GitRepository,
+    (base, tip): (Oid, Oid),
+    stream: Option<&str>,
+    requested_selectors: &[String],
+    requested_root: &Path,
+    projection: DiffProjection,
+) -> Result<Value, DiffError> {
+    let entries = repository
         .diff_commits(base, tip)
         .map_err(|error| DiffError::Failed(error.to_string()))?;
-    let base_paths = committed_blob_paths(&discovered, base)?;
-    let tip_paths = committed_blob_paths(&discovered, tip)?;
+    let base_paths = committed_blob_paths(repository, base)?;
+    let tip_paths = committed_blob_paths(repository, tip)?;
     let mut selectors = Vec::new();
-    for selector in &range.selectors {
+    for selector in requested_selectors {
         let pattern = range_selector_pattern(
             selector,
-            &discovered,
+            repository,
             requested_root,
             &base_paths,
             &tip_paths,
@@ -647,12 +760,13 @@ fn render_committed_range(
     let base_name = base.to_string();
     let tip_name = tip.to_string();
     render_committed_entries(
-        &discovered,
+        repository,
         entries,
         &tip_name,
         CommittedDiffMode::Range {
             base: &base_name,
             selectors: &selectors,
+            stream,
         },
         projection,
     )
@@ -764,6 +878,14 @@ fn render_committed_entries(
             "readOnly": true,
         })],
     };
+    if let CommittedDiffMode::Range {
+        stream: Some(stream),
+        ..
+    } = &mode
+    {
+        records[0]["previewKind"] = json!("stream");
+        records[0]["previewStream"] = json!(stream);
+    }
     for (record_index, entry) in entries.iter().enumerate() {
         let path = entry_key(entry);
         let selected = match &mode {
@@ -834,6 +956,7 @@ fn render_selected_pending_file(
     repository: &GitRepository,
     selection: PendingSelection<'_>,
 ) -> Result<Option<Vec<Value>>, DiffError> {
+    let _sample = crate::perf::sample("diff:render-file");
     let PendingSelection {
         pending,
         opened_file,
@@ -1033,12 +1156,10 @@ fn render_pending_path_diff(
     };
     let opened = pending_file(&state, repo_root, &path);
 
-    let head = discovered
-        .info()
-        .head
-        .as_deref()
-        .ok_or_else(|| DiffError::Failed("the repository has no HEAD commit".to_owned()))?;
-    let head_oid = Oid::from_str(head)
+    let head = discovered.info().head.as_deref();
+    let head_oid = head
+        .map(Oid::from_str)
+        .transpose()
         .map_err(|error| DiffError::Failed(format!("could not read HEAD commit: {error}")))?;
     let entries = discovered
         .diff_commit_to_worktree_scoped(head_oid, std::slice::from_ref(&path), true)
@@ -1052,16 +1173,20 @@ fn render_pending_path_diff(
         .ok_or_else(|| DiffError::Invalid(format!("no worktree changes for {path}")))?;
 
     let repository = discovered.native_repository();
-    let tree = repository
-        .find_commit(head_oid)
-        .and_then(|commit| commit.tree())
+    let tree = head_oid
+        .map(|head| {
+            repository
+                .find_commit(head)
+                .and_then(|commit| commit.tree())
+        })
+        .transpose()
         .map_err(|error| DiffError::Failed(format!("could not read HEAD tree: {error}")))?;
     let patch_path = entry
         .new_path
         .as_deref()
         .or(entry.old_path.as_deref())
         .unwrap_or(path.as_str());
-    let patches = native_patch_bodies(repository, &tree, Some(&[patch_path]))?;
+    let patches = native_patch_bodies(repository, tree.as_ref(), Some(&[patch_path]))?;
     let fallback_owner = opened.map_or(DEFAULT_CHANGELIST, |(owner, _)| owner);
     let file_cl = compact_pending_cl(&state, repo_root, &path, fallback_owner, projection);
     let mut file_record = render_file(
@@ -1328,7 +1453,7 @@ fn parse_dpk_path(args: &[String]) -> Result<Option<PathBuf>, DiffError> {
             return Ok(None);
         }
         match args[index].as_str() {
-            "-p" | "--from-dpk" => {
+            "-p" => {
                 if dpk_path.is_some() {
                     return Err(DiffError::Invalid(
                         "diff accepts only one DPK source".to_owned(),
@@ -1343,7 +1468,7 @@ fn parse_dpk_path(args: &[String]) -> Result<Option<PathBuf>, DiffError> {
                     })?;
                 dpk_path = Some(PathBuf::from(path));
             }
-            "-c" | "--changelist" | "-s" | "--stream" | "-i" | "--from" | "-t" | "--to" => {
+            "-c" | "-s" | "-r" | "-t" => {
                 if dpk_path.is_some() {
                     return Err(DiffError::Invalid(
                         "-p cannot be combined with other diff source selectors".to_owned(),
@@ -1415,6 +1540,7 @@ fn render_file(
     changelist: &str,
     projection: DiffProjection,
 ) -> Result<Value, DiffError> {
+    let _sample = crate::perf::sample("diff:render-file");
     let old_path = entry.old_path.as_deref().map(normalize_path);
     let new_path = entry.new_path.as_deref().map(normalize_path);
     let old_bytes = match old_path.as_deref() {
@@ -1592,9 +1718,10 @@ fn render_file_contents(
 
 fn native_patch_bodies(
     repository: &Repository,
-    tree: &git2::Tree<'_>,
+    tree: Option<&git2::Tree<'_>>,
     pathspecs: Option<&[&str]>,
 ) -> Result<BTreeMap<String, RenderedPatch>, DiffError> {
+    let _sample = crate::perf::sample("git:diff-worktree");
     let mut options = DiffOptions::new();
     options
         .include_untracked(true)
@@ -1607,7 +1734,7 @@ fn native_patch_bodies(
         }
     }
     let diff = repository
-        .diff_tree_to_workdir_with_index(Some(tree), Some(&mut options))
+        .diff_tree_to_workdir_with_index(tree, Some(&mut options))
         .map_err(|error| DiffError::Failed(format!("could not render worktree diff: {error}")))?;
     let mut patches = BTreeMap::new();
     diff.print(DiffFormat::Patch, |delta, _, line| {

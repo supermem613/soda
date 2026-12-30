@@ -142,7 +142,7 @@ git pull/push produces false conflicts on append-only files — the eidos
 sd pull               # reconcile inbound: union divergence, fast-forward the workspace
 sd push               # publish the current stream, safely leasing a rewritten published stream
 sd sync               # reconcile and publish the attached default stream in one step
-sd sync -r upstream
+sd sync -R upstream
 ```
 
 `sd pull` and `sd sync` are divergence reconcilers, not the integrate-style
@@ -189,12 +189,13 @@ cd "$(sd sidequest path feature-x | jq -r .data[0].path)"
 # Fold back, refresh-first. Run finish from the ORIGIN worktree.
 cd <origin-repo>
 sd sidequest finish feature-x -n   # preview; also tells you if it is stale
-sd sidequest finish feature-x             # 2-parent local merge commit, then prunes it
-sd sidequest finish feature-x -d "feature-x: ship the parser"  # write a real subject and body
+sd sidequest finish feature-x -d "feature-x: ship the parser"  # one squash commit by default
 ```
 
-Pass `-d` so the merge commit lands with a subject describing the
-change instead of the generated one. A batch finish refuses it.
+New local sidequests rebase on refresh and squash on finish. To keep the
+individual rebased commits, use `sd sidequest finish feature-x -F preserve`
+instead. Check the saved modes with `sd sidequest status feature-x`. Use `-d`
+only for a single squash or merge. A batch uses each saved mode.
 
 Once a sidequest is published, `sd sidequest finish <name>` refuses it. The
 terminal choices are `sd sidequest close <name>` after review or
@@ -224,8 +225,8 @@ instead of treating every remote branch as interchangeable:
 sd pull                                     # bound source/review branch
 sd sync                                     # ordinary bound pull + push
 sd pull main                                # separate exact recorded PR target
-sd conflicts -c                       # if branch divergence is reported
-sd resolve <path> -u                 # or -i / -b
+sd conflicts -l                       # if branch divergence is reported
+sd resolve <path> -u                 # or -i / -r base
 sd continue                                 # only after resolving reported conflicts
 sd push                                     # argumentless push to the bound review binding
 ```
@@ -261,9 +262,9 @@ content conflict produces.) You resolve, then continue; nothing lands half-merge
 
 ```bash
 # After the operation reports a conflicted status:
-sd conflicts -c                       # one record per conflict region
-sd resolve <path> -u                 # or -i | -b
-sd resolve <path> -c <id> -i   # take just one region
+sd conflicts -l                       # one record per conflict region
+sd resolve <path> -u                 # or -i | -r base
+sd resolve <path> -l <id> -i   # take just one region
 sd continue                                 # finalizes once everything is resolved
 ```
 
@@ -412,7 +413,7 @@ Repair is preview-first: use `sd repair -n` to inspect the plan, then run `sd re
 | Publish the current branch | `sd push` |
 | Undo a submitted step | `sd revert <change>` |
 | Isolate a contained task in its own worktree | `sd sidequest start <name>` … `sd sidequest finish <name>` |
-| Resolve a conflict (any operation) | `sd conflicts -c`, `sd resolve <path> -u/-i/-b`, `sd continue` |
+| Resolve a conflict (any operation) | `sd conflicts -l`, `sd resolve <path> -u/-i/-r base`, `sd continue` |
 | Discard a conflicting operation | `sd abort` |
 | Land the finished work | `sd submit -d "<summary>"` |
 

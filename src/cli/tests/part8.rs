@@ -352,11 +352,11 @@ fn preprocess_public_args_preserves_global_config_flag_after_subcommand_or_end_o
     );
     assert_eq!(remaining, args);
 
-    let config_get = ["config", "get", "pack.client", "-g"]
+    let config_get = ["config", "get", "pack.client", "-s"]
         .map(str::to_owned)
         .to_vec();
     let (remaining_get, cli_config_get) =
-        preprocess_public_args_inner(&config_get).required("preprocess config get -g");
+        preprocess_public_args_inner(&config_get).required("preprocess config get -s");
     assert_eq!(cli_config_get, crate::config::CliConfigOverrides::default());
     assert_eq!(remaining_get, config_get);
 }
@@ -461,7 +461,11 @@ fn every_schema_catalog_command_and_sidequest_review_dispatch() {
     );
     assert_eq!(
         parsed["data"][0]["reviewCommands"],
-        serde_json::json!(["sd diff -s review-target", "sd vdiff -s review-target"])
+        serde_json::json!([
+            "sd diff -s review-target",
+            "sd vdiff -s review-target",
+            "sd tdiff -s review-target"
+        ])
     );
 }
 
@@ -539,7 +543,7 @@ fn render_at_global_config_overrides_keys_and_coexists_with_subcommand_origin_fl
             "config".to_owned(),
             "get".to_owned(),
             "user.name".to_owned(),
-            "-g".to_owned(),
+            "-s".to_owned(),
         ],
     );
     assert_eq!(output.exit_code, SUCCESS_EXIT_CODE, "{}", output.stdout);
@@ -564,7 +568,7 @@ fn render_at_global_config_overrides_keys_and_coexists_with_subcommand_origin_fl
             "config".to_owned(),
             "get".to_owned(),
             "pack.client".to_owned(),
-            "-g".to_owned(),
+            "-s".to_owned(),
         ],
     );
     assert_eq!(
@@ -591,7 +595,7 @@ fn render_at_global_config_overrides_keys_and_coexists_with_subcommand_origin_fl
             "config".to_owned(),
             "get".to_owned(),
             "pack.client".to_owned(),
-            "-g".to_owned(),
+            "-s".to_owned(),
         ],
     );
     assert_eq!(after.exit_code, SUCCESS_EXIT_CODE, "{}", after.stdout);
@@ -747,7 +751,7 @@ fn public_flag_error_includes_command_usage_from_schema_catalog() {
         serde_json::from_str(&history_err.stdout).required("parse history flag error");
     assert_eq!(
         history_json["hint"],
-        "Matrix v5: no --name and no multi-character -word public flags. Usage: sd history [-m <count>] [-o] [-a] [-n] [-r <rev|none>] [-l] [-b <remote>/<branch>] [-B] [-f <file|->] [-0] [paths]."
+        "Matrix v5: no --name and no multi-character -word public flags. Usage: sd history [-m <count>] [-u] [-t] [-x] [-r <rev|none>] [-l] [-b <branch>] [-B] [-T <file|->] [-0] [paths]."
     );
     assert_eq!(history_json["schema"], "sd schema history");
 
@@ -767,7 +771,7 @@ fn public_flag_error_includes_command_usage_from_schema_catalog() {
         serde_json::from_str(&subcmd_err.stdout).required("parse subcommand flag error");
     assert_eq!(
         subcmd_json["hint"],
-        "Matrix v5: no --name and no multi-character -word public flags. Usage: sd stream compact [-n] [-d <text>] [-b <rev>] [-t <bytes>]."
+        "Matrix v5: no --name and no multi-character -word public flags. Usage: sd stream compact [-n] [-d <text>] [-r <rev>] [-t <bytes>] [-f]."
     );
     assert_eq!(subcmd_json["schema"], "sd schema stream compact");
 
@@ -780,4 +784,90 @@ fn public_flag_error_includes_command_usage_from_schema_catalog() {
         "Matrix v5: no --name and no multi-character -word public flags."
     );
     assert_eq!(unknown_json["schema"], "sd schema nonexistent");
+}
+
+fn run_config_error(repo_root: &Path, args: &[&str]) -> CliOutput {
+    let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+    run_config_command(&args, repo_root, Instant::now())
+}
+
+fn parse_config_error(output: CliOutput) -> Value {
+    assert_eq!(
+        output.exit_code, INVALID_INPUT_EXIT_CODE,
+        "config command output: {}",
+        output.stdout
+    );
+
+    let mut value: Value =
+        serde_json::from_str(&output.stdout).required("config command output must be JSON");
+    assert!(
+        value["timingMs"].is_number(),
+        "timingMs must be numeric: {value}"
+    );
+    value
+        .as_object_mut()
+        .required("config command output must be an object")
+        .remove("timingMs");
+    value
+}
+
+#[test]
+fn config_get_usage_envelope_matches_typescript() {
+    let repository = TestRepository::new();
+    let repository_root = repository.path.clone();
+    let output = run_config_error(repository_root.as_path(), &["get"]);
+    drop(repository);
+    let actual = parse_config_error(output);
+
+    assert_eq!(
+        actual,
+        json!({
+            "ok": false,
+            "command": "config",
+            "schemaVersion": 2,
+            "error": "Usage: config get <key> [-p|-e] [-s]",
+        }),
+        "config get usage envelope must match TypeScript"
+    );
+}
+
+#[test]
+fn repo_defaults_profile_list_usage_envelope_matches_typescript() {
+    let repository = TestRepository::new();
+    let repository_root = repository.path.clone();
+    let output = run_config_error(repository_root.as_path(), &["repo-defaults", "-p"]);
+    drop(repository);
+    let actual = parse_config_error(output);
+
+    assert_eq!(
+        actual,
+        json!({
+            "ok": false,
+            "command": "config",
+            "schemaVersion": 2,
+            "error": "Usage: config repo-defaults list -p",
+        }),
+        "repo-defaults list usage envelope must match TypeScript"
+    );
+}
+
+#[test]
+fn repo_defaults_scope_envelope_matches_typescript() {
+    let repository = TestRepository::new();
+    let repository_root = repository.path.clone();
+    let output = run_config_error(repository_root.as_path(), &["repo-defaults", "list"]);
+    drop(repository);
+    let actual = parse_config_error(output);
+
+    assert_eq!(
+        actual,
+        json!({
+            "ok": false,
+            "command": "config",
+            "schemaVersion": 2,
+            "error": "soda: repo defaults are stored in profile config.",
+            "hint": "Use -p with `sd config repo-defaults`.",
+        }),
+        "repo-defaults profile-scope envelope must match TypeScript"
+    );
 }

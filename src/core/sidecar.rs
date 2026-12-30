@@ -596,11 +596,16 @@ pub struct LenientRead<T> {
     pub warning: Option<String>,
 }
 
+fn read_state_text(path: &Path) -> io::Result<String> {
+    let _sample = crate::perf::sample("state:read");
+    fs::read_to_string(path)
+}
+
 pub fn read_json_strict<T: DeserializeOwned>(
     path: &Path,
     fallback: T,
 ) -> Result<(T, bool), SidecarError> {
-    let text = match fs::read_to_string(path) {
+    let text = match read_state_text(path) {
         Ok(text) => text,
         Err(source) if source.kind() == io::ErrorKind::NotFound => {
             return Ok((fallback, false));
@@ -633,7 +638,7 @@ pub fn parse_json_value<T: DeserializeOwned>(
 }
 
 pub fn read_json_lenient<T: DeserializeOwned>(path: &Path, fallback: T) -> LenientRead<T> {
-    let text = match fs::read_to_string(path) {
+    let text = match read_state_text(path) {
         Ok(text) => text,
         Err(source) if source.kind() == io::ErrorKind::NotFound => {
             return LenientRead {
@@ -681,6 +686,7 @@ pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), Sid
 }
 
 pub fn write_bytes_atomic(path: &Path, contents: &[u8]) -> Result<(), SidecarError> {
+    let _sample = crate::perf::sample("state:write");
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -1157,7 +1163,20 @@ pub fn read_pending(
     path: &Path,
     fallback: PendingState,
 ) -> Result<(PendingState, bool), SidecarError> {
-    let (mut value, existed) = read_json_strict(path, fallback)?;
+    let (value, existed) = read_json_strict(path, fallback)?;
+    Ok((validated_pending(path, value)?, existed))
+}
+
+/// Parses saved pending state. `path` names the source in errors.
+pub(crate) fn parse_pending(path: &Path, bytes: &[u8]) -> Result<PendingState, SidecarError> {
+    let value = serde_json::from_slice(bytes).map_err(|source| SidecarError::Parse {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    validated_pending(path, value)
+}
+
+fn validated_pending(path: &Path, mut value: PendingState) -> Result<PendingState, SidecarError> {
     validate_version(path, value.version, PENDING_VERSION)?;
     validate_typescript_ownership(path, &value)?;
     if let Some(repo_root) = pending_repo_root(path) {
@@ -1168,11 +1187,11 @@ pub fn read_pending(
             }
         }
     }
-    Ok((value, existed))
+    Ok(value)
 }
 
 pub(crate) fn inspect_legacy_pending_version(path: &Path) -> Result<Option<u32>, SidecarError> {
-    let text = match fs::read_to_string(path) {
+    let text = match read_state_text(path) {
         Ok(text) => text,
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(source) => {
@@ -1211,7 +1230,7 @@ pub(crate) fn inspect_legacy_pending_version(path: &Path) -> Result<Option<u32>,
 }
 
 pub(crate) fn migrate_legacy_pending_for_doctor(path: &Path) -> Result<bool, SidecarError> {
-    let text = match fs::read_to_string(path) {
+    let text = match read_state_text(path) {
         Ok(text) => text,
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(source) => {

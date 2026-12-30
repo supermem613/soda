@@ -24,6 +24,8 @@ use crate::workspace::DEFAULT_CHANGELIST;
 use crate::workspace_init::WorkspaceContext;
 use crate::workspace_paths::WorkspacePaths;
 
+pub(crate) mod rebase;
+
 #[derive(Debug)]
 pub enum MergeError {
     Invalid(String),
@@ -127,6 +129,7 @@ fn ancestry_locked(
     reason: Option<&str>,
     timestamp: &str,
 ) -> Result<Value, MergeError> {
+    let _sample = crate::perf::sample("merge:ancestry");
     let reason = reason
         .map(str::trim)
         .filter(|candidate| !candidate.is_empty());
@@ -169,16 +172,7 @@ fn ancestry_locked(
             "{opened} opened file(s) block merge ancestry"
         )));
     }
-    if !context
-        .repository
-        .worktree_status()
-        .map_err(|error| MergeError::Failed(error.to_string()))?
-        .is_empty()
-    {
-        return Err(MergeError::Failed(
-            "dirty worktree blocks merge ancestry".to_owned(),
-        ));
-    }
+    refuse_worktree_changes(context, None, "merge ancestry")?;
 
     let (remote, branch) = source.split_once('/').ok_or_else(|| {
         MergeError::Invalid(
@@ -518,6 +512,7 @@ pub fn record_sidequest_refresh(input: SidequestRefreshInput<'_>) -> Result<(), 
     conflicts::write_conflict_store(&paths.conflicts_path(&context.worktree), records)
         .map_err(|error| MergeError::Failed(error.to_string()))?;
     let transaction = MergeTransaction {
+        replay: None,
         version: MERGE_TRANSACTION_VERSION,
         id: Uuid::new_v4().to_string(),
         origin: "sidequest-refresh".to_owned(),
@@ -612,11 +607,30 @@ where
     }
 }
 
+fn refuse_worktree_changes(
+    context: &WorkspaceContext,
+    incoming: Option<Oid>,
+    operation: &str,
+) -> Result<(), MergeError> {
+    let changes = context
+        .repository
+        .changes_blocking_update(incoming)
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    if changes.is_empty() {
+        return Ok(());
+    }
+    Err(MergeError::Failed(format!(
+        "dirty worktree blocks {operation}: {}",
+        changes.join(", ")
+    )))
+}
+
 fn start_locked(
     context: &WorkspaceContext,
     source: &str,
     force: bool,
 ) -> Result<Value, MergeError> {
+    let _sample = crate::perf::sample("merge:start");
     let paths = WorkspacePaths::new(context.store.workspace_root());
     let transaction_path = paths.merge_transaction_path(&context.worktree);
     if transaction_path.exists() {
@@ -660,15 +674,7 @@ fn start_locked(
                 "{opened} opened file(s) block named stream merge"
             )));
         }
-        let status = context
-            .repository
-            .worktree_status()
-            .map_err(|error| MergeError::Failed(error.to_string()))?;
-        if !status.is_empty() {
-            return Err(MergeError::Failed(
-                "dirty worktree blocks named stream merge".to_owned(),
-            ));
-        }
+        refuse_worktree_changes(context, None, "named stream merge")?;
     }
 
     let streams = read_streams(&paths)?;
@@ -698,7 +704,14 @@ fn start_locked(
     }
 
     let current_ref = format!("{STREAM_REF_PREFIX}{current}");
-    let source_ref = format!("{STREAM_REF_PREFIX}{source}");
+    let source_ref = if source == DEFAULT_STREAM {
+        let branch = streams.default_branch.as_deref().ok_or_else(|| {
+            MergeError::Failed("the default stream has no recorded local branch".to_owned())
+        })?;
+        format!("refs/heads/{branch}")
+    } else {
+        format!("{STREAM_REF_PREFIX}{source}")
+    };
     let current_target = direct_reference_target(&context.repository, &current_ref, current)?;
     let source_target = direct_reference_target(&context.repository, &source_ref, source)?;
     let head = context
@@ -719,6 +732,10 @@ fn start_locked(
         .map_err(|error| MergeError::Failed(error.to_string()))?
     {
         return Ok(status("ahead", current, source, 0));
+    }
+
+    if !force {
+        refuse_worktree_changes(context, Some(source_target), "named stream merge")?;
     }
 
     let base = context
@@ -745,10 +762,17 @@ fn start_locked(
             .collect(),
         resolution_paths: Vec::new(),
         target_ref: current_ref,
-        source_stream: Some(source.to_owned()),
+        // WHY: Recovery reads a value that starts with `refs/` as a full reference. The default
+        // stream is a branch and has no stream reference.
+        source_stream: Some(if source == DEFAULT_STREAM {
+            source_ref.clone()
+        } else {
+            source.to_owned()
+        }),
         touched_paths: result.touched_paths.clone(),
         created_at: timestamp.clone(),
         sidequest_name: None,
+        replay: None,
     };
 
     let cache = resolution_cache::read_workspace_resolution_cache(&paths)
@@ -863,6 +887,7 @@ fn continue_merge_locked(
     context: &WorkspaceContext,
     expected_transaction_id: Option<&str>,
 ) -> Result<Value, MergeError> {
+    let _sample = crate::perf::sample("merge:continue");
     let paths = WorkspacePaths::new(context.store.workspace_root());
     let transaction_path = paths.merge_transaction_path(&context.worktree);
     let transaction = read_transaction(&transaction_path)?.ok_or_else(|| {
@@ -876,6 +901,9 @@ fn continue_merge_locked(
                 "active merge transaction changed; refresh and retry".to_owned(),
             ));
         }
+    }
+    if transaction.replay.is_some() {
+        return rebase::resume(context, transaction, false);
     }
     let conflict_path = paths.conflicts_path(&context.worktree);
     let (store, existed) = conflicts::read_conflict_store(&conflict_path)
@@ -1087,6 +1115,7 @@ fn abort_merge_locked(
     context: &WorkspaceContext,
     expected_transaction_id: Option<&str>,
 ) -> Result<Value, MergeError> {
+    let _sample = crate::perf::sample("merge:abort");
     let paths = WorkspacePaths::new(context.store.workspace_root());
     let transaction_path = paths.merge_transaction_path(&context.worktree);
     let transaction = read_transaction(&transaction_path)?.ok_or_else(|| {
@@ -1100,6 +1129,9 @@ fn abort_merge_locked(
                 "active merge transaction changed; refresh and retry".to_owned(),
             ));
         }
+    }
+    if transaction.replay.is_some() {
+        return rebase::resume(context, transaction, true);
     }
     let conflict_path = paths.conflicts_path(&context.worktree);
     let (store, existed) = conflicts::read_conflict_store(&conflict_path)
@@ -1155,6 +1187,7 @@ fn clear_state(
 }
 
 fn read_transaction(path: &Path) -> Result<Option<MergeTransaction>, MergeError> {
+    let _sample = crate::perf::sample("state:read");
     read_merge_transaction(path).map_err(MergeError::Failed)
 }
 
@@ -1177,6 +1210,7 @@ fn validate_transaction_state(
     transaction: &MergeTransaction,
     store: &conflicts::CarriedConflictStore,
 ) -> Result<(), MergeError> {
+    let _sample = crate::perf::sample("merge:validate");
     validate_transaction_graph(repository, transaction)?;
     let current = parse_oid(&transaction.current_commit, "merge current commit")?;
     let reference = repository
@@ -1362,6 +1396,7 @@ fn prepare_stream_merge_state(
     target_ref: &str,
     commit: Oid,
 ) -> Result<(PathBuf, StreamsState, StreamsState), MergeError> {
+    let _sample = crate::perf::sample("merge:prepare-state");
     let stream_name = target_ref.strip_prefix(STREAM_REF_PREFIX).ok_or_else(|| {
         MergeError::Failed(format!(
             "stream merge target is not a named stream reference: {target_ref}"
@@ -1387,6 +1422,7 @@ fn advance_stream_merge_head(
     previous_state: &StreamsState,
     streams_state: &StreamsState,
 ) -> Result<(), MergeError> {
+    let _sample = crate::perf::sample("merge:advance-head");
     let attached_to_target = context
         .repository
         .info()
@@ -1483,6 +1519,7 @@ fn apply_cached_resolution(
     entry: &ResolutionCacheEntry,
     triple_hash: &str,
 ) -> Result<(), MergeError> {
+    let _sample = crate::perf::sample("merge:reuse-resolution");
     let key = format!("file:{triple_hash}");
     let bytes = entry
         .decoded_resolution(&key)
@@ -1574,6 +1611,7 @@ pub(crate) fn materialize_write(
     bytes: Option<&[u8]>,
     mode: Option<i32>,
 ) -> Result<(), MergeError> {
+    let _sample = crate::perf::sample("file:write");
     #[cfg(not(unix))]
     let _ = mode;
 
@@ -1765,10 +1803,10 @@ fn parse_mode(args: &[String]) -> Result<MergeMode, MergeError> {
             "usage: merge <stream> [-f] | merge continue | merge abort".to_owned(),
         ));
     }
-    if args == ["continue"] || args == ["--continue"] {
+    if args == ["continue"] {
         return Ok(MergeMode::Continue);
     }
-    if args == ["abort"] || args == ["--abort"] {
+    if args == ["abort"] {
         return Ok(MergeMode::Abort);
     }
     if args.first().map(String::as_str) == Some("ancestry") {
@@ -1814,7 +1852,7 @@ fn parse_mode(args: &[String]) -> Result<MergeMode, MergeError> {
     let mut force = false;
     for arg in args {
         match arg.as_str() {
-            "-f" | "--force" if source.is_some() || !force => force = true,
+            "-f" if source.is_some() || !force => force = true,
             value if !value.starts_with('-') && source.is_none() => source = Some(value.to_owned()),
             _ => {
                 return Err(MergeError::Invalid(

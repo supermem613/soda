@@ -276,18 +276,10 @@ fn resolve_shelf_head_blob(
     ))
 }
 
-pub(super) fn build_shelf_archive(
+fn shelf_metadata(
     context: &WorkspaceContext,
-    state: &PendingState,
-    source_cl: &str,
-) -> Result<ShelfArchive, String> {
-    let changelist = state
-        .changelists
-        .get(source_cl)
-        .ok_or_else(|| format!("changelist '{source_cl}' does not exist"))?;
-    let mut files = changelist.files.iter().collect::<Vec<_>>();
-    files.sort_by(|left, right| left.depot_path.cmp(&right.depot_path));
-
+    description: String,
+) -> Result<ShelfMetadata, String> {
     let user = context
         .repository
         .local_config_value("user.name")
@@ -307,13 +299,29 @@ pub(super) fn build_shelf_archive(
             .as_secs(),
     )
     .map_err(|_| "shelf timestamp exceeds supported range".to_owned())?;
-    let mut metadata = ShelfMetadata::new(
+    Ok(ShelfMetadata::new(
         "soda:0",
         user,
         client,
         datime,
-        vec![changelist.description.clone()],
-    );
+        vec![description],
+    ))
+}
+
+pub(super) fn build_shelf_archive(
+    context: &WorkspaceContext,
+    state: &PendingState,
+    source_cl: &str,
+) -> Result<ShelfArchive, String> {
+    let _sample = crate::perf::sample("shelf:collect-files");
+    let changelist = state
+        .changelists
+        .get(source_cl)
+        .ok_or_else(|| format!("changelist '{source_cl}' does not exist"))?;
+    let mut files = changelist.files.iter().collect::<Vec<_>>();
+    files.sort_by(|left, right| left.depot_path.cmp(&right.depot_path));
+
+    let mut metadata = shelf_metadata(context, changelist.description.clone())?;
     if let Some(block) = changelist
         .blocks
         .as_deref()
@@ -518,6 +526,114 @@ pub(super) fn build_shelf_archive(
     Ok(ShelfArchive::new(metadata, records))
 }
 
+fn guarded_shelf_error(error: crate::locks::GuardedError<CliCommandError>) -> CliCommandError {
+    match error {
+        crate::locks::GuardedError::Operation(command_error) => command_error,
+        crate::locks::GuardedError::Acquire(lock_error)
+        | crate::locks::GuardedError::Compromised(lock_error) => {
+            CliCommandError::Failed(lock_error.to_string())
+        }
+        crate::locks::GuardedError::Release(release_error) => {
+            CliCommandError::Failed(release_error.to_string())
+        }
+    }
+}
+
+fn publish_shelf(
+    paths: &WorkspacePaths,
+    source_cl: &str,
+    timestamp: &str,
+    archive: &ShelfArchive,
+) -> Result<String, CliCommandError> {
+    let manifest = shelf_manifest::read_manifest(paths)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let shelf_id = shelf::mint_shelf_id(|candidate| {
+        manifest.shelves.contains_key(candidate) || paths.shelf_archive_path(candidate).exists()
+    });
+    shelf::write_shelf_archive(paths, &shelf_id, archive)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    shelf_manifest::upsert_manifest_entry(
+        paths,
+        ShelfManifestEntry {
+            id: shelf_id.clone(),
+            source_cl: source_cl.to_owned(),
+            name: source_cl.to_owned(),
+            timestamp: timestamp.to_owned(),
+            extra: BTreeMap::new(),
+        },
+    )
+    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    Ok(shelf_id)
+}
+
+/// Turns work that undo or redo set aside into a shelf. It changes no file in the worktree, so
+/// `sd shelf restore` stays the only place that merges the work and handles conflicts.
+pub(super) fn run_recovery_shelve(
+    args: &[String],
+    repo_root: &Path,
+) -> Result<Value, CliCommandError> {
+    let [event_id] = args else {
+        return Err(CliCommandError::Invalid(
+            "usage: recovery shelve <event-id>".to_owned(),
+        ));
+    };
+    let context = workspace_context_with_repository_and_barrier(repo_root, None)?;
+    let timestamp = timestamp_now()?;
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let failed = |error: String| CliCommandError::Failed(error);
+    let history = read_history(context.store.undo_history_path())
+        .map_err(|error| failed(error.to_string()))?;
+    let entry = history
+        .stashes
+        .unwrap_or_default()
+        .into_iter()
+        .find(|entry| entry.event_id == *event_id)
+        .ok_or_else(|| {
+            failed(format!(
+                "no work is set aside for event '{event_id}'. Run 'sd recovery scan' to list it"
+            ))
+        })?;
+    let files =
+        crate::ops::set_aside::changed_files(&context.repository, &entry).map_err(failed)?;
+    if files.is_empty() {
+        return Err(failed(format!(
+            "the work that was set aside for event '{event_id}' has no file changes"
+        )));
+    }
+    let description = format!("Work that {} {event_id} set aside.", entry.command);
+    let archive = ShelfArchive::new(
+        shelf_metadata(&context, description).map_err(failed)?,
+        files,
+    );
+    let source_cl = "set-aside";
+    let resource = crate::locks::LockResource::repo_shelves(context.store.workspace_root());
+    let shelf_id =
+        crate::locks::run_guarded_resource(&resource, crate::locks::LockOptions::default(), || {
+            publish_shelf(&paths, source_cl, &timestamp, &archive)
+        })
+        .map_err(guarded_shelf_error)?;
+    // INVARIANT: The shelf was written and read back before the only other copy goes away.
+    crate::undo::remove_set_aside(
+        context.store.undo_history_path(),
+        context.store.undo_lock_path(),
+        context.store.undo_snapshot_root(),
+        event_id,
+    )
+    .map_err(|error| {
+        failed(format!(
+            "shelf {shelf_id} was saved, but the set-aside entry stays: {error}"
+        ))
+    })?;
+    Ok(json!([{
+        "action": "shelved",
+        "id": shelf_id,
+        "sourceCl": source_cl,
+        "eventId": event_id,
+        "fileCount": archive.files.len(),
+        "restoreCommand": format!("sd shelf restore {shelf_id}"),
+    }]))
+}
+
 #[cfg(test)]
 pub(super) fn run_shelf_save_with_lock_options(
     args: &[String],
@@ -590,25 +706,7 @@ fn run_shelf_save_with_lock_options_and_repository(
                     "changelist '{source_cl}' has no opened files"
                 )));
             }
-            let manifest = shelf_manifest::read_manifest(&paths)
-                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-            let shelf_id = shelf::mint_shelf_id(|candidate| {
-                manifest.shelves.contains_key(candidate)
-                    || paths.shelf_archive_path(candidate).exists()
-            });
-            shelf::write_shelf_archive(&paths, &shelf_id, &archive)
-                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-            shelf_manifest::upsert_manifest_entry(
-                &paths,
-                ShelfManifestEntry {
-                    id: shelf_id.clone(),
-                    source_cl: source_cl.clone(),
-                    name: source_cl.clone(),
-                    timestamp: timestamp.clone(),
-                    extra: BTreeMap::new(),
-                },
-            )
-            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            let shelf_id = publish_shelf(&paths, &source_cl, &timestamp, &archive)?;
             if reconciled_auto_discovered && source_cl == DEFAULT_CHANGELIST {
                 // WHY: Persist reconciled `default` entries after archive/manifest writes so `revert_shelved_files` sees matching targets without mutating `pending.json` on DPK failure.
                 context
@@ -619,16 +717,7 @@ fn run_shelf_save_with_lock_options_and_repository(
             Ok((source_cl, inferred, shelf_id, archive))
         },
     )
-    .map_err(|error| match error {
-        crate::locks::GuardedError::Operation(command_error) => command_error,
-        crate::locks::GuardedError::Acquire(lock_error)
-        | crate::locks::GuardedError::Compromised(lock_error) => {
-            CliCommandError::Failed(lock_error.to_string())
-        }
-        crate::locks::GuardedError::Release(release_error) => {
-            CliCommandError::Failed(release_error.to_string())
-        }
-    })?;
+    .map_err(guarded_shelf_error)?;
     let (source_cl, inferred, shelf_id, archive) = publication;
 
     let targets = context
@@ -672,6 +761,7 @@ pub(super) fn verify_shelf_cleanup(
     archive: &ShelfArchive,
     reverted: &[workspace_ops::RevertResult],
 ) -> Result<(), String> {
+    let _sample = crate::perf::sample("shelf:verify");
     let state = context
         .store
         .read("shelf-cleanup-verification")

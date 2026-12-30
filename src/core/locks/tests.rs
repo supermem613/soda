@@ -532,3 +532,26 @@ fn dead_soda_sidecar_without_file_identity_fails_closed() {
 
     fs::remove_dir_all(root).required("cleanup");
 }
+
+/// Windows gives two quick writes the same time stamp, so one round can pass by luck.
+#[test]
+fn release_detects_an_owner_file_replaced_with_the_same_length() {
+    let root = test_root("same-length-owner");
+    let missed = (0..200)
+        .filter(|_| {
+            let result = run_guarded_with_guard(&root, fast_options(), |guard| {
+                let token = guard.owner_token();
+                let original = serde_json::to_string_pretty(guard.owner_record()).required("owner");
+                let on_disk = fs::metadata(guard.owner_metadata_path()).required("owner size");
+                let forged = original.replace(token, &"0".repeat(token.len()));
+                assert_ne!(forged, original);
+                assert_eq!(forged.len() as u64, on_disk.len());
+                fs::write(guard.owner_metadata_path(), forged).required("replace owner");
+                Ok::<_, &str>(())
+            });
+            !matches!(result, Err(GuardedError::Compromised(_)))
+        })
+        .count();
+    assert_eq!(missed, 0, "missed replacements in 200 rounds");
+    fs::remove_dir_all(root).required("cleanup");
+}

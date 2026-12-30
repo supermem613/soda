@@ -6,6 +6,7 @@ use soda_ui_contract::{
 };
 
 use crate::review_export::{ReviewAnchor, ReviewTaskStatus};
+use crate::review_native_session::SourceIdentity;
 use crate::review_tdiff::sanitize_terminal_text;
 use crate::review_tdiff_interactive::app::{
     project_offline_notes, source_picker_item, PendingConfirmAction, SourcePickerItem, TdiffApp,
@@ -18,24 +19,27 @@ impl TdiffApp {
             self.set_error("soda: captured input has no history sources.");
             return;
         }
-        let _ = self.session.refresh_history_catalogue();
+        if let Err(error) = self.session.refresh_history_catalogue() {
+            self.set_error(error.to_string());
+            return;
+        }
         let snapshot = self.session.snapshot();
         if !snapshot.history_selector && snapshot.sources.is_empty() {
             self.set_error("soda: no history sources available for this view.");
             return;
         }
         let mut items = vec![SourcePickerItem {
-            oid: None,
+            identity: SourceIdentity::WorkingSet,
             label: "Working Set (pending changes)".to_owned(),
             detail: "live".to_owned(),
         }];
         let mut selected = 0;
         for source in &snapshot.sources {
-            let is_active = snapshot.bound_history_oid.as_deref() == Some(source.id.as_str());
-            if is_active {
+            let item = source_picker_item(source);
+            if snapshot.source_identity == item.identity {
                 selected = items.len();
             }
-            items.push(source_picker_item(source));
+            items.push(item);
         }
         self.modal = Some(TdiffModal::SourcePicker { items, selected });
         self.dirty = true;
@@ -509,9 +513,17 @@ impl TdiffApp {
                 }
                 KeyCode::Enter => {
                     if let Some(choice) = items.get(selected) {
-                        let outcome = match choice.oid.as_deref() {
-                            Some(oid) => self.session.select_history_source(oid),
-                            None => self.session.restore_history_working_set(),
+                        let outcome = match &choice.identity {
+                            SourceIdentity::Sidequest { name } => {
+                                self.session.select_sidequest_source(name)
+                            }
+                            SourceIdentity::History { oid } => {
+                                self.session.select_history_source(oid)
+                            }
+                            SourceIdentity::WorkingSet => {
+                                self.session.restore_history_working_set()
+                            }
+                            SourceIdentity::Unspecified => return,
                         };
                         match outcome {
                             Ok(()) => {
@@ -958,7 +970,7 @@ impl TdiffApp {
                         preview_scroll,
                     });
                 }
-                KeyCode::Char('1' | '2' | '3' | '4' | '5') => {
+                KeyCode::Char('1'..='5') => {
                     let pick = match key.code {
                         KeyCode::Char('1') => NativeStagedPick::Ours,
                         KeyCode::Char('2') => NativeStagedPick::Theirs,

@@ -768,7 +768,7 @@ fn unassigned_crlf_chunks_return_to_default_pending_files() {
         "assign named CRLF chunk",
     );
     require_ok(
-        &repo.run_sd(&["chunk", "-d", "tracked.txt:2-2"]),
+        &repo.run_sd(&["chunk", "-u", "tracked.txt:2-2"]),
         "return CRLF chunk to default",
     );
     let opened = repo.run_sd(&["opened"]);
@@ -874,7 +874,7 @@ fn unassigning_one_crlf_chunk_keeps_the_other_named_chunk_submittable() {
         );
     }
     require_ok(
-        &repo.run_sd(&["chunk", "-d", "tracked.txt:2-2"]),
+        &repo.run_sd(&["chunk", "-u", "tracked.txt:2-2"]),
         "return one chunk to default",
     );
     require_ok(

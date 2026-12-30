@@ -46,7 +46,7 @@ pub(crate) const ACTION_LINE_CONTROL: usize = 16;
 pub(crate) const CLOSE_REVIEW_COMMAND: usize = 45;
 pub(crate) const REVIEW_TEXT_CONTROL: usize = 48;
 
-struct DoubleBuffer {
+pub(crate) struct DoubleBuffer {
     target: HDC,
     mem_dc: HDC,
     bitmap: HBITMAP,
@@ -57,7 +57,7 @@ struct DoubleBuffer {
 
 impl DoubleBuffer {
     /// SAFETY: `target` must be a valid GDI device context for the duration of the returned guard.
-    unsafe fn new(target: HDC, width: i32, height: i32) -> Option<Self> {
+    pub(crate) unsafe fn new(target: HDC, width: i32, height: i32) -> Option<Self> {
         let mem_dc = unsafe { CreateCompatibleDC(Some(target)) };
         if mem_dc.is_invalid() {
             return None;
@@ -83,11 +83,11 @@ impl DoubleBuffer {
         })
     }
 
-    fn dc(&self) -> HDC {
+    pub(crate) fn dc(&self) -> HDC {
         self.mem_dc
     }
 
-    fn blit(&self) {
+    pub(crate) fn blit(&self) {
         // SAFETY: `target` and `mem_dc` are valid compatible DCs owned by this guard.
         unsafe {
             let _ = BitBlt(

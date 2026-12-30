@@ -14,18 +14,18 @@ on Windows), and optional PR-target bindings.
 
 | Verb | Purpose |
 | --- | --- |
-| `sd sidequest start <name> [-r <dir>] [-o <id>] [-e <stream>] [-s <mode>] [-z <paths...>] [-m <k=v>...]` | Create an isolated sidequest worktree (local or PR-backed with `-e`) |
+| `sd sidequest start <name> [-l <dir>] [-O <id>] [-e <stream>] [-s <mode>] [-w <path>...] [-p <k=v>...]` | Create an isolated sidequest worktree (local or PR-backed with `-e`) |
 | `sd sidequest list` | List active, published, orphaned, and recorded sidequests |
 | `sd sidequest path <name>` | Print the worktree path for `<name>` |
 | `sd sidequest status <name>` | Show detailed lifecycle, binding, and staleness state for `<name>` |
 | `sd sidequest refresh [name]` | Absorb origin changes into the sidequest before finish |
-| `sd sidequest finish [name] [-n] [-f] [-a] [-o <id>] [-d "<desc>"]` | Fold refreshed local sidequest(s) back into origin |
+| `sd sidequest finish [name] [-n] [-f] [-F <mode>] [-a] [-O <id>] [-d "<desc>"]` | Finish local work. New rebase sidequests squash by default. `-F preserve` keeps individual commits. |
 | `sd sidequest close <name>` | Close a published sidequest cleanly after remote merge |
 | `sd sidequest abandon <name> [-f]` | Discard a sidequest (`-f` drops uncommitted work) |
 | `sd sidequest reclaim [name]` | Reclaim orphaned sidequest directories after inside-sidequest finish |
 | `sd sidequest review <name>` | Inspect review/PR diff and binding state for a sidequest |
 | `sd sidequest inspect <mergeCommit\|name>` | Inspect finish receipt metadata for a finished sidequest |
-| `sd sidequest history` | List recently finished sidequests from merge commit trailers |
+| `sd sidequest history` | List finished sidequests and their receipts |
 | `sd sidequest diagnose <name>` | Inspect sidequest health before recovery |
 | `sd sidequest recover <name> -t <rev>` | Reset a broken sidequest stream and worktree to a known-good tip |
 | `sd sidequest metadata <name> [-p <k=v>] [-u <key>] [-x] [-i <k=v>]` | Read or CAS-update opaque string metadata pairs |

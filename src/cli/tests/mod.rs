@@ -1,6 +1,5 @@
 use super::*;
 use crate::{render, render_at};
-mod config_error_envelope_contract_tests;
 
 use super::{
     attach_lifecycle_hook, classify, is_public_dispatch_command, map_submit_lock_error,
@@ -20,11 +19,8 @@ use crate::sidecar::{
 };
 use crate::test_support::{Required, RequiredErr};
 use crate::undo::{
-    read_history, read_snapshot_manifest, write_history, write_history_restore_journal,
-    write_redo_retention_journal, HistoryDirection, HistoryRestoreJournal,
-    HistoryRestoreJournalPhase, RedoRetentionJournal, RedoRetentionJournalPhase, UndoHistory,
-    UndoOperation, UndoSnapshotRef, UndoStatus, HISTORY_RESTORE_JOURNAL_VERSION,
-    REDO_RETENTION_JOURNAL_VERSION, UNDO_VERSION,
+    read_history, read_snapshot_manifest, write_history, UndoHistory, UndoOperation,
+    UndoSnapshotRef, UndoStatus, UNDO_VERSION,
 };
 use crate::workspace::{default_pending_state, DEFAULT_CHANGELIST};
 use crate::workspace_init::cli_workspace;
@@ -689,7 +685,7 @@ fn submit_lock_failure_preserves_commit_id() {
 
 #[test]
 fn help_exceptions_render_text_and_succeed() {
-    let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened add/edit/delete files\n  submit [-c <changelist>] [-d <description>]\n                                         Submit opened add/edit files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  resolve <file> -u|-i|-b               Resolve one native index conflict\n  merge <stream> [-f]                   Merge a local named stream\n  merge continue                        Finalize a resolved stream merge\n          merge abort                           Abort and restore a stream merge\n  describe <cl>                         Read native commit summary\n  diff [-p <file.dpk>]                 Read the native worktree or DPK diff\n  pack [<changelist>] [-o <file.dpk>]    Write a portable DPK archive\n  apply <file.dpk> [-f] [-c <cl>] [-n]    Apply a DPK archive\n  materialize <path> [-c <cl>]            Read base and post images\n  filelog <path>                        Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  label <name>                          Create, annotate, or delete a label\n  labels [pattern]                      Read native git tag names matching pattern\n  opened [-c <changelist>] [-a]         Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
+    let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened add/edit/delete files\n  submit [-c <changelist>] [-d <description>]\n                                         Submit opened add/edit files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -u <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  resolve <file> -u|-i|-r base          Resolve one native index conflict\n  merge <stream> [-f]                   Merge a local named stream\n  merge continue                        Finalize a resolved stream merge\n          merge abort                           Abort and restore a stream merge\n  describe <cl>                         Read native commit summary\n  diff [-p <file.dpk>]                 Read the native worktree or DPK diff\n  pack [<changelist>] [-o <file.dpk>]    Write a portable DPK archive\n  apply <file.dpk> [-f] [-c <cl>] [-n]    Apply a DPK archive\n  materialize <path> [-c <cl>]            Read base and post images\n  filelog <path>                        Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  label <name>                          Create, annotate, or delete a label\n  labels [pattern]                      Read native git tag names matching pattern\n  opened [-c <changelist>] [-a]         Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
     let expected = expected.replace("sd v0.1.0", &format!("sd v{}", super::VERSION));
     let expected = expected.replace(
         "Submit opened add/edit files\n  assign -c",
@@ -741,7 +737,7 @@ fn help_exceptions_render_text_and_succeed() {
 
 #[test]
 fn sidequest_command_requires_a_verb() {
-    let output = render(["sidequest"]);
+    let output = render_at(std::env::temp_dir(), ["sidequest"]);
     assert_eq!(output.exit_code, INVALID_INPUT_EXIT_CODE);
     assert!(output.stdout.contains("missing sidequest verb"));
 }
@@ -988,7 +984,7 @@ fn shelf_save_list_show_delete_command_lifecycle() {
                 "shelf",
                 "restore",
                 shelf_id.as_str(),
-                "-k",
+                "-p",
                 "-c",
                 "restored",
             ],
@@ -1096,7 +1092,7 @@ fn shelf_save_list_show_delete_command_lifecycle() {
     );
     let forced_refusal = render_at(
         force_root,
-        ["shelf", "restore", force_id.as_str(), "-f", "-k"],
+        ["shelf", "restore", force_id.as_str(), "-f", "-p"],
     );
     assert_failed(&forced_refusal, "shelf");
     assert_eq!(

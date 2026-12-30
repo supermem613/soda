@@ -81,7 +81,7 @@ fn first_initialization_creates_identity_metadata_and_layout() {
     let timestamp = "2026-01-02T03:04:05.000Z";
     let metadata = initialize(repository.path(), timestamp).required("initialize workspace");
 
-    assert_eq!(metadata.version, 1);
+    assert_eq!(metadata.version, 2);
     assert_eq!(metadata.repo_path, repository.path().to_string_lossy());
     assert_eq!(
         metadata.origin_url,
@@ -511,4 +511,18 @@ fn sidequest_identity_repair_uses_canonical_global_registry_lock() {
         ))
     ));
     held.release().required("release canonical registry lock");
+}
+
+#[test]
+fn last_used_updates_once_per_day() {
+    let start = 1_798_220_210_662_u64;
+    let day = 24 * 60 * 60 * 1_000;
+    let stale = |now: u64| super::last_used_is_stale(&start.to_string(), &now.to_string());
+    assert!(!stale(start + 1_000));
+    assert!(!stale(start + day - 1));
+    assert!(stale(start + day));
+    assert!(super::last_used_is_stale(
+        "2026-01-02T03:04:05.000Z",
+        "2026-01-02T03:04:06.000Z"
+    ));
 }

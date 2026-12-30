@@ -164,8 +164,8 @@ recorded review binding but not arbitrary remote selection:
 sd pull                                     # bound source/review branch
 sd sync                                     # ordinary bound pull + push
 sd pull main                                # separate exact recorded PR target
-sd conflicts -c                       # if branch divergence is reported
-sd resolve <path> -u                 # or -i / -b
+sd conflicts -l                       # if branch divergence is reported
+sd resolve <path> -u                 # or -i / -r base
 sd continue                                 # only after resolving reported conflicts
 sd push                                     # argumentless push to the bound review binding
 ```
@@ -249,7 +249,7 @@ credential layer.
 ## Sidequest ownership and liveness
 
 Shipped behavior: each sidequest records an **`owner`** — a short id supplied at
-`sd sidequest start -o <id>`. A driver can use it to group sidequests by
+`sd sidequest start -O <id>`. A driver can use it to group sidequests by
 worker, attempt, or run. soda stores and reports it; it never interprets it. This
 is written **once** at start (the registry is already written then), so it adds
 **no per-command writes**.
@@ -258,20 +258,16 @@ Liveness is **derived on read, never stored and never heartbeated** (a heartbeat
 would mean periodic writes, against soda's cheap-common-path design). `sd sidequest
 list` projects a `lastActivity` from state soda already holds:
 
-- **Primary — the sidequest stream tip's committer time.** Durable (a git commit,
+- **The sidequest stream tip's committer time.** Durable (a git commit,
   never rotates), and already resolved for `originAhead`. Answers "when did this
   line last make committed progress."
-- **Optional enrichment — the latest journal event `ts` for the sidequest.** The
-  journal already tags every command with `worktree` / `sidequest` + `ts`, so this
-  is free, but it is a **bounded best-effort ring**: an idle sidequest's last event
-  can be evicted, so treat it as a hint and fall back to the tip time.
 
 **Reclamation is the driver's decision, not a soda timeout.** A clock cannot tell
 a slow-but-alive worker (a long test run, a paused step) from a dead one, and
 `abandon` *discards* a line — so auto-firing it on a timer risks throwing away
 live work. The process runner, human operator, or external supervisor has the
 definitive signal; it calls the existing `abandon` / `finish` to reclaim,
-optionally scoped by `-o`. soda supplies the facts (`owner`, derived
+optionally scoped by `-O`. soda supplies the facts (`owner`, derived
 `lastActivity`); the driver owns the trigger.
 
 ---
@@ -312,17 +308,17 @@ cd "$(sd sidequest path feat-parser | jq -r .data[0].path)"
 cd <origin-repo>
 sd sidequest finish feat-parser -n   # preview + staleness
 sd sidequest refresh feat-parser            # if origin moved; resolve inside if conflicted
-sd sidequest finish feat-parser             # 2-parent local merge, prunes the sidequest
+sd sidequest finish feat-parser             # one local commit by default, then prune
 # ...repeat for feat-cli, feat-errors...
 
 # Integrator publishes the converged base once.
 sd sync                                      # pull-union + CAS fast-forward push
 ```
 
-Each fold in a multi-agent flow carries its own authored description. A single
-`-d` is accepted for one sidequest finish, but a batch finish refuses
-a single shared description because one authored description cannot describe
-several independent folds.
+New local sidequests rebase on refresh and squash on finish. To keep a worker's
+individual rebased commits, use `sd sidequest finish feat-parser -F preserve`
+instead. `-d` sets a message for one squash or merge. Batch finish accepts
+neither option and uses each sidequest's saved mode.
 
 Nobody typed `git worktree`, `git merge`, `git rebase`, or `git push`.
 
@@ -345,10 +341,10 @@ Nobody typed `git worktree`, `git merge`, `git rebase`, or `git push`.
   Under a very busy swarm, a caller can see bounded-retry failure instead of FIFO
   queueing. That is a driver backoff concern, not a repo-corruption risk.
 - ✅ **Shipped — sidequest owner:** a sidequest **`owner`** field is stored once at
-  `start -o` and surfaced in `sd sidequest list` / `abandon -o`; soda
+  `start -O` and surfaced in `sd sidequest list` / `abandon -O`; soda
   never interprets it.
 - ✅ **Shipped — derived liveness:** `sd sidequest list` derives `lastActivity` on
-  read (stream tip time, journal-enriched); there is no heartbeat, timer, or
+  read (stream tip time); there is no heartbeat, timer, or
   expiry in soda, and reclamation remains driver-owned. See
   [Sidequest ownership and liveness](#sidequest-ownership-and-liveness).
 - ✅ **Decided — no roles in soda:** capability enforcement lives *outside* soda —
@@ -367,13 +363,12 @@ Nobody typed `git worktree`, `git merge`, `git rebase`, or `git push`.
 The multi-agent version-control layer is ready with the shipped sidequest
 ownership and liveness behavior:
 
-1. **Sidequest `owner`.** `sd sidequest start -o <id>` stores it once on the
+1. **Sidequest `owner`.** `sd sidequest start -O <id>` stores it once on the
    sidequest entry and reports it from `sd sidequest list`; soda stores and reports
    the id but never interprets it.
 2. **Derived `lastActivity` in `sd sidequest list`.** A read-time projection from
-   the sidequest stream tip's committer time, optionally enriched by the latest
-   journal event `ts`. No new stored state, no heartbeat.
-3. **`-o` scope on `sd sidequest list` / `abandon`.** So a driver can
+   the sidequest stream tip's committer time. No new stored state, no heartbeat.
+3. **`-O` scope on `sd sidequest list` / `abandon`.** So a driver can
    find and bulk-reclaim a dead agent's lines without introducing any soda timer
    or auto-expiry.
 

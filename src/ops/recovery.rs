@@ -38,7 +38,7 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RecoveryError> {
         "scan" => {
             if args.len() > 1 {
                 return Err(RecoveryError::Invalid(
-                    "usage: recovery [scan|export|import|fix]".to_owned(),
+                    "usage: recovery [scan|export|import|fix|shelve]".to_owned(),
                 ));
             }
             scan(repo_root)
@@ -58,7 +58,7 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RecoveryError> {
             fix(repo_root)
         }
         unknown => Err(RecoveryError::Invalid(format!(
-            "soda: unknown recovery operation \"{unknown}\". Use one of: export, import, scan, fix."
+            "soda: unknown recovery operation \"{unknown}\". Use one of: export, import, scan, fix, shelve."
         ))),
     }
 }
@@ -78,6 +78,7 @@ fn parse_path(args: &[String], flag: &str, operation: &str) -> Result<PathBuf, R
 }
 
 fn scan(repo_root: &Path) -> Result<Value, RecoveryError> {
+    let _sample = crate::perf::sample("recovery:scan");
     let (repository, paths, worktree, _) = workspace_context(repo_root)?;
     let worktree_names = list_worktree_names(&paths)?;
 
@@ -91,14 +92,29 @@ fn scan(repo_root: &Path) -> Result<Value, RecoveryError> {
     let stale_checkouts = read_stale_checkouts(&paths, &worktree_names)?;
     let lock_compromises = read_lock_compromises(&paths)?;
     let unsubmits = read_unsubmits(&paths, &worktree_names)?;
+    let restores = crate::undo::read_restore_record(&paths.journal_undo_history_path())
+        .map_err(|error| RecoveryError::Failed(format!("soda: {error}")))?
+        .map(|record| {
+            json!({
+                "kind": "restore",
+                "eventId": record.operation.event_id,
+                "worktree": record.operation.worktree,
+                "recoveryCommand": record.command(),
+            })
+        })
+        .into_iter()
+        .collect::<Vec<_>>();
+    let set_aside = crate::ops::set_aside::list(&repository, &paths)
+        .map_err(|error| RecoveryError::Failed(format!("soda: {error}")))?;
     let count = sidequests.len()
         + shelves.len()
         + carry_journals.len()
         + stale_checkouts.len()
         + lock_compromises.len()
-        + unsubmits.len();
+        + unsubmits.len()
+        + restores.len()
+        + set_aside.len();
 
-    let _ = repository;
     let _ = worktree;
     Ok(json!({
         "sidequests": sidequests,
@@ -107,6 +123,8 @@ fn scan(repo_root: &Path) -> Result<Value, RecoveryError> {
         "staleCheckouts": stale_checkouts,
         "lockCompromises": lock_compromises,
         "unsubmits": unsubmits,
+        "restores": restores,
+        "setAside": set_aside,
         "count": count,
     }))
 }
@@ -423,6 +441,7 @@ fn continue_record(
 }
 
 fn export_state(repo_root: &Path, output: &Path) -> Result<Value, RecoveryError> {
+    let _sample = crate::perf::sample("recovery:export");
     let (repository, paths, worktree, worktree_root) = workspace_context(repo_root)?;
     let workspace_root = paths.root().to_path_buf();
     let main_repo_root = workspace_root.parent().ok_or_else(|| {
@@ -566,6 +585,7 @@ fn pending_worktree_files(
 }
 
 fn write_archive(output: &Path, entries: &[(String, Vec<u8>, bool)]) -> Result<(), RecoveryError> {
+    let _sample = crate::perf::sample("archive:write");
     let file = File::create(output).map_err(|error| failed_write(output, error))?;
     let mut archive = ZipWriter::new(file);
     for (name, data, compress) in entries {
@@ -858,6 +878,7 @@ enum PlannedImportWrite {
 }
 
 fn import_state(repo_root: &Path, input: &Path) -> Result<Value, RecoveryError> {
+    let _sample = crate::perf::sample("archive:read");
     if !input.is_file() {
         return Err(RecoveryError::Invalid(format!(
             "soda: recovery import archive {} does not exist.",
@@ -954,10 +975,17 @@ fn import_state(repo_root: &Path, input: &Path) -> Result<Value, RecoveryError> 
                     continue;
                 }
             }
-            planned_writes.push(PlannedImportWrite::RawFile {
-                destination,
-                data: data.clone(),
-            });
+            let data = if destination == paths.meta_path() {
+                // The archive has no undo data, so the format of this repository stays.
+                let mut metadata: Value = serde_json::from_slice(data)
+                    .map_err(|error| RecoveryError::Failed(format!("soda: {error}")))?;
+                metadata["version"] = crate::workspace_init::META_VERSION.into();
+                serde_json::to_vec_pretty(&metadata)
+                    .map_err(|error| RecoveryError::Failed(format!("soda: {error}")))?
+            } else {
+                data.clone()
+            };
+            planned_writes.push(PlannedImportWrite::RawFile { destination, data });
             workspace_files += 1;
         } else if let Some(relative) = name.strip_prefix("worktree/") {
             let relative = safe_archive_path(relative)?;
@@ -1302,7 +1330,7 @@ mod tests {
         match error {
             RecoveryError::Invalid(message) => {
                 assert!(message.contains("unknown recovery operation"));
-                assert!(message.contains("Use one of: export, import, scan, fix."));
+                assert!(message.contains("Use one of: export, import, scan, fix, shelve."));
             }
             RecoveryError::Failed(message) => panic!("wrong recovery error: {message}"),
         }

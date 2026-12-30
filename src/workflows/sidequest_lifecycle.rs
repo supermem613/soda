@@ -345,6 +345,13 @@ enum VerifiedOrphan {
     Worktree(GitRepository),
 }
 
+pub(crate) fn is_finish_husk(entry: &SidequestEntry, path: &Path) -> bool {
+    matches!(
+        verify_orphan_directory(entry, path),
+        Ok(VerifiedOrphan::FinishHusk(_))
+    )
+}
+
 fn verify_orphan_directory(entry: &SidequestEntry, path: &Path) -> Result<VerifiedOrphan, String> {
     let read_dir = fs::read_dir(path).map_err(|error| {
         format!(
@@ -493,12 +500,17 @@ fn remove_orphan_registry_entry(
     expected: &SidequestEntry,
 ) -> Result<(), SidequestLifecycleError> {
     mutate_global_sidequests(home_dir, |registry| {
-        if registry
+        if let Some(current) = registry
             .sidequests
-            .get(&expected.name)
-            .is_some_and(|current| current.same_instance(expected) && current.state == "orphaned")
+            .get_mut(&expected.name)
+            .filter(|current| current.same_instance(expected) && current.state == "orphaned")
         {
-            registry.sidequests.remove(&expected.name);
+            if let Some(receipt) = &mut current.landing {
+                receipt.mark_pruned();
+                current.state = "finished".to_owned();
+            } else {
+                registry.sidequests.remove(&expected.name);
+            }
         }
     })?;
     Ok(())
@@ -832,14 +844,14 @@ fn parse_abandon_args(args: &[String]) -> Result<AbandonOptions, SidequestLifecy
     while index < args.len() {
         match args[index].as_str() {
             "-f" => index += 1,
-            "-o" => {
+            "-O" => {
                 index += 1;
                 let value = args.get(index).ok_or_else(|| {
-                    SidequestLifecycleError::InvalidInput("abandon -o needs an owner".to_owned())
+                    SidequestLifecycleError::InvalidInput("abandon -O needs an owner".to_owned())
                 })?;
                 if value.is_empty() || owner.replace(value.clone()).is_some() {
                     return Err(SidequestLifecycleError::InvalidInput(
-                        "abandon -o needs one owner".to_owned(),
+                        "abandon -O needs one owner".to_owned(),
                     ));
                 }
                 index += 1;
@@ -989,6 +1001,9 @@ mod tests {
     fn entry(name: &str, path: &Path, state: &str) -> SidequestEntry {
         SidequestEntry {
             entry_id: Some(format!("entry-{name}")),
+            integration_mode: None,
+            finish_mode: None,
+            landing: None,
             name: name.to_owned(),
             path: path.to_string_lossy().into_owned(),
             wt_name: name.to_owned(),
@@ -1325,7 +1340,7 @@ mod tests {
         owned.owner = Some("alice".to_owned());
         seed(&home, vec![owned])?;
 
-        let error = match run(&args(&["abandon", "alpha", "-o", "bob"]), None, &home) {
+        let error = match run(&args(&["abandon", "alpha", "-O", "bob"]), None, &home) {
             Ok(_) => {
                 return Err(std::io::Error::other("owner mismatch unexpectedly succeeded").into())
             }
@@ -1348,7 +1363,7 @@ mod tests {
         bob.owner = Some("bob".to_owned());
         seed(&home, vec![alice, bob])?;
 
-        let result = run(&args(&["abandon", "-o", "alice"]), None, &home)?;
+        let result = run(&args(&["abandon", "-O", "alice"]), None, &home)?;
 
         let records = result
             .as_array()

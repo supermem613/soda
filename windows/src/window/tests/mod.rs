@@ -812,6 +812,7 @@ fn recovery_fixture_visibility(name: PCWSTR, show: bool) -> windows::core::Resul
                 }
             },
             last_normal_rect: Cell::new(None),
+            focus_before_deactivation: Cell::new(pane),
             placement_saver: None,
         });
         SetWindowLongPtrW(pane, GWLP_USERDATA, &*state as *const State as isize);
@@ -1134,6 +1135,28 @@ fn scroll_reset_rca_queue(state: &State, adopt: SourceViewerAdopt) {
 mod source_label_tests {
     use super::{format_source_entry_label, source_combo_entries, SourceIdentity};
     use soda_ui_contract::NativeSourceEntry;
+
+    #[test]
+    fn sidequest_source_has_its_own_binding_and_badge() {
+        let entries = [NativeSourceEntry::new(
+            "sidequest:local",
+            "Sidequest: local",
+        )];
+        let (bindings, labels, selected) =
+            source_combo_entries(&entries, &SourceIdentity::WorkingSet);
+        assert_eq!(selected, 0);
+        assert_eq!(labels[1], "Sidequest: local");
+        assert_eq!(
+            bindings[1],
+            SourceIdentity::Sidequest {
+                name: "local".into()
+            }
+        );
+        assert_eq!(
+            crate::picker::trigger_button_text(&entries, Some(0)).1,
+            "Sidequest"
+        );
+    }
 
     #[test]
     fn formats_author_and_date_when_present_and_preserves_legacy_fallback() {

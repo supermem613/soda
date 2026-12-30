@@ -107,12 +107,23 @@ any argument or flag it accepts. Each `explicit-exception` entry must declare a 
 command. The human-readable reason is documentation only, so a local mutation
 cannot self-exempt by wording its reason to match a keyword.
 
-`sd unsubmit` is a typed `recovery` exception. It writes a versioned transaction
-and a recovery ref before moving the active ref, and retries that transaction in
-place after interruption. It does not enter the undo stack because restoring an
-undo snapshot captured during an incomplete retry could recreate an incomplete
-history rewrite. `sd undo` remains strict LIFO for operations that do enter the
-stack.
+`sd unsubmit` writes a versioned transaction and a recovery ref before it moves the
+active ref, and `sd unsubmit` finishes that transaction after a stop. It saves the
+state for undo before the first change, so a repeated run never saves an incomplete
+history rewrite. When it finishes, it enters the undo stack:
+
+- `sd undo <event-id>` puts the removed commits back.
+- `sd redo <event-id>` removes them again. It first repeats the check for published
+  commits. For `-a` it also fetches the upstream branch first.
+- The saved state protects the old tip, so the recovery ref is deleted. The
+  `recoveryRef` in the output names the `refs/sd/ops` ref of the saved state. The
+  old tip stays available as long as the undo history keeps the operation.
+
+`sd undo` of a submit follows the same rule. It refuses when a remote branch contains
+a commit that it would remove. Submit a new change that reverses it instead.
+
+A transaction that an older sd started finishes without undo and keeps its recovery
+ref. `sd undo` remains strict LIFO.
 
 ### Unsubmit transaction compatibility
 
@@ -124,6 +135,11 @@ Unsubmit recovery records have two compatible versions:
   authoritative upstream, derives its merge base with HEAD, supports
   merge-containing ranges, proves every removed commit is unpublished, and
   preserves the aggregate base-to-tip tree delta.
+
+On a named stream, both versions record the stream name and target
+`refs/sd/streams/<name>`. Resume then also moves the detached HEAD and the
+stream tip in `streams.json`. For `-a`, the base comes from the bound remote
+branch, or from the local default branch when the stream has no binding.
 
 The v2 transaction accepts no positional base or long alias. Its dry-run form is
 exactly `sd unsubmit -a -n`; `-n` requires `-a`. The transaction's
@@ -157,6 +173,80 @@ refresh and unsubmit still validate their remaining preconditions.
 - An omitted recorder command retains full capture; production submit callers pass
   `submit` explicitly.
 
+### Undo storage
+
+Each saved state is one file in `.sd/journal/undo/snapshots`:
+`<event-id>-before`, `<event-id>-after`, and `<event-id>-current` for
+unsaved work that an undo set aside.
+
+- Content that a commit already holds is stored as its Git blob id. Other content
+  is stored as exact bytes in the file.
+- The `after` file stores only the difference from its `before` file.
+- `refs/sd/ops/<file name>` keeps the commit that a saved state returns to
+  reachable, so Git garbage collection cannot remove it. The `before` and `after`
+  files of one operation share a ref when one commit protects both. The ref is
+  removed together with the file.
+- Every read checks the content hash. Undo and redo check all saved data before
+  they change a file or a ref.
+
+`history.json` is the list of operations. A command replaces it in one atomic write
+and then deletes the files that no operation uses. A file that cannot be deleted
+does not fail the command. `sd doctor fix` removes it later.
+
+### Stopped undo or redo
+
+Undo and redo change many files, so a stop can leave a mixed state. All checks
+run before the first change. Then sd writes `restore-transaction.json`, and it
+removes that file when the history is written.
+
+While the file exists:
+
+- Every command that changes the workspace refuses and shows the exact
+  `sd undo <event-id>` or `sd redo <event-id>` to run.
+- `sd doctor` and `sd recovery scan` report the same command.
+- That command sets the current files aside in the `stashes` of `history.json`
+  and then does the whole restore again.
+
+Files that sd no longer tracks but that must stay in place are copied to
+`restore-kept` first, so a stop cannot lose them.
+
+### Work that was set aside
+
+When undo or redo finds newer changes, it sets them aside first. The matching redo
+or undo brings them back. A new command after the undo ends that redo step, and a
+finished stopped restore also leaves its set-aside files. `sd recovery scan` lists
+such work in `setAside`:
+
+- `sd recovery shelve <event-id>` turns the work into a shelf. It changes no file
+  in the workspace.
+- `sd shelf show` and `sd shelf restore` then show and apply it.
+
+Undo keeps at most `journal.undo.maxEntries` of these entries. A shelf stays until
+you delete it.
+
+### Undo format upgrade
+
+The `version` in `.sd/meta.json` is `2` for this format. In a repository with
+version `1`, commands stop with `"reason":"repo-upgrade-required"` and change
+nothing. `doctor`, `help`, `schema`, `report`, and `update` still work.
+
+`sd doctor fix` upgrades the repository. To upgrade every repository below a
+directory, use `sd doctor fix -w <directory>`. The upgrade does these steps:
+
+1. It finishes an interrupted undo or redo.
+2. It converts every saved state and compares each byte with the original.
+3. It replaces the old folder and writes version `2`.
+4. It deletes the old data last, so a stopped upgrade can run again.
+
+If an old saved state is damaged, the upgrade removes that operation and all
+older ones from undo and reports each one. It keeps their files in
+`.sd/journal/undo/unreadable`. An older sd cannot use the repository after the
+upgrade.
+
+`sd doctor` emits an `undo-storage` record when a saved state cannot be read or
+when its Git ref is lost or unused. `sd doctor fix` restores the refs. It moves
+the files of unreadable operations to `.sd/journal/undo/unreadable`.
+
 ## Recovery model
 
 The journal is forensic evidence, not the only backup. Explicit recovery
@@ -165,7 +255,7 @@ refs and transactions, and other durable workspace state) remain the
 authoritative state that can be restored. Journal records help you discover the
 right recovery artifact and the event that produced it. `sd recovery scan`
 reports incomplete unsubmit records with `sd unsubmit` as the exact resume
-command.
+command, and a stopped undo or redo with the command that finishes it.
 
 `sd recovery scan` includes registered sidequests for the current repository
 identity. It reads each Soda stream ref from the registered origin repository
@@ -204,7 +294,7 @@ interrupted cleanup can leave reclaimable residue but cannot leave history
 pointing at a deleted snapshot.
 
 `sd doctor` emits an `undo-hygiene` record only when it finds grace-expired
-unreachable snapshot directories or stale undo history temp files to reclaim; the
+unreachable snapshots or stale undo history temp files to reclaim; the
 record also carries the counts of pending in-grace objects. A clean scan with
 nothing to reclaim emits no record at all. The scan reports counts only and never
 walks snapshot trees to produce an upfront reclaimable-byte total. `sd doctor fix` revalidates under the shared undo writer and reclamation lease, then

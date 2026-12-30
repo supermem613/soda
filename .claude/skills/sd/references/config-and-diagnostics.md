@@ -21,8 +21,8 @@ back to Git (`user.name`, `user.email`, `soda.client`) until soda owns a value.
 ### Config commands
 
 ```text
-sd config [list] [-p|-e] [-g]           # list net resolved config even without files (-p up to profile, -e up to workspace, no flag works outside repos; -g shows scope & file)
-sd config get <key> [-p|-e] [-g]        # read one net resolved key (-p up to profile, -e up to workspace, no flag works outside repos)
+sd config [list] [-p|-e] [-s]           # list net resolved config even without files (-p up to profile, -e up to workspace, no flag works outside repos; -s shows scope & file)
+sd config get <key> [-p|-e] [-s]        # read one net resolved key (-p up to profile, -e up to workspace, no flag works outside repos)
 sd config set <key> <value> [-p|-e]     # write one key (default scope: workspace)
 sd config unset <key> [-p|-e]           # remove one key
 sd config path [-p|-e]                  # show config file path(s)
@@ -37,14 +37,14 @@ override configuration for a single invocation without writing to disk. Later
 
 ```text
 sd -g profile.home=/tmp/sd-home status                     # override ~/.sd home directory for one invocation
-sd -g user.name="Ada Lovelace" config get user.name -g     # ephemeral override (scope: "cli") coexists with subcommand -g
+sd -g user.name="Ada Lovelace" config get user.name -s     # ephemeral override (scope: "cli") reported by -s
 sd -g pack.client=CI-RUNNER -g sidequest.setup=off sidequest start fix-1
 ```
 
 Rules:
 
-- Must appear before the subcommand so subcommand `-g` flags (such as
-  `sd config get <key> -g` and `sd config list -g`) keep their existing meaning.
+- Must appear before the subcommand. `-g` has no other meaning. Use `-s` on
+  `sd config get` and `sd config list` to see the source of a value.
 - `profile.home=<dir>` sets the profile home directory (`~/.sd`) for that
   invocation (replacing the removed `--home` flag).
 - Rejects repository policy locks (`push.blocked`, `commit.blocked`) and
@@ -60,9 +60,13 @@ sd config repo-defaults list -p
 sd config repo-defaults set -p <match> <key> <value>
 sd config repo-defaults unset -p <match> <key>
 sd config repo-defaults remove -p <match>
+sd config repo-defaults apply [-n]            # copy matching defaults into this workspace
 ```
 
-### All 21 configuration keys
+`apply` matches the `origin` URL and writes only missing workspace values. `init`,
+`clone`, and `connect` do not copy the defaults.
+
+### Configuration keys
 
 | Key | Scope / Default | Meaning |
 | --- | --- | --- |
@@ -74,7 +78,9 @@ sd config repo-defaults remove -p <match>
 | `sidequest.enabled` | Repo policy / `true` | Set `false` to block `start`/`finish`/`refresh`/`recover` and sidequest `sync`; read/cleanup remain allowed |
 | `sidequest.root` | `~/.sd/sidequests` | Base directory for new sidequest worktrees (Windows auto-uses `<drive>:\s` if over `MAX_PATH`) |
 | `sidequest.setup` | `auto` | Dependency bootstrap on start: `auto`, `install`, or `off` (overridden by `-s`) |
-| `sidequest.sparse` | unset | Comma-separated repo-relative sparse paths for start (overridden by `-z`) |
+| `sidequest.integrationMode` | `rebase` | New local starts save `rebase` (replay on refresh) or `merge` (two-parent finish). Entries without the field use merge. |
+| `sidequest.finishMode` | `squash` | New local rebase starts save `squash` (one commit) or `preserve` (keep each commit). Older rebase entries without the field preserve. Override one finish with `-F squash` or `-F preserve`. |
+| `sidequest.sparse` | unset | Comma-separated repo-relative sparse paths for start (overridden by `-w`) |
 | `sidequest.finishCheck` | `off` | Pre-fold check: `off`, `auto`, or an explicit command |
 | `journal.ringMaxBytes` | `67108864` (64 MiB) | Local journal ring buffer size cap |
 | `journal.segmentMaxBytes` | `4194304` (4 MiB) | Local journal segment rotation size |
@@ -113,19 +119,26 @@ sd dev git-interlock enable                     # re-enable raw-Git interlock
 
 ## Performance breakdown (`-z`, `sd dev perf`)
 
-Every `sd` command supports opt-in JSON performance capture (`schemaVersion` 1)
-written under `<repo>/.sd/perf/` with only the report path echoed to stderr so
-stdout remains valid JSON:
+`-z` returns a performance report (`schemaVersion` 1) in the top-level `performance`
+field of the JSON result, on success and on error. It writes no file. Sticky capture
+leaves the result unchanged, writes report files under `<repo>/.sd/perf/`, and prints
+each path to stderr. Text output such as `-h` has no JSON, so `-z` writes a file there:
 
 ```text
-sd status -z            # capture one command trace (works on any command; use `-Z` if `-z` is sidequest sparse paths)
-sd dev perf on          # sticky: capture every sd command in this repo
+sd status -z            # read .performance in the result (works on any command, with no setup)
+sd dev perf on          # sticky: write a report file for every sd command
 sd dev perf status      # check sticky capture state
 sd dev perf off         # turn sticky capture off
 ```
 
-Inspect `phases` (`runtime:build-context`, `runtime:command`, `git:<verb>`) and
-`events` in the generated JSON report.
+`-z` has one meaning on every command and needs no `sd dev perf on`. Use sticky capture
+only when you cannot add `-z`, such as for commands that a script or hook runs, or to
+catch a command that is slow only sometimes.
+
+Inspect `phases` (`runtime:build-context`, `runtime:command`, `submit:<step>`,
+`reconcile:<step>`, `snapshot:<step>`, `git:<verb>`) and `events` in the report. Sort `phases` by `selfMs` to find the slow step. `selfMs` excludes child
+phases. `depth` gives the nesting. `count` gives the number of iterations that
+one phase sums, such as one per file.
 
 ## Maintenance, diagnostics, and surface discovery
 

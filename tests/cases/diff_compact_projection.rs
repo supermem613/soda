@@ -349,7 +349,7 @@ fn diff_compact_projection_stat_across_source_modes() -> TestResult {
         (vec!["diff", "-v", "stat", "text.txt"], false),
         (vec!["diff", "-c", "named", "-v", "stat"], false),
         (vec!["diff", "-c", &tip, "-v", "stat"], false),
-        (vec!["diff", "-i", &base, "-t", &tip, "-v", "stat"], false),
+        (vec!["diff", "-r", &base, "-t", &tip, "-v", "stat"], false),
         (vec!["diff", "-p", &package_name, "-v", "stat"], true),
     ];
 
@@ -445,7 +445,7 @@ fn diff_compact_projection_patch_across_source_modes() -> TestResult {
         (vec!["diff", "-v", "patch", "text.txt"], false),
         (vec!["diff", "-c", "named", "-v", "patch"], false),
         (vec!["diff", "-c", &tip, "-v", "patch"], false),
-        (vec!["diff", "-i", &base, "-t", &tip, "-v", "patch"], false),
+        (vec!["diff", "-r", &base, "-t", &tip, "-v", "patch"], false),
         (vec!["diff", "-p", &package_name, "-v", "patch"], true),
     ];
 

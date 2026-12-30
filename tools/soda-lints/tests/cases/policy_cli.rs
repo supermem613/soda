@@ -159,7 +159,7 @@ fn testing_channel_polling_is_distinct_from_blocking_signal_waits() {
 }
 
 #[test]
-fn ci_rejects_long_cli_flag_matches_outside_closed_exceptions() {
+fn ci_rejects_every_long_cli_flag_match() {
     let source = concat!(
         "fn parse(arg: &str, args: &[&str]) {\n",
         "    match arg {\n",
@@ -189,6 +189,7 @@ fn ci_rejects_long_cli_flag_matches_outside_closed_exceptions() {
         ("src/lib.rs", 4, 20, "no-long-cli-flags"),
         ("src/lib.rs", 5, 9, "no-long-cli-flags"),
         ("src/lib.rs", 5, 19, "no-long-cli-flags"),
+        ("src/lib.rs", 6, 24, "no-long-cli-flags"),
         ("src/lib.rs", 9, 15, "no-long-cli-flags"),
         ("src/lib.rs", 9, 38, "no-long-cli-flags"),
         ("src/lib.rs", 10, 34, "no-long-cli-flags"),

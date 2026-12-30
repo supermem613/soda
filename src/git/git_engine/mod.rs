@@ -154,6 +154,15 @@ pub struct WorktreeEntry {
     pub ignored: bool,
 }
 
+/// Git lists an untracked nested repository as one directory entry with a trailing slash.
+/// Soda must not open, show, or remove its contents.
+/// WHY: Commands that overwrite the worktree must still see the entry, so the shared status
+/// and diff scans keep it. Callers that read files skip it, and callers that write files use
+/// `changes_blocking_update`.
+pub(crate) fn is_nested_repository_entry(path: &str) -> bool {
+    path.ends_with('/')
+}
+
 pub(crate) fn staged_index_issue(status: LibgitStatus) -> Option<&'static str> {
     if status.contains(LibgitStatus::CONFLICTED) {
         return Some("conflicted");
@@ -1120,6 +1129,7 @@ fn configure_windows_longpaths_defaults(repository: &Repository) -> Result<(), g
 }
 
 pub(crate) fn open_native_repository<P: AsRef<Path>>(path: P) -> Result<Repository, git2::Error> {
+    let _sample = crate::perf::sample("git:open");
     let repository = Repository::open(path)?;
     configure_windows_longpaths_defaults(&repository)?;
     Ok(repository)
@@ -1128,6 +1138,7 @@ pub(crate) fn open_native_repository<P: AsRef<Path>>(path: P) -> Result<Reposito
 pub(crate) fn discover_native_repository<P: AsRef<Path>>(
     path: P,
 ) -> Result<Repository, git2::Error> {
+    let _sample = crate::perf::sample("git:open");
     let repository = Repository::discover(path)?;
     configure_windows_longpaths_defaults(&repository)?;
     Ok(repository)
@@ -1245,6 +1256,15 @@ impl GitRepository {
             }
             Err(error) => Err(GitRepositoryError::Head(error_details(error))),
         }
+    }
+
+    /// Reads the current commit and branch. `info` keeps the values from when the repository was
+    /// opened, so it is stale after this process moves HEAD.
+    pub(crate) fn current_head(
+        &self,
+    ) -> Result<(Option<String>, Option<String>), GitRepositoryError> {
+        let (head, head_name, _) = Self::read_head_info(&self._repository)?;
+        Ok((head, head_name))
     }
 
     fn refresh_head_info(&mut self) -> Result<(), GitRepositoryError> {
@@ -1400,6 +1420,7 @@ impl GitRepository {
     }
 
     pub fn connect_origin(&self, url: &str) -> Result<(), GitRepositoryError> {
+        let _sample = crate::perf::sample("git:write-config");
         if url.trim().is_empty() {
             return Err(GitRepositoryError::InvalidInput(GitErrorDetails {
                 code: "EmptyOriginUrl".to_owned(),
@@ -1731,12 +1752,14 @@ mod strict_http;
 mod trees_and_blobs;
 mod worktrees_and_status;
 
+pub(crate) use helpers::digest_to_hex;
 use helpers::*;
-pub(crate) use history_and_refs::digest_to_hex;
 pub use history_and_refs::{OutgoingCommitFile, OutgoingCommitRecord};
 pub(crate) use remotes::PublicationEndpoint;
 use remotes::*;
-pub(crate) use trees_and_blobs::{CheckoutIndexFormReader, CheckoutWorktreeFormSession};
+pub(crate) use trees_and_blobs::{
+    CheckoutIndexFormReader, CheckoutWorktreeFormSession, WorktreeCleanSession,
+};
 
 #[cfg(test)]
 pub(crate) use helpers::{TestBeforeIndexLockHookGuard, TestHttpsCertificatePinGuard};

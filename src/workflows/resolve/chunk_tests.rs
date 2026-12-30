@@ -52,7 +52,7 @@ fn conflict_marker_scan_requires_marker_lines() {
 
 #[test]
 fn chunk_cli_request_names_a_chunk_and_ref_identity() {
-    let args = ["tracked.txt", "-c", "chunk-id", "-a", "refs/heads/main"].map(str::to_owned);
+    let args = ["tracked.txt", "-l", "chunk-id", "-r", "refs/heads/main"].map(str::to_owned);
     let request = parse_request(&args).test_value("valid chunk request");
     assert_eq!(request.file, "tracked.txt");
     match request.choice {
@@ -63,8 +63,8 @@ fn chunk_cli_request_names_a_chunk_and_ref_identity() {
         _ => panic!("expected chunk choice"),
     }
     for args in [
-        ["tracked.txt", "-c", "chunk-id", "-u"],
-        ["tracked.txt", "-u", "-c", "chunk-id"],
+        ["tracked.txt", "-l", "chunk-id", "-u"],
+        ["tracked.txt", "-u", "-l", "chunk-id"],
     ] {
         let args = args.map(str::to_owned);
         let request = parse_request(&args).test_value("role flag and chunk are valid");

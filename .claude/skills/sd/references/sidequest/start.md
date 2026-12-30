@@ -18,18 +18,24 @@ refresh/finish path as a substitute for target reconciliation.
 ```text
 sd status
 sd sidequest start <name>
-sd sidequest start <name> -o <owner-id>
-sd sidequest start <name> -r <root-dir>
+sd sidequest start <name> -O <owner-id>
+sd sidequest start <name> -l <root-dir>
 sd sidequest start <name> -e <target-stream>                 # PR-backed sidequest bound to target stream
 sd sidequest start <name> -s auto|install|off                # override sidequest.setup for this start
-sd sidequest start <name> -z <path1> [path2...]              # sparse checkout paths (override sidequest.sparse)
-sd sidequest start <name> -m run.host=claude -m run.sessionRef=<id>
+sd sidequest start <name> -w <path1> -w <path2>              # sparse checkout paths, one per -w (override sidequest.sparse)
+sd sidequest start <name> -p run.host=claude -p run.sessionRef=<id>
 sd sidequest path <name>
 ```
 
 Start from the worktree and stream that should receive the work later. The
 sidequest records that origin, and local finish must run from that same origin
 worktree or from inside the sidequest itself.
+
+New local starts save `sidequest.integrationMode` (default `rebase`). Rebase
+starts also save `sidequest.finishMode` (default `squash`). To keep each
+rebased commit by default, run `sd config set sidequest.finishMode preserve`
+before start. Later config changes do not change existing sidequests.
+`-e` starts keep their PR workflow.
 
 Worktree root and setup defaults:
 
@@ -38,8 +44,7 @@ Worktree root and setup defaults:
 - Dependency setup defaults to `sidequest.setup` (`auto`). On ReFS volumes on
   Windows, soda can Copy-on-Write clone dependency trees from a healthy donor
   worktree instead of re-installing.
-- Use `-Z` (uppercase) when capturing a performance profile of `sd sidequest start`
-  so it does not collide with `-z` (sparse paths).
+- `-z` captures a performance report here, as on every other command. It takes no value.
 
 ### Opaque metadata for AI session recovery (`sd sidequest metadata`)
 
@@ -62,7 +67,8 @@ sd sidequest metadata <name> -x                                           # clea
 sd sidequest list
 ```
 
-`-i <k=v>` performs a compare-and-swap check before writing.
+`-i <k=v>` writes only if the key already has that value. If the value is different
+or the key is not set, the command fails and changes nothing.
 
 Resume same session when possible (host-specific):
 
@@ -117,17 +123,16 @@ Before finish, preview the fold-back with:
 sd sidequest finish <name> -n
 ```
 
-This exposes the stream preview commands that show what would be folded back.
-After a successful finish, inspect the resulting merge commit with:
+Review the net committed and working changes from the origin with
+`sd diff -s <name>`. After finish, inspect the receipt by name:
 
 ```text
-sd sidequest inspect <mergeCommit>
 sd sidequest inspect <name>
-sd diff -c <mergeCommit>
-sd vdiff -c <mergeCommit>
+sd sidequest history
 ```
 
-Use `sd sidequest history` to list recently finished sidequests from the finish receipts' commit trailers. The merge commit from the finish receipt is the single source of truth after finish.
+For squash or preserve, use `sd diff -r <before> -t <after>` from the receipt.
+For merge, use `sd diff -c <mergeCommit>`. See [Finish](finish.md).
 
 ## Inspect, backup, recover, close, reclaim, and abandon
 

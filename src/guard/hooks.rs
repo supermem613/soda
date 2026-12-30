@@ -1,10 +1,8 @@
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{json, Value};
-
-use crate::workspace_paths::WorkspacePaths;
 
 use crate::interlock::{
     disable_developer_git_interlock, enable_developer_git_interlock,
@@ -85,30 +83,13 @@ fn run_git_interlock(args: &[String], repo_root: &Path) -> Result<Value, HooksCo
     }
 }
 
-fn perf_marker_path(repo_root: &Path) -> PathBuf {
-    WorkspacePaths::from_repo_root(repo_root)
-        .root()
-        .join("dev")
-        .join("perf.json")
-}
-
-fn read_perf_enabled(path: &Path) -> bool {
-    let Ok(text) = fs::read_to_string(path) else {
-        return false;
-    };
-    serde_json::from_str::<Value>(&text)
-        .ok()
-        .and_then(|value| value.get("enabled")?.as_bool())
-        == Some(true)
-}
-
 fn run_perf(args: &[String], repo_root: &Path) -> Result<Value, HooksCommandError> {
     let [action] = args else {
         return Err(HooksCommandError::Invalid(
             "usage: sd dev perf <on|off|status>".to_owned(),
         ));
     };
-    let path = perf_marker_path(repo_root);
+    let path = crate::perf::marker_path(repo_root);
     match action.as_str() {
         "on" => {
             if let Some(parent) = path.parent() {
@@ -139,7 +120,7 @@ fn run_perf(args: &[String], repo_root: &Path) -> Result<Value, HooksCommandErro
         }
         "status" => Ok(json!({
             "action": "status",
-            "enabled": read_perf_enabled(&path),
+            "enabled": crate::perf::marker_enabled(&path),
         })),
         _ => Err(HooksCommandError::Invalid(
             "usage: sd dev perf <on|off|status>".to_owned(),

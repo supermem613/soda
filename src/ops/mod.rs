@@ -5,6 +5,7 @@ pub mod move_ops;
 pub mod recovery;
 pub mod remove_ops;
 pub mod restore;
+pub(crate) mod set_aside;
 pub mod shelf_restore;
 pub mod snapshot;
 pub mod stream;

@@ -1162,19 +1162,18 @@ fn head_blob_reads_exact_bytes_and_returns_none_for_missing_paths() {
 }
 
 #[test]
-fn head_blob_rejects_invalid_and_unborn_heads() {
+fn head_blob_is_absent_without_a_commit_and_rejects_an_invalid_head() {
     let unborn_repository = TestRepository::new("head-blob-unborn");
     Repository::init(unborn_repository.path()).required("initialize unborn repository");
     let discovered_unborn =
         GitRepository::discover(unborn_repository.path()).required("discover unborn");
 
-    let unborn_error = discovered_unborn
-        .read_blob_at_head(Path::new("tracked.txt"))
-        .required_err("unborn HEAD blob must fail");
-    assert!(matches!(
-        unborn_error,
-        GitRepositoryError::Reference(details) if details.code == "UnbornHead"
-    ));
+    assert_eq!(
+        discovered_unborn
+            .read_blob_at_head(Path::new("tracked.txt"))
+            .required("read a file without a commit"),
+        None
+    );
 
     let (test_repository, repository) = committed_test_repository("head-blob-invalid");
     let branch = repository

@@ -154,6 +154,7 @@ pub(crate) fn run_interactive(
     timeout: Duration,
     callback: impl FnOnce(&mut ProcessIo) -> Result<Vec<u8>, String> + Send + 'static,
 ) -> ProcessOutput {
+    let _sample = crate::perf::sample("process:run");
     run_prepared_input(
         command,
         Some(ProcessInput::Interactive(Box::new(callback))),
@@ -382,6 +383,7 @@ fn run_command(
     input: Option<ProcessInput>,
     timeout: Duration,
 ) -> ProcessOutput {
+    let _sample = crate::perf::sample("process:run");
     #[cfg(windows)]
     {
         windows_process::run(command, input, timeout)

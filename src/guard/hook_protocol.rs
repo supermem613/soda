@@ -211,6 +211,7 @@ impl HookResultV1 {
 }
 
 pub fn execute_hook(request: &HookRequestV1) -> HookResultV1 {
+    let _sample = crate::perf::sample("hook:run");
     match request.executor {
         HookExecutorKind::ApprovedHost => execute_approved_host(request),
         HookExecutorKind::Native => HookResultV1::unsupported(
@@ -244,6 +245,23 @@ pub fn run_guard_hook_result(
     stdin: impl Into<Vec<u8>>,
 ) -> Option<HookResultV1> {
     run_guard_hook_result_internal(repo_root, None, hook_name, || {
+        Ok::<_, std::convert::Infallible>((
+            argv.into_iter().map(Into::into).collect(),
+            stdin.into(),
+        ))
+    })
+    .unwrap_or_else(|never| match never {})
+}
+
+/// Runs a guard hook without opening the repository again.
+pub(crate) fn run_guard_hook_result_with_repository(
+    repository: &crate::git_engine::GitRepository,
+    repo_root: &Path,
+    hook_name: &str,
+    argv: impl IntoIterator<Item = impl Into<OsString>>,
+    stdin: impl Into<Vec<u8>>,
+) -> Option<HookResultV1> {
+    run_guard_hook_result_internal(repo_root, Some(repository), hook_name, || {
         Ok::<_, std::convert::Infallible>((
             argv.into_iter().map(Into::into).collect(),
             stdin.into(),
@@ -682,6 +700,7 @@ fn lifecycle_hook_candidate_path_with_repository(
     open_repository: Option<&crate::git_engine::GitRepository>,
     hook_name: &str,
 ) -> Result<LifecycleHookCandidate, String> {
+    let _sample = crate::perf::sample("hook:lookup");
     match lifecycle_hooks_dir_with_repository(repo_root, open_repository)? {
         LifecycleHooksResolution::Directory(path) => {
             Ok(LifecycleHookCandidate::Path(path.join(hook_name)))

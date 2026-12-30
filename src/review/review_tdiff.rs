@@ -47,9 +47,9 @@ pub fn run(
 ) -> Result<String, ReviewTdiffError> {
     let request = parse_request(args)?;
     if !request.source.stdin && request.source.from_diff.is_none() {
-        let (options, _, repository) =
+        let (options, active, repository) =
             provider_options_for_request_with_repository(working_dir, &request)?;
-        return render_provider_text_with_repository(options, &repository);
+        return render_provider_text_with_repository(options, &repository, &active);
     }
     let captured =
         resolve_offline_review_source("tdiff", None, &request.source, stdin_text, working_dir)
@@ -142,6 +142,7 @@ pub(crate) fn provider_options_for_request_with_repository(
     working_dir: &Path,
     request: &ReviewTdiffRequest,
 ) -> Result<(ReviewProviderOptions, ReviewActiveSource, GitRepository), ReviewTdiffError> {
+    let _sample = crate::perf::sample("review:load-state");
     let (mut provider_options, initialized, repository) =
         provider_options_with_repository(working_dir)?;
     if let Some(target) = request
@@ -167,6 +168,17 @@ pub(crate) fn provider_options_for_request_with_repository(
         return Err(ReviewTdiffError::Invalid(
             "soda: the current repository is not a soda workspace.".to_owned(),
         ));
+    }
+    if let Some(selector) = request.source.stream.as_deref() {
+        if let Some(entry) = crate::dpk_sidequest::review_source(working_dir, selector)
+            .map_err(|error| ReviewTdiffError::Invalid(error.to_string()))?
+        {
+            return Ok((
+                provider_options,
+                ReviewActiveSource::Sidequest(entry.name),
+                repository,
+            ));
+        }
     }
     let state = read_source_state(&provider_options)?;
     if let Some(stream) = request.source.stream.as_deref() {
@@ -311,14 +323,18 @@ pub(crate) fn provider_options_with_repository(
 fn render_provider_text_with_repository(
     options: ReviewProviderOptions,
     repository: &GitRepository,
+    active: &ReviewActiveSource,
 ) -> Result<String, ReviewTdiffError> {
+    let _sample = crate::perf::sample("review:render");
     let providers = create_review_providers(options);
-    let records = providers
-        .get_bundle_with_repository(repository)
-        .map_err(|error| ReviewTdiffError::Live(error.to_string()))?
-        .into_iter()
-        .map(Value::Object)
-        .collect::<Vec<_>>();
+    let records = match active {
+        ReviewActiveSource::Sidequest(name) => providers.sidequest_records(name),
+        _ => providers.get_bundle_with_repository(repository),
+    }
+    .map_err(|error| ReviewTdiffError::Live(error.to_string()))?
+    .into_iter()
+    .map(Value::Object)
+    .collect::<Vec<_>>();
     let sources = providers
         .get_sources_with_repository(repository)
         .map_err(|error| ReviewTdiffError::Live(error.to_string()))?
@@ -337,6 +353,7 @@ fn render_review_text_with_sources(
     records: &[Value],
     sources: &[(String, String)],
 ) -> Result<String, ReviewTdiffError> {
+    let _sample = crate::perf::sample("review:render");
     let mut lines = vec!["sd tdiff".to_owned()];
     for (id, label) in sources {
         lines.push(format!(
@@ -348,6 +365,19 @@ fn render_review_text_with_sources(
     for record in records {
         match classify_vdiff_record(record) {
             Some(VdiffRecordKind::Meta) => {
+                if let Some(sidequest) = record.get("sidequest") {
+                    if let Some(name) = sidequest["name"].as_str() {
+                        let stale = if sidequest["stale"] == true {
+                            " (stale)"
+                        } else {
+                            ""
+                        };
+                        lines.push(format!(
+                            "Sidequest: {}{stale}",
+                            sanitize_terminal_text(name)
+                        ));
+                    }
+                }
                 if let Some(head) = record.get("head").and_then(Value::as_str) {
                     if !head.is_empty() {
                         lines.push(format!("head {}", sanitize_terminal_text(head)));

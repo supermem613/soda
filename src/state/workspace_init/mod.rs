@@ -24,15 +24,13 @@ use uuid::Uuid;
 use crate::git_engine::{GitErrorDetails, GitRepository, GitRepositoryError};
 use crate::locks::{self, GuardedError, LockError, LockReleaseError};
 use crate::sidecar::{self, SidecarError};
-use crate::undo::{
-    history_restore_journal_path, recover_history_restore,
-    recover_redo_retaining_stashes_with_lock, redo_retention_journal_path,
-};
 use crate::workspace_paths::WorkspacePaths;
 use crate::workspace_store::WorkspaceStore;
 
 const REPO_ID_FILE: &str = "repo-id";
-const META_VERSION: u8 = 1;
+/// Version 2 stores undo data as recovery images. An older sd refuses this version before it
+/// changes anything, which a new version in the undo history file does not achieve.
+pub(crate) const META_VERSION: u8 = 2;
 const SIDEQUESTS_VERSION: u64 = 2;
 
 #[derive(Debug)]
@@ -118,12 +116,8 @@ impl fmt::Display for MetadataError {
                     path.display()
                 )
             }
-            Self::UnsupportedVersion { path, found } => {
-                write!(
-                    formatter,
-                    "unsupported metadata version {found} at {}",
-                    path.display()
-                )
+            Self::UnsupportedVersion { found, .. } => {
+                formatter.write_str(&FormatMismatch { found: *found }.error())
             }
             Self::Incomplete { path, field } => {
                 write!(
@@ -447,6 +441,14 @@ fn initialize_with_repository(
     ensure_identity_at(&paths)?;
 
     let existing_metadata = read_meta_at(&paths)?;
+    if existing_metadata.is_none() && has_version_1_undo(&paths) {
+        return Err(WorkspaceInitError::Metadata(
+            MetadataError::UnsupportedVersion {
+                path: paths.meta_path(),
+                found: 1,
+            },
+        ));
+    }
     let first_commit = if refresh_root
         || existing_metadata
             .as_ref()
@@ -484,7 +486,9 @@ fn initialize_with_repository(
             if let Some(first_commit) = first_commit {
                 updated.first_commit_sha = Some(first_commit.to_string());
             }
-            updated.last_used = timestamp;
+            if last_used_is_stale(&existing.last_used, &timestamp) {
+                updated.last_used = timestamp;
+            }
             if updated != existing {
                 write_meta_at(&paths, &updated)?;
             }
@@ -509,7 +513,18 @@ fn initialize_with_repository(
     Ok(metadata)
 }
 
+/// WHY: Each metadata write flushes to disk, about 12 ms. One update per day keeps the recency value
+/// without that cost on every command. A value that is not epoch milliseconds always updates.
+fn last_used_is_stale(recorded: &str, now: &str) -> bool {
+    const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
+    match (recorded.parse::<u64>(), now.parse::<u64>()) {
+        (Ok(recorded), Ok(now)) => now.abs_diff(recorded) >= DAY_MS,
+        _ => true,
+    }
+}
+
 fn ensure_workspace_excluded(repository: &GitRepository) -> Result<(), WorkspaceInitError> {
+    let _sample = crate::perf::sample("context:exclude-workspace");
     let path = repository
         .info()
         .common_git_dir
@@ -549,6 +564,7 @@ pub fn initialize_workspace(
     repo_root: impl AsRef<Path>,
     timestamp: impl Into<String>,
 ) -> Result<RepoMeta, WorkspaceInitError> {
+    let _sample = crate::perf::sample("context:initialize-repository");
     initialize(repo_root, timestamp)
 }
 
@@ -577,6 +593,16 @@ pub fn cli_workspace(
 pub(crate) fn readonly_workspace(
     repo_root: impl AsRef<Path>,
 ) -> Result<WorkspaceContext, WorkspaceInitError> {
+    let context = review_workspace(repo_root)?;
+    reject_unfinished_restore(recover_workspace_transactions(&context.store)?)?;
+    reject_incomplete_transactions(&context)?;
+    Ok(context)
+}
+
+// Listing review sources must not settle transactions or write to the caller.
+pub(crate) fn review_workspace(
+    repo_root: impl AsRef<Path>,
+) -> Result<WorkspaceContext, WorkspaceInitError> {
     let repository = GitRepository::discover(repo_root).map_err(WorkspaceInitError::Discovery)?;
     let repo_root = repository.info().worktree.clone().ok_or_else(|| {
         WorkspaceInitError::Discovery(GitRepositoryError::InvalidInput(GitErrorDetails {
@@ -589,22 +615,13 @@ pub(crate) fn readonly_workspace(
     let worktree = worktree_name(&repository)?;
     let store = WorkspaceStore::new(paths, &worktree).with_repository(&repo_root);
     let profile_dir = read_optional_profile_dir(store.workspace_root());
-    if history_restore_journal_path(store.undo_history_path()).exists()
-        || redo_retention_journal_path(store.undo_history_path()).exists()
-    {
-        return Err(WorkspaceInitError::Recovery(
-            "workspace recovery is in progress; complete it before packing".to_owned(),
-        ));
-    }
-    let context = WorkspaceContext {
+    Ok(WorkspaceContext {
         repository,
         repo_root,
         store,
         worktree,
         profile_dir,
-    };
-    reject_incomplete_transactions(&context)?;
-    Ok(context)
+    })
 }
 
 pub fn cli_workspace_for_transaction_recovery(
@@ -632,10 +649,22 @@ pub(crate) fn cli_workspace_from_repository_with_transaction_barrier(
     Ok(context)
 }
 
+/// Opens the workspace for undo and redo. They alone may run while a restore is unfinished.
+pub(crate) fn cli_workspace_for_history_move(
+    repo_root: impl AsRef<Path>,
+    timestamp: impl Into<String>,
+) -> Result<(WorkspaceContext, Option<crate::undo::RestoreRecord>), WorkspaceInitError> {
+    let repository = GitRepository::discover(repo_root).map_err(WorkspaceInitError::Discovery)?;
+    let (context, unfinished) = open_cli_workspace(repository, timestamp)?;
+    reject_incomplete_transactions(&context)?;
+    Ok((context, unfinished))
+}
+
 pub fn transaction_barrier(
     repo_root: impl AsRef<Path>,
     timestamp: impl Into<String>,
 ) -> Result<(), WorkspaceInitError> {
+    let _sample = crate::perf::sample("runtime:recover");
     cli_workspace_with_transaction_barrier(repo_root, timestamp).map(|_| ())
 }
 
@@ -669,6 +698,24 @@ pub(crate) fn cli_workspace_from_repository(
     repository: GitRepository,
     timestamp: impl Into<String>,
 ) -> Result<WorkspaceContext, WorkspaceInitError> {
+    let (context, unfinished) = open_cli_workspace(repository, timestamp)?;
+    reject_unfinished_restore(unfinished)?;
+    Ok(context)
+}
+
+fn reject_unfinished_restore(
+    unfinished: Option<crate::undo::RestoreRecord>,
+) -> Result<(), WorkspaceInitError> {
+    match unfinished {
+        Some(record) => Err(WorkspaceInitError::Recovery(record.refusal())),
+        None => Ok(()),
+    }
+}
+
+fn open_cli_workspace(
+    repository: GitRepository,
+    timestamp: impl Into<String>,
+) -> Result<(WorkspaceContext, Option<crate::undo::RestoreRecord>), WorkspaceInitError> {
     let timestamp = timestamp.into();
     let repo_root = repository.info().worktree.clone().ok_or_else(|| {
         WorkspaceInitError::Discovery(GitRepositoryError::InvalidInput(GitErrorDetails {
@@ -676,44 +723,54 @@ pub(crate) fn cli_workspace_from_repository(
             message: "the current repository has no worktree".to_owned(),
         }))
     })?;
+    let mut phases = crate::perf::Steps::start("context:initialize");
     initialize_with_repository(&repository, &repo_root, timestamp.clone(), false)?;
+    phases.next("context:identity");
     let paths = paths_for_repository(&repository)?;
     let identity = read_identity_at(&paths)?.ok_or_else(|| stale_workspace(&paths))?;
     let worktree = worktree_name(&repository)?;
     let store = WorkspaceStore::new(paths, &worktree).with_repository(&repo_root);
     let profile_dir = read_optional_profile_dir(store.workspace_root());
+    phases.next("context:sidequest-registry");
     if let Ok(Some(profile_dir)) = profile_dir.as_ref() {
         repair_profile_sidequest_identities(profile_dir, &identity)?;
     }
-    recover_workspace_transactions(&store)?;
+    phases.next("context:recover");
+    let unfinished = recover_workspace_transactions(&store)?;
     let unsubmit_state = crate::transaction_markers::inspect_unsubmit_transaction(
         &store.unsubmit_transaction_path(),
     )
     .map_err(WorkspaceInitError::Reconcile)?;
-    if matches!(
-        unsubmit_state,
-        crate::transaction_markers::UnsubmitTransactionState::Missing
-            | crate::transaction_markers::UnsubmitTransactionState::Complete
-    ) && !WorkspacePaths::new(store.workspace_root())
-        .merge_transaction_path(&worktree)
-        .exists()
+    // A mixed state must not change the list of opened files.
+    if unfinished.is_none()
+        && matches!(
+            unsubmit_state,
+            crate::transaction_markers::UnsubmitTransactionState::Missing
+                | crate::transaction_markers::UnsubmitTransactionState::Complete
+        )
+        && !WorkspacePaths::new(store.workspace_root())
+            .merge_transaction_path(&worktree)
+            .exists()
     {
+        phases.next("context:reconcile-pending");
         // cli_workspace_from_repository discards the returned report, so skip
         // the unused worktree_status() observation pass here.
         store
             .reconcile_state_only(&repository, &timestamp)
             .map_err(|error| WorkspaceInitError::Reconcile(error.to_string()))?;
     }
+    phases.next("context:git-interlock");
     crate::interlock::ensure_git_interlock_with_repository(&repository, &repo_root).map_err(
         |error| WorkspaceInitError::Reconcile(format!("could not repair git interlock: {error}")),
     )?;
-    Ok(WorkspaceContext {
+    let context = WorkspaceContext {
         repository,
         repo_root,
         store,
         worktree,
         profile_dir,
-    })
+    };
+    Ok((context, unfinished))
 }
 
 fn repair_profile_sidequest_identities(
@@ -899,24 +956,12 @@ fn reject_incomplete_transactions(context: &WorkspaceContext) -> Result<(), Work
     Ok(())
 }
 
-fn recover_workspace_transactions(store: &WorkspaceStore) -> Result<(), WorkspaceInitError> {
-    let history_path = store.undo_history_path();
-    if history_restore_journal_path(&history_path).exists() {
-        recover_history_restore(&history_path, store.undo_lock_path()).map_err(|error| {
-            WorkspaceInitError::Undo(format!("undo history recovery failed: {error}"))
-        })?;
-    }
-    if redo_retention_journal_path(&history_path).exists() {
-        recover_redo_retaining_stashes_with_lock(
-            &history_path,
-            store.undo_lock_path(),
-            store.undo_snapshot_root(),
-        )
-        .map_err(|error| {
-            WorkspaceInitError::Undo(format!("redo retention recovery failed: {error}"))
-        })?;
-    }
-    Ok(())
+/// Returns an undo or redo that must finish before any other change.
+fn recover_workspace_transactions(
+    store: &WorkspaceStore,
+) -> Result<Option<crate::undo::RestoreRecord>, WorkspaceInitError> {
+    crate::undo::settle_restore_record(store.undo_history_path(), store.undo_lock_path())
+        .map_err(|error| WorkspaceInitError::Undo(format!("undo recovery failed: {error}")))
 }
 
 pub fn read_repo_identity(
@@ -1276,6 +1321,96 @@ fn stale_workspace(paths: &WorkspacePaths) -> WorkspaceInitError {
     })
 }
 
+/// The workspace format of a repository that this binary cannot use.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct FormatMismatch {
+    pub(crate) found: u8,
+}
+
+impl FormatMismatch {
+    pub(crate) fn is_old(self) -> bool {
+        self.found < META_VERSION
+    }
+
+    pub(crate) fn error(self) -> String {
+        let (age, found) = (
+            if self.is_old() { "an older" } else { "a newer" },
+            self.found,
+        );
+        format!(
+            "this repository uses {age} undo format (version {found}). This sd needs version {META_VERSION}. Nothing was changed."
+        )
+    }
+
+    pub(crate) fn hint(self) -> &'static str {
+        if self.is_old() {
+            "Run `sd doctor fix` to upgrade. It keeps your undo history. Older sd versions cannot use this repository after the upgrade."
+        } else {
+            "This repository needs a newer sd. Update sd, then try again."
+        }
+    }
+
+    pub(crate) fn reason(self) -> &'static str {
+        if self.is_old() {
+            "repo-upgrade-required"
+        } else {
+            "sd-update-required"
+        }
+    }
+}
+
+fn has_version_1_undo(paths: &WorkspacePaths) -> bool {
+    fs::read_dir(paths.journal_undo_snapshots_root()).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| entry.path().join("manifest.json").is_file())
+    })
+}
+
+/// Reports a workspace format that this binary cannot use. Other metadata problems keep their
+/// own errors, so they return `None` here.
+pub(crate) fn format_mismatch(repo_root: &Path) -> Option<FormatMismatch> {
+    #[derive(serde::Deserialize)]
+    struct Version {
+        version: u8,
+    }
+    let root = repo_root
+        .ancestors()
+        .find(|path| path.join(".git").exists())?;
+    // A linked worktree has a .git file, and its workspace is in the main worktree.
+    let paths = if root.join(".git").is_dir() {
+        WorkspacePaths::from_repo_root(root)
+    } else {
+        paths_for_repository(&GitRepository::discover(root).ok()?).ok()?
+    };
+    let found = match fs::read(paths.meta_path()) {
+        Ok(bytes) => serde_json::from_slice::<Version>(&bytes).ok()?.version,
+        Err(_) if has_version_1_undo(&paths) => 1,
+        Err(_) => return None,
+    };
+    (found != META_VERSION).then_some(FormatMismatch { found })
+}
+
+/// Marks the workspace as converted. Call it only after all undo data was converted and checked.
+pub(crate) fn publish_format_version(paths: &WorkspacePaths) -> Result<(), WorkspaceInitError> {
+    let path = paths.meta_path();
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        // The next command creates the file with the current version.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(WorkspaceInitError::Metadata(MetadataError::Read {
+                path,
+                source,
+            }))
+        }
+    };
+    let mut metadata: RepoMeta = serde_json::from_slice(&bytes)
+        .map_err(|source| WorkspaceInitError::Metadata(MetadataError::Parse { path, source }))?;
+    metadata.version = META_VERSION;
+    write_meta_at(paths, &metadata)
+}
+
 fn read_meta_at(paths: &WorkspacePaths) -> Result<Option<RepoMeta>, WorkspaceInitError> {
     let path = paths.meta_path();
     let contents = match fs::read_to_string(&path) {
@@ -1337,6 +1472,7 @@ fn replace_metadata_document(temporary_path: &Path, path: &Path) -> io::Result<(
 }
 
 fn write_meta_at(paths: &WorkspacePaths, metadata: &RepoMeta) -> Result<(), WorkspaceInitError> {
+    let _sample = crate::perf::sample("state:write");
     let path = paths.meta_path();
     let mut contents = serde_json::to_vec_pretty(metadata).map_err(|source| {
         WorkspaceInitError::Metadata(MetadataError::Serialize {

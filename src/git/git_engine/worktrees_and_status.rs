@@ -54,10 +54,60 @@ fn is_fast_clean_candidate_mismatched(
     Some(disk_len)
 }
 
+/// Index stat data for files that a restore writes. Line-ending conversion lets a file that equals
+/// its blob have another size, and Git then reports it as modified.
+pub(crate) struct RewrittenIndexStats<'a> {
+    repo: &'a GitRepository,
+    index: git2::Index,
+    clean: trees_and_blobs::WorktreeCleanSession<'a>,
+    entries: Vec<git2::IndexEntry>,
+}
+
+impl RewrittenIndexStats<'_> {
+    /// WHY: The caller still has the bytes. Reading 1,000 new files again took 3.3 to 5.7 s.
+    pub(crate) fn add(&mut self, path: &str, bytes: &[u8], metadata: &std::fs::Metadata) {
+        let Some(mut entry) = self.index.get_path(Path::new(path), 0) else {
+            return;
+        };
+        if entry.file_size == bytes.len() as u32 || metadata.len() != bytes.len() as u64 {
+            return;
+        }
+        let unchanged = self
+            .clean
+            .clean_worktree_form(Path::new(path), bytes)
+            .ok()
+            .and_then(|clean| Oid::hash_object(git2::ObjectType::Blob, &clean).ok())
+            .is_some_and(|oid| oid == entry.id);
+        if unchanged {
+            index_and_commit::populate_index_entry_stat(&mut entry, metadata);
+            self.entries.push(entry);
+        }
+    }
+
+    pub(crate) fn write(self) -> Result<(), GitRepositoryError> {
+        let _sample = crate::perf::sample("git:refresh-index");
+        self.clean.finish()?;
+        if self.entries.is_empty() {
+            return Ok(());
+        }
+        let repo = self.repo;
+        repo.with_index_transaction(|| {
+            let index_error = |error| GitRepositoryError::Index(error_details(error));
+            let mut index = repo._repository.index().map_err(index_error)?;
+            for entry in &self.entries {
+                index.add(entry).map_err(index_error)?;
+            }
+            index.write().map_err(index_error)
+        })
+    }
+}
+
 pub(crate) struct WorktreeStatusNormalizer<'a> {
     repo: &'a GitRepository,
     index: Option<git2::Index>,
     filemode_enabled: Option<bool>,
+    converts_line_endings: Option<bool>,
+    attributes: Option<CheckoutAttrCache>,
     clean: trees_and_blobs::WorktreeCleanSession<'a>,
 }
 
@@ -67,6 +117,8 @@ impl<'a> WorktreeStatusNormalizer<'a> {
             repo,
             index: None,
             filemode_enabled: None,
+            converts_line_endings: None,
+            attributes: None,
             clean: trees_and_blobs::WorktreeCleanSession::new_read_only(repo),
         }
     }
@@ -90,6 +142,16 @@ impl<'a> WorktreeStatusNormalizer<'a> {
         let enabled = self.repo.core_filemode_enabled()?;
         self.filemode_enabled = Some(enabled);
         Ok(enabled)
+    }
+
+    /// `core.autocrlf` converts every text file that has no attribute.
+    fn converts_line_endings(&mut self) -> Result<bool, GitRepositoryError> {
+        if let Some(converts) = self.converts_line_endings {
+            return Ok(converts);
+        }
+        let converts = self.repo.autocrlf_converts()?;
+        self.converts_line_endings = Some(converts);
+        Ok(converts)
     }
 
     pub(crate) fn normalize(
@@ -127,7 +189,18 @@ impl<'a> WorktreeStatusNormalizer<'a> {
             return Ok(status);
         }
 
-        let needs_normalization = self.repo.needs_checkout_form_normalization(path)?;
+        let repo = self.repo;
+        let converts_line_endings = self.converts_line_endings()?;
+        let has_no_attributes = self
+            .attributes
+            .get_or_insert_with(|| CheckoutAttrCache::new(repo, AttrCheckFlags::default()))
+            .has_no_attribute_source(path);
+        let has_conversion_attribute =
+            !has_no_attributes && repo.needs_checkout_form_normalization(path, false)?;
+        let only_line_endings = !has_conversion_attribute
+            && converts_line_endings
+            && (has_no_attributes || repo.needs_checkout_form_normalization(path, true)?);
+        let needs_normalization = has_conversion_attribute || only_line_endings;
         if !needs_normalization && !enforce_clean_admission {
             return Ok(status);
         }
@@ -157,6 +230,19 @@ impl<'a> WorktreeStatusNormalizer<'a> {
             return Ok(status);
         }
 
+        // WHY: Line-ending conversion only removes bytes, so a file that is smaller than its blob is a
+        // real edit. A file of the same size can still be equal, because it can already have LF.
+        if only_line_endings && !enforce_clean_admission {
+            let (blob_size, _) = repo
+                ._repository
+                .odb()
+                .and_then(|odb| odb.read_header(entry.id))
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            if metadata.len() < blob_size as u64 {
+                return Ok(status);
+            }
+        }
+
         let filemode_changed = if self.filemode_enabled()? {
             #[cfg(unix)]
             let worktree_executable = {
@@ -176,6 +262,8 @@ impl<'a> WorktreeStatusNormalizer<'a> {
         let bytes = match std::fs::read(&worktree_path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(status),
+            // Another program can lock the file. Git already reports it as modified.
+            Err(_) if !enforce_clean_admission => return Ok(status),
             Err(error) => return Err(worktree_file_error(&worktree_path, error)),
         };
         let clean = self.clean.clean_worktree_form(path, &bytes)?;
@@ -197,6 +285,29 @@ impl<'a> WorktreeStatusNormalizer<'a> {
     pub(crate) fn finish(self) -> Result<(), GitRepositoryError> {
         self.clean.finish()
     }
+}
+
+/// Matches names without letter case, because Windows and macOS write `Name/a` into `name/`.
+fn tree_occupies(
+    repository: &Repository,
+    tree: &git2::Tree<'_>,
+    parts: &[String],
+) -> Result<bool, git2::Error> {
+    let Some((first, rest)) = parts.split_first() else {
+        return Ok(true);
+    };
+    for entry in tree {
+        if String::from_utf8_lossy(entry.name_bytes()).to_lowercase() != *first {
+            continue;
+        }
+        if rest.is_empty() || entry.kind() != Some(git2::ObjectType::Tree) {
+            return Ok(true);
+        }
+        if tree_occupies(repository, &repository.find_tree(entry.id())?, rest)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 impl GitRepository {
@@ -236,6 +347,7 @@ impl GitRepository {
         &self,
         preserve_staged: bool,
     ) -> Result<(usize, usize), GitRepositoryError> {
+        let _sample = crate::perf::sample("git:refresh-index");
         if self.missing_index_stat_paths()?.is_empty() {
             return Ok((0, 0));
         }
@@ -282,9 +394,24 @@ impl GitRepository {
         })
     }
 
+    pub(crate) fn rewritten_index_stats(
+        &self,
+    ) -> Result<RewrittenIndexStats<'_>, GitRepositoryError> {
+        Ok(RewrittenIndexStats {
+            repo: self,
+            index: self
+                ._repository
+                .index()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?,
+            clean: trees_and_blobs::WorktreeCleanSession::new_read_only(self),
+            entries: Vec::new(),
+        })
+    }
+
     pub(crate) fn raw_worktree_status_entries(
         &self,
     ) -> Result<Vec<(String, LibgitStatus)>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:status");
         let mut options = StatusOptions::new();
         options.include_untracked(true).recurse_untracked_dirs(true);
         let fast_repo = self.open_fast_clean_status_repository()?;
@@ -369,6 +496,63 @@ impl GitRepository {
     ) -> Result<Vec<WorktreeEntry>, GitRepositoryError> {
         let raw_entries = self.raw_worktree_status_entries()?;
         self.normalize_raw_worktree_status(raw_entries, normalize, false)
+    }
+
+    /// Returns the paths that must stop a command from replacing the worktree with `incoming`.
+    /// An untracked nested repository counts only when `incoming` would write to its directory.
+    /// Pass `None` for a command that writes no worktree files.
+    pub(crate) fn changes_blocking_update(
+        &self,
+        incoming: Option<Oid>,
+    ) -> Result<Vec<String>, GitRepositoryError> {
+        self.blocking_paths(self.worktree_status()?, incoming)
+    }
+
+    pub(crate) fn blocking_paths(
+        &self,
+        entries: Vec<WorktreeEntry>,
+        incoming: Option<Oid>,
+    ) -> Result<Vec<String>, GitRepositoryError> {
+        let mut paths = Vec::new();
+        for entry in entries {
+            let sidecar = entry.path == ".sd"
+                || entry.path.starts_with(".sd/")
+                || entry.path.starts_with(".sd\\");
+            let changed =
+                entry.conflicted || !entry.staged.is_empty() || !entry.worktree.is_empty();
+            if entry.ignored || sidecar || !changed {
+                continue;
+            }
+            if super::is_nested_repository_entry(&entry.path)
+                && !incoming
+                    .map(|commit| self.commit_occupies_directory(commit, &entry.path))
+                    .transpose()?
+                    .unwrap_or(false)
+            {
+                continue;
+            }
+            paths.push(entry.path);
+        }
+        Ok(paths)
+    }
+
+    fn commit_occupies_directory(
+        &self,
+        commit: Oid,
+        directory: &str,
+    ) -> Result<bool, GitRepositoryError> {
+        let tree = self
+            ._repository
+            .find_commit(commit)
+            .and_then(|commit| commit.tree())
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let parts = directory
+            .trim_end_matches('/')
+            .split('/')
+            .map(str::to_lowercase)
+            .collect::<Vec<_>>();
+        tree_occupies(&self._repository, &tree, &parts)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))
     }
 
     pub(super) fn worktree_status_for_checkout_admission(
@@ -524,6 +708,7 @@ impl GitRepository {
                 return Ok(None);
             }
         }
+        let mut phases = crate::perf::Steps::start("status:stat-tracked");
         let entries: Vec<git2::IndexEntry> = disk_index.iter().collect();
         drop(disk_index);
 
@@ -561,6 +746,7 @@ impl GitRepository {
             return Ok(None);
         }
 
+        phases.next("status:select-hash-candidates");
         // INVARIANT: Track case-folded path multiplicity so a case-insensitive index never
         // overwrites one colliding spelling when updating VALID flags.
         let mut folded_counts: HashMap<String, usize> = HashMap::with_capacity(entries.len());
@@ -649,6 +835,8 @@ impl GitRepository {
 
         /* INVARIANT: Mark VALID only when bytes contain neither `\r` nor `$Id:`,
         guaranteeing built-in CRLF and ident filters are the identity. */
+        crate::perf::event("status:hash-candidates", candidates.len());
+        phases.next("status:hash-in-parallel");
         let hash_chunk = candidates.len().div_ceil(n_threads).max(1);
         let mut clean_mask = vec![false; entries.len()];
         let mut clean_count = 0usize;
@@ -750,9 +938,23 @@ impl GitRepository {
         Ok(Some(temp_repo))
     }
 
+    fn autocrlf_converts(&self) -> Result<bool, GitRepositoryError> {
+        let config = self
+            ._repository
+            .config()
+            .and_then(|mut config| config.snapshot())
+            .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+        // An invalid value converts nothing here. Checkout reports it.
+        Ok(crate::checkout_form::AutoCrlfPolicy::parse_config(
+            config.get_string("core.autocrlf").ok().as_deref(),
+        )
+        .is_ok_and(|policy| policy != crate::checkout_form::AutoCrlfPolicy::Disabled))
+    }
+
     pub(super) fn needs_checkout_form_normalization(
         &self,
         path: &Path,
+        converts_line_endings: bool,
     ) -> Result<bool, GitRepositoryError> {
         const NAMES: [&str; 4] = ["working-tree-encoding", "filter", "text", "eol"];
         let values = self
@@ -766,7 +968,9 @@ impl GitRepository {
         if matches!(attr(1), AttrValue::String(_) | AttrValue::Bytes(_)) {
             return Ok(true);
         }
-        if !matches!(attr(2), AttrValue::Unspecified | AttrValue::False) {
+        if !matches!(attr(2), AttrValue::Unspecified | AttrValue::False)
+            || converts_line_endings && attr(2) == AttrValue::Unspecified
+        {
             return Ok(true);
         }
         Ok(!matches!(
@@ -776,6 +980,7 @@ impl GitRepository {
     }
 
     pub(crate) fn staged_index_entries(&self) -> Result<Vec<GitIndexEntry>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:diff-index");
         let mut index = self
             ._repository
             .index()
@@ -889,6 +1094,7 @@ impl GitRepository {
         commit: Oid,
         paths: &[&str],
     ) -> Result<BTreeSet<String>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:diff-worktree");
         let worktree = self.info.worktree.as_deref().ok_or_else(|| {
             GitRepositoryError::Status(GitErrorDetails {
                 code: "MissingWorktree".to_owned(),
@@ -1150,6 +1356,7 @@ impl GitRepository {
     pub(crate) fn staged_index_issues(
         &self,
     ) -> Result<Vec<(String, &'static str)>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:status");
         let statuses = self
             ._repository
             .statuses(None)
@@ -1342,6 +1549,7 @@ impl GitRepository {
         path: P,
         target: Oid,
     ) -> Result<(), GitRepositoryError> {
+        let _sample = crate::perf::sample("git:add-worktree");
         let path = path.as_ref();
         let name = validate_worktree_path(path)?;
         self.commit_start(target)?;
@@ -1420,6 +1628,7 @@ impl GitRepository {
         target: Oid,
         sparse_paths: Option<&[&str]>,
     ) -> Result<(crate::worktree_cow::WorktreeCowReport, Self), GitRepositoryError> {
+        let _sample = crate::perf::sample("git:add-worktree");
         let path = path.as_ref();
         let name = validate_worktree_path(path)?;
         let validated_sparse = match sparse_paths {
@@ -1498,6 +1707,7 @@ impl GitRepository {
         path: P,
         target: Oid,
     ) -> Result<(), GitRepositoryError> {
+        let _sample = crate::perf::sample("git:add-worktree");
         let path = path.as_ref();
         let name = validate_worktree_path(path)?;
         self.commit_start(target)?;
@@ -1703,6 +1913,7 @@ impl GitRepository {
     }
 
     pub fn sparse_checkout_set_cone(&self, paths: &[&str]) -> Result<(), GitRepositoryError> {
+        let _sample = crate::perf::sample("git:checkout");
         let paths = validate_sparse_checkout_paths(paths)?;
         let head = self._repository.head().map_err(|error| {
             if error.code() == ErrorCode::UnbornBranch {
@@ -1817,6 +2028,7 @@ fn index_stat_matches_metadata(
 /// Removes non-`.git` entries inside a verified worktree directory in parallel before `libgit2`
 /// prunes the empty worktree root and admin directory.
 fn remove_worktree_contents_parallel(worktree_root: &Path) {
+    let _sample = crate::perf::sample("file:remove-tree");
     let Ok(meta) = std::fs::symlink_metadata(worktree_root) else {
         return;
     };

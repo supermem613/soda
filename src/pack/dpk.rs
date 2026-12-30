@@ -292,6 +292,7 @@ pub fn write_archive_to_writer<W: IoWrite + Seek>(
     writer: W,
     manifest: &DpkManifest,
 ) -> Result<W, DpkError> {
+    let _sample = crate::perf::sample("archive:write");
     validate_manifest_for_write(manifest)?;
 
     let mut records: Vec<&DpkRecord> = manifest.records.iter().collect();
@@ -451,6 +452,7 @@ fn decode_archive_reader_with_limits<R: Read + Seek>(
     reader: R,
     limits: ArchiveReadLimits,
 ) -> Result<DpkArchive, DpkError> {
+    let _sample = crate::perf::sample("archive:read");
     let mut archive = ZipArchive::new(reader)?;
     let mut entry_indices = index_zip_entries(&mut archive, limits.max_entries)?;
     let mut total_read = 0usize;
@@ -618,6 +620,7 @@ fn verify_archive_reader_matches_manifest<R: Read + Seek>(
     reader: R,
     expected: &DpkManifest,
 ) -> Result<bool, DpkError> {
+    let _sample = crate::perf::sample("archive:read");
     let mut archive = ZipArchive::new(reader)?;
     let mut entry_indices =
         index_zip_entries(&mut archive, DEFAULT_ARCHIVE_READ_LIMITS.max_entries)?;
@@ -769,6 +772,7 @@ fn decode_archive_for_diff_reader_with_limits<R: Read + Seek>(
     read_path: Option<&Path>,
     limits: ArchiveReadLimits,
 ) -> Result<DpkDiffArchive, DpkError> {
+    let _sample = crate::perf::sample("archive:read");
     let mut archive = ZipArchive::new(SourceTrackingReader(reader))
         .map_err(|error| map_zip_error(error, read_path))?;
     if archive.len() > limits.max_entries {

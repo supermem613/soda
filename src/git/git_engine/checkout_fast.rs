@@ -214,6 +214,7 @@ impl GitRepository {
         tree: &git2::Tree<'_>,
         attribute_commit: Option<Oid>,
     ) -> Result<bool, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:checkout");
         let native = &self._repository;
         let Ok(head) = native.head() else {
             return Ok(false);
@@ -624,6 +625,7 @@ impl GitRepository {
         tree: &git2::Tree<'_>,
         paths: &[&Path],
     ) -> Result<bool, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:checkout");
         if paths.is_empty() || paths.len() > CLEAN_DIFF_FAST_PATH_MAX_PATHS {
             return Ok(false);
         }

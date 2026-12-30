@@ -448,7 +448,7 @@ fn doctor_fix_retains_a_sidequest_registered_outside_its_profile() {
             "aliased-root",
             "-s",
             "off",
-            "-r",
+            "-l",
             outside.to_str().expect("external root path"),
         ],
     ));

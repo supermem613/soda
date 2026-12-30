@@ -3,6 +3,14 @@ use serde::Deserialize;
 #[derive(Deserialize)]
 struct NativeOverrides {
     replacements: Vec<Replacement>,
+    /// Whole help texts, for a command whose frozen text is also the text of another command.
+    help: Vec<HelpOverride>,
+}
+
+#[derive(Deserialize)]
+struct HelpOverride {
+    args: Vec<String>,
+    stderr: String,
 }
 
 #[derive(Deserialize)]
@@ -11,10 +19,21 @@ struct Replacement {
     after: String,
 }
 
+fn overrides() -> NativeOverrides {
+    serde_json::from_str(include_str!("../fixtures/native-cli-overrides.json"))
+        .expect("parse reviewed native CLI changes")
+}
+
+pub(crate) fn help_override(args: &[String]) -> Option<String> {
+    overrides()
+        .help
+        .into_iter()
+        .find(|change| change.args == args)
+        .map(|change| change.stderr)
+}
+
 pub(crate) fn expected(text: &str) -> String {
-    let overrides: NativeOverrides =
-        serde_json::from_str(include_str!("../fixtures/native-cli-overrides.json"))
-            .expect("parse reviewed native CLI changes");
+    let overrides = overrides();
     let text = overrides
         .replacements
         .iter()

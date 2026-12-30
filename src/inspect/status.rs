@@ -171,6 +171,10 @@ pub(crate) fn read_opened_status_scoped(
         &mut native_diagnostics,
     )?;
     diagnostics.extend(native_diagnostics);
+    diagnostics.extend(
+        crate::workspace_ops::edited_chunk_warnings(pending, discovered)
+            .map_err(|error| StatusError::Failed(error.to_string()))?,
+    );
     let files = project_files(pending, &native_files, &repo_root);
     let carried = crate::conflicts::read_carried_conflicts(&workspace.conflicts_path(worktree))
         .map_err(|error| StatusError::Failed(error.to_string()))?;
@@ -191,7 +195,7 @@ fn run_internal(
 ) -> Result<StatusRunOutput, StatusError> {
     let summary_only = match args {
         [] => false,
-        [flag] if flag == "-s" || flag == "--summary" => true,
+        [flag] if flag == "-s" => true,
         _ => {
             return Err(StatusError::Invalid("usage: status [-s]".to_owned()));
         }
@@ -263,6 +267,10 @@ fn run_internal(
         }
     }
     diagnostics.extend(native_diagnostics);
+    diagnostics.extend(
+        crate::workspace_ops::edited_chunk_warnings(&pending, discovered)
+            .map_err(|error| StatusError::Failed(error.to_string()))?,
+    );
     let head = repo_info.head.clone().unwrap_or_default();
     let branch = repo_info
         .head_name
@@ -474,6 +482,7 @@ fn read_remote_info(
     branch: &str,
     stream_binding: Option<(&str, &str)>,
 ) -> Result<RemoteInfo, StatusError> {
+    let _sample = crate::perf::sample("status:remote-info");
     let (remote, remote_branch) = match stream_binding {
         Some((remote, remote_branch)) => (remote.to_owned(), remote_branch.to_owned()),
         None => {
@@ -616,6 +625,7 @@ fn read_native_files(
     pathspecs: Option<&[String]>,
     diagnostics: &mut Vec<String>,
 ) -> Result<(Vec<NativeFile>, Vec<String>, bool), StatusError> {
+    let _sample = crate::perf::sample("git:status");
     let scoped = pathspecs.filter(|specs| !specs.is_empty());
     let mut options = StatusOptions::new();
     options
@@ -712,6 +722,12 @@ fn read_native_files(
         if is_workspace_path(&path) {
             continue;
         }
+        if crate::git_engine::is_nested_repository_entry(&path) {
+            diagnostics.push(format!(
+                "{path} is a separate Git repository. Soda does not track its files. Add it to .gitignore to hide this message."
+            ));
+            continue;
+        }
         if raw_status.contains(Status::WT_MODIFIED)
             && !raw_status.intersects(
                 Status::INDEX_NEW
@@ -793,6 +809,7 @@ fn project_files(
     native_files: &[NativeFile],
     repo_root: &Path,
 ) -> Vec<Value> {
+    let _sample = crate::perf::sample("status:project-files");
     let mut files_by_path = BTreeMap::new();
     let mut suppressed_native_exact = HashSet::new();
     let mut suppressed_native_folded = HashSet::new();
@@ -987,6 +1004,7 @@ fn case_collisions(
     files: &[Value],
     index_collision_groups: Vec<(String, BTreeSet<String>)>,
 ) -> Vec<Value> {
+    let _sample = crate::perf::sample("status:case-collisions");
     let mut paths_by_folded = BTreeMap::<String, BTreeSet<String>>::new();
     for file in files {
         if let Some(path) = file["path"].as_str() {

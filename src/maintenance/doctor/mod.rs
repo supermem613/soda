@@ -124,8 +124,11 @@ impl Check {
 }
 
 pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorError> {
-    let (fix, hook_baseline, hook_backup) = parse_args(args)?;
-    if let (Some(baseline), Some(backup)) = (&hook_baseline, &hook_backup) {
+    let options = parse_args(args)?;
+    if let Some(folder) = &options.folder {
+        return many::run_many(folder, options.fix);
+    }
+    if let (Some(baseline), Some(backup)) = (&options.hook_baseline, &options.hook_backup) {
         let check = recover_git_interlock_with_fresh_baseline(
             repo_root,
             &WorkspacePaths::from_repo_root(repo_root),
@@ -137,7 +140,10 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
             data: Value::Array(check.records),
         });
     }
+    run_one(options.fix, repo_root)
+}
 
+fn run_one(fix: bool, repo_root: &Path) -> Result<DoctorResult, DoctorError> {
     let _session = DoctorContextScope::enter(repo_root);
     let record_step = |check: Check| -> Check {
         if fix && (!check.records.is_empty() || !check.ok) {
@@ -146,6 +152,15 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
         check
     };
 
+    // The other checks read or change the workspace, so an unsupported format stops them.
+    let format = record_step(undo_format_check(repo_root, fix));
+    if !format.ok {
+        return Ok(DoctorResult {
+            data: Value::Array(format.records),
+            failed: true,
+        });
+    }
+
     let git_index = record_step(git_index_check(repo_root, fix));
     let stat_cache = if git_index.ok {
         record_step(index_stat_cache_check(repo_root, fix))
@@ -153,7 +168,7 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
         Check::ok("index-stat-cache", "deferred until the index is repaired")
     };
     let inspect_contents = git_index.ok && stat_cache.ok;
-    let mut checks = vec![git_index, stat_cache];
+    let mut checks = vec![format, git_index, stat_cache];
     checks.extend(git_reference_locks_check(repo_root, fix));
     crate::progress::phase("Checking repository health");
     for check in stream_diagnostics(repo_root, fix) {
@@ -166,6 +181,7 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
     checks.push(record_step(journal_structure_check(repo_root, fix)));
     checks.push(record_step(registered_temp_residue_check(repo_root, fix)));
     checks.push(record_step(undo_retention_check(repo_root, fix)));
+    checks.push(record_step(undo_storage_check(repo_root, fix)));
     checks.push(record_step(undo_hygiene_check(repo_root, fix)));
     checks.push(record_step(persistent_state_schema_check(repo_root, fix)));
     checks.push(record_step(resolution_cache_retention_check(
@@ -191,12 +207,7 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
     }
     checks.push(record_step(case_collision_check(repo_root, fix)));
     checks.push(record_step(ignored_opened_check(repo_root, fix)));
-    checks.push(record_step(git_interlock_check(
-        repo_root,
-        fix,
-        hook_baseline.as_deref(),
-        hook_backup.as_deref(),
-    )));
+    checks.push(record_step(git_interlock_check(repo_root, fix, None, None)));
     checks.push(record_step(semantic_recovery_check(repo_root, fix)));
 
     let mut data = Vec::new();
@@ -226,35 +237,43 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
     })
 }
 
-fn parse_args(args: &[String]) -> Result<(bool, Option<PathBuf>, Option<PathBuf>), DoctorError> {
-    const USAGE: &str = "usage: sd doctor [fix [-p <user-hook-directory> -o <external-backup>]]";
+#[derive(Default)]
+struct Options {
+    fix: bool,
+    hook_baseline: Option<PathBuf>,
+    hook_backup: Option<PathBuf>,
+    folder: Option<PathBuf>,
+}
 
-    if args.is_empty() {
-        return Ok((false, None, None));
-    }
-    if args.first().map(String::as_str) != Some("fix") {
-        return Err(DoctorError::Invalid(USAGE.to_owned()));
-    }
+fn parse_args(args: &[String]) -> Result<Options, DoctorError> {
+    const USAGE: &str = "usage: sd doctor [fix] [-w <directory>], or sd doctor fix -p <user-hook-directory> -o <external-backup>";
+    let invalid = || DoctorError::Invalid(USAGE.to_owned());
 
-    let mut baseline = None;
-    let mut backup = None;
-    let mut args = args[1..].iter();
-    while let Some(option) = args.next() {
-        let value = args
-            .next()
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| DoctorError::Invalid(USAGE.to_owned()))?;
-        match option.as_str() {
-            "-p" if baseline.is_none() => baseline = Some(PathBuf::from(value)),
-            "-o" if backup.is_none() => backup = Some(PathBuf::from(value)),
-            _ => return Err(DoctorError::Invalid(USAGE.to_owned())),
+    let mut options = Options::default();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let slot = match arg.as_str() {
+            "fix" if !options.fix => {
+                options.fix = true;
+                continue;
+            }
+            "-p" => &mut options.hook_baseline,
+            "-o" => &mut options.hook_backup,
+            "-w" => &mut options.folder,
+            _ => return Err(invalid()),
+        };
+        let value = args.next().filter(|value| !value.is_empty());
+        if slot.replace(value.ok_or_else(invalid)?.into()).is_some() {
+            return Err(invalid());
         }
     }
-    if baseline.is_some() != backup.is_some() {
-        return Err(DoctorError::Invalid(USAGE.to_owned()));
+    let recovers_hooks = options.hook_baseline.is_some();
+    if recovers_hooks != options.hook_backup.is_some()
+        || (recovers_hooks && (!options.fix || options.folder.is_some()))
+    {
+        return Err(invalid());
     }
-
-    Ok((true, baseline, backup))
+    Ok(options)
 }
 
 fn record(
@@ -303,6 +322,7 @@ fn fixed_record(
 }
 
 fn ownership_transition_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:ownership-transition");
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
         Ok(_) => return Check::ok("ownership-transition", "not a soda workspace; skipped"),
@@ -474,6 +494,7 @@ fn repository_error_check(name: &'static str, error: GitRepositoryError) -> Chec
 }
 
 fn node_check() -> Check {
+    let _sample = crate::perf::sample("doctor:node");
     Check::ok("node", "not applicable; standalone Rust binary")
 }
 
@@ -858,6 +879,7 @@ fn detached_default_head_check(
     path: &Path,
     fix: bool,
 ) -> Check {
+    let _sample = crate::perf::sample("doctor:detached-default-head");
     let branch = state.get("defaultBranch").and_then(Value::as_str);
     let detail = if fix {
         let repair = branch
@@ -912,6 +934,7 @@ fn detached_default_head_check(
 }
 
 fn profile_sd_structure_check(repo_root: &Path, _fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:profile-sd-structure");
     let profile = match profile_store_path(repo_root) {
         Ok(profile) => profile,
         Err(error) => return error_check("profile-sd-structure", error),
@@ -983,6 +1006,7 @@ fn known_workspace_entries() -> BTreeSet<&'static str> {
 }
 
 fn repo_sd_structure_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:repo-sd-structure");
     let context = match repo_context(repo_root) {
         Ok(context) => context,
         Err(_) => return Check::ok("repo-sd-structure", "not in a repo; skipped"),
@@ -1099,6 +1123,7 @@ fn repo_sd_structure_check(repo_root: &Path, fix: bool) -> Check {
 }
 
 fn registered_temp_residue_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:registered-temp-residue");
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
         Ok(_) => {
@@ -1275,6 +1300,7 @@ fn is_process_alive(pid: u32) -> bool {
 }
 
 fn undo_retention_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:undo-retention");
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
         Ok(_) => return Check::ok("undo-retention", "not in a repo; skipped"),
@@ -1349,6 +1375,7 @@ fn undo_retention_check(repo_root: &Path, fix: bool) -> Check {
 }
 
 fn undo_hygiene_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:undo-hygiene");
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
         Ok(_) => return Check::ok("undo-hygiene", "not in a repo; skipped"),
@@ -1437,11 +1464,14 @@ fn undo_hygiene_check(repo_root: &Path, fix: bool) -> Check {
     }
 }
 
+mod many;
 mod reference_locks;
 mod schema_and_sidequests;
+mod undo_storage;
 mod workspace_and_index;
 use reference_locks::git_reference_locks_check;
 use schema_and_sidequests::*;
+use undo_storage::{undo_format_check, undo_storage_check};
 use workspace_and_index::*;
 
 #[cfg(test)]

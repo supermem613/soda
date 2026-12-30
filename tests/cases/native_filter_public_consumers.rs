@@ -491,7 +491,25 @@ fn run_read_and_path_form_case(case: &str) -> Result<(), Box<dyn Error>> {
                 "{case}: missing failure diagnostic in {diagnostic}"
             );
         }
-        let after = snapshot(&fixture, materialize)?;
+        let mut after = snapshot(&fixture, materialize)?;
+        // A revert adds one ref that keeps the commit of its saved state. Nothing else changes.
+        let head = Repository::open(&fixture.cwd)?
+            .head()?
+            .peel_to_commit()?
+            .id();
+        let refs = after["refs"]
+            .as_object_mut()
+            .ok_or("refs must be an object")?;
+        let saved = refs
+            .keys()
+            .filter(|name| name.starts_with("refs/sd/ops/"))
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(saved.len(), usize::from(!materialize), "{case}: {saved:?}");
+        for name in saved {
+            assert!(name.ends_with("-before"), "{case}: {name}");
+            assert_eq!(refs.remove(&name), Some(json!(head.to_string())), "{case}");
+        }
         assert_eq!(after, before, "{case}: protected state mutated");
         fixture.cleanup()?;
     }

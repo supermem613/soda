@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) fn persistent_state_schema_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:persistent-state-schema");
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
         Ok(_) => {
@@ -20,7 +21,7 @@ pub(super) fn persistent_state_schema_check(repo_root: &Path, fix: bool) -> Chec
     let mut records = Vec::new();
     inspect_version_file(
         &context.workspace.meta_path(),
-        1,
+        u64::from(workspace_init::META_VERSION),
         "repo-meta",
         &mut problems,
     );
@@ -80,14 +81,6 @@ pub(super) fn persistent_state_schema_check(repo_root: &Path, fix: bool) -> Chec
         Err(error) => problems.push((
             "shelf-manifest".to_owned(),
             context.workspace.shelf_manifest_path(),
-            error,
-        )),
-    }
-    match undo_snapshot_schema_records(&context.workspace, fix) {
-        Ok(undo_records) => records.extend(undo_records),
-        Err(error) => problems.push((
-            "undo-snapshot-manifest".to_owned(),
-            context.workspace.journal_undo_snapshots_root(),
             error,
         )),
     }
@@ -309,51 +302,6 @@ pub(super) fn shelf_manifest_schema_record(
     )))
 }
 
-pub(super) fn undo_snapshot_schema_records(
-    workspace: &WorkspacePaths,
-    fix: bool,
-) -> Result<Vec<Value>, String> {
-    let legacy = crate::undo::inspect_legacy_undo_snapshot_manifests(workspace)
-        .map_err(|error| error.to_string())?;
-    if legacy.is_empty() {
-        return Ok(Vec::new());
-    }
-    if !fix {
-        return Ok(legacy
-            .into_iter()
-            .map(|path| {
-                record(
-                    "issue",
-                    "persistent-state-schema",
-                    false,
-                    Some("undo-snapshot-manifest"),
-                    &format!(
-                        "{} uses the retired array-format undo snapshot manifest",
-                        path.display()
-                    ),
-                    "run sd doctor fix",
-                    Some(&path),
-                )
-            })
-            .collect());
-    }
-    let migrated = crate::undo::migrate_legacy_undo_snapshot_manifests_for_doctor(workspace)
-        .map_err(|error| error.to_string())?;
-    Ok(migrated
-        .into_iter()
-        .map(|path| {
-            fixed_record(
-                "persistent-state-schema",
-                Some("undo-snapshot-manifest"),
-                "migrated legacy undo snapshot manifest to the current count schema",
-                "migrated",
-                Some(&path),
-                "migrated",
-            )
-        })
-        .collect())
-}
-
 pub(super) fn inspect_version_file(
     path: &Path,
     expected: u64,
@@ -378,6 +326,7 @@ pub(super) fn inspect_version_file(
 }
 
 pub(super) fn repo_meta_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:repo-meta");
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
         Ok(_) => return Check::ok("repo-meta", "not in a repo; skipped"),
@@ -411,7 +360,8 @@ pub(super) fn repo_meta_check(repo_root: &Path, fix: bool) -> Check {
             if meta.origin_url != origin {
                 issues.push("repo meta originUrl does not match the live originUrl".to_owned());
             }
-            if meta.first_commit_sha != first_commit {
+            // A repository that was empty at init has no value until the next change records it.
+            if meta.first_commit_sha.is_some() && meta.first_commit_sha != first_commit {
                 issues.push(
                     "repo meta firstCommitSha does not match the live first commit".to_owned(),
                 );
@@ -469,6 +419,7 @@ pub(super) fn repo_meta_check(repo_root: &Path, fix: bool) -> Check {
 }
 
 pub(super) fn repo_identity_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:repo-identity");
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
         Ok(_) => return Check::ok("repo-identity", "not in a repo; skipped"),
@@ -512,6 +463,7 @@ pub(super) fn repo_identity_check(repo_root: &Path, fix: bool) -> Check {
 }
 
 pub(super) fn workspace_fs_parity_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:workspace-fs-parity");
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
         Ok(_) => return Check::ok("workspace-fs-parity", "no soda workspace yet; skipped"),
@@ -644,6 +596,7 @@ pub(super) fn profile_store_path(repo_root: &Path) -> Result<PathBuf, String> {
 }
 
 pub(super) fn sidequest_identity_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:sidequest-identity");
     let profile = match profile_store_path(repo_root) {
         Ok(profile) => profile,
         Err(error) => return error_check("sidequest-identity", error),
@@ -720,6 +673,7 @@ pub(super) fn sidequest_identity_check(repo_root: &Path, fix: bool) -> Check {
 }
 
 pub(super) fn sidequest_metadata_check(repo_root: &Path, _fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:sidequest-metadata");
     let profile = match profile_store_path(repo_root) {
         Ok(profile) => profile,
         Err(error) => return error_check("sidequest-metadata", error),
@@ -748,6 +702,7 @@ pub(super) fn sidequest_belongs_to_repo(
 }
 
 pub(super) fn sidequest_integrity_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:sidequest-integrity");
     let profile = match profile_store_path(repo_root) {
         Ok(profile) => profile,
         Err(error) => return error_check("sidequest-integrity", error),
@@ -940,6 +895,7 @@ fn repair_partial_sidequest_abandon(
 }
 
 pub(super) fn git_worktrees_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:git-worktrees");
     let context = match repo_context(repo_root) {
         Ok(context) => context,
         Err(_) => return Check::ok("git-worktrees", "not in a repo; skipped"),
@@ -1055,6 +1011,7 @@ pub(super) fn git_worktrees_check(repo_root: &Path, fix: bool) -> Check {
 }
 
 pub(super) fn worktree_ledger_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:worktree-ledger");
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
         Ok(_) => return Check::ok("worktree-ledger", "no soda workspace in scope"),
@@ -1280,6 +1237,7 @@ pub(super) fn ledger_cleanup_issue(path: &Path) -> Result<Option<String>, String
 }
 
 pub(super) fn sidequest_root_check(repo_root: &Path, fix: bool) -> Check {
+    let _sample = crate::perf::sample("doctor:sidequest-root");
     let profile = match profile_store_path(repo_root) {
         Ok(profile) => profile,
         Err(error) => return error_check("sidequest-root", error),

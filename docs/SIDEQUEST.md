@@ -15,14 +15,24 @@ PR, or throw it away."
 `sd sidequest start feature-x` forks a **local** stream off your **current state** and
 checks it out in a **separate directory**. You (or an agent) work there with the
 normal `sd` loop — edit, `sd submit` — building commits on the sidequest stream.
+New local-only starts default to `sidequest.integrationMode=rebase` and snapshot
+that mode in the sidequest entry. Set `sidequest.integrationMode=merge` to opt
+into the legacy merge behavior instead. An entry missing `integrationMode`
+means merge, including entries created by older Soda. PR-backed sidequests
+started with `-e` are unchanged and do not acquire a local integration mode.
+
 When the work is done, finish is **refresh-first**. `sd sidequest finish
-feature-x -n` tells you whether the sidequest is stale. If the origin
-moved, `sd sidequest refresh feature-x` brings those origin changes into the
-sidequest worktree first. Once the sidequest is refreshed and conflicts, if any,
-are resolved there, `sd sidequest finish feature-x`, run from the origin
-worktree, merges the sidequest stream back into its origin stream or the default
-branch as a **2-parent merge commit**, then removes the worktree, the stream ref,
-and the sidequest's workspace state. Nothing touches a remote.
+feature-x -n` tells you whether the sidequest is stale. If the origin moved,
+`sd sidequest refresh feature-x` brings those origin changes into the sidequest
+before finish. In rebase mode, refresh replays the sidequest commits onto the
+immediate local origin. By default, finish puts **one commit** on that origin.
+Use `sd sidequest finish feature-x -F preserve` to keep the individual rebased
+commits instead. Merge mode retains its two-parent merge commit.
+Once the sidequest is current and conflicts, if any, are resolved, `sd sidequest
+finish feature-x`, run from the origin worktree, lands the work in the origin
+stream or the default branch and then removes the worktree, the stream ref,
+and the sidequest's workspace state. Nothing fetches, pushes, or publishes a
+remote.
 Finishing into a local default branch keeps the origin HEAD attached to that
 branch, so `sd push` and `sd sync` can publish the folded work. Named-stream
 origins remain detached.
@@ -31,10 +41,13 @@ Native start records the child worktree's active stream before it reports
 success. Its detached HEAD is intentional: `sd submit` advances the registered
 named stream, not the origin branch.
 
-Fold and refresh commits use the resolved `user.name` and `user.email`
-for both author and committer. Workspace values take precedence over profile
-values, then Git configuration. Both operations use the origin's shared
-workspace configuration, including refresh completed with `sd continue`.
+Merge fold and merge refresh commits use the resolved `user.name` and
+`user.email` for both author and committer. Workspace values take precedence
+over profile values, then Git configuration. These operations use the origin's
+shared workspace configuration, including refresh completed with `sd continue`.
+Rebase refresh instead replays each source commit and preserves its source
+author, committer, and message while replacing the parent and tree for the new
+line of work.
 Missing values use native Git-compatible account
 defaults, including the standard Git `EMAIL` fallback and a qualified account
 or host domain. If a valid default cannot be obtained, the command reports an
@@ -73,6 +86,21 @@ include `enabled: false` in successful and error responses. This keeps existing
 sidequests inspectable and allows `abandon`, `close`, and `reclaim` to remove
 them.
 
+New local-only sidequests save the integration mode at start. Rebase
+sidequests also save the finish mode. These are the defaults:
+
+```bash
+sd config set sidequest.integrationMode rebase
+sd config set sidequest.finishMode squash
+```
+
+Run `sd config set sidequest.finishMode preserve` before starting a sidequest
+to keep its commits by default. This does not change refresh. For the legacy
+two-parent workflow, run `sd config set sidequest.integrationMode merge`.
+Neither setting changes existing sidequests or PR-backed starts (`-e`).
+Entries without `integrationMode` use merge. Rebase entries without
+`finishMode` use preserve. Check a sidequest with `sd sidequest status <name>`.
+
 ---
 
 ## PR-backed sidequests ✅
@@ -95,8 +123,8 @@ over that stream. Its ordinary bound pull/push loop is:
 sd pull                                     # pull the bound source/review branch
 sd sync                                     # pull that bound source, then push it
 sd pull main                                # separate: exact recorded PR target
-sd conflicts -c                       # if branch divergence is reported
-sd resolve <path> -u                 # or -i / -b
+sd conflicts -l                       # if branch divergence is reported
+sd resolve <path> -u                 # or -i / -r base
 sd continue                                 # only after resolving reported conflicts
 sd push                                     # publish to the bound review branch
 ```
@@ -131,6 +159,9 @@ publishes the bound review branch, so do not run `sd sync` again.
 This lifecycle does not change local-only semantics: a local sidequest still
 uses `sd sidequest refresh` in its own worktree and then
 `sd sidequest finish` from the origin worktree.
+The PR-backed lifecycle is not governed by `sidequest.integrationMode`;
+argumentless `sync`, publishing, `close`, and `abandon` keep their existing
+remote-backed behavior.
 
 ---
 
@@ -144,16 +175,16 @@ jj/jujutsu has "workspaces" (`jj workspace add`/`forget`) — but a jj workspace
 **neutral** parallel checkout: it has no "finish" step, because every workspace's
 commits already live in jj's shared store, so you integrate with ordinary history
 ops. soda's concept is the opposite: it has a real **lifecycle** with terminal
-states. `finish` performs an actual local merge, `close` retires a PR-backed
-sidequest, and `abandon` discards the work. A lifecycle wants lifecycle verbs,
-so soda names it a **sidequest** with **start / finish / close / abandon**, not a
-place-noun.
+states. `finish` squashes or preserves replayed commits, or creates a merge
+commit for merge-mode work; `close` retires a PR-backed sidequest, and `abandon`
+discards the work. A lifecycle wants lifecycle verbs, so soda names it a
+**sidequest** with **start / finish / close / abandon**, not a place-noun.
 
 It reuses soda's existing primitives:
 
 - **Streams** are the line of work the sidequest carries.
-- **The merge engine** (`recordMerge` / `finalizeMerge`, the same one behind
-  `sd merge` and divergence reconcile) does the fold-back, so conflicts are
+- **The integration engines** (`recordMerge` / `finalizeMerge` for merge mode,
+  and the replay transaction for rebase mode) do the fold-back, so conflicts are
   first-class data, never a hard abort.
 - **Linked worktrees** share one object store and one `.sd/`, so fold-back is a
   cheap local ref merge with zero transport.
@@ -197,10 +228,10 @@ back into the origin without the cwd being inside it. Per-worktree soda state
 still lives in the origin repo's shared `.sd/worktrees/<name>/`; only the
 registry of which sidequests exist went global.
 
-For sparse sidequests, `sd sidequest start -z <paths...>` changes the
+For sparse sidequests, `sd sidequest start <name> -w <path>` changes the
 checkout mechanics: it creates a no-checkout worktree (`git worktree add
 --detach --no-checkout`), initializes cone-mode sparse-checkout, and
-materializes only the requested tracked paths. The sidequest still shares the
+materializes only the requested tracked paths. Repeat `-w` for each path. The sidequest still shares the
 object store and `.sd/` state, but the worktree starts as a sparse checkout
 that excludes unrelated tracked files. Invalid sparse paths are rejected before
 the sidequest is registered, so a failed sparse start does not leave an active
@@ -222,7 +253,7 @@ sd sidequest start feature-x
 ```
 
 `sidequest.sparse` is a comma-separated list of repo-relative paths. It applies
-only when `-z` is omitted; explicit `-z <paths...>` overrides the
+only when `-w` is omitted; explicit `-w <path>` values override the
 configured value for that start.
 
 ### Large monorepo sparse presets
@@ -309,7 +340,7 @@ detects the project's package manager from the checkout and runs a
 | none of the above | Skipped silently (not a Node project). |
 
 For sparse sidequests, bootstrap is scoped to the materialized tree rather than
-the whole worktree. In Yarn Berry workspaces, `sd sidequest start -z ...`
+the whole worktree. In Yarn Berry workspaces, `sd sidequest start -w ...`
 uses `yarn workspaces focus` when the `workspace-tools` plugin is available; if
 it is missing, the bootstrap fails clearly on the start record. Non-sparse setup
 still runs the full install path.
@@ -363,25 +394,25 @@ This creates the repository root commit; `sd sidequest start` then works normall
 
 ```bash
 # On main (the default stream). Fork a sidequest at the current HEAD.
-sd sidequest start feature-x -o worker-a
+sd sidequest start feature-x -O worker-a
 # -> creates refs/sd/streams/feature-x at HEAD,
 #    git worktree add --detach <root>/feature-x,
 #    registers the sidequest. The JSON "path" is where it lives.
 
 # A sparse sidequest creates a no-checkout worktree and only materializes the
 # requested tracked paths.
-sd sidequest start feature-x -z src/cli docs
+sd sidequest start feature-x -w src/cli -w docs
 # -> creates cone-mode sparse-checkout, materializes only src/cli and docs,
 #    and rejects invalid sparse paths before the sidequest is registered.
 
-# Or configure sparse defaults for this repo and omit -z.
+# Or configure sparse defaults for this repo and omit -w.
 sd config set sidequest.sparse src/cli,docs
 sd sidequest start feature-y
 
 # Work in the sidequest dir (a separate checkout). soda's CLI cannot move your
 # shell, so cd there yourself; an agent just uses the returned path as its cwd.
 # 'sd sidequest path feature-x' prints the path for scripting.
-cd "$(sd sidequest path feature-x | jq -r .data[0].path)"
+cd "$(sd sidequest path feature-x | jq -r .data.path)"
 # ...edit files; soda auto-discovers them...
 sd submit -d "first step"      # commits onto refs/sd/streams/feature-x
 
@@ -391,16 +422,15 @@ sd sidequest finish feature-x -n
 
 # If the origin moved, refresh first. Conflicts are resolved inside the sidequest.
 sd sidequest refresh feature-x
-cd "$(sd sidequest path feature-x | jq -r .data[0].path)"
-sd conflicts -c
-sd resolve app.txt -u     # or -i / -b / manual edit + bare resolve
+cd "$(sd sidequest path feature-x | jq -r .data.path)"
+sd conflicts -l
+sd resolve app.txt -u     # or -i / -r base / manual edit + bare resolve
 sd continue
 
 # Fold the refreshed work back into the origin LOCAL repo.
 cd <origin-repo>
-sd sidequest finish feature-x  # or just 'sd sidequest finish' if it's the only one
-# -> 2-parent merge commit on the origin (main, or a named origin stream),
-#    no remote touched, then prunes the worktree + stream ref + state.
+sd sidequest finish feature-x  # one commit by default for new local sidequests
+# To keep the rebased commits instead, use: sd sidequest finish feature-x -F preserve
 
 sd sidequest list              # list sidequests (with origin drift, see below)
 sd sidequest abandon feature-x # remove a sidequest WITHOUT finishing (-f to force)
@@ -412,6 +442,11 @@ What you **never** typed: `git worktree add`, `git worktree remove`,
 ---
 
 ## Recover a partial finish with tracked Soda metadata
+
+This recovery is merge-only. Rebase-mode finish interruption resumes its
+recorded landing and cleanup instead of entering the merge recovery below.
+The merge recovery retains the existing merge semantics and partial-finish
+guardrails.
 
 Older versions could advance the origin to a fold commit and then refuse to
 check out tracked `.sd` metadata. A normal finish now refuses that metadata
@@ -479,11 +514,11 @@ in the origin worktree. Commit or shelve work you want in the sidequest first.
 
 The sidequest directory is `<root>/<name>`, where `<root>` is, in precedence order:
 
-1. the `-r <dir>` flag on `sd sidequest start`;
+1. the `-l <dir>` flag on `sd sidequest start`;
 2. the `sidequest.root` config key (see [`CONFIG.md`](./CONFIG.md));
 3. the global default `~/.sd/sidequests/<name>`.
 
-Native `sd` resolves a relative `-r` from the discovered origin worktree root,
+Native `sd` resolves a relative `-l` from the discovered origin worktree root,
 including when start runs from a subdirectory.
 
 The default is the global sidequests root, a sibling of the global registry, so a
@@ -492,7 +527,7 @@ sidequests gather in one well-known place.
 
 On Windows, if the resolved root would make the longest tracked repo path exceed
 legacy `MAX_PATH`, `sd sidequest start` automatically uses the short root
-`<drive>:\s` when that path fits. An explicit `-r` is treated as an exact
+`<drive>:\s` when that path fits. An explicit `-l` is treated as an exact
 placement request; if it is too long, start fails with the measured path length
 and a shorter-root hint.
 
@@ -505,7 +540,7 @@ matching tracked regular files via ReFS block cloning
 Files smaller than one ReFS cluster are copied directly to stay metadata-resident,
 and any dirty, filtered, symlink, submodule, or failed file falls back to normal
 Git checkout. To use ReFS CoW when your repo is on a Dev Drive, place the
-sidequest root on the same volume with `sidequest.root` or `-r`.
+sidequest root on the same volume with `sidequest.root` or `-l`.
 
 `sd sidequest start` returns a `cow` object (`active`, `reason`, `clonedFiles`,
 `residentFiles`, `emptyFiles`, `fallbackFiles`, optional `clusterSizeBytes`,
@@ -525,14 +560,14 @@ including one that is not a git repo at all:
 
 ```bash
 cd ~                       # not a repo
-sd sidequest list          # lists every sidequest across every repo
+sd sidequest list -a       # lists every sidequest across every repo
 sd sidequest path feat     # prints its worktree path
 sd sidequest abandon feat  # removes it, reaching back into its origin repo
 ```
 
-Inside a repo, `list` scopes to that repo's sidequests (the behavior in-repo
-callers expect); outside any repo it lists them all. Each `list` record includes
-the entry's `repoRoot` so you can tell which repo a sidequest belongs to.
+Inside a repo, `list` shows only that repo's sidequests. Outside a repo, it shows
+none. `list -a` shows the sidequests of every repo from any directory. Each `list`
+record includes the entry's `repoRoot`, which is the repo that the sidequest belongs to.
 
 ---
 
@@ -540,21 +575,21 @@ the entry's `repoRoot` so you can tell which repo a sidequest belongs to.
 
 - **`sd sidequest path <name>`** prints the sidequest's worktree absolute path in
   the JSON envelope. A CLI can't change the parent shell's cwd, so this is the
-  `cd` / agent-chaining primitive: `cd "$(sd sidequest path x | jq -r .data[0].path)"`.
+  `cd` / agent-chaining primitive: `cd "$(sd sidequest path x | jq -r .data.path)"`.
 - **`sd sidequest list`** reports each sidequest's name,
-  path, stream, origin stream, state, tip, **`originAhead`**, **`owner`**, **`lastActivity`**, **`repoRoot`**, **`scope`**, and **`metadata`**.
+  path, stream, origin stream, state, **`originAhead`**, **`owner`**, **`lastActivity`**, **`repoRoot`**, **`scope`**, and **`metadata`**.
   `scope` is derived from the listing context: an entry matching the current repo
-  identity is `repo-local`, and an entry listed from outside any repo is `global`.
+  identity is `repo-local`, and any other entry that `-a` lists is `global`.
   `originAhead` is the number of commits the origin line has gained since the
   sidequest's fork point. A non-zero `originAhead` tells an agent the origin has
   moved on, so refresh is required before finish can mutate the origin. It is derived on demand from
   `git rev-list <fork-base>..<origin-tip> --count`; no stored state. `owner` is
-  assigned once at `sd sidequest start -o <id>`; `lastActivity` is derived on
-  read from the sidequest stream tip's committer time (optionally enriched by the
-  latest journal event timestamp), with no heartbeat and no stored liveness state.
-  Use `sd sidequest list -o <id>` to scope the view or `sd sidequest abandon
-  <name> -o <id>` for coordinator-driven reclamation. Run inside a repo it
-  scopes to that repo; run outside any repo it lists every sidequest. Bare `sd
+  assigned once at `sd sidequest start -O <id>`; `lastActivity` is derived on
+  read from the sidequest stream tip's committer time, with no heartbeat and no
+  stored liveness state. Both fields are `null` when Git no longer has the commits.
+  Use `sd sidequest list -O <id>` to scope the view or `sd sidequest abandon
+  <name> -O <id>` for coordinator-driven reclamation. Without
+  `-a`, the list covers only the current repo. Bare `sd
   sidequest` with no subcommand prints the subcommand help instead of listing; use
   `sd sidequest list` for the JSON list.
 
@@ -570,10 +605,12 @@ skills and agency (session refs, host ids). Product code never interprets keys.
 | Pair count | 32 | Provisional until measured |
 | Total key+value UTF-8 bytes | 16384 | Provisional until measured |
 
-- **Create:** `sd sidequest start <name> -m key=value` (repeatable).
+- **Create:** `sd sidequest start <name> -p key=value` (repeatable).
 - **Update:** `sd sidequest metadata <name> -p key=value` / `-u key` / `-x`, with optional `-i key=value` CAS. A CAS miss refuses the whole write.
 - **Read:** missing `metadata` is an empty bag. Empty bags are not persisted.
-- **Clear:** finish/abandon that orphan a husk delete the bag; full prune/reclaim delete the entry (and the bag with it).
+- **Clear:** a rebase finish clears the metadata bag when it records the landing.
+  Pruning or reclaiming the worktree keeps the finished receipt for range review.
+  Removing a registry entry also removes its metadata.
 - **Registry version:** stays at **2**. Additive field only (migrate-on-read / normalize-on-write). Do not bump the global registry version for this bag.
 - **Doctor:** `sd doctor` check `sidequest-metadata` reports `invalid-pair`, `oversized-bag`, and `orphan-bag`. `sd doctor fix` drops offending pairs or clears orphan bags; it never deletes a sidequest entry, worktree, or stream.
 
@@ -606,6 +643,13 @@ sidequest.
 finish is allowed to touch the origin. It runs from the origin worktree when a
 name is supplied, or from inside the sidequest with no name.
 
+Set `sidequest.integrationMode=merge` for merge refresh, or `rebase` for linear
+replay. The setting is snapshotted on each new local-only start; changing the
+config later does not rewrite existing entries. Legacy entries missing
+`integrationMode` remain merge-mode. The default for a new local start is
+`rebase`. PR-backed sidequests keep their existing pull/push lifecycle and do
+not use this setting.
+
 Refresh has three common outcomes:
 
 | Status | Meaning | Next |
@@ -614,14 +658,50 @@ Refresh has three common outcomes:
 | `refreshed` | Origin changes were absorbed cleanly and the sidequest base was updated | Run finish from the origin |
 | `conflicted` | The origin and sidequest changed the same content | Resolve inside the sidequest, then `sd continue` |
 
+### Rebase refresh
+
+Rebase refresh is a clean-only replay of the unpublished, linear commits in the
+child onto the immediate local origin tip. It performs no fetch and does not
+contact a remote. The child, stream tip, recorded base, and origin identity must
+match the registered sidequest; staged or working changes, unresolved conflict
+state, another merge transaction, merge commits, root commits, empty commits,
+or replayed commits that become empty are refused. Signed commits are refused
+as well. The replay source stack must remain unpublished and fast-forwardable
+from the recorded base.
+
+Refresh pins the current local origin tip and records the original child tip,
+replay progress, and replayed tip in the transaction. Each conflict pause identifies
+the step-specific **current** replay tip, **incoming** sidequest commit, and
+**parent**/base commit in the transaction diagnostics. Resolve the markers in
+the child:
+
+```bash
+cd "$(sd sidequest path feature-x | jq -r .data.path)"
+sd conflicts -l
+sd resolve app.txt -u       # or -i / -r base / manual edit plus bare resolve
+sd continue                 # replay the remaining commits
+```
+
+If you edit other files during a pause, `sd continue` can stop before writing
+the next conflict markers. Save the edits outside the worktree and restore
+the listed paths. If a tool recreated an ignored file at a deleted path,
+move that file outside the worktree too. Retry `sd continue`, or use `sd abort`
+before the child tip changes to cancel and keep the extra edits in place.
+
+Use `sd continue` to resume an interrupted replay or finish recording a new
+child tip. If the origin advances during replay, run `sd sidequest refresh`
+again before finish.
+
+### Merge refresh
+
 When refresh conflicts, the conflict records and marker files are in the
 sidequest worktree, not the origin. The origin stays untouched.
 
 ```bash
 sd sidequest refresh feature-x
-cd "$(sd sidequest path feature-x | jq -r .data[0].path)"
-sd conflicts -c
-sd resolve app.txt -c <id> -i
+cd "$(sd sidequest path feature-x | jq -r .data.path)"
+sd conflicts -l
+sd resolve app.txt -l <id> -i
 sd resolve app.txt -u
 sd continue
 ```
@@ -637,21 +717,55 @@ finish it.
 
 ## Folding back: `sd sidequest finish` ✅
 
-`finish` reuses the shared merge engine and runs either from the **origin
+`finish` uses the mode selected at start and runs either from the **origin
 worktree** or from **inside the sidequest** itself. Any other worktree is
 refused, so a sidequest never folds into the wrong line of work.
+
+For a local rebase sidequest, finish requires a clean origin and a clean,
+unpaused child. The child must descend from the recorded base, and the origin
+must still be at that base. Refresh first if the origin has advanced. Refresh
+keeps the commits separate regardless of the finish mode.
+
+| Finish mode | Result on the origin |
+| --- | --- |
+| `squash` (new default) | One commit with the final child tree. Its only parent is the previous origin tip. The subject defaults to `Finish sidequest <name>`. Use `-d <text>` to supply the message. |
+| `preserve` | Advance to the child tip. Keep the commit IDs and messages **as of the last refresh**. `-d` is not valid. |
+
+Use `-F` to override the saved mode for one finish. Repeat the override after
+preview. For example, to keep three rebased commits instead of one:
+
+```bash
+sd sidequest finish feature-x -F preserve -n
+sd sidequest finish feature-x -F preserve
+```
+
+To combine them even if the saved mode is preserve, use
+`sd sidequest finish feature-x -F squash -d "Add the parser"`.
+The preview reports `finishMode`, the source `commitCount`, the number of
+commits added to the origin (`landingCommitCount`), and the final `subject`.
+An empty range adds no commit. If several commits cancel out, squash stops
+without pruning the child. Use `-F preserve` to keep that history.
+
+Neither mode fetches or publishes. Lowercase `-f` bypasses only the finish
+check. It cannot bypass freshness or cleanliness checks. After an interruption,
+retry `sd sidequest finish <name>` from the recorded origin. Soda reuses the
+recorded commit and checks the child tip separately before cleanup. A different
+mode or message cannot replace the prepared result.
+
+Merge mode retains the legacy merge commit, conflict transaction, `-d`,
+`-t` recovery, and refresh/continue/abort behavior documented below.
 
 The recorded origin selects the destination. A nested sidequest folds into its
 recorded parent, not into the main checkout. A registered linked origin takes
 priority over a main-branch name alias. If its registered checkout is missing,
 finish refuses instead of selecting another checkout.
 
-- With no name, it finishes the **lone sidequest of the current worktree**; name
-  the sidequest when more than one exists.
-- **From the origin worktree** the fold writes into the checked-out tree. It
+- Supply the sidequest name for a single finish.
+- Rebase finish requires a clean origin, even if the child has no new commits.
+- **Merge mode, from the origin worktree:** the fold writes into the checked-out tree. It
   proceeds when the origin worktree's dirt does not overlap the fold footprint
   (the paths the finish merge writes) and blocks when that overlap exists.
-- **From inside the sidequest** the fold is a cwd-independent ref-level merge: it
+- **Merge mode, from inside the sidequest:** the fold is a ref-level merge. It
   checks the broad origin-clean precondition before the configured
   `sidequest.finishCheck` gate, so a finish that will be refused for a dirty
   origin is refused immediately. It then builds the merged tree at the object
@@ -668,50 +782,58 @@ finish refuses instead of selecting another checkout.
 - Bare finish refuses stale sidequests before writing to the origin. This is the
   main safety rule: upfront conflicts belong in the sidequest via
   `sd sidequest refresh`, not in the origin checkout.
-- It merges `refs/sd/streams/<sidequest>` into the origin's current line — a named
-  origin stream, or the attached **default branch** (the common "agent worked off
-  main" case). Either way it finalizes a **2-parent merge commit**, so the
-  sidequest boundary is preserved in history.
-- A **clean** merge finalizes immediately and prunes the sidequest.
-- `-d <text>` sets the merge commit subject and body, and the
+- Rebase mode advances the named origin stream or attached **default branch**
+  to the squash commit or the preserved child tip. Merge mode merges the sidequest stream into that line and
+  finalizes a **2-parent merge commit**, preserving the sidequest boundary in
+  history.
+- A **clean** integration finalizes immediately and prunes the sidequest. If
+  both tips already match, rebase finish leaves the origin unchanged.
+- In merge mode, `-d <text>` sets the merge commit subject and body, and the
   `Sidequest-*` trailers stay below a blank line as the durable machine receipt.
-  It is refused together with a batch finish (`-o` or `-a`) because one
+  It is refused together with a batch finish (`-O` or `-a`) because one
   authored description cannot describe several independent folds.
 - A finish leaves no empty directories behind: the origin worktree keeps only the
   directories the fold's tree still contains. If a fold removes the last file in a
   directory, that emptied directory is removed too, on both the origin-side and
   the from-inside finish paths.
-- A conflicted finish is still represented as a transaction and `sd continue`
-  runs the same prune path after resolution. In the normal user flow, however,
-  stale content conflicts should be found during refresh first.
+- A conflicted merge finish is still represented as a transaction and `sd
+  continue` runs the same prune path after resolution. Rebase refresh conflicts
+  are handled in the child transaction instead. In all modes, stale content
+  conflicts should be found during refresh first.
 - Every native finish returns an array of records: a named finish or preview
   contains one record, while batch finish returns its ordered per-sidequest
   records directly (not nested arrays). Successful finish records always use
   `status: "finished"`; the separate `cleanup` field is `pruned` when the
   worktree directory was removed or `orphaned` when cleanup could not remove it
   yet. Finishing from inside always reports `orphaned`, because a process cannot
-  delete the directory it is standing in. `commit` names the new fold commit,
-  or the current origin commit when the sidequest is already integrated. For a
-  new fold, `parents` lists the origin tip followed by the sidequest tip. An
-  already-integrated result has empty `parents`. The nested `receipt` mirrors
-  those values as `mergeCommit` and `parents`, and includes `reviewCommands`
-  targeting that commit. `finishCheck.bypassed` is always a boolean. With a
+  delete the directory it is standing in. `commit` names the new merge commit
+  or rebase origin tip, or the current origin commit when the sidequest is
+  already integrated. A merge fold lists `parents` as the origin tip followed
+  by the sidequest tip; an already-integrated result has empty `parents`.
+  Merge receipts mirror those values as `mergeCommit` and `parents`. Rebase
+  receipts expose the origin tips `before` and `after`, the source `childTip`,
+  `integrationMode`, `finishMode`, and range review
+  commands for `sd diff -r <before> -t <after>`,
+  `sd tdiff -i`, and `sd vdiff -i`. `finishCheck.bypassed` is always a boolean. With a
   configured process-requiring check, native execution remains unsupported;
   `-f` records a bypass and never represents the check as passed.
 
-### Finishing many at once: `-o` and `-a`
+### Finishing many at once: `-O` and `-a`
 
 For unattended multi-agent operation, `finish` folds a whole batch in one call:
 
 - `sd sidequest finish -a` finishes **every** sidequest in this repo.
-- `sd sidequest finish -o <id>` finishes only that owner's sidequests.
+- `sd sidequest finish -O <id>` finishes only that owner's sidequests.
 
-Batch finish is deterministic (entries ordered by name) and self-heals co-based
-staleness: when folding one sidequest advances the origin, a later sidequest
-started from the same base is auto-refreshed onto the advanced origin before it
+Batch finish uses each sidequest's saved settings in name order. It does
+not accept `-F` or `-d`. When one finish advances the
+origin, a later **merge-mode** sidequest from the same base is refreshed before it
 folds. A clean auto-refresh proceeds to the fold; a **conflicting** auto-refresh
 yields a per-item `needs-refresh` receipt and the batch moves on, leaving that
 sidequest for you to resolve inside its worktree. A batch never crosses repos.
+For rebase-mode entries, stale origin input is not silently folded. A batch
+preview or execution with a stale rebase entry reports `needs-refresh` for that
+item and includes `sd sidequest refresh <name>` as the next step.
 
 ### Gating the fold on a check
 
@@ -764,17 +886,19 @@ Bypassing the gate:
 
 - `-f` skips the check for the rare case an operator must fold despite a
   red or unrunnable check. The bypass is **audited**: it records
-  `Sidequest-Finish-Check: bypassed via -f` on the merge commit and sets
-  `finishCheck.bypassed: true` in the finish result. On unset/`off` there is
-  nothing to skip, so no bypass is recorded.
+  `Sidequest-Finish-Check: bypassed via -f` on a merge commit and sets
+  `finishCheck.bypassed: true` in the finish result. Rebase mode has no merge
+  commit; `-f` is still only a finish-check bypass and never bypasses replay or
+  clean/unpaused/FF safety. On unset/`off` there is nothing to skip, so no
+  bypass is recorded.
 
 Recommended finish flow:
 
 ```bash
 sd sidequest finish feature-x -n
 sd sidequest refresh feature-x
-cd "$(sd sidequest path feature-x | jq -r .data[0].path)"
-sd conflicts -c
+cd "$(sd sidequest path feature-x | jq -r .data.path)"
+sd conflicts -l
 sd resolve app.txt -u
 sd continue
 cd <origin-repo>
@@ -784,7 +908,8 @@ sd sidequest finish feature-x
 ### Safety guarantees
 
 - **Finish runs from the origin worktree or from inside the sidequest, never
-  from an unrelated worktree.** From the origin the merge writes into the
+  from an unrelated worktree.** Rebase finish requires a clean origin in both
+  cases. In merge mode, a finish from the origin writes into the
   checked-out tree and uses the same fold-footprint-scoped dirt guard as before:
   it proceeds when the origin worktree's dirt does not overlap the fold footprint
   (the paths the finish merge writes) and blocks when that overlap exists. From
@@ -795,8 +920,8 @@ sd sidequest finish feature-x
   origin worktree if you need to preserve unrelated changes. Any third worktree
   is refused, so a fold never lands on the wrong line of work.
 - **Source lease on prune.** Before deleting the sidequest stream ref, `finish`
-  compare-and-swaps it to the exact tip it merged. If a still-running agent
-  committed more after the merge, the sidequest is **not** pruned and the later
+  checks that it still points to the exact child tip, not the squash commit.
+  If an agent committed more after the check, the sidequest is **not** pruned and the later
   commits are never stranded.
 - **Never prunes unfinished work.** `finish` (and a bare `abandon`) refuse when the
   sidequest has uncommitted files (checked via real `git status` in the sidequest
@@ -811,11 +936,12 @@ Removing a sidequest's worktree directory can fail when another process pins it
 already committed and irreversible by then, so `finish` and `abandon` never roll
 back or throw on this. They delete the stream ref, tear down soda's bookkeeping,
 best-effort remove the directory, and if the directory survives they mark the
-entry `orphaned` (recording the `mergedCommit` for a finished fold). A retried
-`finish` on an `orphaned` entry is refused, so the work is never double-merged.
+entry `orphaned`. A merge finish records `mergedCommit` and refuses a second
+finish. A rebase finish records the exact origin range. Retry `finish` from
+the recorded origin to complete cleanup without replaying the commits.
 
 Use `sd sidequest reclaim [<name>]` to reclaim registered orphaned sidequest
-worktrees directly. Reclaim uses the same list-like scope as `sd sidequest list`:
+worktrees directly. Unlike `sd sidequest list`, reclaim uses this scope:
 inside a repo it targets that repo's registered orphaned sidequests, and outside
 a repo it targets every registered orphaned sidequest in the current registry
 context. A name narrows the operation to one registered orphaned sidequest; without
@@ -824,6 +950,9 @@ acts on entries that are still registered and orphaned; it reports each target a
 `removed` (directory deleted), `retained` (directory still present), or `skipped`
 (not a registered orphaned sidequest in scope). If any entries are `retained`, the
 command exits non-zero so you can inspect them and retry after the pin is gone.
+Reclaiming a rebase worktree marks its receipt `pruned`. The finished entry
+still reserves its name and path. Use `sd sidequest review <name>` to see the
+landed range.
 
 If the directory is pinned, leave the pinned sidequest directory alone first; once
 the pin is gone, rerun `sd sidequest reclaim <name>` for that entry. `sd doctor fix` remains the repo-scoped audit for unregistered stray directories under the
@@ -866,16 +995,23 @@ healthy `false` defaults. Check the error before finish or recovery.
 - Preview the fold-back before you land a sidequest:
   `sd sidequest finish <name> -n`
   This exposes the stream preview commands that show what would be folded back.
-- Review active sidequests with:
-  `sd sidequest review <name>`
+- `sd sidequest review <name>` lists commands for active work. Run
+  `sd diff -s <name>` from the same repo or `sd diff -s .` inside the child.
+  Both compare the common base with the child's committed changes, all pending
+  changelists, and nonignored untracked files. `sd tdiff` and `sd vdiff` start
+  on Working. In either source picker, choose **Sidequest: <name>** under
+  **Sidequests**, between **Working Changes** and **History**, or pass `-s`
+  for read-only review from the origin.
 - A successful finish emits a commit-specific receipt. The receipt names the merge
-  commit that completed the fold.
-- After finish, the merge commit is the single source of truth. Review it with:
+  commit that completed a merge, or the exact origin range for squash or preserve.
+- After a merge finish, the merge commit is the single source of truth. Review it with:
   `sd diff -c <mergeCommit>`
   `sd vdiff -c <mergeCommit>`
   `sd sidequest inspect <mergeCommit>`
-- `sd sidequest history` lists recently finished sidequests from the finish
-  receipts' commit trailers.
+- Rebase finish has no merge commit. Review the exact landed range with:
+  `sd diff -r <before> -t <after> | sd tdiff -i`
+  `sd diff -r <before> -t <after> | sd vdiff -i`
+- `sd sidequest history` lists finished sidequests, including squash and preserve receipts.
 - `sd sidequest inspect <mergeCommit|name>` inspects a finished sidequest by merge
   commit or by sidequest name.
 
@@ -883,15 +1019,15 @@ healthy `false` defaults. Check the error before finish or recovery.
 
 | Command | What it does |
 | --- | --- |
-| `sd sidequest start <name> [-r <dir>] [-e <stream>]` | Fork a local stream off the current state, or reuse a PR-bound stream with `-e`, and check it out as a linked worktree. Returns the worktree `path`. |
-| `sd sidequest list` | List sidequests (name, path, stream, origin stream, state, tip, originAhead, repoRoot, scope). Runs from anywhere; outside a repo it lists all. |
-| `sd sidequest finish [<name>] [-n] [-f] [-o <id>] [-a] [-d <text>]` | Preview or finish a local-only sidequest from its origin worktree or from inside the sidequest. Published PR-backed sidequests cannot finish locally. Bare finish refuses stale sidequests until refresh has updated the sidequest base, and runs the `sidequest.finishCheck` gate (if configured) before folding. `-f` skips the gate and records the bypass on the merge commit. `-d <text>` sets the merge subject and body; the `Sidequest-*` trailers remain below a blank line as the durable machine receipt, and it is refused with a batch finish. `-o <id>` / `-a` finish a whole batch, auto-refreshing co-based sidequests. |
+| `sd sidequest start <name> [-l <dir>] [-e <stream>]` | Fork a local stream off the current state, or reuse a PR-bound stream with `-e`, and check it out as a linked worktree. New local starts default to `integrationMode=rebase` and snapshot the resolved mode; `sidequest.integrationMode=merge` opts in, and legacy missing mode means merge. PR-backed starts are unchanged. Returns the worktree `path`. |
+| `sd sidequest list [-a] [-O <id>]` | List the sidequests of the current repo. `-a` lists the sidequests of every repo and works from any directory. |
+| `sd sidequest finish [<name>] [-n] [-f] [-F <mode>] [-O <id>] [-a] [-d <text>]` | Preview or finish local work. For one rebase sidequest, `-F squash` makes one commit and `-F preserve` keeps each commit. `-d` sets a squash or merge message. `-t` is merge recovery only. `-f` bypasses only the configured check. Batch `-O <id>` / `-a` uses saved modes and reports stale rebase entries as `needs-refresh`. |
 | `sd sidequest refresh [<name>]` | Bring origin changes into the sidequest. Conflicts are recorded inside the sidequest worktree for `sd conflicts`, `sd resolve`, and `sd continue`. |
-| `sd sidequest status <name>` | Show whether the sidequest is PR-backed plus its local tip, remote tip, drift, remote binding, and PR anchors. |
+| `sd sidequest status <name>` | Show the local `integrationMode` and, for rebase, `finishMode`, or the remote binding, tips, drift, and PR anchors for PR-backed work. |
 | `sd sync` (inside a bound PR-backed sidequest) | Pull only the bound source branch and then publish the bound review branch; explicit recorded-target pulls remain separate. |
 | `sd sidequest close <name>` | Retire a clean PR-backed sidequest after the review completes. |
 | `sd sidequest diagnose [<name>]` / `sd sidequest recover <name> -t <sha>` | Inspect sidequest health or restore a sidequest stream and worktree to a known-good commit. |
-| `sd sidequest review [<name>]` | Review an active sidequest, or review the named sidequest if more than one exists. |
+| `sd sidequest review [<name>]` | Show review commands for active work or a named finish receipt. Pass a name if more than one sidequest is active. |
 | `sd sidequest history` | List recently finished sidequests from the finish receipts' commit trailers. |
 | `sd sidequest inspect <mergeCommit|name>` | Inspect a finished sidequest by merge commit or by sidequest name. |
 | `sd sidequest abandon <name> [-f]` | Remove a sidequest without finishing it. `-f` discards uncommitted work. Runs from anywhere. |
@@ -905,6 +1041,9 @@ healthy `false` defaults. Check the error before finish or recovery.
 ### `finish` says the sidequest must be refreshed
 
 The origin advanced after the sidequest started. This is intentional protection.
+In rebase mode, re-run refresh to replay the child onto the current local origin;
+do not fetch or add a remote round-trip. In merge mode, refresh keeps the legacy
+merge refresh transaction.
 Run:
 
 ```bash
@@ -921,8 +1060,8 @@ Run conflict commands from the sidequest path:
 ```bash
 sd sidequest path <name>
 cd <that-path>
-sd conflicts -c
-sd resolve <path> [-c <id>] -u|-i|-b
+sd conflicts -l
+sd resolve <path> [-l <id>] -u|-i|-r base
 sd continue
 ```
 
@@ -946,7 +1085,7 @@ itself; any other worktree is refused so the fold never lands on the wrong line.
 Run it from the origin, or from inside the sidequest:
 
 ```bash
-cd <origin-repo>          # or: cd "$(sd sidequest path <name> | jq -r .data[0].path)"
+cd <origin-repo>          # or: cd "$(sd sidequest path <name> | jq -r .data.path)"
 sd sidequest finish <name>
 ```
 

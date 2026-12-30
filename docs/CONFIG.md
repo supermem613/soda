@@ -79,7 +79,7 @@ owns the setting.
 ## Commands
 
 ```bash
-sd config list -g
+sd config list -s
 sd config get user.name
 sd config set user.email me@example.com -p
 sd config set pack.client MY-CLIENT
@@ -87,6 +87,8 @@ sd config set push.blocked true
 sd config get sidequest.enabled
 sd config set sidequest.enabled false
 sd config set sidequest.setup off
+sd config set sidequest.integrationMode rebase
+sd config set sidequest.finishMode preserve
 sd config set sidequest.sparse src,docs
 sd config set journal.undo.maxEntries 100
 sd config get doctor.indexLockStaleHours
@@ -115,7 +117,9 @@ Known keys:
 | `sidequest.enabled` | Whether sidequest capabilities are available in the repository. Default: `true`. Set to `false` to block creation and state-advancing commands. Read and cleanup commands remain available and report `enabled: false`, so existing sidequests are not stranded. |
 | `sidequest.root` | Directory under which `sd sidequest start` places sidequest worktrees (`<sidequest.root>/<name>`). Default: `~/.sd/sidequests`; on Windows, an over-budget configured or default root auto-uses `<drive>:\s` when it fits legacy `MAX_PATH`. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
 | `sidequest.setup` | Dependency bootstrap mode for `sd sidequest start`: `auto` (default; install when a Node project is detected), `install` (force; fail loud if undetectable), or `off`. Overridden per run by `-s`. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
-| `sidequest.sparse` | Comma-separated repo-relative paths used by `sd sidequest start` when `-z` is omitted, for example `src,docs`. Empty segments are rejected before a sidequest is registered. Explicit `-z <paths...>` wins over this config value. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
+| `sidequest.integrationMode` | New local sidequests save `rebase` (default) or `merge` at start. Rebase refresh replays each local commit. Merge keeps the two-parent finish. Entries without this field use merge. PR-backed starts do not use either mode setting. |
+| `sidequest.finishMode` | New local rebase sidequests save `squash` (default, one commit) or `preserve` (keep the rebased commits) at start. Later config changes do not affect that sidequest. Older rebase entries without this field use `preserve`. Override one finish with `-F squash` or `-F preserve`. See [Sidequest finish](./SIDEQUEST.md). |
+| `sidequest.sparse` | Comma-separated repo-relative paths used by `sd sidequest start` when `-w` is omitted, for example `src,docs`. Empty segments are rejected before a sidequest is registered. Explicit `-w <path>` values win over this config value. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
 | `sidequest.finishCheck` | Configure a check before a sidequest fold: `off` (default), `auto` (detect a managed JavaScript project's test script), or an explicit command such as `cargo xtask ci`. The native core cannot launch finish-check processes and reports an error when a process is required. Run checks manually. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
 | `journal.ringMaxBytes` | Local journal ring buffer size cap in bytes. Default: `16777216` (16 MiB). |
 | `journal.segmentMaxBytes` | Local journal segment rotation size in bytes. Default: `4194304` (4 MiB). |
@@ -129,7 +133,7 @@ Known keys:
 | `remote.trace.path` | Output path for remote transport trace logs. Profile-only. Default: `~/.sd/traces`. |
 | `update.sourceRoot` | Explicit absolute path to the Soda source checkout used by `sd update` ahead of compile-time build provenance and executable-directory lookup. `sd update` never probes the current working directory. Profile-only. Unset by default. Workspace values are ignored, and workspace mutations are rejected. When set to an invalid or non-Soda path, `sd update` fails loudly instead of falling back. |
 
-Every `sd config` command emits the standard JSON envelope. Use `-g`
+Every `sd config` command emits the standard JSON envelope. Use `-s`
 to see whether a value came from built-in defaults, profile config, workspace
 config, or Git bootstrap.
 
@@ -137,7 +141,7 @@ config, or Git bootstrap.
 
 ```bash
 sd config set push.blocked true
-sd config get push.blocked -g
+sd config get push.blocked -s
 sd config set push.blocked false
 ```
 
@@ -160,7 +164,7 @@ interlock is unchanged.
 
 ```bash
 sd config set commit.blocked true
-sd config get commit.blocked -g
+sd config get commit.blocked -s
 sd config set commit.blocked false
 ```
 
@@ -199,9 +203,9 @@ This differs from the TypeScript fallback.
 
 ## Profile repo defaults
 
-Profile config can define `repoDefaults` templates keyed by repository URI. During
-`sd init`, `sd clone`, and `sd connect`, matching defaults are copied into the
-new workspace config only when that workspace key is missing.
+Profile config can define `repoDefaults` templates keyed by repository URI. Run
+`sd config repo-defaults apply` in a repository to copy the matching defaults into
+its workspace config. `sd init`, `sd clone`, and `sd connect` do not copy them.
 
 Use `sd config repo-defaults` to manage these templates without editing
 `~/.sd/config.json` directly:
@@ -215,8 +219,8 @@ sd config repo-defaults apply -n
 sd config repo-defaults apply
 ```
 
-`apply` uses the current repo's remote URI, merges every matching profile
-template, and writes only missing workspace values. Existing workspace values are
+`apply` uses the URL of the `origin` remote, merges every matching profile
+template, and writes only missing workspace values as `applied`. Existing workspace values are
 reported as `skip-existing` and are never overwritten. `-n` reports
 `would-apply` and `skip-existing` records without writing workspace config.
 
@@ -242,7 +246,7 @@ reported as `skip-existing` and are never overwritten. `-n` reports
 ```
 
 Matching normalizes HTTPS, SSH, and Azure DevOps Git URLs by stripping protocol
-and trailing `.git`. A `*` matches exactly one path segment, so
+user name, port, and trailing `.git`, and it ignores case. A `*` matches exactly one path segment, so
 `github.com/supermem613/*` matches `github.com/supermem613/soda` but not deeper
 paths. All matching entries are merged in order, with later entries overriding
 earlier entries before missing values are written to the workspace.

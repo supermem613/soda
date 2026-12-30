@@ -142,29 +142,7 @@ fn stream_history(
 ) -> Result<Vec<Value>, HistoryError> {
     let worktree = crate::workspace_init::worktree_name(repository)
         .map_err(|error| HistoryError::Failed(error.to_string()))?;
-    let default = state.streams.get(DEFAULT_STREAM);
-    let attached = default
-        .and_then(|stream| stream.attached_ref.as_deref().or(stream.branch.as_deref()))
-        .or_else(|| {
-            repository
-                .info()
-                .head_name
-                .as_deref()
-                .and_then(|name| name.strip_prefix("refs/heads/"))
-        })
-        .map(|name| name.strip_prefix("refs/heads/").unwrap_or(name));
-    let default_branch = state
-        .default_branch
-        .as_deref()
-        .or(attached)
-        .unwrap_or("main");
-    let default_ref = attached.unwrap_or(default_branch);
-    let default_ref = if default_ref.starts_with("refs/") {
-        default_ref.to_owned()
-    } else {
-        format!("refs/heads/{default_ref}")
-    };
-    let default_tip = optional_reference(repository, &default_ref)?;
+    let (default_branch, default_tip) = default_stream_tip(repository, state)?;
     let current = state
         .current
         .get(&worktree)
@@ -199,25 +177,7 @@ fn stream_history(
                 }
             };
             let base = if name == DEFAULT_STREAM {
-                let bound = match default.filter(|stream| stream.remote_branch.is_some()) {
-                    Some(stream) => match tracking_tip(repository, stream)? {
-                        Some(tip) => Some(tip),
-                        None => {
-                            let fallback = stream
-                                .pr
-                                .as_ref()
-                                .and_then(|pr| pr.get("lastSeenRemoteTip"))
-                                .and_then(Value::as_str)
-                                .or(stream.last_pushed_tip.as_deref());
-                            fallback.map(|oid| parse_oid(&name, "remote tip", oid)).transpose()?
-                        }
-                    },
-                    None => None,
-                };
-                match bound {
-                    Some(base) => Some(base),
-                    None => optional_reference(repository, &format!("{default_branch}@{{upstream}}"))?,
-                }
+                default_stream_base(repository, state, default_branch)?
             } else {
                 match binding.and_then(|stream| stream.base_sha.as_deref()) {
                     Some(base) => Some(parse_oid(&name, "baseSha", base)?),
@@ -279,6 +239,170 @@ fn stream_history(
             Ok(value)
         })
         .collect()
+}
+
+fn default_stream_tip<'a>(
+    repository: &'a GitRepository,
+    state: &'a StreamsState,
+) -> Result<(&'a str, Option<Oid>), HistoryError> {
+    let default = state.streams.get(DEFAULT_STREAM);
+    let attached = default
+        .and_then(|stream| stream.attached_ref.as_deref().or(stream.branch.as_deref()))
+        .or_else(|| {
+            repository
+                .info()
+                .head_name
+                .as_deref()
+                .and_then(|name| name.strip_prefix("refs/heads/"))
+        })
+        .map(|name| name.strip_prefix("refs/heads/").unwrap_or(name));
+    let default_branch = state
+        .default_branch
+        .as_deref()
+        .or(attached)
+        .unwrap_or("main");
+    let default_ref = attached.unwrap_or(default_branch);
+    let default_ref = if default_ref.starts_with("refs/") {
+        default_ref.to_owned()
+    } else {
+        format!("refs/heads/{default_ref}")
+    };
+    Ok((
+        default_branch,
+        optional_reference(repository, &default_ref)?,
+    ))
+}
+
+fn default_stream_base(
+    repository: &GitRepository,
+    state: &StreamsState,
+    default_branch: &str,
+) -> Result<Option<Oid>, HistoryError> {
+    let bound = match state
+        .streams
+        .get(DEFAULT_STREAM)
+        .filter(|stream| stream.remote_branch.is_some())
+    {
+        Some(stream) => match tracking_tip(repository, stream)? {
+            Some(tip) => Some(tip),
+            None => {
+                let fallback = stream
+                    .pr
+                    .as_ref()
+                    .and_then(|pr| pr.get("lastSeenRemoteTip"))
+                    .and_then(Value::as_str)
+                    .or(stream.last_pushed_tip.as_deref());
+                fallback
+                    .map(|oid| parse_oid(DEFAULT_STREAM, "remote tip", oid))
+                    .transpose()?
+            }
+        },
+        None => None,
+    };
+    match bound {
+        Some(base) => Ok(Some(base)),
+        None => optional_reference(repository, &format!("{default_branch}@{{upstream}}")),
+    }
+}
+
+pub(crate) struct StreamRange {
+    pub(crate) name: String,
+    /// `None` only if the default stream has no upstream, or if there is no default branch.
+    pub(crate) base: Option<Oid>,
+    pub(crate) tip: Oid,
+}
+
+/// Finds the committed range that holds all the work of one stream.
+///
+/// The smartlog base moves to the published tip after a push. This base does not, so a review of
+/// a published stream still shows the full change.
+pub(crate) fn stream_range(
+    repository: &GitRepository,
+    home_dir: &Path,
+    requested: &str,
+) -> Result<StreamRange, HistoryError> {
+    let state = read_streams_state(repository)?;
+    let name = if requested == "." {
+        let worktree = crate::workspace_init::worktree_name(repository)
+            .map_err(|error| HistoryError::Failed(error.to_string()))?;
+        state
+            .current
+            .get(&worktree)
+            .map_or(DEFAULT_STREAM, String::as_str)
+    } else {
+        requested
+    };
+    let failure = |error: GitRepositoryError| HistoryError::Failed(error.to_string());
+    let (default_branch, default_tip) = default_stream_tip(repository, &state)?;
+    let (base, tip) = if name == DEFAULT_STREAM {
+        let base = default_stream_base(repository, &state, default_branch)?;
+        let base = match (base, default_tip) {
+            (Some(base), Some(tip)) => Some(repository.merge_base(base, tip).map_err(failure)?),
+            _ => None,
+        };
+        (base, default_tip)
+    } else {
+        let binding = state.streams.get(name);
+        let recorded = |field, value: Option<&String>| {
+            value.map(|oid| parse_oid(name, field, oid)).transpose()
+        };
+        let tip = match optional_reference(repository, &format!("refs/sd/streams/{name}"))? {
+            Some(tip) => tip,
+            None => recorded("tip", binding.and_then(|stream| stream.tip.as_ref()))?
+                .ok_or_else(|| HistoryError::Invalid(format!("unknown stream {name}")))?,
+        };
+        let base = match sidequest_stream_base(repository, home_dir, name, tip)? {
+            Some(base) => Some(base),
+            None => match recorded(
+                "baseSha",
+                binding.and_then(|stream| stream.base_sha.as_ref()),
+            )? {
+                Some(base) => Some(base),
+                None => default_tip
+                    .map(|default_tip| repository.merge_base(default_tip, tip).map_err(failure))
+                    .transpose()?,
+            },
+        };
+        (base, Some(tip))
+    };
+    let tip = tip.ok_or_else(|| HistoryError::Invalid(format!("stream {name} has no commits")))?;
+    Ok(StreamRange {
+        name: name.to_owned(),
+        base,
+        tip,
+    })
+}
+
+/// Finds the fork point of a live sidequest stream from the global registry.
+fn sidequest_stream_base(
+    repository: &GitRepository,
+    home_dir: &Path,
+    stream_name: &str,
+    tip: Oid,
+) -> Result<Option<Oid>, HistoryError> {
+    let registry = crate::sidequest_registry::read_global_sidequests(home_dir)
+        .map_err(|error| HistoryError::Failed(error.to_string()))?;
+    let Some(entry) = registry
+        .sidequests
+        .values()
+        .find(|entry| entry.stream == stream_name && entry.state != "orphaned")
+    else {
+        return Ok(None);
+    };
+    if !entry.origin_ref.is_empty() {
+        if let Ok(origin_tip) = repository.resolve_commitish(&entry.origin_ref) {
+            if let Ok(base) = repository.merge_base(origin_tip, tip) {
+                return Ok(Some(base));
+            }
+        }
+    }
+    if entry.base_sha.is_empty() {
+        return Ok(None);
+    }
+    repository
+        .resolve_commitish(&entry.base_sha)
+        .map(Some)
+        .map_err(|error| HistoryError::Failed(error.to_string()))
 }
 
 fn optional_reference(repository: &GitRepository, name: &str) -> Result<Option<Oid>, HistoryError> {
@@ -346,10 +470,10 @@ fn parse_history_args(args: &[String]) -> Result<HistoryArgs, HistoryError> {
                     );
                 }
             }
-            "-o" => parsed.outgoing = true,
+            "-u" => parsed.outgoing = true,
             "-B" => parsed.bound_only = true,
-            "-a" => parsed.automatic = true,
-            "-n" => parsed.new_branch = true,
+            "-t" => parsed.automatic = true,
+            "-x" => parsed.new_branch = true,
             "-r" => {
                 index += 1;
                 let value = args
@@ -365,7 +489,7 @@ fn parse_history_args(args: &[String]) -> Result<HistoryArgs, HistoryError> {
             "-b" => {
                 index += 1;
                 let value = args.get(index).ok_or_else(|| {
-                    HistoryError::Invalid("-b requires <remote>/<branch>".to_owned())
+                    HistoryError::Invalid("-b requires <branch> or <remote>/<branch>".to_owned())
                 })?;
                 if parsed.binding.replace(value.to_owned()).is_some() {
                     return Err(HistoryError::Invalid(
@@ -373,14 +497,14 @@ fn parse_history_args(args: &[String]) -> Result<HistoryArgs, HistoryError> {
                     ));
                 }
             }
-            "-f" => {
+            "-T" => {
                 index += 1;
                 let value = args
                     .get(index)
                     .ok_or_else(|| HistoryError::Invalid("-f requires <file|->".to_owned()))?;
                 if parsed.path_source.replace(value.to_owned()).is_some() {
                     return Err(HistoryError::Invalid(
-                        "history accepts at most one -f".to_owned(),
+                        "history accepts at most one -T".to_owned(),
                     ));
                 }
             }
@@ -400,14 +524,14 @@ fn parse_history_args(args: &[String]) -> Result<HistoryArgs, HistoryError> {
     }
     if parsed.bound_only && (!parsed.outgoing || parsed.local_only || parsed.revision.is_some()) {
         return Err(HistoryError::Invalid(
-            "-B requires live -o without -l or -r".to_owned(),
+            "-B requires live -u without -l or -r".to_owned(),
         ));
     }
     if parsed.automatic
         && (!parsed.outgoing || parsed.new_branch || parsed.local_only || parsed.revision.is_some())
     {
         return Err(HistoryError::Invalid(
-            "-a requires live -o without -n, -l or -r".to_owned(),
+            "-t requires live -u without -x, -l or -r".to_owned(),
         ));
     }
     Ok(parsed)
@@ -416,7 +540,7 @@ fn parse_history_args(args: &[String]) -> Result<HistoryArgs, HistoryError> {
 fn run_outgoing(args: HistoryArgs, requested_root: &Path) -> Result<Value, HistoryError> {
     if args.new_branch && (args.local_only || args.revision.is_some()) {
         return Err(HistoryError::Invalid(
-            "-n requires live outgoing history; omit -l and -r".to_owned(),
+            "-x requires live outgoing history; omit -l and -r".to_owned(),
         ));
     }
     if args.local_only && args.revision.is_some() {
@@ -425,7 +549,7 @@ fn run_outgoing(args: HistoryArgs, requested_root: &Path) -> Result<Value, Histo
         ));
     }
     if args.nul_delimited && args.path_source.is_none() {
-        return Err(HistoryError::Invalid("-0 requires -f <file|->".to_owned()));
+        return Err(HistoryError::Invalid("-0 requires -T <file|->".to_owned()));
     }
 
     let timestamp = std::time::SystemTime::now()

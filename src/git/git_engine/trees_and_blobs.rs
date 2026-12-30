@@ -806,6 +806,7 @@ pub(super) fn diff_trees_exact(
 
 impl GitRepository {
     pub fn list_tree(&self, commit: Oid) -> Result<Vec<GitTreeEntry>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:list-tree");
         let object = self
             ._repository
             .find_object(commit, None)
@@ -857,6 +858,7 @@ impl GitRepository {
         &self,
         include_ignored: bool,
     ) -> Result<Vec<String>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:status");
         let mut options = StatusOptions::new();
         options
             .include_untracked(true)
@@ -1069,6 +1071,7 @@ impl GitRepository {
     }
 
     pub fn commit_name_status(&self, oid: Oid) -> Result<Vec<u8>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:diff-trees");
         let commit = self.commit_start(oid)?;
         let new_tree = commit
             .tree()
@@ -1107,19 +1110,24 @@ impl GitRepository {
         &self,
         start: Oid,
     ) -> Result<Vec<GitDiffEntry>, GitRepositoryError> {
-        self.diff_commit_to_worktree_scoped(start, &[], false)
+        self.diff_commit_to_worktree_scoped(Some(start), &[], false)
     }
 
+    /// A `start` of `None` compares with an empty tree, for a repository without commits.
     pub(crate) fn diff_commit_to_worktree_scoped(
         &self,
-        start: Oid,
+        start: Option<Oid>,
         pathspecs: &[String],
         disable_pathspec_match: bool,
     ) -> Result<Vec<GitDiffEntry>, GitRepositoryError> {
-        let commit = self.commit_start(start)?;
-        let tree = commit
-            .tree()
-            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let _sample = crate::perf::sample("git:diff-worktree");
+        let tree = start
+            .map(|start| {
+                self.commit_start(start)?
+                    .tree()
+                    .map_err(|error| GitRepositoryError::Reference(error_details(error)))
+            })
+            .transpose()?;
         let mut options = DiffOptions::new();
         options.include_untracked(true).recurse_untracked_dirs(true);
         if !pathspecs.is_empty() {
@@ -1130,7 +1138,7 @@ impl GitRepository {
         }
         let diff = self
             ._repository
-            .diff_tree_to_workdir_with_index(Some(&tree), Some(&mut options))
+            .diff_tree_to_workdir_with_index(tree.as_ref(), Some(&mut options))
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
         let odb = self
             ._repository
@@ -1275,6 +1283,7 @@ impl GitRepository {
         base: Oid,
         head: Oid,
     ) -> Result<Vec<GitObjectEntry>, GitRepositoryError> {
+        let _sample = crate::perf::sample("git:walk-history");
         self.commit_start(base)?;
         self.commit_start(head)?;
 
@@ -1357,11 +1366,33 @@ impl GitRepository {
         Ok(blob.content().to_vec())
     }
 
+    /// Returns the paths that the commit holds. No commit holds no paths.
+    pub(crate) fn paths_in_commit(
+        &self,
+        commit: Option<&str>,
+        paths: &[String],
+    ) -> Result<Vec<String>, GitRepositoryError> {
+        let Some(commit) = commit else {
+            return Ok(Vec::new());
+        };
+        let tree = Oid::from_str(commit)
+            .and_then(|id| self._repository.find_commit(id))
+            .and_then(|commit| commit.tree())
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        Ok(paths
+            .iter()
+            .filter(|path| tree.get_path(Path::new(path)).is_ok())
+            .cloned()
+            .collect())
+    }
+
     pub fn read_blob_at_head<P: AsRef<Path>>(
         &self,
         path: P,
     ) -> Result<Option<Vec<u8>>, GitRepositoryError> {
-        let head = self.head_commit()?;
+        let Some(head) = self.optional_head_commit()? else {
+            return Ok(None);
+        };
         self.lookup_blob_at(head, path)?
             .map(|oid| self.read_blob(oid))
             .transpose()
@@ -1421,6 +1452,10 @@ impl GitRepository {
 
     pub(crate) fn worktree_clean_session(&self) -> WorktreeCleanSession<'_> {
         WorktreeCleanSession::new(self)
+    }
+
+    pub(crate) fn read_only_clean_session(&self) -> WorktreeCleanSession<'_> {
+        WorktreeCleanSession::new_read_only(self)
     }
 
     pub fn clean_worktree_form<P: AsRef<Path>>(

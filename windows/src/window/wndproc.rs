@@ -470,15 +470,23 @@ pub(super) unsafe extern "system" fn procedure(
                         use windows::Win32::Graphics::Gdi::*;
                         let palette = state.theme.get().palette();
                         let scale = state.dpi_x.get() as f32 / 96.0;
-                        shell::fill(item.hDC, &item.rcItem, palette.surface);
-                        let brush = SelectObject(item.hDC, GetStockObject(DC_BRUSH));
-                        let pen = SelectObject(item.hDC, GetStockObject(DC_PEN));
-                        SetDCBrushColor(item.hDC, palette.background);
+                        // WHY: Each GDI call is visible at once, so a repaint showed the field without
+                        // its icon. One copy publishes the finished field.
+                        let buffer = crate::dialogs::DoubleBuffer::new(
+                            item.hDC,
+                            item.rcItem.right,
+                            item.rcItem.bottom,
+                        );
+                        let dc = buffer.as_ref().map_or(item.hDC, |buffer| buffer.dc());
+                        shell::fill(dc, &item.rcItem, palette.surface);
+                        let brush = SelectObject(dc, GetStockObject(DC_BRUSH));
+                        let pen = SelectObject(dc, GetStockObject(DC_PEN));
+                        SetDCBrushColor(dc, palette.background);
                         let focused = item.hwndItem == state.chrome.find_field
                             && windows::Win32::UI::Input::KeyboardAndMouse::GetFocus()
                                 == state.chrome.find_input;
                         SetDCPenColor(
-                            item.hDC,
+                            dc,
                             if focused {
                                 palette.accent
                             } else {
@@ -487,7 +495,7 @@ pub(super) unsafe extern "system" fn procedure(
                         );
                         let radius = (6.0 * scale).round() as i32;
                         let _ = RoundRect(
-                            item.hDC,
+                            dc,
                             item.rcItem.left,
                             item.rcItem.top,
                             item.rcItem.right,
@@ -495,10 +503,10 @@ pub(super) unsafe extern "system" fn procedure(
                             radius,
                             radius,
                         );
-                        SelectObject(item.hDC, brush);
-                        SelectObject(item.hDC, pen);
+                        SelectObject(dc, brush);
+                        SelectObject(dc, pen);
                         shell::draw_icon(
-                            item.hDC,
+                            dc,
                             &RECT {
                                 left: (7.0 * scale).round() as i32,
                                 right: (23.0 * scale).round() as i32,
@@ -509,6 +517,9 @@ pub(super) unsafe extern "system" fn procedure(
                             state.theme.get(),
                             state.dpi_y.get(),
                         );
+                        if let Some(buffer) = buffer {
+                            buffer.blit();
+                        }
                         return LRESULT(1);
                     }
                     if !state.chrome.find_case.is_invalid()
@@ -836,6 +847,25 @@ pub(super) unsafe extern "system" fn procedure(
                     }
                     WM_MOVE | WM_EXITSIZEMOVE if hwnd == state.frame => {
                         state.record_normal_rect();
+                        Ok(())
+                    }
+                    WM_ACTIVATE if hwnd == state.frame => {
+                        if (wparam.0 & 0xffff) as u32 == WA_INACTIVE {
+                            state.focus_before_deactivation.set(GetFocus());
+                        }
+                        return DefWindowProcW(hwnd, message, wparam, lparam);
+                    }
+                    // Windows gives the focus to the frame on activation, but the frame handles no
+                    // keys. Without this, the keyboard does nothing until the user clicks.
+                    WM_SETFOCUS if hwnd == state.frame => {
+                        let previous = state.focus_before_deactivation.get();
+                        let usable = IsChild(state.frame, previous).as_bool()
+                            && IsWindowVisible(previous).as_bool()
+                            && windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(
+                                previous,
+                            )
+                            .as_bool();
+                        let _ = SetFocus(Some(if usable { previous } else { state.pane }));
                         Ok(())
                     }
                     WM_VSCROLL if hwnd == state.pane => state.scroll_command(wparam.0 as u16),

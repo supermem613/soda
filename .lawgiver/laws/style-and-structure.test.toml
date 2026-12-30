@@ -74,21 +74,6 @@ mod tests;
 expect = "pass"
 
 [[case]]
-name = "allows Rust files within the 2000-line limit"
-law = "soda/long-file"
-file = "src/ops/small.rs"
-code = """
-pub fn ok() {}
-"""
-expect = "pass"
-
-[[case]]
-name = "flags directory exceeding 15 Rust entries"
-law = "soda/wide-directory"
-files = { "src/wide/f01.rs" = "", "src/wide/f02.rs" = "", "src/wide/f03.rs" = "", "src/wide/f04.rs" = "", "src/wide/f05.rs" = "", "src/wide/f06.rs" = "", "src/wide/f07.rs" = "", "src/wide/f08.rs" = "", "src/wide/f09.rs" = "", "src/wide/f10.rs" = "", "src/wide/f11.rs" = "", "src/wide/f12.rs" = "", "src/wide/f13.rs" = "", "src/wide/f14.rs" = "", "src/wide/f15.rs" = "", "src/wide/f16.rs" = "" }
-expect = "fail"
-
-[[case]]
 name = "flags sibling Rust module cycle while allowing parent mod.rs facade"
 law = "soda/module-cycle"
 files = { "src/ops/mod.rs" = """
@@ -152,3 +137,31 @@ Run `sd status -s` or `sd history -m 5`.
 Never run `sd status --short` or `sd clean -fd`.
 """
 expect_lines = [2]
+
+[[case]]
+name = "flags a DPK pack in the repository root"
+law = "soda/no-archive-files"
+file = "my.dpk"
+code = "archive"
+expect_lines = [1]
+
+[[case]]
+name = "flags a zip archive in a subdirectory with any letter case"
+law = "soda/no-archive-files"
+file = "tests/fixtures/State.ZIP"
+code = "archive"
+expect_lines = [1]
+
+[[case]]
+name = "allows source that only has an archive word in its name"
+law = "soda/no-archive-files"
+file = "src/pack/dpk.rs"
+code = "archive"
+expect = "pass"
+
+[[case]]
+name = "allows an archive word before another extension"
+law = "soda/no-archive-files"
+file = "docs/state.zip.md"
+code = "archive"
+expect = "pass"

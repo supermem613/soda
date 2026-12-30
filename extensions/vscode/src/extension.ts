@@ -948,7 +948,7 @@ class SodaRepository implements vscode.Disposable {
     }
 
     const spec = chunkSpec(filePath, chunk);
-    const args = target ? ["chunk", "-c", target, spec] : ["chunk", "-d", spec];
+    const args = target ? ["chunk", "-c", target, spec] : ["chunk", "-u", spec];
     try {
       await this.client.data(args);
       if (target) {

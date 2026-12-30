@@ -419,6 +419,11 @@ impl NativeReviewSession {
         path: &str,
         cl: &str,
     ) -> Result<Option<Value>, NativeReviewSessionError> {
+        if matches!(self.source_identity, SourceIdentity::Sidequest { .. }) {
+            return Ok(file_record(&self.records, path, cl)
+                .cloned()
+                .map(Value::Object));
+        }
         let Some(providers) = self.providers.as_ref() else {
             return Ok(None);
         };
@@ -476,6 +481,37 @@ impl NativeReviewSession {
         } else {
             false
         }
+    }
+
+    pub fn select_sidequest_source(&mut self, name: &str) -> Result<(), NativeReviewSessionError> {
+        let identity = SourceIdentity::Sidequest {
+            name: name.to_owned(),
+        };
+        if !self.history_selector
+            || !self
+                .sources
+                .iter()
+                .any(|source| SourceIdentity::from_catalogue_id(&source.id) == identity)
+        {
+            return Err(NativeReviewSessionError::new(format!(
+                "sidequest {name} is not available"
+            )));
+        }
+        let providers = self
+            .providers
+            .as_ref()
+            .ok_or_else(|| NativeReviewSessionError::new("no live source"))?;
+        let records = providers
+            .sidequest_records(name)
+            .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
+        self.advance_source_request()?;
+        self.prepared_restore = Some(PreparedWorkingSet {
+            records,
+            selected_body: None,
+            binding_revision: self.binding_revision,
+            inventory_revision: self.inventory_revision,
+        });
+        self.commit_prepared_source(identity)
     }
 
     pub fn select_history_source(&mut self, oid: &str) -> Result<(), NativeReviewSessionError> {
@@ -712,6 +748,13 @@ impl NativeReviewSession {
     }
 
     pub fn commit_prepared_working_set(&mut self) -> Result<(), NativeReviewSessionError> {
+        self.commit_prepared_source(SourceIdentity::WorkingSet)
+    }
+
+    fn commit_prepared_source(
+        &mut self,
+        identity: SourceIdentity,
+    ) -> Result<(), NativeReviewSessionError> {
         let Some(prepared) = self.prepared_restore.take() else {
             return Ok(());
         };
@@ -739,7 +782,7 @@ impl NativeReviewSession {
         self.prepared_history = None;
         self.prepared_refresh = None;
         self.bound_history_oid = None;
-        self.source_identity = SourceIdentity::WorkingSet;
+        self.source_identity = identity;
         self.records = prepared.records;
         self.files = inventory_files(&self.records);
         self.install_selected_body(typed_selected_body(prepared.selected_body));
@@ -758,7 +801,13 @@ impl NativeReviewSession {
             .get_sources()
             .map_err(|error| NativeReviewSessionError::new(error.to_string()))?
             .unwrap_or_default();
-        if sources.iter().any(|source| source.id == oid) {
+        if sources.iter().any(|source| {
+            source.id == oid
+                && matches!(
+                    SourceIdentity::from_catalogue_id(oid),
+                    SourceIdentity::History { .. }
+                )
+        }) {
             Ok(())
         } else {
             Err(NativeReviewSessionError::new(format!(
@@ -812,6 +861,9 @@ impl NativeReviewSession {
             let history_oid = self.bound_history_oid.clone();
             let records = match history_oid.as_deref() {
                 Some(oid) => load_history_records(providers, oid)?,
+                None if matches!(self.source_identity, SourceIdentity::Sidequest { .. }) => {
+                    self.reload_sidequest()?
+                }
                 None => load_manifest(providers)?,
             };
             let sources = providers
@@ -826,6 +878,8 @@ impl NativeReviewSession {
                     self.selected.as_ref().map(|(path, _)| path.as_str()),
                 )?;
                 Some((path, oid.to_owned(), body))
+            } else if matches!(self.source_identity, SourceIdentity::Sidequest { .. }) {
+                None
             } else {
                 prepare_working_set_selected_body(
                     providers,

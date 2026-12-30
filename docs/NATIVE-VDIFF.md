@@ -26,11 +26,11 @@ Extract the archive into a writable directory. From that directory:
 .\sd.exe schema
 .\sd.exe vdiff -p 'C:\reviews\captured-diff.json'
 .\sd.exe vdiff 'C:\reviews\change.dpk'
-.\sd.exe vdiff -r
+.\sd.exe vdiff -t
 .\sd.exe vdiff -u
 ```
 
-On Windows, `sd vdiff -r` registers per-user `.dpk` double-click association
+On Windows, `sd vdiff -t` registers per-user `.dpk` double-click association
 under `HKCU\Software\Classes` (`Soda.Dpk` with `"<sd.exe>" vdiff -- "%1"` and
 the embedded executable icon resource) and notifies Explorer with
 `SHChangeNotify`. When Windows `UserChoice` already binds `.dpk` to another
@@ -123,9 +123,9 @@ The Windows-native viewer is under implementation. On Windows, captured
 full-text input through `sd vdiff -p <file>`, `sd vdiff -i`, or a positional
 `sd vdiff <archive.dpk>` opens a native
 frame in a consoleless child of the same `sd.exe`. Captured input stays a
-one-shot offline viewer (`--__native-capture`) with `sessionId` null. A windowed
+one-shot offline viewer with `sessionId` null. A windowed
 `sd vdiff` of a live working set, changelist, stream, commit, or history source
-opens the same native frame through a bound review session (`--__native-live`).
+opens the same native frame through a bound review session.
 The STA watches the live worker thread handle while it pumps messages, so a
 failed wake still destroys the owned frame. Native structure publication writes
 owner identity and revisions in one atomic replace before in-memory adoption.

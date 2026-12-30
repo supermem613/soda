@@ -158,7 +158,8 @@ fn assert_case(group: &str, case: &Case, fixture: &Fixture) {
     let stdout = String::from_utf8(actual.stdout).expect("CLI stdout must be UTF-8");
     let stderr = String::from_utf8(actual.stderr).expect("CLI stderr must be UTF-8");
     let expected_stdout = native_cli::expected(&case.stdout);
-    let expected_stderr = native_cli::expected(&case.stderr);
+    let expected_stderr =
+        native_cli::help_override(&case.args).unwrap_or_else(|| native_cli::expected(&case.stderr));
     if group == "help" {
         let stdout = native_cli::normalize_version_banners(&stdout);
         let stderr = native_cli::normalize_version_banners(&stderr);

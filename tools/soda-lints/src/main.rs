@@ -31,7 +31,6 @@ struct Finding {
 #[derive(Default)]
 struct LintVisitor {
     diagnostics: Vec<Diagnostic>,
-    allowed_legacy_long_cli_flags: &'static [&'static str],
     in_test: bool,
     in_draw_tree_file: bool,
     in_tree_customdraw: bool,
@@ -40,9 +39,6 @@ struct LintVisitor {
 impl LintVisitor {
     fn check_long_cli_flag(&mut self, value: &str, span: proc_macro2::Span) {
         if self.in_test || !is_disallowed_cli_flag_literal(value) {
-            return;
-        }
-        if self.allowed_legacy_long_cli_flags.contains(&value) {
             return;
         }
         self.diagnostics.push(diagnostic(
@@ -110,11 +106,11 @@ fn is_disallowed_cli_flag_literal(value: &str) -> bool {
         return false;
     }
     if let Some(rest) = value.strip_prefix("--") {
-        // WHY: Internal worker flags use `--__*`, and diff headers use `---`; only `--<alpha>...` switches are checked here.
+        // WHY: `--` ends the options and `---` starts a diff header. Every other `--` name is a long switch.
         return rest
             .chars()
             .next()
-            .is_some_and(|first| first.is_ascii_alphabetic());
+            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_');
     }
     let Some(rest) = value.strip_prefix('-') else {
         return false;
@@ -127,52 +123,6 @@ fn is_disallowed_cli_flag_literal(value: &str) -> bool {
         && rest
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '='))
-}
-
-fn legacy_long_cli_flags_for_path(path: &Path) -> &'static [&'static str] {
-    // INVARIANT: Closed set of pre-existing internal parser arms already blocked at the public boundary by `preprocess_public_args_inner`, plus non-CLI `.gitattributes` attribute negations. Remove legacy CLI entries as they are retired; do not add new CLI switch exceptions.
-    let normalized = path.to_string_lossy().replace('\\', "/");
-    if normalized.ends_with("src/git/parallel_checkout.rs") {
-        // WHY: `.gitattributes` attribute negations, not CLI switches.
-        &["-binary", "-crlf"]
-    } else if normalized.ends_with("src/inspect/diff.rs") {
-        &["--changelist", "--stream", "--from-dpk", "--from", "--to"]
-    } else if normalized.ends_with("src/workflows/dpk_ops/mod.rs") {
-        &[
-            "--output",
-            "--from-diff",
-            "--inspect",
-            "--verify",
-            "--force",
-            "--dry-run",
-            "--changelist",
-            "--description",
-            "--record",
-        ]
-    } else if normalized.ends_with("src/ops/merge.rs") {
-        &["--continue", "--abort", "--force"]
-    } else if normalized.ends_with("src/workflows/remote_sync/transport.rs") {
-        &["--fetch-only"]
-    } else if normalized.ends_with("src/maintenance/repair.rs") {
-        &["--preview", "--publish"]
-    } else if normalized.ends_with("src/core/schema.rs") {
-        &["--summary"]
-    } else if normalized.ends_with("src/workflows/sidequest_start.rs") {
-        &["--from-stream"]
-    } else if normalized.ends_with("src/inspect/status.rs") {
-        &["--summary"]
-    } else if normalized.ends_with("src/ops/stream_ops/mod.rs") {
-        &[
-            "--dry-run",
-            "--force",
-            "--description",
-            "--base",
-            "--threshold",
-            "--ignored",
-        ]
-    } else {
-        &[]
-    }
 }
 
 fn diagnostic(rule: &'static str, message: &'static str, span: proc_macro2::Span) -> Diagnostic {
@@ -353,7 +303,6 @@ fn lint_syntax_at_path_with_test_context(
     inherited_test: bool,
 ) -> Vec<Diagnostic> {
     let mut visitor = LintVisitor {
-        allowed_legacy_long_cli_flags: legacy_long_cli_flags_for_path(path),
         in_test: inherited_test || path.components().any(|part| part.as_os_str() == "tests"),
         ..LintVisitor::default()
     };

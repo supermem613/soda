@@ -30,7 +30,7 @@ impl PublicationEndpoint {
     pub(super) fn transport_id(&self, address: &str) -> Option<String> {
         let id = endpoint_id(address)?;
         if self.no_redirects {
-            Some(history_and_refs::digest_to_hex(&Sha256::digest(
+            Some(digest_to_hex(&Sha256::digest(
                 format!("no-redirect:{id}").as_bytes(),
             )))
         } else {

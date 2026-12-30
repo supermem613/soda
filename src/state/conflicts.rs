@@ -903,8 +903,8 @@ where
 {
     let chunk_view = match args {
         [] => false,
-        [flag] if flag == "-c" => true,
-        _ => return Err(ConflictsError::Invalid("usage: conflicts".to_owned())),
+        [flag] if flag == "-l" => true,
+        _ => return Err(ConflictsError::Invalid("usage: conflicts [-l]".to_owned())),
     };
 
     let repository = GitRepository::discover(requested_root)
@@ -1026,7 +1026,7 @@ fn render_chunk_conflicts(
                 "incoming": theirs.as_deref().map(encode_base64),
                 "advice": [
                     format!("Inspect current, incoming, and base before resolving {}.", conflict.path),
-                    format!("Resolve with: sd resolve {} -c {} -u|-i|-b.", conflict.path, id),
+                    format!("Resolve with: sd resolve {} -l {} -u|-i|-r base.", conflict.path, id),
                 ],
                 "status": if decision.is_some() { "resolved" } else { "unresolved" },
             });

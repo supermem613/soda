@@ -17,10 +17,9 @@ use soda_rs::sidecar::{
 };
 use soda_rs::snapshot::{capture_snapshot, SnapshotCaptureInput};
 use soda_rs::undo::{
-    begin_history_restore, begin_history_restore_with_drift, history_restore_journal_path,
-    move_history_entry, prepare_history_restore, recover_history_restore, undo_history_path,
-    write_history, write_history_restore_journal, HistoryDirection, HistoryRestoreJournal,
-    HistoryRestoreJournalPhase, UndoHistory, UndoOperation, UndoSnapshotRef, UndoStatus,
+    begin_history_restore, begin_history_restore_with_drift, prepare_history_restore,
+    undo_history_path, write_history, HistoryDirection, UndoHistory, UndoOperation,
+    UndoSnapshotRef, UndoStatus,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -1239,11 +1238,8 @@ fn snapshot_capture_preserves_resolved_text_and_refuses_unresolved_or_transition
     );
 
     for pending in [pending_with(unresolved_checkpoint()), transitioned] {
-        fs::create_dir_all(&snapshot).expect("create existing snapshot");
-        fs::write(snapshot.join("retained"), b"keep existing snapshot")
-            .expect("write existing snapshot payload");
         write_pending(&pending_path, &pending).expect("write typed snapshot source");
-        let before = fs::read(snapshot.join("retained")).expect("read existing snapshot");
+        let before = fs::read(&snapshot).expect("read existing snapshot");
         let input = SnapshotCaptureInput {
             workspace_root: &workspace,
             repo_root: &fixture.cwd,
@@ -1263,7 +1259,7 @@ fn snapshot_capture_preserves_resolved_text_and_refuses_unresolved_or_transition
             "capture must name the unsupported ownership state: {result:?}"
         );
         assert_eq!(
-            fs::read(snapshot.join("retained")).expect("read preserved snapshot"),
+            fs::read(&snapshot).expect("read preserved snapshot"),
             before,
             "capture changed saved bytes"
         );
@@ -1319,6 +1315,32 @@ fn snapshot_capture_refuses_typed_pending_nested_in_carry_recovery() {
     );
 }
 
+/// Replaces the saved pending state inside a recovery image. Capture refuses these states, so
+/// only a hand-made image can prove that restore refuses them too.
+fn write_image_pending(image: &std::path::Path, pending: &PendingState) {
+    const REL: &str = "workspace/worktrees/main/pending.json";
+    let bytes = fs::read(image).expect("read recovery image");
+    let mut parts = bytes.splitn(3, |byte| *byte == b'\n');
+    let magic = parts.next().expect("read image magic");
+    let mut header: serde_json::Value =
+        serde_json::from_slice(parts.next().expect("read image header")).expect("parse header");
+    let mut raw = parts.next().expect("read image content").to_vec();
+    let saved = serde_json::to_vec_pretty(pending).expect("encode saved pending");
+    let id = git2::Oid::hash_object(git2::ObjectType::Blob, &saved).expect("hash saved pending");
+    assert!(header["raw"][REL].is_array(), "image must save pending");
+    header["raw"][REL] = json!([id.to_string(), raw.len(), saved.len()]);
+    raw.extend_from_slice(&saved);
+    let header = serde_json::to_vec(&header).expect("encode image header");
+    let (label, _) = magic.split_at(magic.len() - 64);
+    let mut output = label.to_vec();
+    output.extend_from_slice(sha256(&header).as_bytes());
+    output.push(b'\n');
+    output.extend_from_slice(&header);
+    output.push(b'\n');
+    output.extend_from_slice(&raw);
+    fs::write(image, output).expect("write recovery image");
+}
+
 #[test]
 fn snapshot_restore_refuses_typed_source_or_destination_before_git_and_file_writes() {
     let fixture = DisposableFixture::new(true);
@@ -1354,11 +1376,6 @@ fn snapshot_restore_refuses_typed_source_or_destination_before_git_and_file_writ
         },
     )
     .expect("capture clean restore source");
-    let saved_pending = snapshot
-        .join("workspace")
-        .join("worktrees")
-        .join("main")
-        .join("pending.json");
     let mut transitioned = pending_with(text_checkpoint());
     transitioned.ownership = None;
     transitioned.transition = Some(transition());
@@ -1368,15 +1385,14 @@ fn snapshot_restore_refuses_typed_source_or_destination_before_git_and_file_writ
         transitioned,
     ] {
         for location in ["snapshot", "workspace", "input"] {
-            write_pending(
-                &saved_pending,
+            write_image_pending(
+                &snapshot,
                 if location == "snapshot" {
                     &typed
                 } else {
                     &clean
                 },
-            )
-            .expect("write restore source variant");
+            );
             write_pending(
                 &pending_path,
                 if location == "workspace" {
@@ -1396,7 +1412,7 @@ fn snapshot_restore_refuses_typed_source_or_destination_before_git_and_file_writ
             fs::write(fixture.cwd.join("tracked.txt"), b"worktree image\n")
                 .expect("write restore worktree image");
             let before = fixture.snapshot_origin();
-            let source_before = fs::read(&saved_pending).expect("read restore source bytes");
+            let source_before = fs::read(&snapshot).expect("read restore source bytes");
             let result = restore_snapshot_payload(&SnapshotRestoreInput {
                 snapshot_dir: &snapshot,
                 workspace_root: &workspace,
@@ -1416,7 +1432,7 @@ fn snapshot_restore_refuses_typed_source_or_destination_before_git_and_file_writ
                 "restore changed Git or workspace bytes for {location}"
             );
             assert_eq!(
-                fs::read(&saved_pending).expect("read preserved restore source"),
+                fs::read(&snapshot).expect("read preserved restore source"),
                 source_before
             );
         }
@@ -1595,11 +1611,6 @@ fn history_restore_refuses_typed_snapshot_or_workspace_before_preparing_transact
     };
     let history_path = undo_history_path(&workspace);
     write_history(&history_path, &history).expect("write history fixture");
-    let saved_pending = snapshot
-        .join("workspace")
-        .join("worktrees")
-        .join("main")
-        .join("pending.json");
     let lock = workspace.join("history-test-lock");
     let mut transitioned = pending_with(text_checkpoint());
     transitioned.ownership = None;
@@ -1610,15 +1621,14 @@ fn history_restore_refuses_typed_snapshot_or_workspace_before_preparing_transact
         transitioned,
     ] {
         for location in ["snapshot", "workspace"] {
-            write_pending(
-                &saved_pending,
+            write_image_pending(
+                &snapshot,
                 if location == "snapshot" {
                     &typed
                 } else {
                     &clean
                 },
-            )
-            .expect("write history snapshot variant");
+            );
             write_pending(
                 &pending_path,
                 if location == "workspace" {
@@ -1664,38 +1674,6 @@ fn history_restore_refuses_typed_snapshot_or_workspace_before_preparing_transact
                         "history preview must reject typed target: {result:?}"
                     );
                 }
-                let mut history_after = history.clone();
-                move_history_entry(&mut history_after, direction, "ownership-event")
-                    .expect("prepare history recovery destination");
-                let journal_path = history_restore_journal_path(&history_path);
-                write_history_restore_journal(
-                    &journal_path,
-                    &HistoryRestoreJournal {
-                        version: 1,
-                        direction,
-                        event_id: "ownership-event".to_owned(),
-                        history_path: history_path.to_string_lossy().into_owned(),
-                        snapshot_dir: snapshot.to_string_lossy().into_owned(),
-                        phase: HistoryRestoreJournalPhase::PayloadApplied,
-                        history_before: history.clone(),
-                        history_after,
-                    },
-                )
-                .expect("write pending history recovery");
-                let before = fixture.snapshot_origin();
-                let result = recover_history_restore(&history_path, &lock);
-                assert!(
-                    result.as_ref().is_err_and(|error| error
-                        .to_string()
-                        .contains("native typed ownership support is required")),
-                    "history recovery must preserve typed {location}: {result:?}"
-                );
-                assert_eq!(
-                    fixture.snapshot_origin(),
-                    before,
-                    "history recovery changed typed {location} bytes"
-                );
-                fs::remove_file(journal_path).expect("reset refused history recovery fixture");
             }
         }
     }

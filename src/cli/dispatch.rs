@@ -77,7 +77,7 @@ pub(super) fn sidequest_named_target<'a>(verb: &str, args: &'a [String]) -> Opti
     let mut index = 1;
     while index < args.len() {
         let arg = args[index].as_str();
-        if matches!(arg, "-o" | "-p" | "-d" | "-r" | "-s" | "-t" | "-i") {
+        if matches!(arg, "-O" | "-p" | "-d" | "-F" | "-l" | "-s" | "-t" | "-i") {
             index += 2;
             continue;
         }
@@ -590,8 +590,14 @@ pub(super) fn run_workspace_command(
     discovered_repository: &mut Option<crate::git_engine::GitRepository>,
 ) -> Result<Value, CliCommandError> {
     if !skips_transaction_barrier(command) {
-        crate::workspace_init::transaction_barrier(repo_root, timestamp_now()?)
-            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        let timestamp = timestamp_now()?;
+        if matches!(command, "undo" | "redo") {
+            // These two can finish an interrupted restore. They check the record themselves.
+            crate::workspace_init::cli_workspace_for_history_move(repo_root, timestamp).map(drop)
+        } else {
+            crate::workspace_init::transaction_barrier(repo_root, timestamp)
+        }
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     }
     match command {
         "change" => run_change(args, repo_root),
@@ -602,10 +608,14 @@ pub(super) fn run_workspace_command(
         "undo" => run_history_move(args, repo_root, HistoryDirection::Undo),
         "redo" => run_history_move(args, repo_root, HistoryDirection::Redo),
         "submit" => run_submit(args, repo_root, journal_event_id, hook_journal),
-        "unsubmit" => crate::unsubmit::run(args, repo_root).map_err(|error| match error {
-            crate::unsubmit::UnsubmitError::Invalid(message) => CliCommandError::Invalid(message),
-            crate::unsubmit::UnsubmitError::Failed(message) => CliCommandError::Failed(message),
-        }),
+        "unsubmit" => {
+            crate::unsubmit::run(args, repo_root, journal_event_id).map_err(|error| match error {
+                crate::unsubmit::UnsubmitError::Invalid(message) => {
+                    CliCommandError::Invalid(message)
+                }
+                crate::unsubmit::UnsubmitError::Failed(message) => CliCommandError::Failed(message),
+            })
+        }
         "assign" => run_assign(args, repo_root),
         "annotate" => crate::annotate::run(args, repo_root).map_err(|error| match error {
             crate::annotate::AnnotateError::Invalid(message) => CliCommandError::Invalid(message),
@@ -685,6 +695,9 @@ pub(super) fn run_workspace_command(
             crate::report::ReportError::Invalid(message) => CliCommandError::Invalid(message),
             crate::report::ReportError::Failed(message) => CliCommandError::Failed(message),
         }),
+        "recovery" if args.first().is_some_and(|op| op == "shelve") => {
+            run_recovery_shelve(&args[1..], repo_root)
+        }
         "recovery" => crate::recovery::run(args, repo_root).map_err(|error| match error {
             crate::recovery::RecoveryError::Invalid(message) => {
                 CliCommandError::Invalid(without_soda_prefix(message))

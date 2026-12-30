@@ -62,7 +62,7 @@ fn live_repo() -> Fixture {
     soda_rs::workspace_init::initialize(&root, "2026-01-01T00:00:00.000Z")
         .expect("initialize soda workspace");
     fs::write(root.join("tracked.txt"), "after\n").expect("write worktree change");
-    let status = soda_rs::status::run(&["--summary".to_owned()], &root).expect("read worktree");
+    let status = soda_rs::status::run(&["-s".to_owned()], &root).expect("read worktree");
     let worktree = status["summary"]["worktree"]
         .as_str()
         .expect("fixture worktree name");
@@ -137,7 +137,7 @@ fn live_two_file_repo() -> Fixture {
         .expect("write first worktree change");
     fs::write(root.join("second.txt"), format!("{LIVE_SECOND_SOURCE}\n"))
         .expect("write second worktree change");
-    let status = soda_rs::status::run(&["--summary".to_owned()], &root).expect("read worktree");
+    let status = soda_rs::status::run(&["-s".to_owned()], &root).expect("read worktree");
     let worktree = status["summary"]["worktree"]
         .as_str()
         .expect("fixture worktree name");
@@ -200,8 +200,7 @@ fn public_sd() -> Command {
 }
 
 fn fixture_worktree(root: &Path) -> String {
-    soda_rs::status::run(&["--summary".to_owned()], root).expect("read worktree")["summary"]
-        ["worktree"]
+    soda_rs::status::run(&["-s".to_owned()], root).expect("read worktree")["summary"]["worktree"]
         .as_str()
         .expect("fixture worktree name")
         .to_owned()
@@ -508,7 +507,7 @@ fn sta_diagnostic_callback_sink(
 }
 
 fn add_topic_stream(root: &Path, tip: Oid) {
-    let status = soda_rs::status::run(&["--summary".to_owned()], root).expect("read worktree");
+    let status = soda_rs::status::run(&["-s".to_owned()], root).expect("read worktree");
     let worktree = status["summary"]["worktree"]
         .as_str()
         .expect("fixture worktree name");
@@ -1536,17 +1535,7 @@ fn live_source_runtime(
 fn live_test_source_identity(
     identity: &soda_rs::review_native_session::SourceIdentity,
 ) -> soda_windows::SourceIdentity {
-    match identity {
-        soda_rs::review_native_session::SourceIdentity::WorkingSet => {
-            soda_windows::SourceIdentity::WorkingSet
-        }
-        soda_rs::review_native_session::SourceIdentity::History { oid } => {
-            soda_windows::SourceIdentity::History { oid: oid.clone() }
-        }
-        soda_rs::review_native_session::SourceIdentity::Unspecified => {
-            soda_windows::SourceIdentity::Unspecified
-        }
-    }
+    identity.clone()
 }
 
 fn live_source_adopt(

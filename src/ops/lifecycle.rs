@@ -68,14 +68,23 @@ pub fn init(invocation_root: &Path, args: &[String]) -> Result<Value, LifecycleE
 }
 
 pub fn connect(invocation_root: &Path, args: &[String]) -> Result<Value, LifecycleError> {
-    let repository = GitRepository::discover(invocation_root)
-        .map_err(|error| failed(format!("could not discover repository: {error}")))?;
-    let (repository_root, _) = extract_worktree_and_branch(&repository)?;
-    let remote = match args {
-        [] => None,
-        [source] => Some(resolve_remote_source(invocation_root, source)?),
-        _ => return Err(usage("connect [repository-or-url]")),
+    let (source, path) = match args {
+        [] => (None, None),
+        [source] => (Some(source), None),
+        [source, path] => (Some(source), Some(path)),
+        _ => return Err(usage("connect <remote> [path]")),
     };
+    // An explicit path does not search the parent directories. A wrong path must not connect the
+    // repository that contains it.
+    let repository = match path {
+        Some(path) => GitRepository::open(invocation_root.join(path)),
+        None => GitRepository::discover(invocation_root),
+    }
+    .map_err(|error| failed(format!("could not discover repository: {error}")))?;
+    let (repository_root, _) = extract_worktree_and_branch(&repository)?;
+    let remote = source
+        .map(|source| resolve_remote_source(invocation_root, source))
+        .transpose()?;
 
     let rollback = existing_repo_init_rollback(&repository, &repository_root);
     let metadata = match initialize(&repository_root) {
@@ -122,13 +131,13 @@ pub fn clone_repository(invocation_root: &Path, args: &[String]) -> Result<Value
                 }
                 branch = Some(value.as_str());
             }
-            "-d" if !literal => {
+            "-m" if !literal => {
                 if depth.is_some() {
-                    return Err(invalid("clone accepts -d only once"));
+                    return Err(invalid("clone accepts -m only once"));
                 }
                 let value = arguments
                     .next()
-                    .ok_or_else(|| invalid("clone -d requires a positive integer depth"))?;
+                    .ok_or_else(|| invalid("clone -m requires a positive integer count"))?;
                 let parsed = value
                     .parse::<i32>()
                     .ok()
@@ -160,7 +169,7 @@ pub fn clone_repository(invocation_root: &Path, args: &[String]) -> Result<Value
         ),
         _ => {
             return Err(usage(
-                "clone [-b <branch>] [-d <depth>] <repository-or-url> [destination]",
+                "clone [-b <branch>] [-m <count>] <repository-or-url> [destination]",
             ))
         }
     };
@@ -292,12 +301,16 @@ pub fn uninit(invocation_root: &Path, args: &[String]) -> Result<Value, Lifecycl
         &common_hooks_dir,
         &worktree_hooks_dir,
     )?;
+    let removal = crate::perf::span("file:remove-tree");
     fs::remove_dir_all(&workspace_root).map_err(|error| {
         failed(format!(
             "could not remove workspace {}: {error}",
             workspace_root.display()
         ))
     })?;
+    drop(removal);
+    crate::undo::remove_all_pins(&repository_root)
+        .map_err(|error| failed(format!("could not remove operation refs: {error}")))?;
     let mut output = json!([{
         "action": "uninitialized",
         "removed": true,
@@ -397,6 +410,7 @@ fn prepare_init_worktree(
     invocation_root: &Path,
     explicit_path: Option<&str>,
 ) -> Result<PreparedInitWorktree, LifecycleError> {
+    let _sample = crate::perf::sample("init:prepare-repository");
     match explicit_path {
         None => {
             let metadata = fs::metadata(invocation_root).map_err(|error| {
@@ -1678,25 +1692,25 @@ pub(crate) mod tests {
         let dest_text = destination.to_string_lossy().into_owned();
 
         for bad_args in [
-            vec!["clone", "-d"],
-            vec!["clone", "-d", "0", source_text.as_str(), dest_text.as_str()],
+            vec!["clone", "-m"],
+            vec!["clone", "-m", "0", source_text.as_str(), dest_text.as_str()],
             vec![
                 "clone",
-                "-d",
+                "-m",
                 "-1",
                 source_text.as_str(),
                 dest_text.as_str(),
             ],
             vec![
                 "clone",
-                "-d",
+                "-m",
                 "abc",
                 source_text.as_str(),
                 dest_text.as_str(),
             ],
             vec![
                 "clone",
-                "-d",
+                "-m",
                 "1",
                 "-d",
                 "2",
@@ -1728,7 +1742,7 @@ pub(crate) mod tests {
         // (not as an unknown flag) and removes any partial destination directory.
         let local_shallow = render_at(
             &parent.root,
-            ["clone", "-d", "1", source_text.as_str(), dest_text.as_str()],
+            ["clone", "-m", "1", source_text.as_str(), dest_text.as_str()],
         );
         assert_eq!(
             local_shallow.exit_code, 1,

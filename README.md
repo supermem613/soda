@@ -56,6 +56,24 @@ sd submit -d "complete feature"
 
 It is worth noting that `sd status` is the sole command that runs on an unadopted repository without error (it returns a read-only Git snapshot marked `"initialized": false` and writes nothing to disk).
 
+## Development workflows
+
+A **sidequest** gives you a separate directory for a task. For local work, start
+it on the stream that should receive the result. For a branch under review,
+reuse the stream that tracks that branch.
+
+| I want to... | Guide |
+| --- | --- |
+| Keep every step private and put one commit on my local branch | [1. Develop entirely locally](./docs/workflows/local.md) |
+| Work privately, then publish a feature branch without changing `main` | [2. Publish when ready](./docs/workflows/publish-later.md) |
+| Push review fixes and bring in changes from the PR target | [3. Work on a remote branch](./docs/workflows/remote-review.md) |
+| Work on two features at once and integrate them in order | [4. Run parallel sidequests](./docs/workflows/parallel.md) |
+| Review an agent's commits and pending edits before accepting them | [5. Delegate to an AI agent](./docs/workflows/agents.md) |
+| Resolve conflicts across several commits or cancel a refresh | [6. Recover from rebase conflicts](./docs/workflows/conflicts.md) |
+
+Start with [the local practice repo](./docs/workflows/local.md#start-a-practice-repo).
+Only guides 2 and 3 need a remote. Their push and sync commands publish work.
+
 ## Extensions and integrations
 
 Client integrations stay decoupled from the core Rust binary and communicate over the `sd` JSON contract:

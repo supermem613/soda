@@ -47,10 +47,7 @@ impl Fixture {
         conflicted: bool,
         mode: i32,
     ) -> TestResult<(Self, MergeFixture)> {
-        let root = std::env::current_dir()?
-            .join(".sd")
-            .join("relay-56f3-fixtures")
-            .join(Uuid::new_v4().to_string());
+        let root = std::env::temp_dir().join(format!("soda-relay-56f3-{}", Uuid::new_v4()));
         fs::create_dir_all(&root)?;
         let home = root.join("home");
         fs::create_dir_all(&home)?;
@@ -163,6 +160,7 @@ impl Fixture {
             touched_paths: result.touched_paths,
             created_at: TEST_TIMESTAMP.to_owned(),
             sidequest_name: None,
+            replay: None,
         };
         sidecar::write_json_atomic(&fixture.paths.merge_transaction_path("main"), &transaction)?;
         conflicts::write_conflict_store(&fixture.paths.conflicts_path("main"), Vec::new())?;

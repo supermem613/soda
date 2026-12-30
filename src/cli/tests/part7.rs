@@ -518,7 +518,7 @@ fn quality_journal_since_accepts_runtime_timestamp() {
     let output = assert_success(
         &render_at(
             root,
-            ["journal", "-s", "2023-11-14T00:00:00.000Z", "-c", "status"],
+            ["journal", "-s", "2023-11-14T00:00:00.000Z", "-v", "status"],
         ),
         "journal",
     );
@@ -744,7 +744,7 @@ fn journal_command_lists_details_and_undo_redo_filters() {
                 "0",
                 "-s",
                 "2026-12-31T00:00:00.000Z",
-                "-c",
+                "-v",
                 "submit",
                 "-t",
                 "error",
@@ -787,7 +787,7 @@ fn journal_command_lists_details_and_undo_redo_filters() {
                 "journal",
                 "-s",
                 "2026-01-02T03:30:00.000Z",
-                "-c",
+                "-v",
                 "submit",
                 "-t",
                 "error",

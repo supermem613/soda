@@ -1,3 +1,6 @@
+#[path = "src/maintenance/update/source.rs"]
+mod source;
+
 #[cfg(windows)]
 const RT_ICON: u16 = 3;
 #[cfg(windows)]
@@ -74,9 +77,16 @@ fn compile_ico_to_res(ico: &[u8]) -> Vec<u8> {
     res
 }
 
+// Rebuilds this crate when another checkout reuses its target directory. See .cargo/config.toml.
+const _: Option<&str> = option_env!("SODA_WORKSPACE_ROOT");
+
 fn main() {
-    println!("cargo:rerun-if-changed=resources/sd.manifest");
-    println!("cargo:rerun-if-changed=windows/assets/app-dark.ico");
+    for input in source::INPUTS {
+        println!("cargo:rerun-if-changed={input}");
+    }
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fingerprint = source::fingerprint(manifest_dir).unwrap_or_default();
+    println!("cargo:rustc-env=SODA_BUILD_FINGERPRINT={fingerprint}");
     println!("cargo:rerun-if-env-changed=CI");
     let is_ci = std::env::var_os("CI").is_some_and(|value| {
         let text = value.to_string_lossy();
@@ -93,7 +103,6 @@ fn main() {
     }
     #[cfg(windows)]
     {
-        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let manifest = manifest_dir.join("resources").join("sd.manifest");
         println!("cargo:rustc-link-arg-bin=sd=/MANIFEST:EMBED");
         println!(

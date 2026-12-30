@@ -42,6 +42,7 @@ pub struct ReviewSourceError {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ReviewActiveSource {
     WorkingTree,
+    Sidequest(String),
     PendingChangelist(String),
     Commit(String),
     Stream(String),
@@ -81,6 +82,7 @@ impl ReviewActiveSource {
             }),
             Self::Commit(id) => Err(read_only_review_source_error(&format!("commit `{id}`"))),
             Self::Stream(id) => Err(read_only_review_source_error(&format!("stream `{id}`"))),
+            Self::Sidequest(name) => Err(read_only_review_source_error(&format!("sidequest `{name}`"))),
             Self::Dpk(id) => Err(read_only_review_source_error(&format!("DPK `{id}`"))),
             Self::Captured => Err(read_only_review_source_error("captured input")),
             Self::HistoryCommit(id) => {
@@ -147,6 +149,7 @@ pub fn resolve_review_source(
     options: &ReviewSourceOptions,
     state: &ReviewSourceState,
 ) -> Option<ResolvedReviewSource> {
+    let _sample = crate::perf::sample("review:resolve-source");
     if target.is_none() {
         if let Some(stream) = options
             .stream

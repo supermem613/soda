@@ -90,7 +90,7 @@ struct PushOptions {
     target: Option<String>,
     expected_tip: Option<ExpectedTip>,
     expected_source: Option<Oid>,
-    expected_binding: Option<(String, String)>,
+    expected_binding: Option<String>,
     expected_endpoint: Option<String>,
 }
 
@@ -147,11 +147,15 @@ fn bound_target(
         .filter(|s| !s.is_empty())
         .ok_or_else(unbound)?;
     validate_branch(&branch)?;
-    if expected.is_some_and(|(r, b)| r != remote || b != branch) {
-        return Err(RemoteSyncError::Publication(
-            "refused",
-            "push binding mismatch".to_owned(),
-        ));
+    if let Some((expected_remote, expected_branch)) = expected {
+        if expected_remote != remote || expected_branch != branch {
+            return Err(RemoteSyncError::Publication(
+                "refused",
+                format!(
+                    "push binding mismatch: expected {expected_remote}/{expected_branch}, actual {remote}/{branch}"
+                ),
+            ));
+        }
     }
     if binding.name == DEFAULT_STREAM && context.repository.info().head_name.is_none() {
         return Err(RemoteSyncError::Publication(
@@ -254,6 +258,7 @@ fn incoming_files_changed(
     ours: Oid,
     theirs: Oid,
 ) -> Result<usize, RemoteSyncError> {
+    let _sample = crate::perf::sample("sync:incoming-files");
     if ours == theirs || repository.is_ancestor(theirs, ours).map_err(git_error)? {
         return Ok(0);
     }
@@ -503,6 +508,7 @@ fn run_pull(
     timestamp: &str,
     options: PullOptions,
 ) -> Result<Value, RemoteSyncError> {
+    let _sample = crate::perf::sample("sync:pull");
     if options.force && !options.fetch_only {
         return force_pull(context, timestamp, &options);
     }
@@ -527,6 +533,7 @@ fn run_push(
     prefetched: Option<&PrefetchedRemoteTip>,
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<Value, RemoteSyncError> {
+    let _sample = crate::perf::sample("sync:push");
     push_core(context, timestamp, &options, prefetched, hook_journal).map(|(outcome, endpoint)| {
         let mut result = if options.preview {
             let mut value = outcome.push_preview_value(&outcome.status);
@@ -675,11 +682,10 @@ fn force_pull_locked(
                 .update_reference_no_deref(&stash_ref, stash, None)
                 .map_err(git_error)?;
         }
-        if repository
-            .worktree_status()
+        if !repository
+            .changes_blocking_update(Some(theirs))
             .map_err(git_error)?
-            .iter()
-            .any(|entry| !entry.ignored)
+            .is_empty()
         {
             return Err(RemoteSyncError::Failed(
                 "local work remains after backup; force pull stopped before replacement".to_owned(),

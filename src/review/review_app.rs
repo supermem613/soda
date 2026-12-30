@@ -128,7 +128,7 @@ impl ReviewApp {
         let file = review_file_path(file)?;
         let spec = format!("{file}:{line}-{line}");
         let command = if changelist == crate::workspace::DEFAULT_CHANGELIST {
-            vec!["chunk".to_owned(), "-d".to_owned(), spec]
+            vec!["chunk".to_owned(), "-u".to_owned(), spec]
         } else {
             crate::workspace::validate_changelist_name(changelist)
                 .map_err(|error| error.to_string())?;
@@ -151,18 +151,17 @@ impl ReviewApp {
         self.authorize(&self.store())?;
         let mut command = vec!["resolve".to_owned(), review_file_path(file)?];
         if let Some(chunk) = chunk {
-            command.extend(["-c".to_owned(), chunk.to_owned()]);
+            command.extend(["-l".to_owned(), chunk.to_owned()]);
         }
         let flag = match reference {
             "current" => Some("-u"),
             "incoming" => Some("-i"),
-            "base" => Some("-b"),
             _ => None,
         };
         if let Some(flag) = flag {
             command.push(flag.to_owned());
         } else {
-            command.extend(["-a".to_owned(), reference.to_owned()]);
+            command.extend(["-r".to_owned(), reference.to_owned()]);
         }
         self.run_native(command)?;
         Ok(())

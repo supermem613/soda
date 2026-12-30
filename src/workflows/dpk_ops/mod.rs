@@ -733,19 +733,19 @@ fn parse_pack_options(args: &[String]) -> Result<PackOptions, DpkOpsError> {
                     ));
                 }
             }
-            "-o" | "--output" => {
+            "-o" => {
                 index += 1;
                 options.output = Some(PathBuf::from(option_value(args, index, "-o")?));
             }
-            "-p" | "--from-diff" => {
+            "-p" => {
                 index += 1;
                 options.from_diff = Some(PathBuf::from(option_value(args, index, "-p")?));
             }
-            "-i" | "--inspect" => {
+            "-i" => {
                 index += 1;
                 options.inspect = Some(PathBuf::from(option_value(args, index, "-i")?));
             }
-            "-v" | "--verify" => {
+            "-v" => {
                 index += 1;
                 options.verify = Some(PathBuf::from(option_value(args, index, "-v")?));
             }
@@ -762,7 +762,7 @@ fn parse_pack_options(args: &[String]) -> Result<PackOptions, DpkOpsError> {
     }
     if positional.len() > 1 {
         return Err(DpkOpsError::Invalid(
-            "Usage: pack [<changelist>] [--from-diff <bundle.json>] [-o <file.dpk>]".to_owned(),
+            "Usage: pack [<changelist>] [-p <bundle.json>] [-o <file.dpk>]".to_owned(),
         ));
     }
     let changelist = positional.into_iter().next();
@@ -792,7 +792,7 @@ fn parse_pack_options(args: &[String]) -> Result<PackOptions, DpkOpsError> {
     }
     if changelist.is_some() && options.from_diff.is_some() {
         return Err(DpkOpsError::Invalid(
-            "pack accepts either a changelist or --from-diff, not both".to_owned(),
+            "pack accepts either a changelist or -p, not both".to_owned(),
         ));
     }
     options.changelist = changelist;
@@ -808,13 +808,13 @@ fn parse_apply_options(args: &[String], repo_root: &Path) -> Result<ApplyOptions
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
-            "-f" | "--force" => force = true,
-            "-n" | "--dry-run" => dry_run = true,
-            "-c" | "--changelist" => {
+            "-f" => force = true,
+            "-n" => dry_run = true,
+            "-c" => {
                 index += 1;
                 changelist = Some(option_value(args, index, "-c")?.to_owned());
             }
-            "-d" | "--description" => {
+            "-d" => {
                 index += 1;
                 description = Some(option_value(args, index, "-d")?.to_owned());
             }
@@ -868,13 +868,13 @@ fn parse_materialize_options(args: &[String]) -> Result<MaterializeOptions, DpkO
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
-            "-c" | "--changelist" => {
+            "-c" => {
                 index += 1;
                 changelist = Some(option_value(args, index, "-c")?.to_owned());
             }
-            "-r" | "--record" => {
+            "-s" => {
                 index += 1;
-                let value = option_value(args, index, "-r")?;
+                let value = option_value(args, index, "-s")?;
                 record = Some(value.parse().map_err(|_| {
                     DpkOpsError::Invalid("materialize record must be a decimal sequence".to_owned())
                 })?);
@@ -983,6 +983,7 @@ fn pack_records(
     requested_path: &str,
     resolver: &PackPathResolver<'_>,
 ) -> Result<Vec<DpkRecord>, DpkOpsError> {
+    let _sample = crate::perf::sample("pack:collect-files");
     if file.action == "move" {
         let old_workspace = file.moved_from.as_deref().ok_or_else(|| {
             DpkOpsError::Invalid(format!(
@@ -1031,13 +1032,18 @@ fn pack_records(
                     .as_deref(),
                 assignments,
             ) {
-                (Some(head), Some(assignments)) => crate::chunks::materialize_with_ownership(
-                    head,
-                    &new_worktree,
-                    assignments,
-                    changelist,
-                    DEFAULT_CHANGELIST,
-                ),
+                (Some(head), Some(assignments)) => {
+                    crate::workspace_ops::chunk_carry::materialize_owned(
+                        head,
+                        &new_worktree,
+                        assignments,
+                        changelist,
+                        DEFAULT_CHANGELIST,
+                    )
+                    .map_err(|hunks| {
+                        edited_hunks_block_pack(changelist, &file.workspace_path, &hunks)
+                    })?
+                }
                 _ => new_worktree,
             }
         } else {
@@ -1163,6 +1169,7 @@ fn preflight_apply(
     archive: &DpkArchive,
     force: bool,
 ) -> Result<Vec<ApplyStep>, DpkOpsError> {
+    let _sample = crate::perf::sample("apply:preflight");
     let staged = context
         .repository
         .staged_index_issues()
@@ -1295,6 +1302,7 @@ fn preflight_apply(
 }
 
 fn apply_step(context: &WorkspaceContext, step: &ApplyStep) -> Result<(), WorkspaceStoreError> {
+    let _sample = crate::perf::sample("apply:write-files");
     crate::workspace_paths::ensure_no_symlink_ancestors(&context.repo_root, &step.rel_path)
         .map_err(WorkspaceStoreError::Reconcile)?;
     match step.action {
@@ -1381,13 +1389,18 @@ fn materialize_pending_record(
             .and_then(|ownership| ownership.get(&file.depot_path))
             .filter(|assignments| !assignments.is_empty());
         Some(match (base.as_deref(), assignments) {
-            (Some(head), Some(assignments)) => crate::chunks::materialize_with_ownership(
-                head,
-                &worktree,
-                assignments,
-                changelist,
-                DEFAULT_CHANGELIST,
-            ),
+            (Some(head), Some(assignments)) => {
+                crate::workspace_ops::chunk_carry::materialize_owned(
+                    head,
+                    &worktree,
+                    assignments,
+                    changelist,
+                    DEFAULT_CHANGELIST,
+                )
+                .map_err(|hunks| {
+                    edited_hunks_block_pack(changelist, &file.workspace_path, &hunks)
+                })?
+            }
             _ => worktree,
         })
     };
@@ -1437,7 +1450,7 @@ fn materialize_record(archive: &DpkArchive, requested: Option<u32>) -> Result<Va
         None if archive.manifest.records.len() == 1 => &archive.manifest.records[0],
         None => {
             return Err(DpkOpsError::Invalid(
-                "materialize of a DPK archive requires -r when it has multiple records".to_owned(),
+                "materialize of a DPK archive requires -s when it has multiple records".to_owned(),
             ))
         }
     };
@@ -1489,6 +1502,18 @@ fn image_value(bytes: Option<&[u8]>, binary: bool) -> Value {
     }
 }
 
+fn edited_hunks_block_pack(
+    changelist: &str,
+    path: &str,
+    hunks: &[crate::workspace_ops::chunk_carry::UndecidedHunk],
+) -> DpkOpsError {
+    DpkOpsError::Failed(crate::workspace_ops::chunk_carry::edited_hunks_message(
+        &format!("cannot pack changelist '{changelist}'"),
+        path,
+        hunks,
+    ))
+}
+
 fn pending_changed_facet(
     context: &WorkspaceContext,
     file_type: &DpkFileType,
@@ -1516,13 +1541,14 @@ fn pending_changed_facet(
     else {
         return Ok(worktree);
     };
-    let owned = crate::chunks::materialize_with_ownership(
+    let owned = crate::workspace_ops::chunk_carry::materialize_owned(
         &head,
         &worktree,
         assignments,
         changelist,
         DEFAULT_CHANGELIST,
-    );
+    )
+    .map_err(|hunks| edited_hunks_block_pack(changelist, rel_path, &hunks))?;
     context
         .repository
         .clean_worktree_form(rel_path, &owned)

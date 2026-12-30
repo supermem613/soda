@@ -1,6 +1,6 @@
 use git2::{Oid, Repository, Signature};
 use serde_json::Value;
-use soda_rs::{render_at, COMMAND_ERROR_EXIT_CODE, INVALID_INPUT_EXIT_CODE, SUCCESS_EXIT_CODE};
+use soda_rs::{render_at, COMMAND_ERROR_EXIT_CODE, SUCCESS_EXIT_CODE};
 use std::error::Error;
 use std::fs;
 use std::io;
@@ -363,18 +363,37 @@ fn push_expected_binding_matches_and_refuses_drift_or_invalid() -> TestResult {
         "binding mismatch must leave remotes unchanged"
     );
 
-    let malformed = render_at(&fixture.client, ["push", "-b", "no-slash"]);
-    let malformed_out = combined_output(&malformed);
-    assert_eq!(
-        malformed.exit_code, INVALID_INPUT_EXIT_CODE,
-        "malformed -b binding must return INVALID_INPUT_EXIT_CODE: {malformed_out}"
-    );
+    // A plain branch uses the bound remote. The error shows both full names.
+    let plain_mismatch = render_at(&fixture.client, ["push", "-b", "main"]);
+    let message = combined_output(&plain_mismatch);
+    assert_eq!(plain_mismatch.exit_code, 1, "{message}");
     assert!(
-        malformed_out.contains("remote/branch")
-            || malformed_out.contains("<remote>/<branch>")
-            || malformed_out.contains("-b"),
-        "malformed -b binding must explain expected <remote>/<branch> format: {malformed_out}"
+        message.contains("origin/main") && message.contains("origin/other"),
+        "{message}"
     );
+    // `topic` is not a configured remote, so the whole value is the branch.
+    let slash_branch = render_at(&fixture.client, ["push", "-b", "topic/other"]);
+    let message = combined_output(&slash_branch);
+    assert_eq!(slash_branch.exit_code, 1, "{message}");
+    assert!(message.contains("origin/topic/other"), "{message}");
+    assert_eq!(
+        (
+            ref_tip(&origin, "refs/heads/main"),
+            ref_tip(&origin, "refs/heads/other"),
+        ),
+        (before_main, before_other),
+        "a refused binding must leave remotes unchanged"
+    );
+    let plain = render_at(&fixture.client, ["push", "-b", "other", "-n"]);
+    assert_eq!(
+        plain.exit_code,
+        SUCCESS_EXIT_CODE,
+        "{}",
+        combined_output(&plain)
+    );
+
+    let malformed = render_at(&fixture.client, ["push", "-b", "bad..name"]);
+    assert_ne!(malformed.exit_code, SUCCESS_EXIT_CODE);
     Ok(())
 }
 

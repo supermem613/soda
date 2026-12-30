@@ -10,7 +10,7 @@ use soda_ui_contract::{
     ChangeBand, ConflictDraft, DisplayRow, FindState, NativeActionContext, NativeFileAction,
     NativeInlineNotesSnapshot, NativeInlineThread, NativeMergeTransaction, NativeNoteRange,
     NativeNoteSide, Overview, ReviewedDiffOptions, ReviewedTracker, RowKind, TextFile,
-    ThreePanePreview, Token, VisualRow, CONTEXT_RADIUS,
+    ThreePanePreview, Token, VisualRow, CONTEXT_RADIUS, SIDEQUEST_REVIEW_DETAIL,
 };
 
 use crate::review_captured::resolve_offline_review_source;
@@ -79,7 +79,7 @@ pub struct DiffCache {
 /// Source entry shown in the Source/History picker modal.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SourcePickerItem {
-    pub oid: Option<String>,
+    pub identity: NativeSourceIdentity,
     pub label: String,
     pub detail: String,
 }
@@ -1579,6 +1579,7 @@ fn source_label_from_session(session: &NativeReviewSession) -> String {
     let snapshot = session.snapshot();
     match &snapshot.source_identity {
         NativeSourceIdentity::WorkingSet => "working set".to_owned(),
+        NativeSourceIdentity::Sidequest { name } => format!("Sidequest: {name}"),
         NativeSourceIdentity::History { oid } => {
             let short = oid.get(..8).unwrap_or(oid);
             format!("history {short}")
@@ -1588,6 +1589,14 @@ fn source_label_from_session(session: &NativeReviewSession) -> String {
 }
 
 pub(super) fn source_picker_item(source: &VdiffSource) -> SourcePickerItem {
+    let identity = NativeSourceIdentity::from_catalogue_id(&source.id);
+    if matches!(identity, NativeSourceIdentity::Sidequest { .. }) {
+        return SourcePickerItem {
+            identity,
+            label: source.label.clone(),
+            detail: SIDEQUEST_REVIEW_DETAIL.to_owned(),
+        };
+    }
     let short = source.id.get(..8).unwrap_or(&source.id);
     let mut parts = vec![short.to_owned()];
     if let Some(user) = source.user.as_deref().filter(|value| !value.is_empty()) {
@@ -1597,7 +1606,7 @@ pub(super) fn source_picker_item(source: &VdiffSource) -> SourcePickerItem {
         parts.push(date.to_owned());
     }
     SourcePickerItem {
-        oid: Some(source.id.clone()),
+        identity,
         label: source.label.clone(),
         detail: parts.join(" · "),
     }

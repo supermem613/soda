@@ -49,7 +49,7 @@ impl fmt::Display for SidequestStartError {
 
 impl std::error::Error for SidequestStartError {}
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct StreamStateView {
     #[serde(default)]
     streams: BTreeMap<String, Value>,
@@ -85,14 +85,48 @@ pub fn run(
     })?;
     let repo_root = repo_root.as_path();
     let origin_worktree = worktree_name(&repository)?;
-    let origin_stream = read_origin_stream(repo_root, &origin_worktree)?;
+    let streams = read_streams(&repository)?;
+    let origin_stream = streams
+        .current
+        .get(&origin_worktree)
+        .cloned()
+        .unwrap_or_else(|| DEFAULT_STREAM.to_owned());
 
-    if options.from_stream.is_none() && stream_exists(repo_root, name)? {
+    if options.from_stream.is_none() && streams.streams.contains_key(name) {
         return Err(SidequestStartError::Invalid(format!(
             "stream {name} already exists"
         )));
     }
     validate_sparse_paths(repo_root, &options.sparse_paths)?;
+
+    let (integration_mode, finish_mode) = if options.from_stream.is_none() {
+        let resolver =
+            ConfigResolver::new(home_dir, Some(repo_root.to_path_buf()), BTreeMap::new());
+        let resolve = |key| {
+            resolver
+                .resolve(key)
+                .map_err(|error| SidequestStartError::Invalid(error.to_string()))?
+                .ok_or_else(|| SidequestStartError::Invalid(format!("missing {key}")))
+        };
+        let integration = crate::config::IntegrationMode::parse(
+            &resolve(ConfigKey::SidequestIntegrationMode)?.value,
+        )
+        .map_err(|message| {
+            SidequestStartError::Invalid(format!("sidequest.integrationMode {message}"))
+        })?;
+        let finish = if integration == crate::config::IntegrationMode::Rebase {
+            let value = resolve(ConfigKey::SidequestFinishMode)?.value;
+            let mode = crate::config::FinishMode::parse(&value).map_err(|message| {
+                SidequestStartError::Invalid(format!("sidequest.finishMode {message}"))
+            })?;
+            Some(mode)
+        } else {
+            None
+        };
+        (Some(integration), finish)
+    } else {
+        (None, None)
+    };
 
     let configured_root = if options.root.as_deref().is_some_and(|root| !root.is_empty()) {
         None
@@ -150,6 +184,9 @@ pub fn run(
     let entry_id = uuid::Uuid::new_v4().to_string();
     let reservation = SidequestEntry {
         entry_id: Some(entry_id.clone()),
+        integration_mode,
+        finish_mode,
+        landing: None,
         name: name.to_owned(),
         path: worktree_path.to_string_lossy().into_owned(),
         wt_name: name.to_owned(),
@@ -182,7 +219,9 @@ pub fn run(
         let mut created_stream_ref = false;
         let (context, base_sha, stream, origin_stream, origin_ref, state, metadata) =
             if let Some(from_stream) = options.from_stream.as_deref() {
-                let inherited = read_stream(repo_root, from_stream)?;
+                let inherited = streams.streams.get(from_stream).ok_or_else(|| {
+                    SidequestStartError::Invalid(format!("no such stream {from_stream}"))
+                })?;
                 let remote_branch = inherited
                     .get("remoteBranch")
                     .and_then(Value::as_str)
@@ -192,7 +231,7 @@ pub fn run(
                         "stream {from_stream} is not PR-backed"
                     )));
                 }
-                let source_ref = match stream_source_ref(&inherited) {
+                let source_ref = match stream_source_ref(inherited) {
                     Some(source_ref) => source_ref,
                     None => {
                         return Err(SidequestStartError::Invalid(format!(
@@ -299,6 +338,9 @@ pub fn run(
         let skip_setup_inline = options.setup_mode.as_deref() == Some("off");
         let mut entry = SidequestEntry {
             entry_id: Some(entry_id.clone()),
+            integration_mode,
+            finish_mode,
+            landing: None,
             name: name.to_owned(),
             path: worktree_path.to_string_lossy().into_owned(),
             wt_name: name.to_owned(),
@@ -391,6 +433,12 @@ pub fn run(
             "cow": cow_report,
         });
         if let Value::Object(fields) = &mut response {
+            if let Some(mode) = integration_mode {
+                fields.insert("integrationMode".to_owned(), json!(mode));
+            }
+            if let Some(mode) = finish_mode {
+                fields.insert("finishMode".to_owned(), json!(mode));
+            }
             fields.extend(setup.response_fields());
         }
         Ok(Value::Array(vec![response]))
@@ -413,6 +461,7 @@ fn reserve_sidequest_start(
     worktree_path: &Path,
     reservation: SidequestEntry,
 ) -> Result<(), SidequestStartError> {
+    let _sample = crate::perf::sample("sidequest:reserve");
     let normalized_worktree = crate::interlock::normalize_path(worktree_path);
     try_mutate_global_sidequests(home_dir, |registry| {
         if registry.sidequests.contains_key(name) {
@@ -447,6 +496,7 @@ fn finalize_sidequest_start(
     entry_id: &str,
     entry: SidequestEntry,
 ) -> Result<(), SidequestStartError> {
+    let _sample = crate::perf::sample("sidequest:save-registry");
     try_mutate_global_sidequests(home_dir, |registry| {
         let matches = registry
             .sidequests
@@ -539,7 +589,7 @@ fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
             .get(index + 1)
             .ok_or_else(|| SidequestStartError::Invalid(format!("{option} requires a value")))?;
         match option.as_str() {
-            "-m" => {
+            "-p" => {
                 let (key, value) = value.split_once('=').ok_or_else(|| {
                     SidequestStartError::Invalid("metadata must use key=value".to_owned())
                 })?;
@@ -550,7 +600,7 @@ fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
                 }
                 metadata.insert(key.to_owned(), value.to_owned());
             }
-            "-z" => {
+            "-w" => {
                 if value.is_empty() {
                     return Err(SidequestStartError::Invalid(
                         "sparse path must not contain an empty segment".to_owned(),
@@ -558,7 +608,7 @@ fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
                 }
                 sparse_paths.push(value.to_owned());
             }
-            "-o" => {
+            "-O" => {
                 if value.is_empty() {
                     return Err(SidequestStartError::Invalid(
                         "owner must not be empty".to_owned(),
@@ -566,11 +616,11 @@ fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
                 }
                 if owner.replace(value.to_owned()).is_some() {
                     return Err(SidequestStartError::Invalid(
-                        "-o may be specified only once".to_owned(),
+                        "-O may be specified only once".to_owned(),
                     ));
                 }
             }
-            "-r" => {
+            "-l" => {
                 root = Some(value.to_owned());
             }
             "-s" => {
@@ -585,10 +635,10 @@ fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
                     ));
                 }
             }
-            "--from-stream" => {
+            "-e" => {
                 if from_stream.replace(value.to_owned()).is_some() {
                     return Err(SidequestStartError::Invalid(
-                        "--from-stream may be specified only once".to_owned(),
+                        "-e may be specified only once".to_owned(),
                     ));
                 }
             }
@@ -669,31 +719,6 @@ fn validate_sparse_paths(
     Ok(())
 }
 
-fn read_stream(repo_root: &Path, name: &str) -> Result<Value, SidequestStartError> {
-    let path = repo_root.join(".sd").join("streams.json");
-    let contents = fs::read_to_string(&path).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            SidequestStartError::Invalid(format!("no such stream {name}"))
-        } else {
-            SidequestStartError::Io {
-                path: path.clone(),
-                detail: error.to_string(),
-            }
-        }
-    })?;
-    let state: StreamStateView = serde_json::from_str(&contents).map_err(|error| {
-        SidequestStartError::Invalid(format!(
-            "could not parse stream state {}: {error}",
-            path.display()
-        ))
-    })?;
-    state
-        .streams
-        .get(name)
-        .cloned()
-        .ok_or_else(|| SidequestStartError::Invalid(format!("no such stream {name}")))
-}
-
 fn stream_source_ref(stream: &Value) -> Option<String> {
     stream
         .get("pr")
@@ -704,33 +729,18 @@ fn stream_source_ref(stream: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn stream_exists(repo_root: &Path, name: &str) -> Result<bool, SidequestStartError> {
-    let path = repo_root.join(".sd").join("streams.json");
-    let contents = match fs::read_to_string(&path) {
-        Ok(contents) => contents,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => {
-            return Err(SidequestStartError::Io {
-                path,
-                detail: error.to_string(),
-            })
-        }
-    };
-    let state: StreamStateView = serde_json::from_str(&contents).map_err(|error| {
-        SidequestStartError::Invalid(format!(
-            "could not parse stream state {}: {error}",
-            path.display()
-        ))
-    })?;
-    Ok(state.streams.contains_key(name))
-}
-
-fn read_origin_stream(repo_root: &Path, worktree: &str) -> Result<String, SidequestStartError> {
-    let path = repo_root.join(".sd").join("streams.json");
+fn read_streams(repository: &GitRepository) -> Result<StreamStateView, SidequestStartError> {
+    let path = crate::workspace_paths::WorkspacePaths::from_common_git_dir(
+        &repository.info().common_git_dir,
+    )
+    .ok_or_else(|| {
+        SidequestStartError::Repository("repository common git directory has no parent".to_owned())
+    })?
+    .streams_path();
     let contents = match fs::read_to_string(&path) {
         Ok(contents) => contents,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(DEFAULT_STREAM.to_owned())
+            return Ok(StreamStateView::default())
         }
         Err(error) => {
             return Err(SidequestStartError::Io {
@@ -739,17 +749,12 @@ fn read_origin_stream(repo_root: &Path, worktree: &str) -> Result<String, Sidequ
             })
         }
     };
-    let state: StreamStateView = serde_json::from_str(&contents).map_err(|error| {
+    serde_json::from_str(&contents).map_err(|error| {
         SidequestStartError::Invalid(format!(
             "could not parse stream state {}: {error}",
             path.display()
         ))
-    })?;
-    Ok(state
-        .current
-        .get(worktree)
-        .cloned()
-        .unwrap_or_else(|| DEFAULT_STREAM.to_owned()))
+    })
 }
 
 fn worktree_name(repository: &GitRepository) -> Result<String, SidequestStartError> {
@@ -999,6 +1004,8 @@ mod tests {
                 "bootstrapReason",
                 "bootstrapStatus",
                 "cow",
+                "finishMode",
+                "integrationMode",
                 "name",
                 "originStream",
                 "owner",
@@ -1035,6 +1042,9 @@ mod tests {
     fn sample_entry(name: &str) -> SidequestEntry {
         SidequestEntry {
             entry_id: None,
+            integration_mode: None,
+            finish_mode: None,
+            landing: None,
             name: name.to_owned(),
             path: format!(r"C:\sidequests\{name}"),
             wt_name: name.to_owned(),
@@ -1066,7 +1076,7 @@ mod tests {
             .join("external-sidequests");
         let mut absolute_args = args("absolute");
         absolute_args.extend([
-            "-r".to_owned(),
+            "-l".to_owned(),
             absolute_root.to_string_lossy().into_owned(),
         ]);
         let absolute_result = run(
@@ -1093,7 +1103,7 @@ mod tests {
         let relative_root =
             resolve_repo_worktree_path(&relative_fixture.repo, Path::new(relative_value));
         let mut relative_args = args("relative");
-        relative_args.extend(["-r".to_owned(), relative_value.to_owned()]);
+        relative_args.extend(["-l".to_owned(), relative_value.to_owned()]);
         let relative_result = run(
             &relative_args,
             &relative_fixture.repo,
@@ -1125,7 +1135,7 @@ mod tests {
         )?;
 
         let mut empty_args = args("empty-root");
-        empty_args.extend(["-r".to_owned(), String::new()]);
+        empty_args.extend(["-l".to_owned(), String::new()]);
         let empty_result = run(&empty_args, &default_fixture.repo, &default_fixture.home)?;
         assert_started_at_root(&default_fixture, "empty-root", &empty_result, &default_root)?;
 
@@ -1141,9 +1151,9 @@ mod tests {
             .join("last-root");
         let mut duplicate_args = args("duplicate-root");
         duplicate_args.extend([
-            "-r".to_owned(),
+            "-l".to_owned(),
             first_root.to_string_lossy().into_owned(),
-            "-r".to_owned(),
+            "-l".to_owned(),
             last_root.to_string_lossy().into_owned(),
         ]);
         let duplicate_result = run(
@@ -1173,7 +1183,7 @@ mod tests {
         fs::write(&file_root, file_bytes)?;
         let before_file = start_snapshot(&file_fixture)?;
         let mut file_args = args("file-root-child");
-        file_args.extend(["-r".to_owned(), file_root.to_string_lossy().into_owned()]);
+        file_args.extend(["-l".to_owned(), file_root.to_string_lossy().into_owned()]);
         let file_error = run(&file_args, &file_fixture.repo, &file_fixture.home)
             .expect_err("refuse regular-file root");
         assert!(matches!(file_error, SidequestStartError::Invalid(_)));
@@ -1197,7 +1207,7 @@ mod tests {
         let before_occupied = start_snapshot(&occupied_fixture)?;
         let mut occupied_args = args("occupied-child");
         occupied_args.extend([
-            "-r".to_owned(),
+            "-l".to_owned(),
             occupied_root.to_string_lossy().into_owned(),
         ]);
         let occupied_error = run(
@@ -1287,9 +1297,9 @@ mod tests {
         let fixture = Fixture::new("metadata")?;
         let mut start_args = args("metadata");
         start_args.extend([
-            "-m".to_owned(),
+            "-p".to_owned(),
             "run.host=claude".to_owned(),
-            "-m".to_owned(),
+            "-p".to_owned(),
             "run.sessionRef=abc".to_owned(),
         ]);
         run(&start_args, &fixture.repo, &fixture.home)?;
@@ -1303,7 +1313,7 @@ mod tests {
         assert_eq!(metadata["run.sessionRef"], "abc");
 
         let mut invalid_args = args("invalid-metadata");
-        invalid_args.extend(["-m".to_owned(), "=value".to_owned()]);
+        invalid_args.extend(["-p".to_owned(), "=value".to_owned()]);
         let error = run(&invalid_args, &fixture.repo, &fixture.home).expect_err("empty key");
         assert!(error.to_string().contains("metadata key must not be empty"));
         Ok(())
@@ -1318,7 +1328,7 @@ mod tests {
             ("docs/guide.md", "guide\n"),
         ])?;
         let mut start_args = args("sparse");
-        start_args.extend(["-z".to_owned(), "src".to_owned()]);
+        start_args.extend(["-w".to_owned(), "src".to_owned()]);
 
         run(&start_args, &fixture.repo, &fixture.home)?;
 
@@ -1352,7 +1362,7 @@ mod tests {
         }
 
         let mut start_args = args("symlink");
-        start_args.extend(["-z".to_owned(), "linked".to_owned()]);
+        start_args.extend(["-w".to_owned(), "linked".to_owned()]);
         let error = run(&start_args, &fixture.repo, &fixture.home).expect_err("symlink");
         assert!(error.to_string().contains("symlink"));
         let registry = read_global_sidequests(&fixture.home)?;
@@ -1399,9 +1409,9 @@ mod tests {
 
         let mut start_args = args("published");
         start_args.extend([
-            "--from-stream".to_owned(),
+            "-e".to_owned(),
             "review".to_owned(),
-            "-m".to_owned(),
+            "-p".to_owned(),
             "run.host=claude".to_owned(),
         ]);
         let result = run(&start_args, &fixture.repo, &fixture.home)?;
@@ -1445,7 +1455,7 @@ mod tests {
     fn start_records_the_requested_owner() -> Result<(), Box<dyn std::error::Error>> {
         let fixture = Fixture::new("owner")?;
         let mut start_args = args("owner");
-        start_args.extend(["-o".to_owned(), "alice".to_owned()]);
+        start_args.extend(["-O".to_owned(), "alice".to_owned()]);
 
         let result = run(&start_args, &fixture.repo, &fixture.home)?;
 
@@ -1490,7 +1500,7 @@ mod tests {
 
         let mut override_args = args("from-flag");
         override_args.extend([
-            "-r".to_owned(),
+            "-l".to_owned(),
             override_root.to_string_lossy().into_owned(),
         ]);
         let from_flag = run(&override_args, &fixture.repo, &fixture.home)?;

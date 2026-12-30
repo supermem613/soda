@@ -1,5 +1,8 @@
 #![cfg(windows)]
 
+// Rebuilds this crate when another checkout reuses its target directory. See .cargo/config.toml.
+const _: Option<&str> = option_env!("SODA_WORKSPACE_ROOT");
+
 #[path = "support/test_resource.rs"]
 mod test_resource;
 

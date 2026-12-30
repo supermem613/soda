@@ -2,9 +2,7 @@ use super::*;
 
 pub(super) fn workspace_context(repo_root: &Path) -> Result<WorkspaceContext, CliCommandError> {
     let timestamp = timestamp_now()?;
-    let context = cli_workspace(repo_root, timestamp)
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    finish_workspace_context_recovery(context)
+    cli_workspace(repo_root, timestamp).map_err(|error| CliCommandError::Failed(error.to_string()))
 }
 
 pub(super) fn workspace_context_with_repository_and_barrier(
@@ -12,7 +10,7 @@ pub(super) fn workspace_context_with_repository_and_barrier(
     discovered_repository: Option<GitRepository>,
 ) -> Result<WorkspaceContext, CliCommandError> {
     let timestamp = timestamp_now()?;
-    let context = match discovered_repository {
+    match discovered_repository {
         Some(repository) => {
             crate::workspace_init::cli_workspace_from_repository_with_transaction_barrier(
                 repository, timestamp,
@@ -20,32 +18,7 @@ pub(super) fn workspace_context_with_repository_and_barrier(
         }
         None => crate::workspace_init::cli_workspace_with_transaction_barrier(repo_root, timestamp),
     }
-    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    finish_workspace_context_recovery(context)
-}
-
-fn finish_workspace_context_recovery(
-    context: WorkspaceContext,
-) -> Result<WorkspaceContext, CliCommandError> {
-    let history_path = context.store.undo_history_path();
-    let journal_path = history_restore_journal_path(&history_path);
-    if journal_path.exists() {
-        recover_history_restore(&history_path, context.store.undo_lock_path()).map_err(
-            |error| CliCommandError::Failed(format!("undo history recovery failed: {error}")),
-        )?;
-    }
-    let redo_journal_path = redo_retention_journal_path(&history_path);
-    if redo_journal_path.exists() {
-        recover_redo_retaining_stashes_with_lock(
-            &history_path,
-            context.store.undo_lock_path(),
-            context.store.undo_snapshot_root(),
-        )
-        .map_err(|error| {
-            CliCommandError::Failed(format!("redo retention recovery failed: {error}"))
-        })?;
-    }
-    Ok(context)
+    .map_err(|error| CliCommandError::Failed(error.to_string()))
 }
 
 pub(super) fn timestamp_now() -> Result<String, CliCommandError> {
@@ -132,6 +105,7 @@ pub(super) fn reject_history_target_typed_ownership(
     repo_root: &Path,
     args: &[String],
 ) -> Result<(), CliCommandError> {
+    let _sample = crate::perf::sample("runtime:check-ownership");
     let direction = match args.first().map(String::as_str) {
         Some("undo") => HistoryDirection::Undo,
         Some("redo") => HistoryDirection::Redo,
@@ -207,11 +181,32 @@ pub(super) fn canonicalize_submit_paths(
         None => None,
     };
     let canonical_root = fs::canonicalize(&context.repo_root).ok();
+    let repo_root = context.repo_root.as_path();
+    let exact_adds = crate::parallel::map_ordered(files, |file| {
+        if file.action != "add" {
+            return false;
+        }
+        let path = git_relative_path(repo_root, &file.workspace_path);
+        canonical_root
+            .as_deref()
+            .and_then(|root| {
+                let canonical_file = fs::canonicalize(repo_root.join(&path)).ok()?;
+                if !canonical_file.is_file() {
+                    return None;
+                }
+                canonical_file
+                    .strip_prefix(root)
+                    .ok()
+                    .and_then(Path::to_str)
+                    .map(|relative| relative.replace('\\', "/") == path)
+            })
+            .unwrap_or(false)
+    });
     let mut head_paths: Option<Vec<String>> = None;
     let mut worktree_paths: Option<Vec<String>> = None;
     let mut head_keys = None;
     let mut index_keys = None;
-    for file in files {
+    for (file, exact_on_disk) in files.iter_mut().zip(exact_adds) {
         if file.action == "move" {
             continue;
         }
@@ -226,29 +221,14 @@ pub(super) fn canonicalize_submit_paths(
                 file.workspace_path = path;
                 continue;
             }
-        } else if head_tree
-            .as_ref()
-            .is_none_or(|tree| tree.get_path(Path::new(&path)).is_err())
+        } else if exact_on_disk
+            && head_tree
+                .as_ref()
+                .is_none_or(|tree| tree.get_path(Path::new(&path)).is_err())
             && matches!(repository.is_path_ignored(Path::new(&path)), Ok(false))
         {
-            let exact_on_disk = canonical_root
-                .as_deref()
-                .and_then(|root| {
-                    let canonical_file = fs::canonicalize(context.repo_root.join(&path)).ok()?;
-                    if !canonical_file.is_file() {
-                        return None;
-                    }
-                    canonical_file
-                        .strip_prefix(root)
-                        .ok()
-                        .and_then(Path::to_str)
-                        .map(|relative| relative.replace('\\', "/") == path)
-                })
-                .unwrap_or(false);
-            if exact_on_disk {
-                file.workspace_path = path;
-                continue;
-            }
+            file.workspace_path = path;
+            continue;
         }
         if head_paths.is_none() {
             head_paths = Some(match head {
@@ -510,6 +490,7 @@ pub(super) fn reject_native_typed_ownership_before_context(
     repo_root: &Path,
     allow_resolved_text_revert: bool,
 ) -> Result<(), CliCommandError> {
+    let _sample = crate::perf::sample("runtime:check-ownership");
     let worktrees = WorkspacePaths::from_repo_root(repo_root).worktrees_root();
     let entries = match fs::read_dir(worktrees) {
         Ok(entries) => entries,

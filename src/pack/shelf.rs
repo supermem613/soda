@@ -197,6 +197,7 @@ impl From<DpkError> for ShelfError {
 }
 
 pub fn encode_shelf_archive(archive: &ShelfArchive) -> Result<Vec<u8>, ShelfError> {
+    let _sample = crate::perf::sample("archive:write");
     let normalized = archive.normalized();
     let mut records = Vec::with_capacity(normalized.files.len());
     for (index, file) in normalized.files.iter().enumerate() {
@@ -233,6 +234,7 @@ pub fn encode_shelf_archive(archive: &ShelfArchive) -> Result<Vec<u8>, ShelfErro
 }
 
 pub fn decode_shelf_archive(bytes: &[u8]) -> Result<ShelfArchive, ShelfError> {
+    let _sample = crate::perf::sample("archive:read");
     let archive = decode_archive(bytes)?;
     let mut files = Vec::with_capacity(archive.manifest.records.len());
     for record in archive.manifest.records {
@@ -358,6 +360,7 @@ fn shelf_path(paths: &WorkspacePaths, shelf_id: &str) -> Result<PathBuf, ShelfEr
 }
 
 fn write_bytes_atomic(path: &Path, contents: &[u8]) -> Result<(), ShelfError> {
+    let _sample = crate::perf::sample("state:write");
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
