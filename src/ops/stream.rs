@@ -682,6 +682,9 @@ pub(crate) fn record_rebased_head(
         let metadata_tip = Oid::from_str(tip).map_err(|error| {
             StreamError::Failed(format!("stream {name} has an invalid tip: {error}"))
         })?;
+        if metadata_tip == new_head {
+            return Ok(());
+        }
         if metadata_tip != old_head {
             return Err(StreamError::Failed(format!(
                 "stream {name} metadata tip changed before rebase completed"

@@ -1535,17 +1535,7 @@ fn live_source_runtime(
 fn live_test_source_identity(
     identity: &soda_rs::review_native_session::SourceIdentity,
 ) -> soda_windows::SourceIdentity {
-    match identity {
-        soda_rs::review_native_session::SourceIdentity::WorkingSet => {
-            soda_windows::SourceIdentity::WorkingSet
-        }
-        soda_rs::review_native_session::SourceIdentity::History { oid } => {
-            soda_windows::SourceIdentity::History { oid: oid.clone() }
-        }
-        soda_rs::review_native_session::SourceIdentity::Unspecified => {
-            soda_windows::SourceIdentity::Unspecified
-        }
-    }
+    identity.clone()
 }
 
 fn live_source_adopt(

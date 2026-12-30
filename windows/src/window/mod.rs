@@ -395,6 +395,13 @@ pub enum SourceLiveCommand {
         binding_revision: u64,
         inventory_revision: u64,
     },
+    RequestSidequest {
+        name: String,
+        source_identity: SourceIdentity,
+        binding_revision: u64,
+        inventory_revision: u64,
+        generation: u64,
+    },
     RequestHistory {
         oid: String,
         source_identity: SourceIdentity,

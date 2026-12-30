@@ -20,8 +20,32 @@ pub(crate) const UNSUBMIT_TRANSACTION_VERSION: u32 = 1;
 pub(crate) const UNSUBMIT_RANGE_TRANSACTION_VERSION: u32 = 2;
 pub(crate) const UNSUBMIT_RECOVERY_REF_PREFIX: &str = "refs/sd/recovery/unsubmit/";
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReplayPhase {
+    Applying,
+    Presenting,
+    Resolving,
+    Restoring,
+    Publishing,
+    Aborting,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SidequestReplay {
+    pub entry_id: String,
+    pub original_base: String,
+    pub onto: String,
+    pub tip: String,
+    pub completed: usize,
+    pub phase: ReplayPhase,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct MergeTransaction {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay: Option<SidequestReplay>,
     pub version: u32,
     pub id: String,
     pub origin: String,
@@ -68,6 +92,7 @@ impl MergeTransaction {
 
 pub(crate) fn read_merge_transaction(path: &Path) -> Result<Option<MergeTransaction>, String> {
     let fallback = MergeTransaction {
+        replay: None,
         version: MERGE_TRANSACTION_VERSION,
         id: String::new(),
         origin: String::new(),
@@ -103,8 +128,9 @@ pub(crate) fn read_merge_transaction(path: &Path) -> Result<Option<MergeTransact
     if transaction.id.trim().is_empty()
         || !matches!(
             transaction.origin.as_str(),
-            "stream-merge" | "sidequest-refresh" | "remote-pull"
+            "stream-merge" | "sidequest-refresh" | "sidequest-rebase" | "remote-pull"
         )
+        || (transaction.origin == "sidequest-rebase") != transaction.replay.is_some()
         || transaction.current_commit.trim().is_empty()
         || transaction.incoming_commit.trim().is_empty()
         || transaction.base.trim().is_empty()
@@ -153,6 +179,27 @@ pub(crate) fn validate_merge_transaction_graph(
     let incoming = parse_merge_oid(&transaction.incoming_commit, "merge incoming commit")?;
     let base = parse_merge_oid(&transaction.base, "merge base")?;
     let _partial_tree = parse_merge_oid(&transaction.partial_tree, "merge partial tree")?;
+    if let Some(replay) = &transaction.replay {
+        let original_base = parse_merge_oid(&replay.original_base, "original sidequest base")?;
+        let onto = parse_merge_oid(&replay.onto, "pinned origin")?;
+        let tip = parse_merge_oid(&replay.tip, "replay progress")?;
+        if replay.entry_id.is_empty()
+            || transaction.sidequest_name.is_none()
+            || transaction.source_stream.is_some()
+            || !repository
+                .is_ancestor(original_base, current)
+                .map_err(|e| e.to_string())?
+            || !repository
+                .is_ancestor(original_base, onto)
+                .map_err(|e| e.to_string())?
+            || !repository
+                .is_ancestor(onto, tip)
+                .map_err(|e| e.to_string())?
+        {
+            return Err("invalid sidequest replay checkpoint".to_owned());
+        }
+        return Ok(());
+    }
     let actual_base = repository
         .merge_base(current, incoming)
         .map_err(|error| error.to_string())?;
@@ -217,6 +264,11 @@ pub(crate) fn validate_merge_restart_transaction(
     let conflict_path = paths.conflicts_path(worktree);
     let (store, existed) =
         conflicts::read_conflict_store(&conflict_path).map_err(|error| error.to_string())?;
+    if let Some(replay) = &transaction.replay {
+        if replay.phase != ReplayPhase::Resolving {
+            return validate_merge_transaction_graph(repository, &transaction);
+        }
+    }
     if !existed {
         return Err(format!(
             "merge transaction {} exists but its conflict sidecar is missing",

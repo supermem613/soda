@@ -147,6 +147,9 @@ impl Fixture {
                 "teams".to_owned(),
                 SidequestEntry {
                     entry_id: None,
+                    integration_mode: None,
+                    finish_mode: None,
+                    landing: None,
                     name: "teams".to_owned(),
                     path: teams_worktree.to_string_lossy().into_owned(),
                     wt_name: "teams".to_owned(),

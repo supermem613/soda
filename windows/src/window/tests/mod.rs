@@ -1137,6 +1137,28 @@ mod source_label_tests {
     use soda_ui_contract::NativeSourceEntry;
 
     #[test]
+    fn sidequest_source_has_its_own_binding_and_badge() {
+        let entries = [NativeSourceEntry::new(
+            "sidequest:local",
+            "Sidequest: local",
+        )];
+        let (bindings, labels, selected) =
+            source_combo_entries(&entries, &SourceIdentity::WorkingSet);
+        assert_eq!(selected, 0);
+        assert_eq!(labels[1], "Sidequest: local");
+        assert_eq!(
+            bindings[1],
+            SourceIdentity::Sidequest {
+                name: "local".into()
+            }
+        );
+        assert_eq!(
+            crate::picker::trigger_button_text(&entries, Some(0)).1,
+            "Sidequest"
+        );
+    }
+
+    #[test]
     fn formats_author_and_date_when_present_and_preserves_legacy_fallback() {
         let full = NativeSourceEntry {
             id: "abcdef1234567890".to_owned(),

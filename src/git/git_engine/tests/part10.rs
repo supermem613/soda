@@ -805,6 +805,26 @@ fn checkout_reference_cas_rejects_late_dirty_worktree_under_lock() {
     drop(idx);
     drop(repo);
 
+    let sdk = GitRepository::discover(fixture.path()).required("discover sdk");
+    let child_ref = "refs/sd/streams/child";
+    sdk.update_reference_cas(child_ref, c2, None)
+        .required("child tip");
+    let race = sdk
+        .checkout_sidequest_cas("refs/heads/main", c2, child_ref, c2, c2)
+        .required_err("a moved origin must not be overwritten");
+    assert!(race.to_string().contains("changed before checkout"));
+    sdk.update_reference_cas(child_ref, c1, Some(c2))
+        .required("child moved");
+    let race = sdk
+        .checkout_sidequest_cas("refs/heads/main", c1, child_ref, c2, c2)
+        .required_err("a moved child must not land");
+    assert!(race.to_string().contains("changed before finish"));
+    assert_eq!(sdk.head_commit().required("unchanged head"), c1);
+    assert_eq!(
+        fs::read(fixture.path().join("tracked.txt")).required("original checkout"),
+        b"v1\n"
+    );
+
     // Simulate late worktree edit arriving before checkout acquires locks.
     fs::write(
         fixture.path().join("tracked.txt"),

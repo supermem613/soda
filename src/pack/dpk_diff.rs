@@ -164,28 +164,13 @@ fn render_record(archive: &DpkDiffArchive, record: &DpkDiffRecord) -> Value {
     } else {
         Vec::new()
     };
-    let (diff_body, additions, deletions) = if record.file_type == "binary" {
-        (String::new(), 0, 0)
-    } else {
-        let old = normalize_text(&orig);
-        let new = normalize_text(&changed);
-        let diff = format_hunks(&old, &new);
-        let additions = diff.lines().filter(|line| line.starts_with('+')).count();
-        let deletions = diff.lines().filter(|line| line.starts_with('-')).count();
-        (diff, additions, deletions)
-    };
-    let mut fields = serde_json::Map::new();
-    fields.insert("kind".to_owned(), Value::String("file".to_owned()));
-    fields.insert("path".to_owned(), Value::String(repo_rel.clone()));
-    fields.insert("readOnly".to_owned(), Value::Bool(true));
-    fields.insert("action".to_owned(), Value::String(record.action.clone()));
-    fields.insert("oldPath".to_owned(), Value::String(repo_rel.clone()));
-    fields.insert("newPath".to_owned(), Value::String(repo_rel));
-    fields.insert("format".to_owned(), Value::String(record.file_type.clone()));
-    fields.insert("additions".to_owned(), json!(additions));
-    fields.insert("deletions".to_owned(), json!(deletions));
-    fields.insert("diff".to_owned(), Value::String(diff_body));
-    fields.insert("type".to_owned(), Value::String(record.file_type.clone()));
+    let mut fields = render_images(
+        &repo_rel,
+        &record.action,
+        &record.file_type,
+        &orig,
+        &changed,
+    );
     if !record.ocd.is_empty() {
         fields.insert("ocd".to_owned(), Value::String(record.ocd.clone()));
     }
@@ -224,6 +209,55 @@ fn render_record(archive: &DpkDiffArchive, record: &DpkDiffRecord) -> Value {
         ),
     );
     Value::Object(fields)
+}
+
+pub(crate) fn render_payload_file(record: &crate::dpk::DpkRecord) -> Value {
+    let old = record.orig.as_deref().unwrap_or_default();
+    let new = record.changed.as_deref().unwrap_or_default();
+    let mut fields = render_images(
+        &record.mapped_path,
+        record.action.as_str(),
+        record.file_type.as_str(),
+        old,
+        new,
+    );
+    if record.file_type == crate::dpk::DpkFileType::Text {
+        fields.insert("oldContent".into(), json!(String::from_utf8_lossy(old)));
+        fields.insert("newContent".into(), json!(String::from_utf8_lossy(new)));
+    }
+    Value::Object(fields)
+}
+
+fn render_images(
+    path: &str,
+    action: &str,
+    file_type: &str,
+    orig: &[u8],
+    changed: &[u8],
+) -> serde_json::Map<String, Value> {
+    let (diff_body, additions, deletions) = if file_type == "binary" {
+        (String::new(), 0, 0)
+    } else {
+        let old = normalize_text(orig);
+        let new = normalize_text(changed);
+        let diff = format_hunks(&old, &new);
+        let additions = diff.lines().filter(|line| line.starts_with('+')).count();
+        let deletions = diff.lines().filter(|line| line.starts_with('-')).count();
+        (diff, additions, deletions)
+    };
+    let mut fields = serde_json::Map::new();
+    fields.insert("kind".to_owned(), Value::String("file".to_owned()));
+    fields.insert("path".to_owned(), json!(path));
+    fields.insert("readOnly".to_owned(), Value::Bool(true));
+    fields.insert("action".to_owned(), json!(action));
+    fields.insert("oldPath".to_owned(), json!(path));
+    fields.insert("newPath".to_owned(), json!(path));
+    fields.insert("format".to_owned(), json!(file_type));
+    fields.insert("additions".to_owned(), json!(additions));
+    fields.insert("deletions".to_owned(), json!(deletions));
+    fields.insert("diff".to_owned(), Value::String(diff_body));
+    fields.insert("type".to_owned(), json!(file_type));
+    fields
 }
 
 fn facet_stem(record: &DpkDiffRecord) -> String {

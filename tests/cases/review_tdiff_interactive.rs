@@ -1057,6 +1057,85 @@ fn tui_handles_file_filter_mouse_clicks_and_zero_idle_redraw_contract() {
 }
 
 #[test]
+fn tui_sidequest_section_selects_committed_and_working_files_from_origin() {
+    let repo = TempSodaRepo::new(&[("committed.txt", "base\n")]);
+    let home = repo.base.join("home");
+    repo.write(
+        ".sd/config.json",
+        &json!({"version": 1, "profileDir": home.join(".sd")}).to_string(),
+    );
+    let started = soda_rs::sidequest_start::run(
+        &["start".into(), "local".into(), "-s".into(), "off".into()],
+        &repo.root,
+        &home,
+    )
+    .unwrap();
+    let child = std::path::Path::new(started[0]["path"].as_str().unwrap());
+    fs::write(child.join("committed.txt"), "committed\n").unwrap();
+    let (code, stdout, stderr) = crate::support::native_cli::run_in_process_cli(
+        child,
+        &home,
+        ["submit", "committed.txt", "-d", "child commit"],
+    );
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    fs::write(child.join("working.txt"), "uncommitted\n").unwrap();
+    repo.write("origin.txt", "origin only\n");
+
+    let mut app = TdiffApp::open(&[], &repo.root, None).unwrap();
+    send_key(&mut app, KeyCode::Char('h'), KeyModifiers::NONE);
+    let picker = render_to_string(&mut app, 80, 24);
+    let mut rows = picker.lines();
+    for text in [
+        "WORKING CHANGES",
+        "Working Set",
+        "SIDEQUESTS",
+        "Sidequest: local",
+        "Committed + working changes (read-only)",
+        "HISTORY",
+        "initial",
+    ] {
+        assert!(
+            rows.any(|row| row.contains(text)),
+            "expected {text} in {picker}"
+        );
+    }
+    send_key(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    let short = render_to_string(&mut app, 80, 5);
+    let narrow = render_to_string(&mut app, 48, 24);
+    assert!(
+        short.contains("Sidequest: local")
+            && short.contains("Committed + working changes (read-only)")
+            && narrow.contains("Committed + working changes (read-only)"),
+        "short:\n{short}\nnarrow:\n{narrow}"
+    );
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(app.source_label(), "Sidequest: local");
+    assert!(!app.supports_actions());
+    assert_eq!(app.files().len(), 2);
+    for (path, content) in [
+        ("committed.txt", "committed\n"),
+        ("working.txt", "uncommitted\n"),
+    ] {
+        let index = app
+            .files()
+            .iter()
+            .position(|file| file.path == path)
+            .unwrap();
+        app.select_file_index(index).unwrap();
+        assert_eq!(app.selected_file().unwrap().new.text(), content);
+    }
+    send_key(&mut app, KeyCode::Char('h'), KeyModifiers::NONE);
+    send_key(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    assert!(render_to_string(&mut app, 80, 10).contains("initial"));
+    send_key(&mut app, KeyCode::Up, KeyModifiers::NONE);
+    send_key(&mut app, KeyCode::Up, KeyModifiers::NONE);
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(app.source_label(), "working set");
+    assert_eq!(app.selected_file().unwrap().path, "origin.txt");
+    assert!(app.supports_actions());
+}
+
+#[test]
 fn tui_live_session_opens_source_picker_blame_and_actions_on_real_repo() {
     let repo = TempSodaRepo::new(&[("src/main.rs", "fn main() {\n    println!(\"v1\");\n}\n")]);
     repo.write("src/main.rs", "fn main() {\n    println!(\"v2\");\n}\n");
@@ -1076,6 +1155,9 @@ fn tui_live_session_opens_source_picker_blame_and_actions_on_real_repo() {
     assert!(matches!(app.modal, Some(TdiffModal::SourcePicker { .. })));
     let picker = render_to_string(&mut app, 120, 32);
     assert!(picker.contains("Source"));
+    assert!(picker.contains("WORKING CHANGES"));
+    assert!(!picker.contains("SIDEQUESTS"));
+    assert!(picker.contains("HISTORY"));
     send_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     assert!(app.modal.is_none());
 

@@ -7,13 +7,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use git2::Oid;
 use serde_json::{json, Value};
 
-use crate::config::{ConfigKey, ConfigResolver};
+use crate::config::{ConfigKey, ConfigResolver, FinishMode, IntegrationMode};
 use crate::git_engine::{GitRepository, GitRepositoryError, GitSignature, WorktreeEntry};
 use crate::sidequest_registry::{
     mutate_global_sidequests, read_global_sidequests, SidequestEntry, SidequestRegistry,
     SidequestStoreError,
 };
 
+mod landing;
 mod recovery;
 
 #[derive(Debug)]
@@ -212,6 +213,13 @@ fn refresh(
     let origin_tip = reference_target(&repository, &entry.origin_ref)?;
     let stream_ref = stream_reference(&entry.stream);
     let stream_tip = reference_target(&repository, &stream_ref)?;
+    if entry.mode() == IntegrationMode::Rebase {
+        let (_, origin) = resolve_origin_path(&entry, &registry, &repository)?;
+        let origin = origin.as_ref().unwrap_or(&repository);
+        check_origin(&entry, origin, origin_tip)?;
+        return crate::merge::rebase::start(&entry, home_dir, stream_tip, origin_tip)
+            .map_err(Into::into);
+    }
     let sidequest_repository =
         take_or_discover_repository(&mut context.discovered_repository, Path::new(&entry.path))?;
 
@@ -305,6 +313,36 @@ fn refresh(
     }))
 }
 
+fn check_origin(
+    entry: &SidequestEntry,
+    repository: &GitRepository,
+    tip: Oid,
+) -> Result<(), SidequestFoldError> {
+    let branch = entry.origin_ref.starts_with("refs/heads/");
+    let info = repository.info();
+    let valid_ref = if branch {
+        info.head_name.as_deref() == Some(entry.origin_ref.as_str()) && !info.detached
+    } else {
+        info.detached && entry.origin_ref == stream_reference(&entry.origin_stream)
+    };
+    let identity = crate::workspace_init::try_repo_identity_for_repository(repository)
+        .map_err(|error| SidequestFoldError::InvalidInput(error.to_string()))?;
+    if !valid_ref
+        || repository.head_commit()? != tip
+        || !identity.is_some_and(|id| {
+            entry
+                .repo_identity
+                .as_deref()
+                .is_some_and(|saved| crate::workspace_init::same_repo_identity(saved, id.as_str()))
+        })
+    {
+        return Err(SidequestFoldError::InvalidInput(
+            "recorded origin checkout no longer matches its ref or identity".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn finish(
     args: &[String],
     repo_root: Option<&Path>,
@@ -320,6 +358,11 @@ fn finish(
         )?;
     }
     let options = parse_finish_args(args)?;
+    if options.finish_mode.is_some() && (options.name.is_none() || options.all) {
+        return Err(SidequestFoldError::InvalidInput(
+            "finish -F requires one sidequest and cannot be applied to a batch finish".to_owned(),
+        ));
+    }
     if options.description.is_some()
         && options.name.is_none()
         && (options.owner.is_some() || options.all)
@@ -359,7 +402,7 @@ fn finish(
     }
 
     match entry.state.as_str() {
-        "orphaned" if options.recover_fold.is_none() => {
+        "orphaned" if options.recover_fold.is_none() && entry.landing.is_none() => {
             return Err(SidequestFoldError::InvalidInput(format!(
                 "sidequest {name} is orphaned and cannot be finished"
             )))
@@ -416,6 +459,26 @@ fn finish(
         return Err(SidequestFoldError::InvalidInput(
             "sidequest finish must run from the origin worktree or from inside the sidequest"
                 .to_owned(),
+        ));
+    }
+    if entry.mode() == IntegrationMode::Rebase {
+        if options.recover_fold.is_some() {
+            return Err(SidequestFoldError::InvalidInput(
+                "sidequest finish -t is merge-only and cannot be used with rebase".to_owned(),
+            ));
+        }
+        return landing::finish(
+            &entry,
+            &options,
+            home_dir,
+            &origin_path,
+            validated_origin_repo.unwrap_or(recorded_repository),
+            from_inside,
+        );
+    }
+    if options.finish_mode.is_some() {
+        return Err(SidequestFoldError::InvalidInput(
+            "sidequest finish -F requires a local rebase sidequest".to_owned(),
         ));
     }
     if let Some(fold) = options.recover_fold {
@@ -621,6 +684,7 @@ fn preview_finish(
             .map_err(SidequestFoldError::InvalidInput)?;
     Ok(json!({
         "status": "planned",
+        "integrationMode": entry.mode(),
         "name": entry.name,
         "stream": entry.stream,
         "stale": stale,
@@ -637,6 +701,7 @@ fn preview_finish(
         "review": {
             "diffCommand": format!("sd diff -s {}", entry.name),
             "vdiffCommand": format!("sd vdiff -s {}", entry.name),
+            "tdiffCommand": format!("sd tdiff -s {}", entry.name),
         },
         "next": [format!(
             "sd sidequest {} {}",
@@ -829,7 +894,11 @@ fn retire_registry_entry(
             if let Some(commit) = receipt {
                 if let Some(entry) = registry.sidequests.get_mut(&expected.name) {
                     entry.state = "finished".to_owned();
-                    entry.merged_commit = Some(commit);
+                    if let Some(receipt) = &mut entry.landing {
+                        receipt.mark_pruned();
+                    } else {
+                        entry.merged_commit = Some(commit);
+                    }
                 }
             } else {
                 registry.sidequests.remove(&expected.name);
@@ -848,7 +917,9 @@ fn mark_orphaned(
         if let Some(entry) = registry.sidequests.get_mut(&expected.name) {
             if entry.same_instance(expected) {
                 entry.state = "orphaned".to_owned();
-                entry.merged_commit = Some(merged_commit);
+                if entry.landing.is_none() {
+                    entry.merged_commit = Some(merged_commit);
+                }
             }
         }
     })?;
@@ -1057,6 +1128,7 @@ fn parse_finish_args(args: &[String]) -> Result<FinishOptions, SidequestFoldErro
     let mut dry_run = false;
     let mut owner = None;
     let mut description = None;
+    let mut finish_mode = None;
     let mut recover_fold = None;
     let mut index = 1;
     while index < args.len() {
@@ -1081,6 +1153,19 @@ fn parse_finish_args(args: &[String]) -> Result<FinishOptions, SidequestFoldErro
                 if value.is_empty() || owner.replace(value.clone()).is_some() {
                     return Err(SidequestFoldError::InvalidInput(
                         "finish -O needs one owner".to_owned(),
+                    ));
+                }
+                index += 1;
+            }
+            "-F" => {
+                index += 1;
+                let value = args.get(index).map_or("", String::as_str);
+                let mode = FinishMode::parse(value).map_err(|message| {
+                    SidequestFoldError::InvalidInput(format!("finish -F {message}"))
+                })?;
+                if finish_mode.replace(mode).is_some() {
+                    return Err(SidequestFoldError::InvalidInput(
+                        "finish -F accepts one mode".to_owned(),
                     ));
                 }
                 index += 1;
@@ -1140,6 +1225,7 @@ fn parse_finish_args(args: &[String]) -> Result<FinishOptions, SidequestFoldErro
         dry_run,
         owner,
         description,
+        finish_mode,
         recover_fold,
     })
 }
@@ -1151,6 +1237,7 @@ struct FinishOptions {
     dry_run: bool,
     owner: Option<String>,
     description: Option<String>,
+    finish_mode: Option<FinishMode>,
     recover_fold: Option<Oid>,
 }
 
@@ -1174,6 +1261,7 @@ fn finish_batch(
     let mut names = registry
         .sidequests
         .values()
+        .filter(|entry| entry.state != "finished")
         .filter(|entry| {
             entry
                 .repo_identity
@@ -1208,10 +1296,15 @@ fn finish_batch(
         else {
             continue;
         };
-        if !options.dry_run && entry.state == "active" {
+        if !options.dry_run && entry.state == "active" && entry.landing.is_none() {
             let repository = GitRepository::discover(&entry.repo_root)?;
             let origin_tip = reference_target(&repository, &entry.origin_ref)?;
             if origin_tip.to_string() != entry.base_sha {
+                if entry.mode() == IntegrationMode::Rebase {
+                    records.push(json!({"name": name, "status": "needs-refresh",
+                        "integrationMode": entry.mode(), "next": [format!("sd sidequest refresh {name}")]}));
+                    continue;
+                }
                 let refreshed = refresh(
                     &[String::from("refresh"), name.clone()],
                     Some(Path::new(&entry.repo_root)),
@@ -1233,7 +1326,11 @@ fn finish_batch(
         if options.dry_run {
             args.push(String::from("-n"));
         }
-        records.push(finish(&args, repo_root, home_dir, FoldContext::default())?);
+        let mut record = finish(&args, repo_root, home_dir, FoldContext::default())?;
+        if options.dry_run && entry.mode() == IntegrationMode::Rebase && record["stale"] == true {
+            record["status"] = json!("needs-refresh");
+        }
+        records.push(record);
     }
     Ok(Value::Array(records))
 }

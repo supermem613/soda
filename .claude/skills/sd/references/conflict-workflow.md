@@ -32,12 +32,19 @@ and transaction ledger stay consistent.
 | `sd pull` / `sd pull <target>` | Current worktree | Commits merge on current stream | Restores pre-pull state |
 | `sd sync` | Current worktree | Commits merge **and** publishes bound source branch (do not re-run `sd sync`) | Restores pre-sync state |
 | `sd merge <stream>` | Current worktree | Commits two-parent merge (`sd merge continue` is an alias) | Restores pre-merge state (`sd merge abort` is an alias) |
-| `sd sidequest refresh <name>` | Sidequest worktree | Updates sidequest base; sidequest stays active for `sd sidequest finish` | Restores pre-refresh sidequest; origin untouched |
+| `sd sidequest refresh <name>` (rebase) | Sidequest worktree | Replays the remaining commits. Repeat the resolve loop if another commit conflicts. | Restores the original child before the new tip is published; origin untouched |
+| `sd sidequest refresh <name>` (merge) | Sidequest worktree | Updates sidequest base; sidequest stays active for `sd sidequest finish` | Restores pre-refresh sidequest; origin untouched |
 | `sd shelf restore` | Current worktree | Writes resolved edits into target pending CL | Restores pre-restore state; shelf stays intact |
 
 ## Stable conflict roles
 
-Always prefer role flags over positional side names:
+Use `sd conflicts -l` to check the sides before choosing a role. For a
+**rebase refresh**, `-u` keeps the replay tip (origin plus commits already
+replayed), `-i` takes the child commit being replayed, and `-r base` takes
+that commit's parent. For a merge refresh, `-u` keeps the child and `-i`
+takes the origin.
+
+For merges and shelf restores:
 
 | Role | Flag | Meaning |
 | --- | --- | --- |
@@ -46,7 +53,7 @@ Always prefer role flags over positional side names:
 | `base` | `-r base` | Common ancestor |
 
 Only `current`, `incoming`, and `base` are resolvable roles. `-r <ref>` resolves
-a conflict by explicit ref (whole file or with `-c <id>` for a single chunk).
+a conflict by explicit ref (whole file or with `-l <id>` for a single chunk).
 `sd resolve` takes one concrete repository file path (no globs or `...`).
 Bare `sd resolve <path>` can also accept a reviewed non-conflict file touched by
 the active merge. Continuation commits accepted merge edits and retains unrelated

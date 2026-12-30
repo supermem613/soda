@@ -469,6 +469,8 @@ pub(super) fn validate_set(
     key: ConfigKey,
     value: &str,
 ) -> Result<(), ConfigCommandError> {
+    key.validate_sidequest_mode(value)
+        .map_err(|message| invalid(&format!("config key {key} {message}"), ""))?;
     if key == ConfigKey::DoctorIndexLockStaleHours {
         parse_index_lock_stale_age(value)
             .map_err(|message| invalid(&format!("config key {key} {message}"), ""))?;
@@ -718,6 +720,16 @@ impl ConfigFile {
                     .get_or_insert_with(SidequestConfig::default)
                     .setup = Some(value.to_owned())
             }
+            ConfigKey::SidequestIntegrationMode => {
+                self.sidequest
+                    .get_or_insert_with(SidequestConfig::default)
+                    .integration_mode = Some(value.to_owned())
+            }
+            ConfigKey::SidequestFinishMode => {
+                self.sidequest
+                    .get_or_insert_with(SidequestConfig::default)
+                    .finish_mode = Some(value.to_owned())
+            }
             ConfigKey::SidequestSparse => {
                 self.sidequest
                     .get_or_insert_with(SidequestConfig::default)
@@ -808,6 +820,14 @@ impl ConfigFile {
             }
             ConfigKey::SidequestRoot => self.sidequest.as_mut().map(|value| value.root = None),
             ConfigKey::SidequestSetup => self.sidequest.as_mut().map(|value| value.setup = None),
+            ConfigKey::SidequestIntegrationMode => self
+                .sidequest
+                .as_mut()
+                .map(|value| value.integration_mode = None),
+            ConfigKey::SidequestFinishMode => self
+                .sidequest
+                .as_mut()
+                .map(|value| value.finish_mode = None),
             ConfigKey::SidequestSparse => self.sidequest.as_mut().map(|value| value.sparse = None),
             ConfigKey::SidequestFinishCheck => self
                 .sidequest

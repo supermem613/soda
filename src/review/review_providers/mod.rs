@@ -290,6 +290,27 @@ impl ReviewProviders {
         ))
     }
 
+    pub(crate) fn sidequest_records(
+        &self,
+        name: &str,
+    ) -> Result<Vec<VdiffRecord>, ReviewProviderError> {
+        let root = self.repo_root();
+        let entry = crate::dpk_sidequest::review_source(root, name)
+            .map_err(|error| ReviewProviderError::Invalid(error.to_string()))?
+            .ok_or_else(|| {
+                ReviewProviderError::Invalid(format!("sidequest {name} is no longer active"))
+            })?;
+        let records = crate::dpk_sidequest::review_payload(root, &entry)
+            .map_err(|error| ReviewProviderError::Invalid(error.to_string()))?;
+        Ok(records
+            .into_iter()
+            .filter_map(|row| match row {
+                Value::Object(record) => Some(record),
+                _ => None,
+            })
+            .collect())
+    }
+
     pub fn get_sources(&self) -> Result<Option<Vec<VdiffSource>>, ReviewProviderError> {
         if !self.options.ellipsis_alias {
             return Ok(None);
@@ -312,17 +333,33 @@ impl ReviewProviders {
             }
             Err(error) => return Err(ReviewProviderError::Failed(error.to_string())),
         };
-        Ok(Some(
-            commits
-                .into_iter()
-                .map(|commit| VdiffSource {
-                    id: commit.oid.to_string(),
-                    label: commit.summary,
-                    date: Some(iso_date(commit.author.timestamp_seconds)),
-                    user: Some(commit.author.name),
-                })
-                .collect(),
-        ))
+        let entries = if crate::workspace_init::read_repo_meta_for_repository(repository)
+            .map_err(|error| ReviewProviderError::Failed(error.to_string()))?
+            .is_some()
+        {
+            let caller = crate::workspace_init::review_workspace(self.repo_root())
+                .map_err(|error| ReviewProviderError::Failed(error.to_string()))?;
+            crate::dpk_sidequest::review_entries(&caller)
+                .map_err(|error| ReviewProviderError::Failed(error.to_string()))?
+        } else {
+            Vec::new()
+        };
+        let mut sources = entries
+            .into_iter()
+            .map(|entry| VdiffSource {
+                id: format!("sidequest:{}", entry.name),
+                label: format!("Sidequest: {}", entry.name),
+                date: None,
+                user: None,
+            })
+            .collect::<Vec<_>>();
+        sources.extend(commits.into_iter().map(|commit| VdiffSource {
+            id: commit.oid.to_string(),
+            label: commit.summary,
+            date: Some(iso_date(commit.author.timestamp_seconds)),
+            user: Some(commit.author.name),
+        }));
+        Ok(Some(sources))
     }
 
     pub fn native_blame(

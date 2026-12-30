@@ -77,7 +77,7 @@ pub(super) fn sidequest_named_target<'a>(verb: &str, args: &'a [String]) -> Opti
     let mut index = 1;
     while index < args.len() {
         let arg = args[index].as_str();
-        if matches!(arg, "-O" | "-p" | "-d" | "-l" | "-s" | "-t" | "-i") {
+        if matches!(arg, "-O" | "-p" | "-d" | "-F" | "-l" | "-s" | "-t" | "-i") {
             index += 2;
             continue;
         }

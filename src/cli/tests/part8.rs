@@ -461,7 +461,11 @@ fn every_schema_catalog_command_and_sidequest_review_dispatch() {
     );
     assert_eq!(
         parsed["data"][0]["reviewCommands"],
-        serde_json::json!(["sd diff -s review-target", "sd vdiff -s review-target"])
+        serde_json::json!([
+            "sd diff -s review-target",
+            "sd vdiff -s review-target",
+            "sd tdiff -s review-target"
+        ])
     );
 }
 

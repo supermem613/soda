@@ -440,19 +440,15 @@ pub(crate) fn resolve_adopted_prior_hooks_path(
     repository_root: &Path,
     configured: &str,
 ) -> Result<String, GitInterlockError> {
-    let (prior, fresh_baseline) = resolve_prior_hooks_policy(repository_root, configured, false)?;
-    Ok(if fresh_baseline {
-        slash_path(&prior)
-    } else {
-        configured.to_owned()
-    })
+    let (_, adoption_override) = resolve_prior_hooks_policy(repository_root, configured, false)?;
+    Ok(adoption_override.map_or_else(|| configured.to_owned(), |path| slash_path(&path)))
 }
 
 pub(crate) fn resolve_prior_hooks_policy(
     repository_root: &Path,
     configured: &str,
     verify_dispatchers: bool,
-) -> Result<(PathBuf, bool), GitInterlockError> {
+) -> Result<(PathBuf, Option<PathBuf>), GitInterlockError> {
     let mut prior = if configured.is_empty() {
         GitRepository::discover(repository_root)?
             .info()
@@ -465,27 +461,29 @@ pub(crate) fn resolve_prior_hooks_policy(
         )?)
     };
     let mut visited = std::collections::BTreeSet::new();
-    let mut fresh_baseline = false;
+    let mut selecting_prior = true;
+    let mut adoption_override = None;
     loop {
         let Some(owner_root) = managed_hooks_owner(&prior) else {
-            return Ok((prior, fresh_baseline));
+            return Ok((prior, adoption_override));
         };
-        let worktrees = GitRepository::discover(repository_root)?.list_worktrees()?;
+        let repository = GitRepository::discover(repository_root)?;
+        let worktrees = repository.list_worktrees()?;
         if !visited.insert(path_key(&prior)) {
             return Err(GitInterlockError::Invalid(
                 "managed-hook cycle: cyclic Git interlock prior hooks path".to_owned(),
             ));
         }
         let owner_workspace = WorkspacePaths::from_repo_root(&owner_root);
-        if !worktrees
+        let Some(owner) = worktrees
             .iter()
-            .any(|worktree| paths_equal(&normalize_path(&worktree.path), &owner_root))
-        {
+            .find(|worktree| paths_equal(&normalize_path(&worktree.path), &owner_root))
+        else {
             return Err(GitInterlockError::Invalid(format!(
                     "managed prior hooks belong to another Git workspace at {}; select a user-hook baseline with `sd doctor fix -p <directory> -o <new-external-backup>`",
                     owner_root.display()
                 )));
-        }
+        };
         let metadata_path = owner_workspace.git_interlock_meta_path();
         for directory in [
             owner_workspace.root().to_path_buf(),
@@ -569,7 +567,6 @@ pub(crate) fn resolve_prior_hooks_policy(
                 }
             }
         }
-        fresh_baseline |= metadata.scope == "doctor-fresh-baseline-recovery";
         let pointer_path = active_dir.join("prior.path");
         let resolved = if metadata.prior_hooks_path.is_empty() {
             GitRepository::discover(&owner_root)?
@@ -606,6 +603,18 @@ pub(crate) fn resolve_prior_hooks_policy(
             Err(source) => {
                 return Err(io_error(&pointer_path, source));
             }
+        }
+        // Detached sidequests can be pruned independently. Stop changing the
+        // adopted path at the first stable dispatcher, but validate the entire chain.
+        let detached_link = owner.detached
+            && repository
+                .info()
+                .common_git_dir
+                .parent()
+                .is_some_and(|main| !same_worktree_path(main, &owner_root));
+        selecting_prior &= detached_link || metadata.scope == "doctor-fresh-baseline-recovery";
+        if selecting_prior {
+            adoption_override = Some(resolved.clone());
         }
         prior = resolved;
     }

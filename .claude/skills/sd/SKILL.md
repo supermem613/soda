@@ -41,6 +41,10 @@ or multi-step workflows.
   `default`.
 - **No interactive viewers for agents**: never launch `sd vdiff` or `sd tdiff`
   from an agent; use `sd status`, `sd diff`, `sd opened`, and `sd describe`.
+- **Sidequest review and finish**: use `sd diff -s <name>` from the origin to
+  review committed and working changes together. New local sidequests rebase
+  on refresh and squash on finish. Check `sd sidequest finish <name> -n`.
+  Use `-F preserve` to keep individual commits. Repeat the override on finish.
 - **No landing on red tests**: do not submit a CL or finish a sidequest while
   known tests fail. Fix or isolate failures and rerun the smallest relevant
   test first.
@@ -104,7 +108,7 @@ Load the reference that matches the task before running multi-step commands:
 | Read-only history, diffs, blame, viewers | [Inspecting history](references/history-inspection.md) | `status`, `history`, `describe`, `diff` (`-c`/`-r`/`-t`/`-s`/`-p`/`-v`), `files`, `print`, `filelog` (`-s`/`-l`), `annotate`, `materialize`, `tdiff`, `vdiff` |
 | Command timeline & snapshot undo/redo | [Journal, undo, and redo](references/journal-and-undo.md) | `journal` (`undoable`/`redoable`/detail), `undo`, `redo`, undo retention hygiene |
 | Stale markers, health, archives, hooks | [Recovery cookbook](references/recovery.md) | `recovery` (`scan`/`fix`/`export`/`import`), `doctor [fix]`, `repair`, `hooks`, `report` |
-| Settings, interlock, perf, self-update | [Config and diagnostics](references/config-and-diagnostics.md) | `config` (all 22 keys, `repo-defaults`, `migrate`), `hooks`, `dev git-interlock`, `dev perf` & `-z`, `report`, `update`, `schema`, `help`, `-g <key>=<value>` |
+| Settings, interlock, perf, self-update | [Config and diagnostics](references/config-and-diagnostics.md) | `config` (keys, `repo-defaults`, `migrate`), `hooks`, `dev git-interlock`, `dev perf` & `-z`, `report`, `update`, `schema`, `help`, `-g <key>=<value>` |
 
 ## Authoritative surface discovery
 

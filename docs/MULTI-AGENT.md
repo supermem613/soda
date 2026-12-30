@@ -308,17 +308,17 @@ cd "$(sd sidequest path feat-parser | jq -r .data[0].path)"
 cd <origin-repo>
 sd sidequest finish feat-parser -n   # preview + staleness
 sd sidequest refresh feat-parser            # if origin moved; resolve inside if conflicted
-sd sidequest finish feat-parser             # 2-parent local merge, prunes the sidequest
+sd sidequest finish feat-parser             # one local commit by default, then prune
 # ...repeat for feat-cli, feat-errors...
 
 # Integrator publishes the converged base once.
 sd sync                                      # pull-union + CAS fast-forward push
 ```
 
-Each fold in a multi-agent flow carries its own authored description. A single
-`-d` is accepted for one sidequest finish, but a batch finish refuses
-a single shared description because one authored description cannot describe
-several independent folds.
+New local sidequests rebase on refresh and squash on finish. To keep a worker's
+individual rebased commits, use `sd sidequest finish feat-parser -F preserve`
+instead. `-d` sets a message for one squash or merge. Batch finish accepts
+neither option and uses each sidequest's saved mode.
 
 Nobody typed `git worktree`, `git merge`, `git rebase`, or `git push`.
 

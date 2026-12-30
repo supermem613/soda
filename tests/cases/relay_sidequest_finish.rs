@@ -479,6 +479,9 @@ fn sidequest_entry(
 ) -> SidequestEntry {
     SidequestEntry {
         entry_id: None,
+        integration_mode: None,
+        finish_mode: None,
+        landing: None,
         name: name.to_owned(),
         path: path.to_string_lossy().into_owned(),
         wt_name: name.to_owned(),

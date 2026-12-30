@@ -301,7 +301,7 @@ fn history_sidequests(
         .sidequests
         .values()
         .filter(|entry| entry_in_scope(entry, &scope))
-        .filter(|entry| entry.merged_commit.is_some() || entry.state == "finished")
+        .filter(|entry| entry.merged_commit.is_some() || entry.state == "finished" || landed(entry))
         .map(history_record)
         .collect();
     Ok(Value::Array(records))
@@ -380,7 +380,9 @@ fn review_sidequest(
             }
         }
     };
-    let record = if entry.state == "finished" {
+    let record = if landed(entry) {
+        history_record(entry)
+    } else if entry.state == "finished" {
         let merge_commit = entry.merged_commit.as_deref().unwrap_or("");
         json!({
             "status": "finished",
@@ -399,6 +401,7 @@ fn review_sidequest(
             "reviewCommands": [
                 format!("sd diff -s {}", entry.name),
                 format!("sd vdiff -s {}", entry.name),
+                format!("sd tdiff -s {}", entry.name),
             ],
         })
     };
@@ -546,7 +549,7 @@ fn list_record(entry: &SidequestEntry, scope: &CallerScope, progress: &Sidequest
 }
 
 fn status_record(entry: &SidequestEntry) -> Value {
-    json!({
+    let mut record = json!({
         "name": entry.name,
         "state": entry.state,
         "stream": entry.stream,
@@ -556,7 +559,17 @@ fn status_record(entry: &SidequestEntry) -> Value {
         "remoteTip": Value::Null,
         "drift": if entry.state == "published" { "unknown" } else { "local-only" },
         "pr": Value::Null,
-    })
+    });
+    if entry.state != "published" {
+        record["integrationMode"] = json!(entry.mode());
+        if entry.mode() == crate::config::IntegrationMode::Rebase {
+            record["finishMode"] = json!(entry.landing.as_ref().map_or_else(
+                || entry.finish_mode.unwrap_or_default(),
+                |receipt| receipt.finish_mode
+            ));
+        }
+    }
+    record
 }
 
 fn diagnose_record(entry: &SidequestEntry, caller_repository: Option<&GitRepository>) -> Value {
@@ -681,7 +694,22 @@ fn diagnose_git_evidence(
     })
 }
 
+fn landed(entry: &SidequestEntry) -> bool {
+    entry
+        .landing
+        .as_ref()
+        .is_some_and(|receipt| receipt.phase != crate::sidequest_registry::LandingPhase::Prepared)
+}
+
 fn history_record(entry: &SidequestEntry) -> Value {
+    if let Some(receipt) = entry.landing.as_ref().filter(|_| landed(entry)) {
+        let mut record = receipt.review();
+        record["name"] = json!(entry.name);
+        record["status"] = json!("finished");
+        record["originRef"] = json!(entry.origin_ref);
+        record["stream"] = json!(entry.stream);
+        return record;
+    }
     json!({
         "mergeCommit": entry.merged_commit,
         "name": entry.name,
@@ -829,6 +857,9 @@ mod tests {
     fn sample(name: &str, repo_root: &str) -> SidequestEntry {
         SidequestEntry {
             entry_id: None,
+            integration_mode: None,
+            finish_mode: None,
+            landing: None,
             name: name.to_owned(),
             path: format!("{repo_root}\\sidequest\\{name}"),
             wt_name: name.to_owned(),

@@ -10,6 +10,39 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 #[test]
+fn sidequest_modes_decode_only_their_own_strategies() {
+    let path = Path::new("config.json");
+    for (field, mode, expected_error) in [
+        ("integrationMode", "rebase", None),
+        ("integrationMode", "merge", None),
+        (
+            "integrationMode",
+            "squash",
+            Some("sidequest.integrationMode"),
+        ),
+        ("finishMode", "squash", None),
+        ("finishMode", "preserve", None),
+        ("finishMode", "merge", Some("sidequest.finishMode")),
+    ] {
+        let text = json!({
+            "version": super::CONFIG_VERSION,
+            "sidequest": {(field): mode}
+        });
+        let config =
+            super::parse_config_file(&text.to_string(), path).required("decode sidequest mode");
+        let result = super::validate_config_file(&config, path);
+        if let Some(expected) = expected_error {
+            assert!(matches!(
+                result,
+                Err(ConfigError::InvalidField { key, .. }) if key == expected
+            ));
+        } else {
+            result.required("valid sidequest mode");
+        }
+    }
+}
+
+#[test]
 fn index_lock_age_config_parser_checks_hours_and_overflow() {
     for hours in [1, 24, 48, u64::MAX / 3_600] {
         assert_eq!(

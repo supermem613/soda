@@ -31,6 +31,12 @@ Start from the worktree and stream that should receive the work later. The
 sidequest records that origin, and local finish must run from that same origin
 worktree or from inside the sidequest itself.
 
+New local starts save `sidequest.integrationMode` (default `rebase`). Rebase
+starts also save `sidequest.finishMode` (default `squash`). To keep each
+rebased commit by default, run `sd config set sidequest.finishMode preserve`
+before start. Later config changes do not change existing sidequests.
+`-e` starts keep their PR workflow.
+
 Worktree root and setup defaults:
 
 - Base directory defaults to `sidequest.root` (`~/.sd/sidequests`). On Windows,
@@ -117,17 +123,16 @@ Before finish, preview the fold-back with:
 sd sidequest finish <name> -n
 ```
 
-This exposes the stream preview commands that show what would be folded back.
-After a successful finish, inspect the resulting merge commit with:
+Review the net committed and working changes from the origin with
+`sd diff -s <name>`. After finish, inspect the receipt by name:
 
 ```text
-sd sidequest inspect <mergeCommit>
 sd sidequest inspect <name>
-sd diff -c <mergeCommit>
-sd vdiff -c <mergeCommit>
+sd sidequest history
 ```
 
-Use `sd sidequest history` to list recently finished sidequests from the finish receipts' commit trailers. The merge commit from the finish receipt is the single source of truth after finish.
+For squash or preserve, use `sd diff -r <before> -t <after>` from the receipt.
+For merge, use `sd diff -c <mergeCommit>`. See [Finish](finish.md).
 
 ## Inspect, backup, recover, close, reclaim, and abandon
 

@@ -162,6 +162,7 @@ sd diff -- <path...>             # pending worktree diff scoped to opened paths
 sd diff -c <cl-or-sha>           # diff one pending CL or one committed change (SHA/ref)
 sd diff -r <a> -t <b> [paths...] # committed range diff (<a>..<b>); -t defaults to HEAD
 sd diff -p <file.dpk>            # inspect the diff inside a .dpk pack file
+sd diff -s <name>                # active local sidequest, including working changes
 ```
 
 `-v <stat|patch|full>` selects the diff projection; omit it or use `full` for
@@ -183,7 +184,12 @@ sd vdiff [-c <cl|sha>] [-m <sha>] [-s <stream>] [-p <file.dpk>] [-i <rev>] [-w] 
 ```
 
 - `-c <cl|sha>`: view one pending CL or commit; `-m <sha>`: view a merge commit
-- `-s <stream>`: view stream diff; `-p <file.dpk>`: view a DPK archive
+- `-s <name>`: review a local sidequest from the origin (`-s .` inside the
+  child). Both viewers default to Working. Select **Sidequest: <name>** in
+  **Sidequests**, between **Working Changes** and **History**. This read-only
+  view shows the net change from the common base through committed changes,
+  pending changelists, and nonignored untracked files. It does not switch worktrees.
+- `-s <stream>` still selects ordinary streams. `-p <file.dpk>` selects a DPK archive.
 - `-r <rev>`: view diff from revision; `-w` (`vdiff` only): stay open and watch
 
 ## git → sd inspection map

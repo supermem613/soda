@@ -80,8 +80,9 @@ and staged 3-way conflict-resolution engines used by `sd vdiff`:
 - **Search & sources**: `/` filters the file tree; `f` or `Ctrl+F` opens
   find-in-file (auto-expanding folds when jumping to hidden matches, `Alt+C`
   toggles case sensitivity, `Enter`/`F3` and `Shift+F3` step matches); `h` opens
-  the history/working-set source picker; `u`/`F5` reloads and `L` toggles live
-  filesystem watch.
+  the source picker; `u`/`F5` reloads and `L` toggles live filesystem watch.
+  Under **Sidequests**, select **Sidequest: <name>** to review committed and
+  working changes together. This view is read-only.
 - **Review actions & conflicts**: `a` assigns a file to a changelist, `c` moves a
   chunk, `r` reverts a file, `K` reverts the chunk at cursor, `R` reverts a
   changelist, `s` submits a changelist, `b`/`B` open new/old blame,
@@ -118,6 +119,12 @@ working set and reports native readiness without waiting for commit-history
 enumeration. The live source picker then gains recent history in place without
 changing the selected working source. Optional history failure leaves the
 working diff usable.
+
+**Working** is the default source. The **Sidequests** section appears between
+**Working Changes** and **History** when active local sidequests are available.
+From the origin, select **Sidequest: <name>** to see the net effect of commits
+and working changes, including nonignored untracked files. This read-only view
+does not switch or modify either checkout.
 
 Exact source selectors remain supported as deep links. `sd vdiff .` targets the
 current stream. A bare target tries stream first and then a commit-ish or pending
@@ -233,17 +240,38 @@ can narrow the range. Exact paths, recursive `dir/...` selectors, and
 wildcards follow the existing path rules. `.` and `...` resolve from the
 invocation directory.
 
-`-s <name>` shows all committed work of a stream, from its base to its tip. Use `.`
-for the current stream. The base of a sidequest is its fork point from the origin.
-The base of another named stream is its merge base with the default stream. The base
-of `default` is its upstream, and the command fails if there is no upstream. The meta
-record has `previewKind: "stream"` and `previewStream`. A path narrows the result.
-`-s` cannot be combined with `-c`, `-r`, or `-p`. Pending changes do not enter the
-result, so use `sd diff` for them.
+`-s <name>` shows a stream preview. Use `.` for the current stream.
 
-`sd vdiff -s <name>` and `sd tdiff -s <name>` use the same base and tip. For the current
-stream, they also show pending changes. If `default` has no upstream, they show every file
-as added.
+For an active local sidequest, `sd diff -s <name>` (and `-s .` from the child)
+uses the same read-only net payload as `sd pack -s <name>`: it requires a unique
+merge base with the immediate local origin at the recorded origin ref, with no
+fetch or remote lookup. It combines the committed sidequest tip with every
+pending changelist and every nonignored untracked file in the final endpoint;
+net reversions disappear and an unchanged sidequest yields no file changes.
+The result is the net payload from that base to the sidequest's live source
+state, not a merge-base stream summary with pending state omitted.
+
+The sidequest meta record carries `source:"sidequest"`,
+`previewKind:"sidequest"`, the sidequest name/ID, base/head, origin ref/head,
+and `sidequest.stale`. The stale flag is true when the live origin tip no longer
+matches the recorded base. You can still review a stale sidequest. A missing
+origin ref, ambiguous registration, a paused refresh, a missing worktree, or a
+registration that no longer matches the worktree stops the preview.
+No checkout or mutation occurs.
+
+For another named stream, the base remains its unique merge base with the
+default stream. The base of `default` is its upstream, and the command fails if
+there is no upstream. The ordinary stream meta record has `previewKind: "stream"`
+and `previewStream`. PR-backed sidequests keep their remote-backed stream behavior.
+
+For ordinary streams, a path narrows the result. `-s` cannot be combined with
+`-c`, `-r`, or `-p`.
+
+`sd vdiff -s <name>` and `sd tdiff -s <name>` use the same active-local-sidequest
+net payload and ordinary-stream base/tip rules. For ordinary streams, they also
+show pending changes for the current stream. Active local sidequest review is
+read-only; it does not switch checkout or mutate the child/origin. If `default`
+has no upstream, its ordinary stream preview shows every file as added.
 
 `-p <file.dpk>` reads a portable pack directly and reports the change it
 carries, reconstructing each file's unified diff from the pack's original and
