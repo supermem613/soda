@@ -522,9 +522,7 @@ impl GitRepository {
                 ));
             }
         }
-        index
-            .write()
-            .map_err(|error| GitRepositoryError::Index(error_details(error)))
+        self.write_advanced_index(&mut index, adds.iter())
     }
 
     fn advance_unchanged_index_paths_full(
@@ -565,6 +563,7 @@ impl GitRepository {
             .cloned()
             .collect::<BTreeSet<_>>();
         let mut protected = BTreeMap::new();
+        let mut adds = Vec::new();
         for path in paths {
             let before = previous.get(&path).map(|entry| (entry.id, entry.mode));
             let staged = original.get(&path).copied();
@@ -579,6 +578,7 @@ impl GitRepository {
                 index
                     .add(entry)
                     .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                adds.push(entry);
             } else if staged.is_some() {
                 let path = std::str::from_utf8(&path).map_err(|error| {
                     index_input_error(&format!("merge index path is not UTF-8: {error}"))
@@ -599,6 +599,29 @@ impl GitRepository {
             return Err(index_input_error(
                 "automatic merge paths overlap staged changes; preserve the index and resolve the overlap before retrying",
             ));
+        }
+        self.write_advanced_index(&mut index, adds.into_iter())
+    }
+
+    fn write_advanced_index<'a>(
+        &self,
+        index: &mut git2::Index,
+        adds: impl Iterator<Item = &'a git2::IndexEntry>,
+    ) -> Result<(), GitRepositoryError> {
+        // A user can edit an automatic merge path before continuing. Only cache stat data
+        // when libgit2 verifies the worktree content against the new index entry.
+        let mut regular = adds
+            .filter(|entry| matches!(entry.mode, 0o100644 | 0o100755))
+            .peekable();
+        if regular.peek().is_some() {
+            let mut options = DiffOptions::new();
+            options.disable_pathspec_match(true).update_index(true);
+            for entry in regular {
+                options.pathspec(entry.path.as_slice());
+            }
+            self._repository
+                .diff_index_to_workdir(Some(index), Some(&mut options))
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         }
         index
             .write()

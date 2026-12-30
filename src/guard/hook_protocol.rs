@@ -1200,7 +1200,14 @@ mod tests {
     #[test]
     fn configured_timeout_wakes_before_descendant_keeps_stdout_open() {
         let root = temp_root("pipe-descendant-timeout");
-        let hook = write_hook(&root, "#!/bin/sh\nprintf 'ready'\nsleep 5\n");
+        // The outer wait includes process startup (4.52 s total at 23-way contention).
+        // Test against the child's natural EOF, not a separate startup budget.
+        let pipe_hold = Duration::from_secs(5);
+        let script = format!(
+            "#!/bin/sh\n(sleep {}; printf 'released') &\nwait\n",
+            pipe_hold.as_secs()
+        );
+        let hook = write_hook(&root, &script);
         let plan = HookPlanV1::new(HookPhase::Lifecycle, "post-merge", hook, &root)
             .with_timeout(Duration::from_millis(100));
         let request = HookRequestV1::new(plan, HookExecutorKind::ApprovedHost);
@@ -1213,7 +1220,7 @@ mod tests {
         });
 
         let result = receiver
-            .recv_timeout(Duration::from_secs(1))
+            .recv_timeout(pipe_hold)
             .required("hook timeout must close before descendant-held stdout");
         assert_eq!(
             result.outcome,
@@ -1221,6 +1228,7 @@ mod tests {
             "pipe timeout result: {result:?}"
         );
         assert_eq!(result.exit_code, 124);
+        assert_eq!(result.output_preview, "owned process timed out");
 
         fs::remove_dir_all(root).required("remove pipe descendant timeout test directory");
     }
