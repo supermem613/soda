@@ -1315,6 +1315,66 @@ fn p2_bulk_submit_commits_every_action_and_undo_restores_it() -> TestResult {
     Ok(())
 }
 
+/// `rename_status` unit tests cover more files than libgit2 can pair.
+#[test]
+fn p2_large_move_stays_one_change_through_assign_submit_and_revert() -> TestResult {
+    const FILES: usize = 60;
+    let initial = (0..FILES)
+        .map(|index| {
+            (
+                format!("old/f{index:04}.txt"),
+                format!("content of {index}\n"),
+            )
+        })
+        .collect::<Vec<_>>();
+    let borrowed = initial
+        .iter()
+        .map(|(path, content)| (path.as_str(), content.as_str()))
+        .collect::<Vec<_>>();
+    let fixture = GoldenFixture::new(&borrowed)?;
+    fixture.sd_json(&["init"])?;
+    let moved = |status: &serde_json::Value| {
+        status["files"].as_array().is_some_and(|files| {
+            files.len() == FILES
+                && files.iter().all(|file| {
+                    let (Some(path), Some(old)) = (file["path"].as_str(), file["oldPath"].as_str())
+                    else {
+                        return false;
+                    };
+                    file["action"] == "move" && path.replacen("new/", "old/", 1) == old
+                })
+        })
+    };
+
+    // A move outside Soda is one set of moves, and assign takes both sides of each move.
+    fs::rename(fixture.root.join("old"), fixture.root.join("new"))?;
+    let status = fixture.sd_json(&["status"])?;
+    assert!(moved(&status), "{}", status["summary"]);
+    fixture.sd_json(&["assign", "-c", "bulk", "new/..."])?;
+    fixture.sd_json(&["submit", "-c", "bulk", "-d", "move every file"])?;
+    let status = fixture.sd_json(&["status"])?;
+    assert_eq!(status["summary"]["clean"], true, "{}", status["summary"]);
+    assert!(!fixture.root.join("old/f0000.txt").exists());
+
+    // A move by Soda of files that are already open keeps one record for each file.
+    fixture.sd_json(&["move", "new", "next"])?;
+    fixture.sd_json(&["move", "next", "last"])?;
+    let status = fixture.sd_json(&["status"])?;
+    let files = status["files"].as_array().ok_or("status files")?;
+    assert_eq!(files.len(), FILES, "{}", status["summary"]);
+    assert!(files.iter().all(|file| file["action"] == "move"
+        && file["oldPath"]
+            .as_str()
+            .is_some_and(|old| old.starts_with("new/"))));
+    fixture.sd_json(&["revert", "-a"])?;
+    let status = fixture.sd_json(&["status"])?;
+    assert_eq!(status["summary"]["clean"], true, "{}", status["summary"]);
+    for (path, content) in &initial {
+        assert_eq!(fixture.read(&path.replacen("old/", "new/", 1))?, *content);
+    }
+    Ok(())
+}
+
 fn p3_laws() -> Vec<Law> {
     laws_for(
         "P3",
