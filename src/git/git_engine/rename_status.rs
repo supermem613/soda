@@ -2,11 +2,25 @@
 //!
 //! WHY: libgit2 compares each new file with up to 1,000 deleted files. That is slow for a large
 //! move, and it reports the files after the first 1,000 as separate adds and deletes. Files with
-//! equal content are paired here by hash, and libgit2 compares only the files that remain.
+//! equal content are paired here by hash. Moved and edited files are paired here by similarity.
+//! libgit2 compares only staged files and files whose type changed.
 
+mod similarity;
+
+use self::similarity::{sizes_are_near, Signature};
 use super::*;
 use git2::{Status, StatusOptions};
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
+
+/// The lowest similarity of a move, as in Git.
+const MIN_SCORE: u8 = 50;
+/// The lowest similarity for a pair with the same unique file name. Git also uses 75.
+const MIN_SAME_NAME_SCORE: u8 = 75;
+/// The number of deleted files that are compared with every new file, as in Git and libgit2.
+/// Measured in a release build with 792 new files: 0.1 s for small notes, and 0.27 s for deleted
+/// files with an average size of 54 KB. Most of that time reads the deleted files.
+const MAX_COMPARED_SOURCES: usize = 1_000;
 
 pub(crate) struct RenameStatusEntry {
     /// The current path, which is the destination of a move. An error describes a path that is
@@ -64,16 +78,22 @@ impl GitRepository {
         let mut sources = HashSet::new();
         self.pair_staged_moves(&mut scanned, &mut sources);
         self.pair_worktree_moves(&mut scanned, &mut sources)?;
+        phases.next("status:compare-edited-moves");
+        let compared = self.pair_edited_worktree_moves(&mut scanned, &mut sources)?;
         let mut index = 0;
         scanned.retain(|_| {
             index += 1;
             !sources.contains(&(index - 1))
         });
 
+        let is_open = |item: &ScannedEntry| {
+            item.regular
+                && !(compared && matches!(item.entry.status, Status::WT_NEW | Status::WT_DELETED))
+        };
         let any = |flags: Status| {
             scanned
                 .iter()
-                .any(|item| item.regular && item.entry.status.intersects(flags))
+                .any(|item| is_open(item) && item.entry.status.intersects(flags))
         };
         let staged =
             any(Status::INDEX_DELETED | Status::INDEX_TYPECHANGE) && any(Status::INDEX_NEW);
@@ -82,7 +102,7 @@ impl GitRepository {
             return Ok(scanned.into_iter().map(|item| item.entry).collect());
         }
 
-        phases.next("status:compare-edited-moves");
+        phases.next("status:compare-other-moves");
         let unpaired = Status::INDEX_NEW
             | Status::INDEX_DELETED
             | Status::INDEX_TYPECHANGE
@@ -96,7 +116,7 @@ impl GitRepository {
             .disable_pathspec_match(true);
         let mut entries = Vec::with_capacity(scanned.len());
         for item in scanned {
-            if item.regular && item.entry.status.intersects(unpaired) {
+            if is_open(&item) && item.entry.status.intersects(unpaired) {
                 similar.pathspec(item.raw_path);
             } else {
                 entries.push(item.entry);
@@ -268,6 +288,143 @@ impl GitRepository {
         }
         clean.finish()
     }
+
+    /// Pairs new files with deleted files that have similar content.
+    ///
+    /// Returns false, and pairs nothing, when a file also has a staged change or a type change.
+    /// libgit2 then compares all files, because one file can be in two comparisons.
+    fn pair_edited_worktree_moves(
+        &self,
+        scanned: &mut [ScannedEntry],
+        sources: &mut HashSet<usize>,
+    ) -> Result<bool, GitRepositoryError> {
+        let Some(root) = self.info.worktree.as_deref() else {
+            return Ok(false);
+        };
+        let worktree = Status::WT_NEW | Status::WT_DELETED | Status::WT_TYPECHANGE;
+        let mut added = Vec::new();
+        let mut deleted = Vec::new();
+        for (index, item) in scanned.iter().enumerate() {
+            if !item.regular || !item.entry.status.intersects(worktree) || sources.contains(&index)
+            {
+                continue;
+            }
+            match (item.entry.status, item.entry.path.as_ref()) {
+                (Status::WT_NEW, Ok(path)) => added.push((index, path.clone())),
+                (Status::WT_DELETED, _) => deleted.push(index),
+                _ => return Ok(false),
+            }
+        }
+        if added.is_empty() || deleted.is_empty() {
+            return Ok(true);
+        }
+        let mut targets = crate::parallel::map_ordered(&added, |(index, path)| {
+            let path = root.join(path);
+            let regular = std::fs::symlink_metadata(&path).is_ok_and(|data| data.is_file());
+            let bytes = regular.then(|| std::fs::read(&path).ok()).flatten()?;
+            Some((*index, bytes.len() as u64, Signature::new(&bytes)))
+        })
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+
+        let odb = self
+            ._repository
+            .odb()
+            .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
+        let read_source = |id: Oid, is_near: &dyn Fn(u64) -> bool| {
+            let (size, kind) = odb.read_header(id).ok()?;
+            if kind != git2::ObjectType::Blob || !is_near(size as u64) {
+                return None;
+            }
+            let blob = odb.read(id).ok()?;
+            Some((size as u64, Signature::new(blob.data())))
+        };
+
+        let mut by_name = HashMap::<&[u8], Option<usize>>::new();
+        for index in &deleted {
+            by_name
+                .entry(file_name(&scanned[*index].raw_path))
+                .and_modify(|source| *source = None)
+                .or_insert(Some(*index));
+        }
+        let mut target_names = HashMap::<&[u8], usize>::new();
+        for (index, _) in &added {
+            *target_names
+                .entry(file_name(&scanned[*index].raw_path))
+                .or_default() += 1;
+        }
+        let mut pairs = Vec::new();
+        for (index, size, signature) in &targets {
+            let name = file_name(&scanned[*index].raw_path);
+            let Some(Some(source)) = by_name.get(name).filter(|_| target_names[name] == 1) else {
+                continue;
+            };
+            let near = |other| sizes_are_near(*size, other);
+            if read_source(scanned[*source].deleted_blob, &near)
+                .is_some_and(|(_, source)| source.score(signature) >= MIN_SAME_NAME_SCORE)
+            {
+                pairs.push((*source, *index));
+            }
+        }
+        let mut clean = trees_and_blobs::WorktreeCleanSession::new_read_only(self);
+        // A filter can change the content, so a pair with different bytes can be an unedited move.
+        let mut mark = |scanned: &mut [ScannedEntry], source: usize, target: usize| {
+            let cleaned = scanned[target].entry.path.as_ref().ok().and_then(|path| {
+                let bytes = std::fs::read(root.join(path)).ok()?;
+                let bytes = clean.clean_worktree_form(Path::new(path), &bytes).ok()?;
+                Oid::hash_object(git2::ObjectType::Blob, &bytes).ok()
+            });
+            let status = if cleaned == Some(scanned[source].deleted_blob) {
+                Status::WT_RENAMED
+            } else {
+                Status::WT_RENAMED | Status::WT_MODIFIED
+            };
+            mark_moved(scanned, source, target, status);
+        };
+        for (source, target) in pairs {
+            mark(scanned, source, target);
+            sources.insert(source);
+        }
+        targets.retain(|(index, ..)| scanned[*index].entry.status == Status::WT_NEW);
+        if targets.is_empty() {
+            clean.finish()?;
+            return Ok(true);
+        }
+
+        let candidates = deleted
+            .iter()
+            .filter(|index| !sources.contains(index))
+            .take(MAX_COMPARED_SOURCES)
+            .filter_map(|index| {
+                let near = |size| targets.iter().any(|target| sizes_are_near(target.1, size));
+                let (size, signature) = read_source(scanned[*index].deleted_blob, &near)?;
+                Some((*index, size, signature))
+            })
+            .collect::<Vec<_>>();
+        let mut scores = crate::parallel::map_ordered(&targets, |(target, size, signature)| {
+            candidates
+                .iter()
+                .filter(|(_, other, _)| sizes_are_near(*size, *other))
+                .map(|(source, _, other)| (Reverse(other.score(signature)), *target, *source))
+                .filter(|(Reverse(score), ..)| *score >= MIN_SCORE)
+                .collect::<Vec<_>>()
+        })
+        .concat();
+        // The best pair is first. Equal scores keep path order, so the result is repeatable.
+        scores.sort_unstable();
+        for (_, target, source) in scores {
+            if scanned[target].entry.status == Status::WT_NEW && sources.insert(source) {
+                mark(scanned, source, target);
+            }
+        }
+        clean.finish()?;
+        Ok(true)
+    }
+}
+
+fn file_name(path: &[u8]) -> &[u8] {
+    path.rsplit(|byte| *byte == b'/').next().unwrap_or(path)
 }
 
 /// The data that a rename keeps.
@@ -583,6 +740,64 @@ mod tests {
                 "autocrlf={autocrlf}"
             );
         }
+    }
+
+    #[test]
+    fn an_edited_move_is_paired_after_the_first_thousand_deleted_files() {
+        let mut files = (0..1_010)
+            .map(|index| (format!("gone/f{index:04}.txt"), body(index)))
+            .collect::<Vec<_>>();
+        files.push(("old/last.txt".to_owned(), body(5_000)));
+        let fixture = Fixture::new(&files, false);
+        fixture.rename("old", "new");
+        fixture.write("new/last.txt", &format!("{}one more line\n", body(5_000)));
+        fs::remove_dir_all(fixture.0.join("gone")).required("delete files");
+        let status = fixture.status();
+        assert_eq!(
+            status.iter().find(|entry| entry.0 == "new/last.txt"),
+            Some(&(
+                "new/last.txt".to_owned(),
+                Status::WT_RENAMED | Status::WT_MODIFIED,
+                Some("old/last.txt".to_owned())
+            ))
+        );
+        assert_eq!(status.len(), 1_011);
+    }
+
+    #[test]
+    fn files_from_one_template_are_paired_with_their_own_source() {
+        let note = |index: usize| {
+            let shared = (0..10)
+                .map(|line| format!("shared heading {line}\n"))
+                .collect::<String>();
+            shared + &body(index)
+        };
+        let files = (0..40)
+            .map(|index| (format!("old/f{index:02}.txt"), note(index)))
+            .collect::<Vec<_>>();
+        let fixture = Fixture::new(&files, false);
+        fs::remove_dir_all(fixture.0.join("old")).required("delete files");
+        // The new names are in the opposite order, so the names cannot help.
+        for index in 0..30 {
+            fixture.write(
+                &format!("new/g{:02}.txt", 29 - index),
+                &format!("{}edit\n", note(index)),
+            );
+        }
+        fixture.write("new/other.txt", "nothing in common\n");
+        let status = fixture.status();
+        for index in 0..30 {
+            assert!(
+                status.contains(&(
+                    format!("new/g{:02}.txt", 29 - index),
+                    Status::WT_RENAMED | Status::WT_MODIFIED,
+                    Some(format!("old/f{index:02}.txt"))
+                )),
+                "{index}"
+            );
+        }
+        // libgit2 is not the reference here. It pairs some of these files with a wrong source.
+        assert_eq!(status.len(), 41);
     }
 
     #[test]
