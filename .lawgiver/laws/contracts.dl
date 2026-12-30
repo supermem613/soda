@@ -147,7 +147,7 @@ violation(File, Line, Col, Path) :-
 @message "-z and -Z mean performance capture on every command. Fix: choose another free letter, and read the capture flags only in src/maintenance/perf.rs."
 in_test_module(File, Line) :-
     string_lit(File, Line, _, _),
-    rust_mod(File, ModLine, _, _, true, true),
+    module_decl(File, ModLine, _, _, true, true),
     ModLine < Line.
 violation(File, Line, Col, Text) :-
     string_lit(File, Line, Col, Text),
@@ -252,7 +252,7 @@ violation(File, Line, 1, Name) :-
 // single-letter one. Files that only build arguments for another program do not match.
 in_test_module(File, Line) :-
     string_lit(File, Line, _, _),
-    rust_mod(File, ModLine, _, _, true, true),
+    module_decl(File, ModLine, _, _, true, true),
     ModLine < Line.
 production_literal(File, Line, Col, Text) :-
     string_lit(File, Line, Col, Text),
