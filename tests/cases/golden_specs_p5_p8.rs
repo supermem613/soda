@@ -3631,6 +3631,7 @@ mod p8 {
         fs::write(fixture.root.join("tracked.txt"), b"changed\n")?;
         for (args, expected) in [
             (&["status"][..], "git:status"),
+            (&["status"], "status:scan-worktree"),
             (&["opened"], "git:status"),
             (&["diff"], "git:diff-worktree"),
             (&["tdiff"], "review:render"),

@@ -256,10 +256,12 @@ fn run_internal(
         }
     }
     diagnostics.extend(native_diagnostics);
+    let chunk_sample = crate::perf::sample("status:edited-chunks");
     diagnostics.extend(
         crate::workspace_ops::edited_chunk_warnings(&pending, discovered)
             .map_err(|error| StatusError::Failed(error.to_string()))?,
     );
+    drop(chunk_sample);
     let head = repo_info.head.clone().unwrap_or_default();
     let branch = repo_info
         .head_name
@@ -308,11 +310,15 @@ fn run_internal(
         initialized.then_some((remote, remote_branch)),
     )?;
     let files = project_files(&pending, &native_files, &repo_root);
+    let mut steps = crate::perf::Steps::start("status:read-conflicts");
     let carried = crate::conflicts::read_carried_conflicts(&workspace.conflicts_path(&worktree))
         .map_err(|error| StatusError::Failed(error.to_string()))?;
     let conflicts = project_conflicts(&native_files, &carried, &pending);
+    steps.next("status:index-case-collisions");
     let index_collision_groups = discovered.index_case_collision_groups().unwrap_or_default();
+    drop(steps);
     let case_collisions = case_collisions(&files, index_collision_groups);
+    let mut steps = crate::perf::Steps::start("status:count-files");
     let default_opened = if initialized {
         files
             .iter()
@@ -321,6 +327,7 @@ fn run_internal(
     } else {
         files.len()
     };
+    steps.next("status:find-missing-files");
     let stale_opened = pending
         .changelists
         .values()
@@ -332,6 +339,7 @@ fn run_internal(
                 && !repo_root.join(path).exists()
         })
         .count();
+    steps.next("status:build-result");
     let (added, changed, deleted) = count_actions(&files);
     let shelves = count_shelves(&workspace)?;
     let changelists = if initialized {
@@ -630,10 +638,20 @@ fn read_native_files(
         cross-directory native rename whose deleted source sits outside the pathspec. */
         return read_native_files(git_repository, repo_root, None, diagnostics);
     }
+    let _sample = crate::perf::sample("status:normalize-files");
     let mut files = Vec::new();
     let mut phantom_candidates = Vec::new();
     let mut has_staged_or_conflicted = false;
     let mut normalizer = git_repository.worktree_status_normalizer();
+    let edited = statuses
+        .iter()
+        .filter(|entry| entry.status == Status::WT_MODIFIED)
+        .filter_map(|entry| entry.path.as_ref().ok())
+        .map(|path| normalize_workspace_path_preserving_case(path))
+        .collect::<Vec<_>>();
+    normalizer.prepare_edited(&edited).map_err(|error| {
+        StatusError::Failed(format!("could not normalize worktree status: {error}"))
+    })?;
     for entry in statuses {
         let raw_status = entry.status;
         if raw_status.intersects(

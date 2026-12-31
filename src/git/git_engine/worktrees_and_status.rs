@@ -102,12 +102,24 @@ impl RewrittenIndexStats<'_> {
     }
 }
 
+/// What the attributes of a path say about conversion.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ConversionAttribute {
+    Converts,
+    /// `core.autocrlf` decides.
+    TextUnspecified,
+    Off,
+}
+
 pub(crate) struct WorktreeStatusNormalizer<'a> {
     repo: &'a GitRepository,
     index: Option<git2::Index>,
     filemode_enabled: Option<bool>,
     converts_line_endings: Option<bool>,
     attributes: Option<CheckoutAttrCache>,
+    /// Results that worker threads found before the serial pass.
+    prepared: HashMap<String, LibgitStatus>,
+    exact_checks: usize,
     clean: trees_and_blobs::WorktreeCleanSession<'a>,
 }
 
@@ -119,6 +131,8 @@ impl<'a> WorktreeStatusNormalizer<'a> {
             filemode_enabled: None,
             converts_line_endings: None,
             attributes: None,
+            prepared: HashMap::new(),
+            exact_checks: 0,
             clean: trees_and_blobs::WorktreeCleanSession::new_read_only(repo),
         }
     }
@@ -154,11 +168,50 @@ impl<'a> WorktreeStatusNormalizer<'a> {
         Ok(converts)
     }
 
+    /// Normalizes edited files in worker threads. `normalize` then returns these results.
+    ///
+    /// A part that fails is left out, so `normalize` reports the error for the correct path.
+    pub(crate) fn prepare_edited(&mut self, paths: &[String]) -> Result<(), GitRepositoryError> {
+        let exact_checks = std::sync::atomic::AtomicUsize::new(0);
+        let results = self.repo.map_in_workers(paths, |repository, paths| {
+            let mut normalizer = WorktreeStatusNormalizer::new(repository);
+            let results = paths
+                .iter()
+                .map(|path| {
+                    normalizer
+                        .normalize(Path::new(path), LibgitStatus::WT_MODIFIED)
+                        .ok()
+                })
+                .collect::<Vec<_>>();
+            exact_checks.fetch_add(
+                normalizer.exact_checks,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            Ok(match normalizer.finish() {
+                Ok(()) => results,
+                Err(_) => vec![None; paths.len()],
+            })
+        })?;
+        // Each of these files needed libgit2 to read its attribute files.
+        crate::perf::event("status:attribute-lookups", exact_checks.into_inner());
+        self.prepared = paths
+            .iter()
+            .zip(results)
+            .filter_map(|(path, status)| Some((path.clone(), status?)))
+            .collect();
+        Ok(())
+    }
+
     pub(crate) fn normalize(
         &mut self,
         path: &Path,
         status: LibgitStatus,
     ) -> Result<LibgitStatus, GitRepositoryError> {
+        if status == LibgitStatus::WT_MODIFIED {
+            if let Some(status) = path.to_str().and_then(|path| self.prepared.get(path)) {
+                return Ok(*status);
+            }
+        }
         self.normalize_with_admission(path, status, false)
     }
 
@@ -195,11 +248,18 @@ impl<'a> WorktreeStatusNormalizer<'a> {
             .attributes
             .get_or_insert_with(|| CheckoutAttrCache::new(repo, AttrCheckFlags::default()))
             .has_no_attribute_source(path);
-        let has_conversion_attribute =
-            !has_no_attributes && repo.needs_checkout_form_normalization(path, false)?;
-        let only_line_endings = !has_conversion_attribute
-            && converts_line_endings
-            && (has_no_attributes || repo.needs_checkout_form_normalization(path, true)?);
+        if !has_no_attributes && !enforce_clean_admission && self.is_surely_edited(path)? {
+            return Ok(status);
+        }
+        let conversion = if has_no_attributes {
+            ConversionAttribute::TextUnspecified
+        } else {
+            self.exact_checks += 1;
+            repo.conversion_attribute(path)?
+        };
+        let has_conversion_attribute = conversion == ConversionAttribute::Converts;
+        let only_line_endings =
+            converts_line_endings && conversion == ConversionAttribute::TextUnspecified;
         let needs_normalization = has_conversion_attribute || only_line_endings;
         if !needs_normalization && !enforce_clean_admission {
             return Ok(status);
@@ -280,6 +340,30 @@ impl<'a> WorktreeStatusNormalizer<'a> {
         } else {
             Ok(status)
         }
+    }
+
+    /// Finds an edit without an attribute lookup, when Git can change only line endings.
+    fn is_surely_edited(&mut self, path: &Path) -> Result<bool, GitRepositoryError> {
+        let Some(entry) = self.index()?.get_path(path, 0) else {
+            return Ok(false);
+        };
+        let Some(root) = self.repo.info.worktree.as_deref() else {
+            return Ok(false);
+        };
+        let full_path = root.join(path);
+        if !matches!(entry.mode, 0o100644 | 0o100755)
+            || !std::fs::symlink_metadata(&full_path).is_ok_and(|metadata| metadata.is_file())
+            || !self.clean.only_line_endings(path)?
+        {
+            return Ok(false);
+        }
+        let Ok(bytes) = std::fs::read(&full_path) else {
+            return Ok(false);
+        };
+        let Ok(blob) = self.repo._repository.find_blob(entry.id) else {
+            return Ok(false);
+        };
+        Ok(bytes != blob.content() && trees_and_blobs::strip_crlf(&bytes) != blob.content())
     }
 
     pub(crate) fn finish(self) -> Result<(), GitRepositoryError> {
@@ -951,32 +1035,24 @@ impl GitRepository {
         .is_ok_and(|policy| policy != crate::checkout_form::AutoCrlfPolicy::Disabled))
     }
 
-    pub(super) fn needs_checkout_form_normalization(
-        &self,
-        path: &Path,
-        converts_line_endings: bool,
-    ) -> Result<bool, GitRepositoryError> {
+    fn conversion_attribute(&self, path: &Path) -> Result<ConversionAttribute, GitRepositoryError> {
         const NAMES: [&str; 4] = ["working-tree-encoding", "filter", "text", "eol"];
         let values = self
             ._repository
             .get_attr_many_bytes(path, &NAMES, AttrCheckFlags::default())
             .map_err(|error| GitRepositoryError::Attributes(error_details(error)))?;
         let attr = |idx: usize| AttrValue::from_bytes(values.get(idx).copied().flatten());
-        if parse_checkout_encoding_attr(attr(0))?.is_some() {
-            return Ok(true);
-        }
-        if matches!(attr(1), AttrValue::String(_) | AttrValue::Bytes(_)) {
-            return Ok(true);
-        }
-        if !matches!(attr(2), AttrValue::Unspecified | AttrValue::False)
-            || converts_line_endings && attr(2) == AttrValue::Unspecified
-        {
-            return Ok(true);
-        }
-        Ok(!matches!(
-            attr(3),
-            AttrValue::Unspecified | AttrValue::False
-        ))
+        let converts = parse_checkout_encoding_attr(attr(0))?.is_some()
+            || matches!(attr(1), AttrValue::String(_) | AttrValue::Bytes(_))
+            || !matches!(attr(2), AttrValue::Unspecified | AttrValue::False)
+            || !matches!(attr(3), AttrValue::Unspecified | AttrValue::False);
+        Ok(if converts {
+            ConversionAttribute::Converts
+        } else if attr(2) == AttrValue::Unspecified {
+            ConversionAttribute::TextUnspecified
+        } else {
+            ConversionAttribute::Off
+        })
     }
 
     pub(crate) fn staged_index_entries(&self) -> Result<Vec<GitIndexEntry>, GitRepositoryError> {
