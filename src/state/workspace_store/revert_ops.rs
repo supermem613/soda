@@ -219,7 +219,7 @@ impl WorkspaceStore {
                 let mut archived_records =
                     std::collections::BTreeMap::<String, &ShelfFileRecord>::new();
                 if let Some(archive) = options.shelved_archive {
-                    for record in &archive.files {
+                    for record in archive.opened_files() {
                         if archived_records
                             .insert(normalize_workspace_path(&record.depot_path), record)
                             .is_some()
@@ -283,13 +283,15 @@ impl WorkspaceStore {
                                     target.file.depot_path
                                 ))
                             })?;
-                        if record.action.as_str() != target.file.action {
+                        let action = match &record.moved_from {
+                            Some(_) => "move",
+                            None => record.action.as_str(),
+                        };
+                        if action != target.file.action {
                             return Err(MutationError::Reconcile(format!(
                                 "opened file {} changed since shelf publication: selected action \
                                  '{}' does not match archived action '{}'.",
-                                target.file.depot_path,
-                                target.file.action,
-                                record.action.as_str()
+                                target.file.depot_path, target.file.action, action
                             )));
                         }
                         Some(record)

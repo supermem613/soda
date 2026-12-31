@@ -4,7 +4,7 @@ use crate::support::oracle::{
     Law, LawViolation, OracleDriver, ReachabilityTracker, StateMachine, WriteEvent,
 };
 use git2::{IndexAddOption, Oid, Repository, RepositoryInitOptions, Signature, Time};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::error::Error;
 use std::fmt::Display;
@@ -792,6 +792,563 @@ mod p5 {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// The commits that `main` has and the remote does not have, oldest first.
+    fn outgoing(fixture: &OracleFixture) -> TestResult<Vec<Oid>> {
+        let repository = Repository::open(&fixture.root)?;
+        let mut walk = repository.revwalk()?;
+        walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::REVERSE)?;
+        walk.push_ref("refs/heads/main")?;
+        walk.hide(remote_main(fixture)?)?;
+        Ok(walk.collect::<Result<_, _>>()?)
+    }
+
+    fn remote_main(fixture: &OracleFixture) -> TestResult<Oid> {
+        Ok(Repository::open(&fixture.origin)?.refname_to_id("refs/heads/main")?)
+    }
+
+    /// Everything that a refused pull must leave alone.
+    fn local_state(fixture: &OracleFixture) -> TestResult<(Oid, Vec<u8>, Oid, Value)> {
+        let repository = Repository::open(&fixture.root)?;
+        assert!(!repository.head_detached()?);
+        let head = repository.head()?.target().ok_or("HEAD target")?;
+        let index = fs::read(repository.path().join("index"))?;
+        let status = run_ok(fixture, &["status"])?;
+        Ok((
+            head,
+            index,
+            remote_main(fixture)?,
+            status["data"]["files"].clone(),
+        ))
+    }
+
+    /// Requires that a preview explains the refusal, and that the pull changes nothing.
+    fn require_rebase_refusal(fixture: &OracleFixture, code: &str) -> TestResult<Value> {
+        let before = local_state(fixture)?;
+        let preview = run_ok(fixture, &["pull", "-n"])?;
+        assert_eq!(preview["data"][0]["blocked"]["code"], code, "{preview}");
+        let (exit, stdout, _) = fixture.raw(&["pull"]);
+        assert_eq!(exit, 1, "{stdout}");
+        let refusal: Value = serde_json::from_str(&stdout)?;
+        assert_eq!(refusal["detail"]["code"], code, "{refusal}");
+        // The hint may name the merge only if the merge can succeed.
+        let merge_helps = !["unrelated-histories", "ignored-files"].contains(&code);
+        let hint = refusal["hint"].as_str().ok_or("refusal hint")?;
+        assert_eq!(hint.contains("sd pull -M merge"), merge_helps, "{refusal}");
+        assert_eq!(local_state(fixture)?, before, "{code}");
+        Ok(refusal)
+    }
+
+    /// Two local commits stay two outgoing commits, however often the remote changes.
+    #[test]
+    fn p5_linear_pull_repeated_updates() -> TestResult {
+        let fixture = OracleFixture::new("p5-linear-pull")?;
+        run_ok(&fixture, &["pull"])?;
+        submit_file(&fixture, "one.txt", "one\n")?;
+        submit_file(&fixture, "two.txt", "two\n")?;
+        let repository = Repository::open(&fixture.root)?;
+        let original = outgoing(&fixture)?;
+        assert_eq!(original.len(), 2);
+        for update in ["r1.txt", "r2.txt", "r3.txt"] {
+            publish_remote_file(&fixture, update)?;
+            let previous = outgoing_from_head(&repository)?;
+            let remote = remote_main(&fixture)?;
+            let before = local_state(&fixture)?;
+            let preview = run_ok(&fixture, &["pull", "-n"])?["data"][0].clone();
+            assert_eq!(preview["mode"], "rebase", "{preview}");
+            assert_eq!(preview["rewritesHistory"], true, "{preview}");
+            assert_eq!(preview["replay"][0]["subject"], "one.txt", "{preview}");
+            assert_eq!(preview["replay"][1]["subject"], "two.txt", "{preview}");
+            assert!(preview["blocked"].is_null(), "{preview}");
+            assert_eq!(local_state(&fixture)?, before);
+
+            let pulled = run_ok(&fixture, &["pull"])?["data"][0].clone();
+            assert_eq!(pulled["status"], "rebased", "{pulled}");
+            assert_eq!(pulled["pulled"], 1, "{pulled}");
+            assert_eq!(pulled["replayed"], 2, "{pulled}");
+            assert_eq!(pulled["previousTip"], previous.to_string(), "{pulled}");
+            let now = outgoing(&fixture)?;
+            assert_eq!(now.len(), 2, "{pulled}");
+            assert_eq!(repository.find_commit(now[0])?.parent_id(0)?, remote);
+            assert_eq!(repository.find_commit(now[1])?.parent_id(0)?, now[0]);
+            for (index, (old, new)) in original.iter().zip(&now).enumerate() {
+                let (old, new) = (repository.find_commit(*old)?, repository.find_commit(*new)?);
+                assert_eq!(new.parent_count(), 1);
+                assert_eq!(new.message_bytes(), old.message_bytes());
+                assert_eq!(new.author().email_bytes(), old.author().email_bytes());
+                assert_eq!(new.author().when(), old.author().when());
+                let mapping = &pulled["rewrittenCommits"][index];
+                assert_eq!(mapping["new"], new.id().to_string(), "{pulled}");
+            }
+            let saved = pulled["recoveryRef"].as_str().ok_or("recovery reference")?;
+            assert_eq!(repository.refname_to_id(saved)?, previous);
+            assert_eq!(remote_main(&fixture)?, remote);
+            assert_eq!(
+                run_ok(&fixture, &["status"])?["data"]["summary"]["clean"],
+                true
+            );
+        }
+        for path in ["one.txt", "two.txt", "r1.txt", "r2.txt", "r3.txt"] {
+            assert!(fixture.root.join(path).is_file(), "{path}");
+        }
+        let head = outgoing_from_head(&repository)?;
+        assert_eq!(run_ok(&fixture, &["pull"])?["data"][0]["status"], "ahead");
+        assert_eq!(outgoing_from_head(&repository)?, head);
+        Ok(())
+    }
+
+    fn outgoing_from_head(repository: &Repository) -> TestResult<Oid> {
+        Ok(repository.head()?.target().ok_or("HEAD target")?)
+    }
+
+    /// `sd undo` does not cover a pull, so the old commits must stay readable.
+    #[test]
+    fn p5_linear_pull_keeps_the_old_tip_readable() -> TestResult {
+        let fixture = OracleFixture::new("p5-linear-recovery")?;
+        run_ok(&fixture, &["pull"])?;
+        submit_file(&fixture, "one.txt", "one\n")?;
+        let before = outgoing(&fixture)?[0].to_string();
+        publish_remote_file(&fixture, "incoming.txt")?;
+        let pulled = run_ok(&fixture, &["pull"])?;
+        let saved = pulled["data"][0]["recoveryRef"]
+            .as_str()
+            .ok_or("recovery reference")?;
+        let described = run_ok(&fixture, &["describe", saved])?;
+        assert!(described.to_string().contains(&before), "{described}");
+        Ok(())
+    }
+
+    /// The bound branch does not have the commit, but another remote branch does.
+    #[test]
+    fn p5_linear_pull_refuses_published_history() -> TestResult {
+        let fixture = OracleFixture::new("p5-linear-published")?;
+        run_ok(&fixture, &["pull"])?;
+        submit_file(&fixture, "one.txt", "one\n")?;
+        let shared = outgoing(&fixture)?[0];
+        submit_file(&fixture, "two.txt", "two\n")?;
+        let repository = Repository::open(&fixture.root)?;
+        repository.reference("refs/remotes/origin/review", shared, false, "test")?;
+        publish_remote_file(&fixture, "incoming.txt")?;
+        let refusal = require_rebase_refusal(&fixture, "published-commit")?;
+        assert_eq!(refusal["detail"]["commit"], shared.to_string(), "{refusal}");
+
+        // A recorded push is evidence too, after the remote branch is gone.
+        repository
+            .find_reference("refs/remotes/origin/review")?
+            .delete()?;
+        let path = fixture.root.join(STREAMS);
+        let mut state: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        state["streams"]["default"]["lastPushedTip"] = json!(shared.to_string());
+        fs::write(&path, serde_json::to_vec(&state)?)?;
+        require_rebase_refusal(&fixture, "published-commit")?;
+        Ok(())
+    }
+
+    /// A merge can hold content that neither parent has.
+    #[test]
+    fn p5_linear_pull_preserves_resolution() -> TestResult {
+        let fixture = OracleFixture::new("p5-linear-resolution")?;
+        run_ok(&fixture, &["pull"])?;
+        submit_file(&fixture, "shared.txt", "local\n")?;
+        publish_remote_file(&fixture, "shared.txt")?;
+        let conflicted = run_ok(&fixture, &["pull", "-M", "merge"])?;
+        assert_eq!(
+            conflicted["data"][0]["status"], "conflicted",
+            "{conflicted}"
+        );
+        fs::write(fixture.root.join("shared.txt"), "resolved by hand\n")?;
+        run_ok(&fixture, &["resolve", "shared.txt"])?;
+        run_ok(&fixture, &["continue"])?;
+        let repository = Repository::open(&fixture.root)?;
+        let merge = repository.head()?.peel_to_commit()?;
+        assert_eq!(merge.parent_count(), 2);
+
+        publish_remote_file(&fixture, "incoming.txt")?;
+        let refusal = require_rebase_refusal(&fixture, "merge-commit")?;
+        let commit = merge.id().to_string();
+        assert_eq!(refusal["detail"]["commit"], commit, "{refusal}");
+        let text = fs::read_to_string(fixture.root.join("shared.txt"))?;
+        assert_eq!(text, "resolved by hand\n");
+        // The named alternative must work.
+        let merged = run_ok(&fixture, &["pull", "-M", "merge"])?;
+        assert_eq!(merged["data"][0]["status"], "merged", "{merged}");
+        Ok(())
+    }
+
+    /// The first commit replays and the second does not, so nothing may be installed.
+    #[test]
+    fn p5_linear_pull_conflict_preserves_original() -> TestResult {
+        let fixture = OracleFixture::new("p5-linear-conflict")?;
+        run_ok(&fixture, &["pull"])?;
+        submit_file(&fixture, "one.txt", "one\n")?;
+        submit_file(&fixture, "two.txt", "two\n")?;
+        let second = outgoing(&fixture)?[1].to_string();
+        publish_remote_file(&fixture, "two.txt")?;
+        let refusal = require_rebase_refusal(&fixture, "conflict")?;
+        assert_eq!(refusal["detail"]["commit"], second, "{refusal}");
+        assert_eq!(refusal["detail"]["step"], 2, "{refusal}");
+        assert_eq!(refusal["detail"]["paths"], json!(["two.txt"]), "{refusal}");
+        Ok(())
+    }
+
+    /// Every other state that a replay cannot keep must stop the pull first.
+    #[test]
+    fn p5_linear_pull_refuses_states_that_it_cannot_keep() -> TestResult {
+        let diverge = |label: &str, local: &str, text: &str| -> TestResult<OracleFixture> {
+            let fixture = OracleFixture::new(label)?;
+            fs::write(fixture.root.join(".git/info/exclude"), "*.ignored\n")?;
+            run_ok(&fixture, &["pull"])?;
+            submit_file(&fixture, local, text)?;
+            Ok(fixture)
+        };
+
+        // The remote already has the same change.
+        let fixture = diverge("p5-linear-applied", "same.txt", "incoming\n")?;
+        publish_remote_file(&fixture, "same.txt")?;
+        require_rebase_refusal(&fixture, "already-applied")?;
+
+        // The pull would replace a file that the user can never see in the status.
+        let fixture = diverge("p5-linear-ignored", "one.txt", "one\n")?;
+        publish_remote_file(&fixture, "cache.ignored")?;
+        fs::write(fixture.root.join("cache.ignored"), "mine\n")?;
+        require_rebase_refusal(&fixture, "ignored-files")?;
+        let text = fs::read_to_string(fixture.root.join("cache.ignored"))?;
+        assert_eq!(text, "mine\n");
+
+        // Another Git operation is not finished.
+        let fixture = diverge("p5-linear-operation", "one.txt", "one\n")?;
+        publish_remote_file(&fixture, "incoming.txt")?;
+        let head = local_state(&fixture)?.0;
+        fs::write(fixture.root.join(".git/MERGE_HEAD"), format!("{head}\n"))?;
+        let preview = run_ok(&fixture, &["pull", "-n"])?;
+        let code = &preview["data"][0]["blocked"]["code"];
+        assert_eq!(code, "operation-in-progress", "{preview}");
+        assert_ne!(fixture.raw(&["pull"]).0, 0);
+        assert_eq!(outgoing(&fixture)?, [head]);
+
+        // Open work and staged work.
+        let fixture = diverge("p5-linear-dirty", "one.txt", "one\n")?;
+        publish_remote_file(&fixture, "incoming.txt")?;
+        fs::write(fixture.root.join("tracked.txt"), "mine\n")?;
+        let before = local_state(&fixture)?;
+        let preview = run_ok(&fixture, &["pull", "-n"])?;
+        let blocked = &preview["data"][0]["blocked"];
+        assert_eq!(blocked["code"], "open-files", "{preview}");
+        assert_eq!(blocked["paths"], json!(["tracked.txt"]), "{preview}");
+        run_refused(&fixture, &["pull"], "tracked.txt");
+        assert_eq!(local_state(&fixture)?, before);
+
+        // The histories have no common commit.
+        let fixture = diverge("p5-linear-unrelated", "one.txt", "one\n")?;
+        let remote = Repository::open(&fixture.origin)?;
+        let main = remote.find_reference("refs/heads/main")?.peel_to_commit()?;
+        let author = main.author();
+        let root = remote.commit(None, &author, &author, "root", &main.tree()?, &[])?;
+        remote.reference("refs/heads/main", root, true, "test")?;
+        require_rebase_refusal(&fixture, "unrelated-histories")?;
+        Ok(())
+    }
+
+    /// A sidequest records its start commit, so the pull must not rewrite that commit.
+    #[test]
+    fn p5_linear_pull_keeps_the_base_of_a_sidequest() -> TestResult {
+        let fixture = OracleFixture::new("p5-linear-sidequest")?;
+        run_ok(&fixture, &["pull"])?;
+        submit_file(&fixture, "one.txt", "one\n")?;
+        let started = run_ok(&fixture, &["sidequest", "start", "child", "-s", "off"])?;
+        let side = started["data"][0]["path"].as_str().ok_or("child path")?;
+        fs::write(Path::new(side).join("child.txt"), "child\n")?;
+        let (code, out, err) =
+            run_in_process_cli(Path::new(side), &fixture.home, ["submit", "-d", "child"]);
+        assert_eq!(code, 0, "{out}{err}");
+        publish_remote_file(&fixture, "incoming.txt")?;
+        let refusal = require_rebase_refusal(&fixture, "dependent-stream")?;
+        let error = refusal["error"].as_str().unwrap_or_default();
+        assert!(error.contains("stream child"), "{refusal}");
+
+        // After the sidequest lands, its commits are local commits like all others.
+        run_ok(&fixture, &["sidequest", "finish", "child"])?;
+        let pulled = run_ok(&fixture, &["pull"])?;
+        assert_eq!(pulled["data"][0]["status"], "rebased", "{pulled}");
+        assert_eq!(outgoing(&fixture)?.len(), 2);
+        assert!(fixture.root.join("child.txt").is_file());
+        Ok(())
+    }
+
+    /// `-M` wins over the setting, and the setting wins over the built-in rebase.
+    #[test]
+    fn p5_pull_mode_comes_from_the_switch_then_the_setting() -> TestResult {
+        let cases: [(&[&str], &[&str], &str); 5] = [
+            (&[], &[], "rebased"),
+            (&[], &["-M", "merge"], "merged"),
+            (&["merge"], &[], "merged"),
+            (&["merge"], &["-M", "rebase"], "rebased"),
+            (&["rebase"], &[], "rebased"),
+        ];
+        for (setting, switch, expected) in cases {
+            let fixture = OracleFixture::new("p5-pull-mode")?;
+            run_ok(&fixture, &["pull"])?;
+            for mode in setting {
+                run_ok(&fixture, &["config", "set", "pull.integrationMode", mode])?;
+            }
+            submit_file(&fixture, "one.txt", "one\n")?;
+            publish_remote_file(&fixture, "incoming.txt")?;
+            let args = [&["pull"], switch].concat();
+            let pulled = run_ok(&fixture, &args)?;
+            assert_eq!(
+                pulled["data"][0]["status"], expected,
+                "{setting:?} {switch:?}"
+            );
+            let parents = Repository::open(&fixture.root)?
+                .head()?
+                .peel_to_commit()?
+                .parent_count();
+            assert_eq!(parents, if expected == "merged" { 2 } else { 1 });
+        }
+
+        let fixture = OracleFixture::new("p5-pull-mode-refusal")?;
+        run_refused(&fixture, &["pull", "-M"], "-M");
+        run_refused(
+            &fixture,
+            &["pull", "-M", "squash"],
+            "must be rebase or merge",
+        );
+        run_refused(&fixture, &["pull", "-M", "merge", "-f"], "-f or -e");
+        run_refused(&fixture, &["pull", "-M", "rebase", "-e"], "-f or -e");
+        run_refused(
+            &fixture,
+            &["config", "set", "pull.integrationMode", "squash"],
+            "must be rebase or merge",
+        );
+        run_ok(&fixture, &["stream", "create", "topic"])?;
+        run_refused(&fixture, &["pull", "-M", "merge"], "always rebases");
+        run_ok(&fixture, &["stream", "bind", "origin/main"])?;
+        run_refused(&fixture, &["pull", "-M", "rebase"], "default stream");
+        Ok(())
+    }
+
+    /// Sync takes the same mode as pull, and publishes the result.
+    #[test]
+    fn p5_sync_mode_comes_from_the_switch_then_the_setting() -> TestResult {
+        let cases: [(&[&str], &[&str], &str); 5] = [
+            (&[], &[], "rebased"),
+            (&[], &["-M", "merge"], "merged"),
+            (&["merge"], &[], "merged"),
+            (&["merge"], &["-M", "rebase"], "rebased"),
+            (&[], &["-f"], "rebased"),
+        ];
+        for (setting, switch, expected) in cases {
+            let label = format!("{setting:?} {switch:?}");
+            let fixture = OracleFixture::new("p5-sync-mode")?;
+            run_ok(&fixture, &["pull"])?;
+            for mode in setting {
+                run_ok(&fixture, &["config", "set", "pull.integrationMode", mode])?;
+            }
+            submit_file(&fixture, "one.txt", "one\n")?;
+            publish_remote_file(&fixture, "incoming.txt")?;
+            let incoming = remote_main(&fixture)?;
+            let before = local_state(&fixture)?;
+            let preview = run_ok(&fixture, &[&["sync", "-n"], switch].concat())?;
+            let rebase = expected == "rebased";
+            let mode = if rebase { "rebase" } else { "merge" };
+            assert_eq!(preview["data"][0]["mode"], mode, "{label}: {preview}");
+            assert_eq!(local_state(&fixture)?, before, "{label}");
+
+            let synced = run_ok(&fixture, &[&["sync"], switch].concat())?;
+            let result = &synced["data"][0];
+            assert_eq!(result["pullStatus"], expected, "{label}: {synced}");
+            assert_eq!(result["pushStatus"], "published", "{label}: {synced}");
+            assert_eq!(result["published"] == true, rebase, "{label}: {synced}");
+            let repository = Repository::open(&fixture.root)?;
+            let head = repository.head()?.peel_to_commit()?;
+            assert_eq!(head.parent_count(), if rebase { 1 } else { 2 }, "{label}");
+            assert_eq!(remote_main(&fixture)?, head.id(), "{label}");
+            assert!(
+                head.parent_ids().any(|parent| parent == incoming),
+                "{label}"
+            );
+        }
+        Ok(())
+    }
+
+    /// A refused sync must not push, and its hint must name sync.
+    #[test]
+    fn p5_refused_sync_changes_and_publishes_nothing() -> TestResult {
+        let fixture = OracleFixture::new("p5-sync-refused")?;
+        run_ok(&fixture, &["pull"])?;
+        submit_file(&fixture, "shared.txt", "local\n")?;
+        publish_remote_file(&fixture, "shared.txt")?;
+        let before = local_state(&fixture)?;
+        let preview = run_ok(&fixture, &["sync", "-n"])?;
+        let blocked = &preview["data"][0]["blocked"];
+        assert_eq!(blocked["code"], "conflict", "{preview}");
+        let (code, out, _) = fixture.raw(&["sync"]);
+        assert_eq!(code, 1, "{out}");
+        let refusal: Value = serde_json::from_str(&out)?;
+        assert_eq!(refusal["detail"]["code"], "conflict", "{refusal}");
+        assert_eq!(refusal["detail"]["paths"], json!(["shared.txt"]));
+        let hint = refusal["hint"].as_str().ok_or("refusal hint")?;
+        assert!(hint.contains("sd sync -M merge"), "{refusal}");
+        assert_eq!(local_state(&fixture)?, before);
+        Ok(())
+    }
+
+    /// `sd sync` promises to publish, so `sd continue` must do the push that the conflict stopped.
+    #[test]
+    fn p5_continue_publishes_a_conflicted_sync_but_not_a_pull() -> TestResult {
+        for (command, follow) in [
+            ("sync", &["continue"][..]),
+            ("sync", &["merge", "continue"][..]),
+            ("pull", &["continue"][..]),
+        ] {
+            let fixture = OracleFixture::new("p5-sync-continue")?;
+            run_ok(&fixture, &["pull"])?;
+            submit_file(&fixture, "shared.txt", "local\n")?;
+            publish_remote_file(&fixture, "shared.txt")?;
+            let incoming = remote_main(&fixture)?;
+            let stopped = run_ok(&fixture, &[command, "-M", "merge"])?;
+            assert_eq!(stopped["data"][0]["status"], "conflicted", "{stopped}");
+            assert_eq!(remote_main(&fixture)?, incoming);
+            fs::write(fixture.root.join("shared.txt"), "both\n")?;
+            run_ok(&fixture, &["resolve", "shared.txt"])?;
+            let done = run_ok(&fixture, follow)?;
+            let repository = Repository::open(&fixture.root)?;
+            let head = repository.head()?.peel_to_commit()?;
+            assert_eq!(head.parent_count(), 2, "{done}");
+            assert!(done["data"][0]["publishRemote"].is_null(), "{done}");
+            if command == "sync" {
+                assert_eq!(done["data"][0]["published"], true, "{done}");
+                assert_eq!(remote_main(&fixture)?, head.id(), "{done}");
+            } else {
+                assert!(done["data"][0]["published"].is_null(), "{done}");
+                assert_eq!(remote_main(&fixture)?, incoming, "{done}");
+            }
+        }
+        Ok(())
+    }
+
+    /// `continue` must move HEAD with the stream. Before, HEAD stayed on the old commit, the merged
+    /// file looked like a new edit, and the stream could not publish.
+    #[test]
+    fn p5_continue_moves_a_named_stream_and_publishes_its_sync() -> TestResult {
+        for command in ["sync", "pull"] {
+            let fixture = OracleFixture::new("p5-stream-continue")?;
+            run_ok(&fixture, &["stream", "create", "review"])?;
+            run_ok(&fixture, &["stream", "bind", "origin/main"])?;
+            submit_file(&fixture, "shared.txt", "local\n")?;
+            publish_remote_file(&fixture, "shared.txt")?;
+            let stopped = run_ok(&fixture, &[command])?;
+            assert_eq!(stopped["data"][0]["status"], "conflicted", "{stopped}");
+            fs::write(fixture.root.join("shared.txt"), "both\n")?;
+            run_ok(&fixture, &["resolve", "shared.txt"])?;
+            let done = run_ok(&fixture, &["continue"])?;
+            let repository = Repository::open(&fixture.root)?;
+            let head = repository.head()?.target().ok_or("HEAD target")?;
+            assert_eq!(done["data"][0]["commit"], head.to_string(), "{command}");
+            assert_eq!(repository.refname_to_id("refs/sd/streams/review")?, head);
+            let status = run_ok(&fixture, &["status"])?;
+            assert_eq!(status["data"]["files"], json!([]), "{command}: {status}");
+            if command == "pull" {
+                assert_ne!(remote_main(&fixture)?, head);
+                run_ok(&fixture, &["push"])?;
+            }
+            assert_eq!(remote_main(&fixture)?, head, "{command}");
+        }
+        Ok(())
+    }
+
+    /// The merge is complete even if the push is refused, and the error must say so.
+    #[test]
+    fn p5_continue_reports_a_push_that_failed_after_the_merge() -> TestResult {
+        let fixture = OracleFixture::new("p5-sync-continue-blocked")?;
+        run_ok(&fixture, &["pull"])?;
+        submit_file(&fixture, "shared.txt", "local\n")?;
+        publish_remote_file(&fixture, "shared.txt")?;
+        let incoming = remote_main(&fixture)?;
+        run_ok(&fixture, &["sync", "-M", "merge"])?;
+        run_ok(&fixture, &["resolve", "shared.txt", "-i"])?;
+        run_ok(&fixture, &["config", "set", "push.blocked", "true"])?;
+        let (code, out, _) = fixture.raw(&["continue"]);
+        assert_eq!(code, 1, "{out}");
+        let refusal: Value = serde_json::from_str(&out)?;
+        let repository = Repository::open(&fixture.root)?;
+        let head = repository.head()?.peel_to_commit()?;
+        assert_eq!(head.parent_count(), 2, "{refusal}");
+        let commit = &refusal["detail"]["continue"]["commit"];
+        assert_eq!(commit, &head.id().to_string(), "{refusal}");
+        assert_eq!(remote_main(&fixture)?, incoming);
+        run_ok(&fixture, &["config", "set", "push.blocked", "false"])?;
+        run_ok(&fixture, &["sync"])?;
+        assert_eq!(remote_main(&fixture)?, head.id());
+        Ok(())
+    }
+
+    /// Two pushes from the same base at the same time: one must be refused. Before the lease, both
+    /// reported success and the remote lost the commit of one of them.
+    #[test]
+    fn p5_simultaneous_pushes_never_remove_a_published_commit() -> TestResult {
+        let fixture = OracleFixture::new("p5-push-race")?;
+        run_ok(&fixture, &["pull"])?;
+        let peer = fixture.base.join("peer");
+        let origin = fixture.origin.to_str().ok_or("origin path")?;
+        let clone = Repository::clone(origin, &peer)?;
+        clone.config()?.set_str("user.name", "Soda Oracle")?;
+        clone
+            .config()?
+            .set_str("user.email", "oracle@example.invalid")?;
+        let run = |root: &Path, args: &[&str]| run_in_process_cli(root, &fixture.home, args);
+        assert_eq!(run(&peer, &["init"]).0, 0);
+        let roots = [fixture.root.as_path(), peer.as_path()];
+        for round in 0..4 {
+            for (name, root) in ["a", "b"].iter().zip(roots) {
+                fs::write(root.join(format!("{name}{round}.txt")), "new\n")?;
+                let (code, out, _) = run(root, &["submit", "-d", name]);
+                assert_eq!(code, 0, "{out}");
+            }
+            let start = std::sync::Barrier::new(2);
+            let results = std::thread::scope(|scope| {
+                roots
+                    .map(|root| {
+                        let start = &start;
+                        let run = &run;
+                        scope.spawn(move || {
+                            start.wait();
+                            run(root, &["push"])
+                        })
+                    })
+                    .map(|thread| thread.join().unwrap_or((101, String::new(), String::new())))
+            });
+            let published = results.iter().filter(|result| result.0 == 0).count();
+            assert_eq!(published, 1, "round {round}: {results:?}");
+            for root in [roots[0], roots[1], roots[0]] {
+                let (code, out, _) = run(root, &["sync"]);
+                assert_eq!(code, 0, "round {round}: {out}");
+            }
+        }
+        for round in 0..4 {
+            for name in ["a", "b"] {
+                assert!(fixture.root.join(format!("{name}{round}.txt")).is_file());
+            }
+        }
+        Ok(())
+    }
+
+    /// A named stream is published for review, so its commits must keep their IDs.
+    #[test]
+    fn p5_bound_named_streams_still_merge() -> TestResult {
+        let fixture = OracleFixture::new("p5-stream-merge")?;
+        let created = fixture.raw(&["stream", "create", "review"]);
+        assert_eq!(created.0, 0, "{created:?}");
+        submit_file(&fixture, "one.txt", "one\n")?;
+        run_ok(&fixture, &["stream", "bind", "origin/main"])?;
+        for command in ["pull", "sync"] {
+            run_refused(&fixture, &[command, "-M", "rebase"], "default stream");
+        }
+        publish_remote_file(&fixture, "incoming.txt")?;
+        let pulled = run_ok(&fixture, &["pull"])?;
+        assert_eq!(pulled["data"][0]["status"], "merged", "{pulled}");
         Ok(())
     }
 
@@ -2430,33 +2987,146 @@ mod p6 {
         Ok(())
     }
 
-    /// The refusal of a move must not depend on the files that come before it.
+    fn status_files(fixture: &OracleFixture) -> TestResult<Vec<(String, String, Value)>> {
+        let status = shelf_ok(fixture, &["status"])?;
+        let files = status["data"]["files"].as_array().ok_or("status files")?;
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        Ok(files
+            .iter()
+            .map(|file| {
+                (
+                    text(&file["action"]),
+                    text(&file["path"]),
+                    file["oldPath"].clone(),
+                )
+            })
+            .collect())
+    }
+
+    fn shelf_ok(fixture: &OracleFixture, args: &[&str]) -> TestResult<Value> {
+        let (code, stdout, stderr) = fixture.raw(args);
+        assert_eq!(code, 0, "{args:?}: {stdout}{stderr}");
+        Ok(serde_json::from_str(&stdout)?)
+    }
+
+    /// A shelf keeps a rename as one rename, also through an edit of the old file in HEAD.
     #[test]
-    fn p6_shelf_save_refuses_a_move_before_it_reads_files() -> TestResult {
-        let fixture = OracleFixture::new("p6-shelf-move")?;
-        fs::write(fixture.root.join("a.txt"), b"new\n")?;
-        let (code, stdout, stderr) = fixture.raw(&["assign", "-c", "work", "a.txt"]);
-        assert_eq!(code, 0, "{stdout}{stderr}");
-        let (code, stdout, stderr) = fixture.raw(&["move", "-c", "work", "tracked.txt", "z.txt"]);
-        assert_eq!(code, 0, "{stdout}{stderr}");
-        let (code, stdout, stderr) = fixture.raw(&["shelf", "save", "work", "-z"]);
-        assert_ne!(code, 0, "{stdout}{stderr}");
-        let envelope: Value = serde_json::from_str(&stdout)?;
-        assert!(
-            envelope["error"].as_str().is_some_and(
-                |error| error.contains("z.txt - shelf save does not support action 'move'")
+    fn p6_shelf_keeps_a_rename() -> TestResult {
+        let body = (1..30)
+            .map(|line| format!("line {line}\n"))
+            .collect::<String>();
+        for (label, edit, incoming) in [
+            ("plain", "", ""),
+            ("edited", "mine\n", ""),
+            ("edited on both sides", "mine\n", "theirs\n"),
+        ] {
+            let fixture = OracleFixture::new("p6-shelf-rename")?;
+            fs::write(fixture.root.join("tracked.txt"), &body)?;
+            shelf_ok(&fixture, &["submit", "-d", "body"])?;
+            shelf_ok(&fixture, &["move", "tracked.txt", "moved/renamed.txt"])?;
+            let moved = fixture.root.join("moved/renamed.txt");
+            fs::write(&moved, format!("{body}{edit}"))?;
+            let before = status_files(&fixture)?;
+            assert_eq!(before[0].0, "move", "{label}: {before:?}");
+
+            let saved = shelf_ok(&fixture, &["shelf", "save", "default"])?;
+            assert_eq!(saved["data"][0]["fileCount"], 1, "{label}: {saved}");
+            assert_eq!(fs::read_to_string(fixture.root.join("tracked.txt"))?, body);
+            assert!(!moved.exists(), "{label}");
+            assert_eq!(status_files(&fixture)?, [], "{label}");
+            let shown = shelf_ok(&fixture, &["shelf", "show"])?;
+            assert_eq!(shown["data"][0]["action"], "move", "{label}: {shown}");
+            assert_eq!(
+                shown["data"][0]["oldPath"], "tracked.txt",
+                "{label}: {shown}"
+            );
+
+            if !incoming.is_empty() {
+                fs::write(
+                    fixture.root.join("tracked.txt"),
+                    format!("{incoming}{body}"),
+                )?;
+                shelf_ok(&fixture, &["submit", "-d", "incoming"])?;
+            }
+            shelf_ok(&fixture, &["shelf", "restore"])?;
+            assert_eq!(status_files(&fixture)?, before, "{label}");
+            let text = fs::read_to_string(&moved)?;
+            assert_eq!(text, format!("{incoming}{body}{edit}"), "{label}");
+            assert!(!fixture.root.join("tracked.txt").exists(), "{label}");
+        }
+        Ok(())
+    }
+
+    /// The old path has new content, so a shelf of the rename alone would drop or mix it.
+    #[test]
+    fn p6_shelf_save_refuses_a_rename_with_a_new_file_at_the_old_path() -> TestResult {
+        let fixture = OracleFixture::new("p6-shelf-rename-reused")?;
+        shelf_ok(&fixture, &["move", "tracked.txt", "renamed.txt"])?;
+        fs::write(fixture.root.join("tracked.txt"), "new work\n")?;
+        let before = status_files(&fixture)?;
+        let (code, stdout, _) = fixture.raw(&["shelf", "save", "default"]);
+        assert_eq!(code, 1, "{stdout}");
+        assert!(stdout.contains("tracked.txt exists again"), "{stdout}");
+        assert_eq!(status_files(&fixture)?, before);
+        let text = fs::read_to_string(fixture.root.join("tracked.txt"))?;
+        assert_eq!(text, "new work\n");
+        Ok(())
+    }
+
+    /// Each side changed the same path after the save. Restore must report a conflict and keep both
+    /// versions reachable. Before, it took one version and reported success.
+    #[test]
+    fn p6_shelf_restore_reports_every_kind_of_conflict() -> TestResult {
+        type Bytes = Option<&'static [u8]>;
+        let cases: [(&str, Bytes, Bytes, Bytes); 6] = [
+            (
+                "text edits",
+                Some(b"base\n"),
+                Some(b"shelf\n"),
+                Some(b"head\n"),
             ),
-            "{envelope}"
-        );
-        let phases = envelope["performance"]["phases"]
-            .as_array()
-            .ok_or("phases")?;
-        assert!(
-            phases
-                .iter()
-                .all(|phase| phase["name"] != "shelf:collect-files"),
-            "{envelope}"
-        );
+            ("two additions", None, Some(b"shelf\n"), Some(b"head\n")),
+            ("shelved delete", Some(b"base\n"), None, Some(b"head\n")),
+            ("shelved edit", Some(b"base\n"), Some(b"shelf\n"), None),
+            (
+                "binary edits",
+                Some(b"\0base"),
+                Some(b"\0shelf"),
+                Some(b"\0head"),
+            ),
+            ("binary delete", Some(b"\0base"), None, Some(b"\0head")),
+        ];
+        for (label, base, shelf, head) in cases {
+            for (side, expected) in [("-u", head), ("-i", shelf)] {
+                let fixture = OracleFixture::new("p6-shelf-conflict")?;
+                let path = fixture.root.join("file.dat");
+                let put = |bytes: Bytes| match bytes {
+                    Some(bytes) => fs::write(&path, bytes),
+                    None if path.exists() => fs::remove_file(&path),
+                    None => Ok(()),
+                };
+                put(base)?;
+                if base.is_some() {
+                    shelf_ok(&fixture, &["submit", "-d", "base"])?;
+                }
+                put(shelf)?;
+                shelf_ok(&fixture, &["shelf", "save", "default"])?;
+                put(head)?;
+                shelf_ok(&fixture, &["submit", "-d", "head"])?;
+                shelf_ok(&fixture, &["shelf", "restore"])?;
+                let conflicts = shelf_ok(&fixture, &["conflicts"])?;
+                assert_eq!(
+                    conflicts["data"][0]["path"], "file.dat",
+                    "{label}: {conflicts}"
+                );
+                shelf_ok(&fixture, &["resolve", "file.dat", side])?;
+                assert_eq!(fs::read(&path).ok().as_deref(), expected, "{label} {side}");
+                let left = shelf_ok(&fixture, &["conflicts"])?;
+                assert_eq!(left["data"], json!([]), "{label} {side}");
+                let opened = status_files(&fixture)?.len();
+                assert_eq!(opened, usize::from(side == "-i"), "{label} {side}");
+            }
+        }
         Ok(())
     }
 
@@ -3697,6 +4367,7 @@ mod p8 {
         for (args, expected) in [
             (&["status"][..], "git:status"),
             (&["status"], "status:scan-worktree"),
+            (&["status"], "runtime:check-format"),
             (&["opened"], "git:status"),
             (&["diff"], "git:diff-worktree"),
             (&["diff"], "diff:read-files"),
@@ -3739,6 +4410,16 @@ mod p8 {
                     && phase["maxMs"].is_number() == (phase["count"] != 1)),
                 "{args:?}: {report}"
             );
+            if args == ["status"] {
+                // The fixture has files only in the top folder, so one folder is read.
+                let events = report["events"].as_array().ok_or("events")?;
+                assert!(
+                    events
+                        .iter()
+                        .any(|event| event["name"] == "git:folders-read" && event["value"] == 1),
+                    "{report}"
+                );
+            }
             if args == ["uninit"] {
                 // Capture must not restore the directory that the command removed.
                 assert!(!fixture.root.join(".sd").exists());

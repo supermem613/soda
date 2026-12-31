@@ -78,6 +78,13 @@ pub struct MergeTransaction {
         skip_serializing_if = "Option::is_none"
     )]
     pub sidequest_name: Option<String>,
+    /// The remote to push to when the merge is complete. Only `sd sync` sets it.
+    #[serde(
+        rename = "publishRemote",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub publish_remote: Option<String>,
 }
 
 impl MergeTransaction {
@@ -107,6 +114,7 @@ pub(crate) fn read_merge_transaction(path: &Path) -> Result<Option<MergeTransact
         touched_paths: Vec::new(),
         created_at: String::new(),
         sidequest_name: None,
+        publish_remote: None,
     };
     let (transaction, existed) =
         sidecar::read_json_strict(path, fallback).map_err(|error| error.to_string())?;

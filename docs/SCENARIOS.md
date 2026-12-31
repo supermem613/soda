@@ -108,11 +108,10 @@ branch-divergence union merge, by-ref / by-chunk `sd resolve`, the vdiff
 resolver, and a `tripleHash` rerere cache). **No design makes pending CLs a
 reason that pull/merge fails.**
 
-On `sd sync`, a **clean** (zero-conflict) divergence of a bound default stream
-now **converges and publishes** in one step: the union merge lands, HEAD
-advances, the result is pushed, and no opened files are left behind. Divergence
-with conflicts, and `sd pull` in every case, still record a pending merge and
-defer the finalize to `sd continue`.
+On the default stream, `sd pull` and `sd sync` replay the local commits on the
+remote tip, and `sd sync` also publishes them. A conflict changes nothing. With
+`-M merge`, a conflict opens a pending merge for `sd resolve` and `sd continue`.
+For `sd sync`, `sd continue` also publishes the result.
 
 ---
 

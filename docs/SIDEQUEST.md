@@ -17,7 +17,8 @@ checks it out in a **separate directory**. You (or an agent) work there with the
 normal `sd` loop — edit, `sd submit` — building commits on the sidequest stream.
 New local-only starts default to `sidequest.integrationMode=rebase` and snapshot
 that mode in the sidequest entry. Set `sidequest.integrationMode=merge` to opt
-into the legacy merge behavior instead. An entry missing `integrationMode`
+into the legacy merge behavior instead, or use `-M <rebase|merge>` for one
+start. An entry missing `integrationMode`
 means merge, including entries created by older Soda. PR-backed sidequests
 started with `-e` are unchanged and do not acquire a local integration mode.
 
@@ -96,7 +97,9 @@ sd config set sidequest.finishMode squash
 
 Run `sd config set sidequest.finishMode preserve` before starting a sidequest
 to keep its commits by default. This does not change refresh. For the legacy
-two-parent workflow, run `sd config set sidequest.integrationMode merge`.
+two-parent workflow, run `sd config set sidequest.integrationMode merge`. To
+choose the mode for one sidequest, run `sd sidequest start <name> -M merge` or
+`-M rebase`. `-M` is not valid with `-e`. `sd pull` uses the same switch.
 Neither setting changes existing sidequests or PR-backed starts (`-e`).
 Entries without `integrationMode` use merge. Rebase entries without
 `finishMode` use preserve. Check a sidequest with `sd sidequest status <name>`.
@@ -1019,7 +1022,7 @@ healthy `false` defaults. Check the error before finish or recovery.
 
 | Command | What it does |
 | --- | --- |
-| `sd sidequest start <name> [-l <dir>] [-e <stream>]` | Fork a local stream off the current state, or reuse a PR-bound stream with `-e`, and check it out as a linked worktree. New local starts default to `integrationMode=rebase` and snapshot the resolved mode; `sidequest.integrationMode=merge` opts in, and legacy missing mode means merge. PR-backed starts are unchanged. Returns the worktree `path`. |
+| `sd sidequest start <name> [-l <dir>] [-M <rebase\|merge>] [-e <stream>]` | Fork a local stream off the current state, or reuse a PR-bound stream with `-e`, and check it out as a linked worktree. New local starts default to `integrationMode=rebase` and snapshot the resolved mode; `-M` sets the mode for one start, `sidequest.integrationMode=merge` opts in for all, and legacy missing mode means merge. PR-backed starts are unchanged. Returns the worktree `path`. |
 | `sd sidequest list [-a] [-O <id>]` | List the sidequests of the current repo. `-a` lists the sidequests of every repo and works from any directory. |
 | `sd sidequest finish [<name>] [-n] [-f] [-F <mode>] [-O <id>] [-a] [-d <text>]` | Preview or finish local work. For one rebase sidequest, `-F squash` makes one commit and `-F preserve` keeps each commit. `-d` sets a squash or merge message. `-t` is merge recovery only. `-f` bypasses only the configured check. Batch `-O <id>` / `-a` uses saved modes and reports stale rebase entries as `needs-refresh`. |
 | `sd sidequest refresh [<name>]` | Bring origin changes into the sidequest. Conflicts are recorded inside the sidequest worktree for `sd conflicts`, `sd resolve`, and `sd continue`. |

@@ -87,9 +87,9 @@ Every worktree is always on a stream. `default` is the base stream and the only 
 | `sd stream bind <remote>/<branch>` | Persist the current stream's remote bind without altering `HEAD`, local files, or Git `@{u}`. |
 | `sd stream unbind` | Clear a named stream bind, or restore `default` to `init.defaultBranch`. |
 | `sd stream compact` | Collapse unpushed commits on the current stream onto a verified base tip while preserving tree bytes. |
-| `sd pull` | Reconcile the current stream inbound without publishing. Use `-f` to back up local work and adopt the exact remote tip. |
+| `sd pull` | Reconcile the current stream inbound without publishing. On the default stream, replay local commits on the remote tip. Use `-M merge` for a merge commit. Use `-f` to back up local work and adopt the exact remote tip. |
 | `sd push` | Publish the current stream. `-n` reads `pushEndpointId` and the live `remoteTip` without updating tracking refs. An absent branch has no `remoteTip`. Use `-E <id>` to require the destination from preview or live `history -u`, `-s <oid>` for the exact local HEAD (40 hex digits, nonzero), `-e <oid\|none>` for the remote tip, `-b <remote>/<branch>` for the binding, `-f` for a lease-protected rewrite, or `-t <target>` for explicit PR target provenance. |
-| `sd sync` | Reconcile inbound and publish the current stream (`pull` then `push`). Pass `-k` to skip lifecycle hooks for one run. |
+| `sd sync` | Reconcile inbound and publish the current stream (`pull` then `push`). `-M` and `pull.integrationMode` select rebase or merge, as for `sd pull`. Pass `-k` to skip lifecycle hooks for one run. |
 
 On `default`, bind a remote with `sd stream bind origin/main`, then run argumentless `sd pull` and `sd push`. Explicit branch arguments on `default` (such as `sd push main` or `sd pull main`) are rejected to prevent accidental cross-branch publication.
 

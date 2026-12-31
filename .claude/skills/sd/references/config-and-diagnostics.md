@@ -75,10 +75,11 @@ sd config repo-defaults apply [-n]            # copy matching defaults into this
 | `pack.client` | Git fallback | Client name written to DPK `Client` header |
 | `push.blocked` | Repo policy / `false` | Blocks `sd push`, `sd sync`, `sd repair -p` (incl. previews) across all worktrees/sidequests |
 | `commit.blocked` | Repo policy / `false` | Blocks every new soda-created commit across all worktrees/sidequests |
+| `pull.integrationMode` | `rebase` | Diverged `sd pull` or `sd sync` on the default stream: `rebase` or `merge` (overridden by `-M`) |
 | `sidequest.enabled` | Repo policy / `true` | Set `false` to block `start`/`finish`/`refresh`/`recover` and sidequest `sync`; read/cleanup remain allowed |
 | `sidequest.root` | `~/.sd/sidequests` | Base directory for new sidequest worktrees (Windows auto-uses `<drive>:\s` if over `MAX_PATH`) |
 | `sidequest.setup` | `auto` | Dependency bootstrap on start: `auto`, `install`, or `off` (overridden by `-s`) |
-| `sidequest.integrationMode` | `rebase` | New local starts save `rebase` (replay on refresh) or `merge` (two-parent finish). Entries without the field use merge. |
+| `sidequest.integrationMode` | `rebase` | New local starts save `rebase` (replay on refresh) or `merge` (two-parent finish). Override one start with `-M`. Entries without the field use merge. |
 | `sidequest.finishMode` | `squash` | New local rebase starts save `squash` (one commit) or `preserve` (keep each commit). Older rebase entries without the field preserve. Override one finish with `-F squash` or `-F preserve`. |
 | `sidequest.sparse` | unset | Comma-separated repo-relative sparse paths for start (overridden by `-w`) |
 | `sidequest.finishCheck` | `off` | Pre-fold check: `off`, `auto`, or an explicit command |
@@ -142,7 +143,7 @@ phases. `depth` gives the nesting. `count` gives the number of iterations that
 one phase sums, such as one per file. `maxMs` is the slowest of these iterations.
 
 Compare the time with `events`, which count files and bytes (`status:tracked-files`,
-`moves:edited`, `diff:bytes-read`, `checkout:files`). A long phase with little work waits
+`git:folders-read`, `moves:edited`, `diff:bytes-read`, `checkout:files`). A long phase with little work waits
 for something else, such as a virus scanner. When a status scan takes more than 500 ms,
 `status:files-read-again` counts the files with an old size or time in the Git index.
 

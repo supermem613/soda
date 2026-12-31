@@ -89,10 +89,24 @@ sd stream compact -d "<reason>" -t <bytes>         # override oversized-blob sca
 sd pull                        # reconcile current stream against its bound remote branch
 sd pull -e                     # fetch remote-tracking refs only; leave HEAD and worktree untouched
 sd pull -n                     # preview without applying or creating a backup
+sd pull -M merge               # default stream: join with a merge commit, not the default rebase
 sd pull -R <remote>            # select remote (default: origin)
 sd pull -k                     # skip lifecycle hooks (post-merge), never backups or safety checks
 sd pull <branch>               # named stream only (or exact recorded PR target on a bound sidequest)
 ```
+
+### Diverged default stream (rebase or merge)
+
+- When `default` and its remote both have new commits, `sd pull` and `sd sync` replay the
+  unpublished local commits on the remote tip (`status`, or `pullStatus` for sync, is `"rebased"`). Commit IDs
+  change; use `rewrittenCommits` to map old to new. `recoveryRef` holds the old tip.
+- `-M <rebase|merge>` overrides `pull.integrationMode` once, on both commands.
+  Named streams ignore the setting. Bound named streams merge.
+- A refusal changes and publishes nothing and gives `detail.code` (`conflict`,
+  `published-commit`, `merge-commit`, `already-applied`, `dependent-stream`, ...).
+  There is no transaction to continue or abort. Follow `hint`. Use
+  `-M merge` to resolve a conflict with `sd resolve` and `sd continue`.
+- Preview with `sd pull -n` or `sd sync -n`: `replay` lists the commits, `blocked` gives the reason.
 
 ### Force pull with automatic backup (`sd pull -f`)
 
@@ -205,6 +219,7 @@ To publish only to the destination you reviewed:
 ```text
 sd sync                 # pull then push current bound stream
 sd sync -n              # preview without applying
+sd sync -M merge        # default stream: join with a merge commit, not the default rebase
 sd sync -R <remote>     # select remote (default: origin)
 sd sync -f              # force overwrite of local changes
 sd sync -k              # skip lifecycle hooks for this run
@@ -214,9 +229,11 @@ sd sync -k              # skip lifecycle hooks for this run
   stream (including PR-backed sidequests, where it reconciles and publishes only
   the bound source branch—never the PR integration target).
 - An unbound named stream refuses until bound with `sd push <branch>`.
-- If `sd sync` stops on conflicts, resolve them with `sd resolve` and run
-  `sd continue`—continuation finalizes and publishes automatically, so do not
-  run `sd sync` a second time.
+- If `sd sync` returns `status: "conflicted"` (merge mode), resolve with
+  `sd resolve` and run `sd continue`. It completes the merge and publishes it
+  (`published: true`), so do not run `sd sync` a second time.
+- If the error says that the push failed because the remote moved, nothing is
+  lost. Run `sd sync` again.
 
 ## Safe default-stream repair (`sd repair`)
 

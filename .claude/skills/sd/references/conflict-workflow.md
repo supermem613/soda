@@ -27,10 +27,13 @@ and transaction ledger stay consistent.
 
 ## Transaction matrix
 
+The default rebase of `sd pull` and `sd sync` on `default` opens no transaction: a
+conflict changes nothing. Use `-M merge` with the same command to resolve it here.
+
 | Operation | Conflict worktree | On `sd continue` | On `sd abort` |
 | --- | --- | --- | --- |
-| `sd pull` / `sd pull <target>` | Current worktree | Commits merge on current stream | Restores pre-pull state |
-| `sd sync` | Current worktree | Commits merge **and** publishes bound source branch (do not re-run `sd sync`) | Restores pre-sync state |
+| `sd pull -M merge` / named-stream `sd pull` / `sd pull <target>` | Current worktree | Commits merge on current stream | Restores pre-pull state |
+| `sd sync -M merge` / named-stream `sd sync` | Current worktree | Commits merge **and** publishes bound source branch (do not re-run `sd sync`) | Restores pre-sync state |
 | `sd merge <stream>` | Current worktree | Commits two-parent merge (`sd merge continue` is an alias) | Restores pre-merge state (`sd merge abort` is an alias) |
 | `sd sidequest refresh <name>` (rebase) | Sidequest worktree | Replays the remaining commits. Repeat the resolve loop if another commit conflicts. | Restores the original child before the new tip is published; origin untouched |
 | `sd sidequest refresh <name>` (merge) | Sidequest worktree | Updates sidequest base; sidequest stays active for `sd sidequest finish` | Restores pre-refresh sidequest; origin untouched |

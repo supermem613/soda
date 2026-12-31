@@ -51,9 +51,9 @@ general command runner.
 
 - The managed hook set stays exactly `pre-commit`, `reference-transaction`, and `pre-push`. No managed dispatcher is installed for `post-merge` or `post-checkout`.
 - The repo's own `post-merge` and `post-checkout` bodies stay at the resolved original hooks path. `sd` reads those files in place.
-- `sd` then invokes them itself, once, at the user-facing verb boundary: `post-merge` after `sd pull` or `sd sync` fast-forwards, and `post-checkout` after `sd stream create <name>`, `sd stream switch <name>`, or deletion of the current named stream moves the worktree.
+- `sd` then invokes them itself, once, at the user-facing verb boundary: `post-merge` after `sd pull` or `sd sync` fast-forwards, merges, or replays the default stream, and `post-checkout` after `sd stream create <name>`, `sd stream switch <name>`, or deletion of the current named stream moves the worktree.
 
-The argument vector contract is parity with Git: `sd` invokes each hook with the same argument vector Git uses, so a hook body that forwards `"$@"` behaves the same either way. `post-merge` receives one argument, the squash flag `"0"`, because `sd` runs it only after a non-squash fast-forward; `post-checkout` receives three, the previous HEAD sha, the new HEAD sha, and `"1"` for a branch checkout.
+The argument vector contract is parity with Git: `sd` invokes each hook with the same argument vector Git uses, so a hook body that forwards `"$@"` behaves the same either way. `post-merge` receives one argument, the squash flag `"0"`, because `sd` never runs it after a squash; `post-checkout` receives three, the previous HEAD sha, the new HEAD sha, and `"1"` for a branch checkout.
 
 Installing a managed dispatcher for these two would double-fire them. A managed `post-merge` would run during soda's own reconcile Git call, and then again at the verb boundary. Invoking the original body at the verb boundary, with `checkout`/`merge` on an empty hooks path, is what makes exactly-once possible.
 

@@ -2105,6 +2105,7 @@ pub(super) fn index_matches_tree_exact(
     let mut stack: Vec<(git2::Tree<'_>, Vec<u8>)> = vec![(head_tree.clone(), Vec::new())];
     let mut path_buf: Vec<u8> = Vec::new();
     while let Some((tree, prefix)) = stack.pop() {
+        crate::perf::add("git:folders-read", 1);
         for tree_entry in tree.iter() {
             path_buf.clear();
             path_buf.extend_from_slice(&prefix);

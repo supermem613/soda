@@ -10,26 +10,39 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 #[test]
-fn sidequest_modes_decode_only_their_own_strategies() {
+fn integration_modes_decode_only_their_own_strategies() {
     let path = Path::new("config.json");
-    for (field, mode, expected_error) in [
-        ("integrationMode", "rebase", None),
-        ("integrationMode", "merge", None),
+    for (group, field, mode, expected_error) in [
+        ("pull", "integrationMode", "rebase", None),
+        ("pull", "integrationMode", "merge", None),
         (
+            "pull",
+            "integrationMode",
+            "squash",
+            Some("pull.integrationMode"),
+        ),
+        ("sidequest", "integrationMode", "rebase", None),
+        ("sidequest", "integrationMode", "merge", None),
+        (
+            "sidequest",
             "integrationMode",
             "squash",
             Some("sidequest.integrationMode"),
         ),
-        ("finishMode", "squash", None),
-        ("finishMode", "preserve", None),
-        ("finishMode", "merge", Some("sidequest.finishMode")),
+        ("sidequest", "finishMode", "squash", None),
+        ("sidequest", "finishMode", "preserve", None),
+        (
+            "sidequest",
+            "finishMode",
+            "merge",
+            Some("sidequest.finishMode"),
+        ),
     ] {
         let text = json!({
             "version": super::CONFIG_VERSION,
-            "sidequest": {(field): mode}
+            (group): {(field): mode}
         });
-        let config =
-            super::parse_config_file(&text.to_string(), path).required("decode sidequest mode");
+        let config = super::parse_config_file(&text.to_string(), path).required("decode mode");
         let result = super::validate_config_file(&config, path);
         if let Some(expected) = expected_error {
             assert!(matches!(
@@ -37,7 +50,7 @@ fn sidequest_modes_decode_only_their_own_strategies() {
                 Err(ConfigError::InvalidField { key, .. }) if key == expected
             ));
         } else {
-            result.required("valid sidequest mode");
+            result.required("valid mode");
         }
     }
 }

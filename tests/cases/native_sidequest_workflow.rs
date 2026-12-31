@@ -1039,6 +1039,60 @@ fn integration_mode_explicit_merge_and_invalid_reservation() {
     );
 }
 
+/// `-M` means the same here as on `sd pull`, and it wins over the setting.
+#[test]
+fn start_mode_switch_overrides_the_setting() {
+    let fixture = Fixture::new();
+    for (name, setting, mode, finish) in [
+        ("switch-merge", "rebase", "merge", None),
+        ("switch-rebase", "merge", "rebase", Some("squash")),
+    ] {
+        let setting = format!("sidequest.integrationMode={setting}");
+        let started = successful_profile(
+            &fixture.origin,
+            &fixture.home,
+            &[
+                "-g",
+                &setting,
+                "sidequest",
+                "start",
+                name,
+                "-M",
+                mode,
+                "-s",
+                "off",
+            ],
+        );
+        assert_eq!(started["data"][0]["integrationMode"], mode);
+        // The entry keeps the mode, so later commands do not need the switch.
+        let status = successful_profile(
+            &fixture.origin,
+            &fixture.home,
+            &["sidequest", "status", name],
+        );
+        assert_eq!(status["data"][0]["integrationMode"], mode);
+        assert_eq!(status["data"][0]["finishMode"].as_str(), finish);
+    }
+
+    let registry_path = fixture.home.join(".sd").join("sidequests.json");
+    let before = fs::read(&registry_path).expect("read registry");
+    for (args, message) in [
+        (&["-M", "squash"][..], "must be rebase or merge"),
+        (&["-M"][..], "-M requires a value"),
+        (&["-M", "merge", "-M", "rebase"][..], "only once"),
+        (
+            &["-M", "merge", "-e", "review"][..],
+            "cannot be used with -e",
+        ),
+    ] {
+        let args = [&["sidequest", "start", "refused"][..], args].concat();
+        let refused = profile_output(&fixture.origin, &fixture.home, &args);
+        assert_eq!(refused.exit_code, 1, "{}", refused.stdout);
+        assert!(refused.stdout.contains(message), "{}", refused.stdout);
+    }
+    assert_eq!(fs::read(&registry_path).expect("read registry"), before);
+}
+
 fn legacy_fixture() -> Fixture {
     let fixture = Fixture::new();
     let registry_path = fixture.home.join(".sd").join("sidequests.json");

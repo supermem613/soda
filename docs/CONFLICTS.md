@@ -58,12 +58,17 @@ The transaction record must carry:
   edited markers, binary/delete/rename cases, staged changes, untracked
   overwrites, hooks, auth failures, moved remotes, and push failures.
 
+The default rebase of `sd pull` and `sd sync` on the default branch opens no
+transaction. A conflict changes nothing, and the error names the commit and its
+paths. Use `-M merge` with the same command to resolve the conflict in a merge
+transaction.
+
 The command/state matrix is:
 
 | Operation | Origin | Current side | Incoming side | Finalizer | Continue result | Abort result | Blocked while active |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `sd pull` on the default branch | `"pull"` | Local branch tip | Remote branch tip | `"pull"` | Finalizes the recorded pull merge and advances only declared targetRefs | Restores restoreData for refs, index, worktree, conflict records, and state | Second pull, sync, merge, sidequest finish, submit |
-| `sd sync` pull step on the default branch | `"sync-step"` | Local branch tip | Remote branch tip | `"sync-step"` | Finalizes the paused sync step, then resumes only the declared sync step | Restores restoreData without publishing | Pull, second sync, merge, sidequest finish, submit |
+| `sd pull -M merge` on the default branch | `"pull"` | Local branch tip | Remote branch tip | `"pull"` | Finalizes the recorded pull merge and advances only declared targetRefs | Restores restoreData for refs, index, worktree, conflict records, and state | Second pull, sync, merge, sidequest finish, submit |
+| `sd sync -M merge` pull step on the default branch | `"sync-step"` | Local branch tip | Remote branch tip | `"sync-step"` | Finalizes the merge, then publishes it to the remote of the sync | Restores restoreData without publishing | Pull, second sync, merge, sidequest finish, submit |
 | `sd merge <stream>` | `"stream-merge"` | Current stream | Source stream | `"stream-merge"` | Finalizes the two-parent stream merge | Restores current stream worktree and clears transaction state | Pull, sync, second merge, sidequest finish, submit |
 | `sd pull` on a bound stream | `"branch-divergence"` | Current stream | Bound remote branch | `"branch-divergence"` | Finalizes the divergence merge and preserves stream binding ownership | Restores the stream worktree without changing the remote binding lease | Pull, sync, merge, sidequest finish, submit |
 | `sd sidequest refresh <name>` (rebase) | `"sidequest-rebase"` | Replay tip | Child commit being replayed | `"sidequest-refresh"` | Resumes replay; another commit can conflict | Restores the original child before the new tip is published | Pull, sync, merge, finish, submit |
@@ -357,3 +362,21 @@ Do not use raw `git merge --abort`, `git cherry-pick`, manual ref edits, or
 manual deletion of `.sd` state while a soda conflict transaction is active. Those
 paths bypass the conflict records, transaction metadata, resolution cache, and
 sidequest lifecycle cleanup.
+
+## Shelf restore
+
+`sd shelf restore` compares three versions of each path: the commit below the
+shelf (base), current `HEAD` (current, `-u`), and the shelf (incoming, `-i`). If
+only one side changed the path, restore takes that side. If both changed it and
+the text cannot be merged, restore records a conflict:
+
+| Case | File in the worktree |
+| --- | --- |
+| Both sides edited the same lines | Text with conflict markers and the base text |
+| Both sides added the path with different text | Text with conflict markers |
+| One side deleted the path and the other changed it | The changed version, without markers |
+| Both sides changed a binary file | The shelved bytes, without markers |
+
+Use `sd resolve <path> -u`, `-i`, or `-r base`, or edit the file and run
+`sd resolve <path>`. A shelf that an older `sd` saved does not record its base
+commit. For such a shelf, restore uses the original bytes in the archive.

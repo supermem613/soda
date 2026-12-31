@@ -139,23 +139,27 @@ git pull/push produces false conflicts on append-only files — the eidos
 `REPO_NOT_READY` race is the canonical example. Use:
 
 ```bash
-sd pull               # reconcile inbound: union divergence, fast-forward the workspace
+sd pull               # replay local commits on the remote tip, without a merge commit
+sd pull -M merge      # reconcile inbound with a merge: union divergence
 sd push               # publish the current stream, safely leasing a rewritten published stream
-sd sync               # reconcile and publish the attached default stream in one step
+sd sync               # the same as sd pull, then publish
+sd sync -M merge      # the same as sd pull -M merge, then publish
 sd sync -R upstream
 ```
 
-`sd pull` and `sd sync` are divergence reconcilers, not the integrate-style
-three-way merge. They fetch the upstream, fast-forward if you are merely
-behind, and when the branch has diverged they:
+Both commands fetch the upstream and fast-forward if you are only behind. When the
+branch has diverged, they replay the local commits (default) or merge. In both
+modes they:
 
-- union append-only files whose base content is a byte-prefix of both sides,
-- combine edits to disjoint paths,
-- **abort loudly and change nothing** on a true same-path conflict.
+- keep the lines of both sides in files with the `merge=union` attribute, such as
+  append-only logs,
+- combine edits to separate paths and separate lines.
 
-`sd sync` then publishes the reconciled default stream with a fast-forward-only
-compare-and-swap push, retrying against the remote if another writer won the
-race first. `sd pull` stops before publishing and reports any local commits for
+On a true conflict, the rebase **stops and changes nothing**. The merge opens a
+transaction for `sd resolve` and `sd continue`.
+
+`sd sync` then publishes with a push that never replaces the work of another
+writer. If another writer published first, it stops. Run `sd sync` again. `sd pull` stops before publishing and reports any local commits for
 `sd push` (or `sd sync`) to land. `sd push` uses a fast-forward push for an
 unrewritten stream and a protected `--force-with-lease` update when a published
 named stream was rewritten. It fails loudly when the upstream has advanced.

@@ -197,6 +197,7 @@ shared("-b", "<branch>", "(?i)\\bbranch\\b").
 shared("-r", "<rev>", "(?i)\\brevision\\b").
 shared("-r", "<rev|none>", "(?i)\\brevision\\b").
 shared("-R", "<remote>", "(?i)\\bremote\\b").
+shared("-M", "<mode>", "\\brebase or merge\\b").
 command_switch(File, Line, Item, Name) :-
     data_field(File, Line, Item, "name", NamePath, _),
     File = "src/schema_catalog.json",
@@ -231,6 +232,13 @@ violation(File, Line, 1, Name) :-
     command_switch(File, Line, Item, Name),
     shared(Name, _, _),
     not right_summary(File, Item).
+// The reverse direction: a switch that chooses between rebase and merge is always -M.
+violation(File, Line, 1, Name) :-
+    command_switch(File, Line, Item, Name),
+    Name != "-M",
+    data_field(File, _, Item, "summary", SummaryPath, _),
+    data_scalar(File, _, SummaryPath, Summary, _),
+    matches(Summary, "(?i)\\brebase or merge\\b|\\bmerge or rebase\\b").
 
 @law soda/single-letter-switches
 @severity error

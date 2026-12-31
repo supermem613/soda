@@ -646,6 +646,58 @@ fn p1_metadata_is_written_once_per_day_and_not_by_every_command() -> TestResult 
 }
 
 /// Capture must name the slow steps of the commands that change history and conflicts.
+/// The default pull replays the local commits, and only `-M merge` opens a merge transaction.
+#[test]
+fn p4_refused_rebase_pull_opens_no_transaction_but_a_merge_pull_does() -> TestResult {
+    let fixture = GoldenFixture::new(&[("shared.txt", "base\n")])?;
+    let bare = fixture.base.join("origin.git");
+    let source = fixture.root.to_str().ok_or("fixture path")?;
+    git2::build::RepoBuilder::new()
+        .bare(true)
+        .clone(source, &bare)?;
+    let repository = Repository::open(&fixture.root)?;
+    repository.remote("origin", bare.to_str().ok_or("remote path")?)?;
+    fixture.sd_json(&["init"])?;
+    fixture.sd_json(&["pull"])?;
+
+    // The remote gets a different version of the same line.
+    let remote = Repository::open_bare(&bare)?;
+    let parent = remote.head()?.peel_to_commit()?;
+    let mut tree = remote.treebuilder(Some(&parent.tree()?))?;
+    tree.insert("shared.txt", remote.blob(b"incoming\n")?, 0o100_644)?;
+    let tree = remote.find_tree(tree.write()?)?;
+    let author = parent.author();
+    remote.commit(
+        Some("HEAD"),
+        &author,
+        &author,
+        "incoming",
+        &tree,
+        &[&parent],
+    )?;
+    fixture.write("shared.txt", "local\n")?;
+    fixture.sd_json(&["submit", "-d", "local"])?;
+    let local = fixture.head_id()?;
+
+    let (code, refused, _) = fixture.sd_raw(&["pull"]);
+    assert_eq!(code, 1, "{refused}");
+    let refused: Value = serde_json::from_str(&refused)?;
+    assert_eq!(refused["detail"]["code"], "conflict", "{refused}");
+    assert_eq!(fixture.head_id()?, local);
+    assert_eq!(fixture.read("shared.txt")?, "local\n");
+    let (code, output, _) = fixture.sd_raw(&["abort"]);
+    assert_ne!(code, 0, "nothing may be open: {output}");
+
+    let merged = fixture.sd_json(&["pull", "-M", "merge"])?;
+    assert_eq!(merged[0]["status"], "conflicted", "{merged}");
+    let conflicts = fixture.sd_json(&["conflicts"])?;
+    assert!(conflicts.to_string().contains("shared.txt"), "{conflicts}");
+    fixture.sd_json(&["abort"])?;
+    assert_eq!(fixture.head_id()?, local);
+    assert_eq!(fixture.read("shared.txt")?, "local\n");
+    Ok(())
+}
+
 #[test]
 fn p2_p3_p4_performance_capture_names_undo_diff_and_merge_steps() -> TestResult {
     let fixture = GoldenFixture::new(&[("shared.txt", "base\n")])?;

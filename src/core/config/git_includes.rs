@@ -699,6 +699,7 @@ pub(super) fn default_value(key: ConfigKey) -> Option<&'static str> {
         ConfigKey::PackClient => Some("SODA-CLIENT"),
         ConfigKey::PushBlocked => Some("false"),
         ConfigKey::CommitBlocked => Some("false"),
+        ConfigKey::PullIntegrationMode => Some("rebase"),
         ConfigKey::SidequestEnabled => Some("true"),
         ConfigKey::SidequestSetup => Some("auto"),
         ConfigKey::SidequestIntegrationMode => Some("rebase"),
@@ -766,6 +767,13 @@ pub(super) fn validate_config_file(config: &ConfigFile, path: &Path) -> Result<(
                 .commit
                 .as_ref()
                 .and_then(|value| value.blocked.as_deref()),
+        ),
+        (
+            ConfigKey::PullIntegrationMode,
+            config
+                .pull
+                .as_ref()
+                .and_then(|value| value.integration_mode.as_deref()),
         ),
         (
             ConfigKey::SidequestEnabled,
@@ -901,7 +909,7 @@ pub(super) fn validate_config_file(config: &ConfigFile, path: &Path) -> Result<(
     ];
     for (key, value) in fields {
         if let Some(value) = value {
-            key.validate_sidequest_mode(value)
+            key.validate_mode(value)
                 .map_err(|message| ConfigError::InvalidField {
                     path: path.to_owned(),
                     key: key.as_str(),

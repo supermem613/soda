@@ -656,7 +656,10 @@ fn validate_side_ref(
     required_string(path, side, "ref")?;
     required_string(path, side, "name")?;
     let kind = required_string(path, side, "kind")?;
-    if !matches!(kind, "stream" | "remote-branch" | "branch" | "commit") {
+    if !matches!(
+        kind,
+        "stream" | "remote-branch" | "branch" | "commit" | "shelf"
+    ) {
         return Err(schema_error(
             path,
             format!("{field}.kind is not a supported SideRef kind"),

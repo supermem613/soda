@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -13,6 +13,9 @@ use crate::workspace_paths::WorkspacePaths;
 use uuid::Uuid;
 
 pub use crate::dpk::{DpkAction as ShelfAction, DpkFileType as ShelfFileType};
+
+/// The provenance key for the commit that was HEAD when the shelf was saved.
+pub(crate) const BASE_COMMIT: &str = "BaseCommit";
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -52,6 +55,8 @@ pub struct ShelfFileRecord {
     pub depot_path: String,
     pub changed: Option<Vec<u8>>,
     pub original: Option<Vec<u8>>,
+    /// The depot path that this added file was renamed from.
+    pub moved_from: Option<String>,
 }
 
 impl ShelfFileRecord {
@@ -68,7 +73,13 @@ impl ShelfFileRecord {
             depot_path: depot_path.into(),
             changed,
             original,
+            moved_from: None,
         }
+    }
+
+    pub fn with_moved_from(mut self, depot_path: impl Into<String>) -> Self {
+        self.moved_from = Some(depot_path.into());
+        self
     }
 }
 
@@ -81,6 +92,19 @@ pub struct ShelfArchive {
 impl ShelfArchive {
     pub fn new(metadata: ShelfMetadata, files: Vec<ShelfFileRecord>) -> Self {
         Self { metadata, files }
+    }
+
+    /// Lists one record for each opened file. A rename has two records, so that a reader without
+    /// rename support still sees a complete change. This leaves out the delete record of the pair.
+    pub fn opened_files(&self) -> impl Iterator<Item = &ShelfFileRecord> {
+        let sources = self
+            .files
+            .iter()
+            .filter_map(|file| file.moved_from.as_deref())
+            .collect::<HashSet<_>>();
+        self.files.iter().filter(move |file| {
+            file.action != DpkAction::Delete || !sources.contains(file.depot_path.as_str())
+        })
     }
 
     fn normalized(&self) -> Self {
@@ -216,7 +240,9 @@ pub fn encode_shelf_archive(archive: &ShelfArchive) -> Result<Vec<u8>, ShelfErro
             file.file_type.clone(),
             file.depot_path.clone(),
             base_rev,
-            file.depot_path.clone(),
+            file.moved_from
+                .clone()
+                .unwrap_or_else(|| file.depot_path.clone()),
             DpkPayloads::new(file.original.clone(), file.changed.clone(), None),
         ));
     }
@@ -236,6 +262,9 @@ pub fn encode_shelf_archive(archive: &ShelfArchive) -> Result<Vec<u8>, ShelfErro
 pub fn decode_shelf_archive(bytes: &[u8]) -> Result<ShelfArchive, ShelfError> {
     let _sample = crate::perf::sample("archive:read");
     let archive = decode_archive(bytes)?;
+    // WHY: Archives from other writers use the mapped path for a client path. Every `sd` that saves
+    // renames also records the base commit.
+    let has_renames = archive.manifest.provenance.contains_key(BASE_COMMIT);
     let mut files = Vec::with_capacity(archive.manifest.records.len());
     for record in archive.manifest.records {
         if record.diff.is_some() {
@@ -243,7 +272,11 @@ pub fn decode_shelf_archive(bytes: &[u8]) -> Result<ShelfArchive, ShelfError> {
                 depot_path: record.depot_path,
             });
         }
+        let moved = has_renames
+            && record.action == DpkAction::Add
+            && record.mapped_path != record.depot_path;
         files.push(ShelfFileRecord {
+            moved_from: moved.then_some(record.mapped_path),
             action: record.action,
             file_type: record.file_type,
             depot_path: record.depot_path,

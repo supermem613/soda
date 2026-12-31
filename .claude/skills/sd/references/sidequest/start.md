@@ -21,6 +21,7 @@ sd sidequest start <name>
 sd sidequest start <name> -O <owner-id>
 sd sidequest start <name> -l <root-dir>
 sd sidequest start <name> -e <target-stream>                 # PR-backed sidequest bound to target stream
+sd sidequest start <name> -M rebase|merge                    # override sidequest.integrationMode for this start
 sd sidequest start <name> -s auto|install|off                # override sidequest.setup for this start
 sd sidequest start <name> -w <path1> -w <path2>              # sparse checkout paths, one per -w (override sidequest.sparse)
 sd sidequest start <name> -p run.host=claude -p run.sessionRef=<id>
@@ -31,7 +32,8 @@ Start from the worktree and stream that should receive the work later. The
 sidequest records that origin, and local finish must run from that same origin
 worktree or from inside the sidequest itself.
 
-New local starts save `sidequest.integrationMode` (default `rebase`). Rebase
+New local starts save `sidequest.integrationMode` (default `rebase`).
+`-M <rebase|merge>` overrides it for one start and is not valid with `-e`. Rebase
 starts also save `sidequest.finishMode` (default `squash`). To keep each
 rebased commit by default, run `sd config set sidequest.finishMode preserve`
 before start. Later config changes do not change existing sidequests.

@@ -160,6 +160,7 @@ impl Fixture {
             touched_paths: result.touched_paths,
             created_at: TEST_TIMESTAMP.to_owned(),
             sidequest_name: None,
+            publish_remote: None,
             replay: None,
         };
         sidecar::write_json_atomic(&fixture.paths.merge_transaction_path("main"), &transaction)?;

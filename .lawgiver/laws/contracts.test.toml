@@ -242,10 +242,13 @@ code = """
   { "name": "-b", "type": "string", "value": "<rev>", "summary": "Branch tip." },
   { "name": "-r", "type": "string", "value": "<remote>", "summary": "Remote revision." },
   { "name": "-R", "type": "boolean", "summary": "Recursive." },
-  { "name": "-T", "type": "string", "value": "<bytes>", "summary": "Read a path threshold." }
+  { "name": "-T", "type": "string", "value": "<bytes>", "summary": "Read a path threshold." },
+  { "name": "-M", "type": "string", "value": "<count>", "summary": "Use rebase or merge." },
+  { "name": "-M", "type": "string", "value": "<mode>", "summary": "Setup mode." },
+  { "name": "-s", "type": "string", "value": "<mode>", "summary": "Use merge or rebase." }
 ] } } ] }
 """
-expect_lines = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+expect_lines = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
 
 [[case]]
 name = "allows shared switches with their one meaning and unshared letters"
@@ -269,6 +272,7 @@ code = """
   { "name": "-r", "type": "string", "value": "<rev>", "summary": "From this revision." },
   { "name": "-r", "type": "string", "value": "<rev|none>", "summary": "Base revision." },
   { "name": "-R", "type": "string", "value": "<remote>", "summary": "Remote to use." },
+  { "name": "-M", "type": "string", "value": "<mode>", "summary": "Use rebase or merge." },
   { "name": "-s", "type": "string", "value": "<mode>", "summary": "Anything." }
 ] } } ] }
 """

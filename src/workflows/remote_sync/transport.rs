@@ -655,6 +655,9 @@ pub(super) fn merge_carried_file(
     let bytes = result.content().to_vec();
     if result.is_automergeable() {
         Ok((Some(bytes), None))
+    } else if bytes.is_empty() {
+        // A binary file has no marker view, so the local bytes stay in the worktree.
+        Ok((None, Some(ours.to_vec())))
     } else {
         Ok((None, Some(bytes)))
     }
@@ -876,7 +879,11 @@ pub(super) fn push_core(
         }
         _ => inspect_publication(context, &target.remote, &target.branch, &endpoint)?,
     };
-    if options.expected_tip.is_some()
+    // INVARIANT: A push to a repository on a local or network path always goes through Git's own
+    // receive step with a lease. The local transport of libgit2 writes the branch without a
+    // comparison, so one of two pushes at the same time would remove the commit of the other.
+    if endpoint.id.is_some()
+        || options.expected_tip.is_some()
         || options.expected_source.is_some()
         || options.expected_binding.is_some()
         || options.expected_endpoint.is_some()
@@ -957,6 +964,7 @@ fn push_to(
                     }
                     .to_owned(),
                 ),
+                integration: None,
             });
         }
         run_pre_push_guard(context, &target, &endpoint.url, None, hook_journal)?;
@@ -991,6 +999,7 @@ fn push_to(
             commits,
             files_changed,
             action: Some("create".to_owned()),
+            integration: None,
         });
     };
 
@@ -1066,6 +1075,7 @@ fn push_to(
             commits: push_commits,
             files_changed: push_files_changed,
             action: Some(action.to_owned()),
+            integration: None,
         });
     }
     if action == "refuse" {
@@ -1128,6 +1138,7 @@ fn push_to(
             push_files_changed
         },
         action: Some(action.to_owned()),
+        integration: None,
     })
 }
 
@@ -1425,8 +1436,8 @@ pub(super) fn merge_remote(
     timestamp: &str,
     target: &StreamTarget,
     theirs: Oid,
-    ahead: usize,
-    behind: usize,
+    (ahead, behind): (usize, usize),
+    options: &PullOptions,
 ) -> Result<Outcome, RemoteSyncError> {
     crate::progress::phase("Merging remote changes");
     let base = context
@@ -1502,6 +1513,7 @@ pub(super) fn merge_remote(
             commits,
             files_changed,
             action: Some("merge".to_owned()),
+            integration: None,
         });
     }
 
@@ -1529,6 +1541,7 @@ pub(super) fn merge_remote(
             touched_paths: result.touched_paths.clone(),
             created_at: timestamp.to_owned(),
             sidequest_name: None,
+            publish_remote: options.sync.then(|| target.remote.clone()),
             replay: None,
         };
         let mut conflict_records = Vec::new();
@@ -1622,6 +1635,7 @@ pub(super) fn merge_remote(
             commits: Vec::new(),
             files_changed: 0,
             action: Some("merge".to_owned()),
+            integration: None,
         })
     })
 }
@@ -1900,6 +1914,10 @@ pub(super) fn parse_pull(args: &[String]) -> Result<PullOptions, RemoteSyncError
             "-n" => options.preview = true,
             "-f" => options.force = true,
             "-e" => options.fetch_only = true,
+            "-M" => {
+                index += 1;
+                options.mode = Some(parse_mode(args.get(index))?);
+            }
             value if value.starts_with('-') => return Err(unknown_option(value)),
             value => {
                 if options.branch.replace(value.to_owned()).is_some() {
@@ -1988,6 +2006,10 @@ pub(super) fn parse_sync(args: &[String]) -> Result<SyncOptions, RemoteSyncError
             }
             "-n" => options.preview = true,
             "-f" => options.force = true,
+            "-M" => {
+                index += 1;
+                options.mode = Some(parse_mode(args.get(index))?);
+            }
             value if value.starts_with('-') => return Err(unknown_option(value)),
             _ => {
                 return Err(RemoteSyncError::Invalid(
@@ -1998,6 +2020,12 @@ pub(super) fn parse_sync(args: &[String]) -> Result<SyncOptions, RemoteSyncError
         index += 1;
     }
     Ok(options)
+}
+
+fn parse_mode(value: Option<&String>) -> Result<IntegrationMode, RemoteSyncError> {
+    let value = value.ok_or_else(|| missing_value("-M"))?;
+    IntegrationMode::parse(value)
+        .map_err(|message| RemoteSyncError::Invalid(format!("-M {message}")))
 }
 
 pub(super) fn missing_value(flag: &str) -> RemoteSyncError {

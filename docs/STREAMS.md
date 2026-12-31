@@ -561,6 +561,48 @@ side effect of push.
   with `run 'sd pull <branch>' to adopt/integrate it first, then push`. soda never
   silently merges remote work into your stream on a push, and never prompts.
 
+### `sd pull` on the default stream
+
+If only one side has new commits, `sd pull` fast-forwards or reports `ahead`. If
+both sides have new commits, the default is to replay the local commits on the
+remote tip:
+
+```text
+before              sd pull / sd sync   -M merge
+o---r1  origin      o---r1---a'---b'    o---r1-------m
+ \                                       \         /
+  a---b  main                             a---b----
+```
+
+Repeated pulls thus add no merge commits. Each new commit keeps its message,
+author, committer, and dates. Use `sd pull -M merge` or `sd sync -M merge` for one
+merge, or `sd config set pull.integrationMode merge` to make merge the default for
+both commands.
+
+The new commits are complete before the branch, the index, or the worktree
+changes. If the replay cannot be exact, the pull changes nothing, exits with 1,
+and gives the reason in `detail.code`. It never changes to a merge on its own.
+
+| `detail.code` | Reason |
+| --- | --- |
+| `published-commit` | A remote branch or a recorded push has a local commit. |
+| `merge-commit` | The local commits include a merge, which can hold a manual resolution. |
+| `empty-commit`, `unsupported-commit` | A commit has no change, or has a signature that a new commit cannot keep. |
+| `conflict` | A commit conflicts with the remote changes. `step`, `commit`, and `paths` identify it. |
+| `already-applied` | The remote already has the change of a local commit. |
+| `dependent-stream` | A stream or sidequest started from a local commit. |
+| `open-files`, `ignored-files` | The new tip would replace open or ignored files. |
+| `operation-in-progress`, `unrelated-histories`, `commit-policy` | Another operation is not finished, there is no common commit, or `commit.blocked` is on. |
+
+If the local commits already include a merge from an earlier pull, use
+`-M merge` until those commits are pushed.
+
+`sd pull -n` fetches, then lists the commits in `replay` and gives the reason in
+`blocked`. A `rebased` result has `rewrittenCommits` (the old and new ID of each
+commit) and `recoveryRef`. That reference holds the previous tip until the next
+rebase pull, and `sd describe <recoveryRef>` shows it. A pull is not an undo step,
+so `sd undo` cannot reverse it.
+
 ### `sd pull` on a bound stream
 
 Once bound, the stream's upstream **is** its remote branch. `sd pull` reconciles
@@ -577,16 +619,22 @@ current named stream. Explicit `sd pull -f` backs up local commits and edits,
 then replaces the current stream with the exact bound remote tip. It accepts
 no branch override.
 
-`sd sync` on a bound default stream goes one step further than `sd pull`. When
-the stream and its bound remote branch have diverged with a **clean**
-(zero-conflict) union, `sd sync` merges the two histories, builds the two-parent
-merge commit, advances the workspace HEAD to it, and publishes the result to the
-remote in a single step. Nothing is left opened for a later `sd continue`, and the
-journal records the sync as `reconciled` with `published` true. Divergence that
-carries conflicts still records a pending merge for `sd conflicts`, `sd resolve`,
-and `sd continue`. `sd pull` never publishes, but a clean divergence still
-finalizes locally as a two-parent merge and leaves no transaction-owned files
-opened.
+`sd sync` is `sd pull` and then `sd push`. On the default stream it takes the same
+`-M <rebase|merge>`, reads the same `pull.integrationMode`, and refuses for the
+same reasons:
+
+- **Rebase (default).** The result has `pullStatus: "rebased"`, `rewrittenCommits`,
+  and `recoveryRef`, and the new commits are published. If the rebase cannot
+  continue, sync changes nothing and publishes nothing.
+- **Merge.** A clean merge is committed and published in one step. A merge with
+  conflicts stays open and publishes nothing. Resolve the conflicts and run
+  `sd continue`, which completes the merge and publishes it. Its result has
+  `published: true` and the push result in `push`. `sd submit` also completes the
+  merge, but does not publish it.
+
+If another writer publishes first, the remote keeps the other commit and sync
+reports that the pull is complete but the push failed. Run `sd sync` again.
+`sd pull` never publishes.
 
 ### `sd push` on a bound stream
 
@@ -767,6 +815,7 @@ Key rules:
 | `sd doctor` keeps a valid soda bind that differs from the attached branch | ✅ |
 | `sd push <branch>` binds + publishes a named stream (creates the remote branch) | ✅ |
 | `sd push` updates the bound branch (auto ff / `--force-with-lease`, refuses on remote-advance) | ✅ |
+| `sd pull` and `sd sync` on `default` replay unpublished local commits on the remote tip; `-M merge` or `pull.integrationMode` selects a merge | ✅ |
 | `sd pull <branch>` on a named stream adopts/integrates a remote branch; on `default` it refuses | ✅ |
 | `sd pull` stream/branch true-divergence union-merge (records a pending merge, finalize builds the 2-parent commit) | ✅ |
 | Bindings shown in `sd stream`, `sd status`, and the `sd history` smartlog | ✅ |

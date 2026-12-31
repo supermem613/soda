@@ -59,9 +59,9 @@ that already exist:
   age-based cleanup in `sd doctor fix`). **Concurrent agents cannot corrupt
   shared state.**
 - **Divergence-union reconcile + CAS publish** — `sd pull` / `sd sync` reconcile
-  a shared branch by append-only union and disjoint-path merge, and publish with
-  a **fast-forward-only compare-and-swap push** that retries when another writer
-  won the race. This is how multiple machines/agents converge one branch. See
+  a shared branch by a replay or a merge that combines disjoint edits and unions
+  `merge=union` files, and publish with a **compare-and-swap push**. If another
+  writer won the race, sync stops and loses nothing; run it again. This is how multiple machines/agents converge one branch. See
   [`AGENTIC.md`](./AGENTIC.md#reconcile-shared-append-only-state-without-merge-noise).
 - **Portable DPK packs** — every step is snapshottable to a `.dpk`, so a killed
   or handed-off agent's work survives outside any branch. See
@@ -312,7 +312,7 @@ sd sidequest finish feat-parser             # one local commit by default, then 
 # ...repeat for feat-cli, feat-errors...
 
 # Integrator publishes the converged base once.
-sd sync                                      # pull-union + CAS fast-forward push
+sd sync                                      # pull + CAS fast-forward push
 ```
 
 New local sidequests rebase on refresh and squash on finish. To keep a worker's

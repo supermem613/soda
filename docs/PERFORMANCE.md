@@ -33,7 +33,7 @@ Each entry in `events` has a `name` and a `value`. Events give the size of the w
 
 | Prefix | Work |
 | --- | --- |
-| `runtime:` | Argument parsing, staged-index check, command body, and output |
+| `runtime:` | Argument parsing, workspace format check, staged-index check, command body, and output |
 | `context:` | Workspace load and recovery before the command body |
 | `git:` | Repository open, status, diff, history, checkout, index, commit, fetch, and push |
 | `status:`, `moves:`, `diff:`, `checkout:`, `reconcile:` | Shared steps that many commands use: file scan, move detection, file comparison, file writes, and opened-file updates |

@@ -662,13 +662,13 @@ pub(super) fn take_test_fail_index_publish() -> bool {
 }
 
 #[cfg(test)]
-pub(super) struct TestFailRefCommitGuard {
+pub(crate) struct TestFailRefCommitGuard {
     previous: bool,
 }
 
 #[cfg(test)]
 impl TestFailRefCommitGuard {
-    pub(super) fn arm() -> Self {
+    pub(crate) fn arm() -> Self {
         let previous = TEST_FAIL_REF_COMMIT.with(|flag| flag.replace(true));
         Self { previous }
     }
