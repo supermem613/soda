@@ -37,6 +37,13 @@ Declarative repository contracts, single-owner write boundaries, golden-registry
 - `check-tests` / `check-policy`: `no-direct-test-sleep`, `no-unowned-test-network`, `no-recorder-busy-poll`, `no-flake-masking` (`catch_unwind` assertion retry loops), `no-colliding-test-temp-dir`, `no-tight-wall-clock-test-budget`, `cross-platform-dead-code`.
 - `check-structure`: `tangle`, `field-leak`. No rule limits file length, directory size, or item count: those limits split code for the rule and not for the reader.
 
+### Changing a protected file
+
+`cargo xtask check-golden-paths --protect-guards` fails when a change edits a file in `guard_paths` of `golden_paths.json`.
+The check cannot record an approval, so a reviewed change fails it too. Get explicit approval from the owner before you push.
+The CI run for that push fails at this check and skips the later steps, which include the tests. Run `cargo xtask ci` locally first.
+The check compares only the files in one push. The next push that edits no protected file runs all steps.
+
 ## Current policy
 
 - `unsafe_code` is forbidden in product and test code.
