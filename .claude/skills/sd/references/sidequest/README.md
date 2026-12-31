@@ -40,8 +40,8 @@ on Windows), and optional PR-target bindings.
   `refresh` → `finish`. Published sidequests use `close` or `abandon` instead
   of local `finish`.
 - **Ordinary `sd sync` on a bound sidequest**: pulls and pushes only its bound
-  source branch. If it conflicts, `sd continue` finalizes and publishes that
-  branch; do not run `sd sync` again. Target pull (`sd pull <recorded-target>`)
+  source branch. If it conflicts, `sd continue` finalizes the merge
+  without publishing it; check it, then run `sd push`. Target pull (`sd pull <recorded-target>`)
   remains explicit and separate.
 - **Explicit push target**: `sd push <branch> -t <target>` records explicit PR
   target provenance (repository-default target is the fallback when omitted).

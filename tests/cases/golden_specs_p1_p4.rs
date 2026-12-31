@@ -4020,6 +4020,51 @@ fn p2_undo_of_a_submit_refuses_published_commits() -> TestResult {
     Ok(())
 }
 
+/// A finished stream merge stays local until a command asks for a push. Before, `submit -p` ended
+/// the merge and ignored `-p` without a message.
+#[test]
+fn p4_a_finished_stream_merge_is_published_only_by_a_push_request() -> TestResult {
+    for (finish, publishes) in [
+        (&["continue"][..], false),
+        (&["merge", "continue"][..], false),
+        (&["submit", "-d", "done"][..], false),
+        (&["submit", "-p", "-d", "done"][..], true),
+    ] {
+        let fixture = GoldenFixture::new(&[("a.txt", "0\n")])?;
+        let origin = fixture.root.with_extension("origin.git");
+        let remote = Repository::init_bare(&origin)?;
+        Repository::open(&fixture.root)?.remote("origin", origin.to_str().ok_or("origin path")?)?;
+        fixture.sd_json(&["init"])?;
+        fixture.sd_json(&["push"])?;
+        fixture.sd_json(&["stream", "create", "feature"])?;
+        fixture.sd_json(&["stream", "create", "topic"])?;
+        fixture.sd_json(&["stream", "switch", "topic"])?;
+        fixture.write("a.txt", "topic\n")?;
+        fixture.sd_json(&["submit", "-d", "topic"])?;
+        fixture.sd_json(&["stream", "switch", "feature"])?;
+        fixture.write("a.txt", "feature\n")?;
+        fixture.sd_json(&["submit", "-d", "feature"])?;
+        fixture.sd_json(&["push", "feature"])?;
+        let published = fixture.head_id()?;
+        let (_, stopped, _) = fixture.sd_raw(&["merge", "topic"]);
+        assert!(stopped.contains("conflict"), "{stopped}");
+        fixture.write("a.txt", "both\n")?;
+        fixture.sd_json(&["resolve", "a.txt"])?;
+
+        let done = fixture.sd_json(finish)?;
+        let head = fixture.head_id()?;
+        let repository = Repository::open(&fixture.root)?;
+        let commit = repository.head()?.peel_to_commit()?;
+        assert_eq!(commit.parent_count(), 2, "{done}");
+        let expected = if publishes { head } else { published };
+        let tip = remote.refname_to_id("refs/heads/feature")?;
+        assert_eq!(tip.to_string(), expected, "{done}");
+        drop(remote);
+        fs::remove_dir_all(&origin)?;
+    }
+    Ok(())
+}
+
 /// A repository that is empty at init has no first commit to record.
 #[test]
 fn p1_doctor_accepts_the_first_submit_of_an_empty_repository() -> TestResult {

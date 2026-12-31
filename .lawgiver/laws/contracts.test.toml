@@ -360,3 +360,40 @@ fn arguments() -> [&'static str; 3] {
 }
 """
 expect = "pass"
+
+[[case]]
+name = "rejects a push from a merge"
+law = "soda/push-only-on-request"
+file = "src/ops/merge.rs"
+code = """
+fn finish(context: &Context, repository: &Repository) {
+    crate::workflows::remote_sync::run_push_with_context(context, "now", &[], None);
+    crate::remote_sync::run_with_hook_journal("push", &[], root, journal);
+    crate::remote_sync::run("sync", &[], root);
+    repository.push_remote_at("origin", &[], target, None);
+}
+"""
+expect_lines = [2, 3, 4, 5]
+
+[[case]]
+name = "allows the push that submit -p asks for"
+law = "soda/push-only-on-request"
+file = "src/cli/submit.rs"
+code = """
+fn push_receipt(context: &Context) {
+    crate::workflows::remote_sync::run_push_with_context(context, "now", &[], None);
+}
+"""
+expect = "pass"
+
+[[case]]
+name = "allows the command that the user typed, and a pull"
+law = "soda/push-only-on-request"
+file = "src/cli/dispatch.rs"
+code = """
+fn dispatch(command: &str) {
+    crate::remote_sync::run_with_hook_journal(command, &[], root, journal);
+    crate::remote_sync::run("pull", &[], root);
+}
+"""
+expect = "pass"

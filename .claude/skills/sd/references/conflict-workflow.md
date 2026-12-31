@@ -33,7 +33,7 @@ conflict changes nothing. Use `-M merge` with the same command to resolve it her
 | Operation | Conflict worktree | On `sd continue` | On `sd abort` |
 | --- | --- | --- | --- |
 | `sd pull -M merge` / named-stream `sd pull` / `sd pull <target>` | Current worktree | Commits merge on current stream | Restores pre-pull state |
-| `sd sync -M merge` / named-stream `sd sync` | Current worktree | Commits merge **and** publishes bound source branch (do not re-run `sd sync`) | Restores pre-sync state |
+| `sd sync -M merge` / named-stream `sd sync` | Current worktree | Commits merge; does **not** publish (`published: false`). Check the result, then run the command in `next` (`sd push`) | Restores pre-sync state |
 | `sd merge <stream>` | Current worktree | Commits two-parent merge (`sd merge continue` is an alias) | Restores pre-merge state (`sd merge abort` is an alias) |
 | `sd sidequest refresh <name>` (rebase) | Sidequest worktree | Replays the remaining commits. Repeat the resolve loop if another commit conflicts. | Restores the original child before the new tip is published; origin untouched |
 | `sd sidequest refresh <name>` (merge) | Sidequest worktree | Updates sidequest base; sidequest stays active for `sd sidequest finish` | Restores pre-refresh sidequest; origin untouched |
@@ -46,6 +46,9 @@ Use `sd conflicts -l` to check the sides before choosing a role. For a
 replayed), `-i` takes the child commit being replayed, and `-r base` takes
 that commit's parent. For a merge refresh, `-u` keeps the child and `-i`
 takes the origin.
+
+For pending edits that a pull keeps, `-u` takes your edit and `-i` takes the
+pulled commit.
 
 For merges and shelf restores:
 

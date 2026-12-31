@@ -1464,12 +1464,12 @@ fn execute_named(name: &str) {
                 "carried conflict must use the reference's two-way marker layout: {conflict:?}"
             );
             assert!(lines[0].starts_with("<<<<<<< "));
-            assert_eq!(normalized_marker_label(lines[0], "<<<<<<< "), "ours");
+            assert_eq!(normalized_marker_label(lines[0], "<<<<<<< "), "current");
             assert_eq!(lines[1], "PENDING");
             assert_eq!(lines[2], "=======");
             assert_eq!(lines[3], "BASE-CHANGED");
             assert!(lines[4].starts_with(">>>>>>> "));
-            assert_eq!(normalized_marker_label(lines[4], ">>>>>>> "), "theirs");
+            assert_eq!(normalized_marker_label(lines[4], ">>>>>>> "), "incoming");
         }
         "conflicts-chunks" => {
             let repo = GoldenRepo::new(

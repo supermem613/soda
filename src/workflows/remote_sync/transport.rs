@@ -286,6 +286,7 @@ pub(super) fn rebase_unbound_stream(
     let new_head = context.repository.head_commit().map_err(git_error)?;
     let conflict_count = match reapply_carried_worktree(
         context,
+        old_head,
         &carried,
         timestamp,
         &conflict_path,
@@ -553,40 +554,54 @@ pub(super) fn clean_carried_file(
 
 pub(super) fn reapply_carried_worktree(
     context: &WorkspaceContext,
+    old_head: Oid,
     carried: &[CarriedWorktreeFile],
     timestamp: &str,
     conflict_path: &Path,
     extra: &std::collections::BTreeMap<String, Value>,
 ) -> Result<usize, RemoteSyncError> {
+    // The pending edit is the user's own work, so it is the current side, as in a pull of commits.
+    let side = |name: &str, current: bool, commit: Oid| conflicts::SideRef {
+        r#ref: name.to_owned(),
+        name: name.to_owned(),
+        kind: "commit".to_owned(),
+        location: "local".to_owned(),
+        current,
+        commit: commit.to_string(),
+        extra: std::collections::BTreeMap::new(),
+    };
+    let new_head = context.repository.head_commit().map_err(git_error)?;
+    let head_side = side(&new_head.to_string(), false, new_head);
+    let pending_side = side("pending", true, old_head);
     let mut results = Vec::with_capacity(carried.len());
     let mut conflict_records = Vec::new();
     for file in carried {
-        let theirs = context
+        let head_bytes = context
             .repository
             .read_head_worktree_form(&file.path)
             .map_err(git_error)?;
-        let theirs_mode = context
+        let head_mode = context
             .repository
             .read_head_file_mode(&file.path)
             .map_err(git_error)?;
-        let (bytes, marker_bytes) = merge_carried_file(file, theirs.as_deref())?;
+        let (bytes, marker_bytes) = merge_carried_file(file, head_bytes.as_deref())?;
         let mode = file_mode_number(if file.ours.is_some() {
             file.ours_mode
         } else {
-            theirs_mode
+            head_mode
         });
         let conflict = marker_bytes.as_deref().map(|markers| {
             let record = conflicts::CarriedConflict {
                 path: file.path.clone(),
-                current_ref: None,
-                other_ref: None,
+                current_ref: Some(pending_side.clone()),
+                other_ref: Some(head_side.clone()),
                 cls: file.cls.clone(),
                 base: encode_optional_base64(file.base.as_deref()),
                 ours: encode_optional_base64(file.ours.as_deref()),
-                theirs: encode_optional_base64(theirs.as_deref()),
+                theirs: encode_optional_base64(head_bytes.as_deref()),
                 base_mode: file_mode_name(file.base_mode),
                 ours_mode: file_mode_name(file.ours_mode),
-                theirs_mode: file_mode_name(theirs_mode),
+                theirs_mode: file_mode_name(head_mode),
                 materialized: Some(conflicts::encode_base64(markers)),
                 view_flushed: Some(false),
                 created_at: timestamp.to_owned(),
@@ -594,7 +609,7 @@ pub(super) fn reapply_carried_worktree(
                 triple_hash: Some(conflicts::conflict_chunk_id(
                     file.base.as_deref(),
                     file.ours.as_deref(),
-                    theirs.as_deref(),
+                    head_bytes.as_deref(),
                 )),
                 decisions: None,
                 extra: std::collections::BTreeMap::new(),
@@ -632,32 +647,32 @@ pub(super) type CarriedMergeBytes = (Option<Vec<u8>>, Option<Vec<u8>>);
 
 pub(super) fn merge_carried_file(
     file: &CarriedWorktreeFile,
-    theirs: Option<&[u8]>,
+    head: Option<&[u8]>,
 ) -> Result<CarriedMergeBytes, RemoteSyncError> {
-    if file.ours.as_deref() == theirs {
+    if file.ours.as_deref() == head {
         return Ok((file.ours.clone(), None));
     }
-    if file.base.as_deref() == theirs {
+    if file.base.as_deref() == head {
         return Ok((file.ours.clone(), None));
     }
     let base = file.base.as_deref().unwrap_or_default();
-    let ours = file.ours.as_deref().unwrap_or_default();
-    let theirs = theirs.unwrap_or_default();
+    let pending = file.ours.as_deref().unwrap_or_default();
+    let head = head.unwrap_or_default();
     let mut ancestor = MergeFileInput::new();
     ancestor.content(base).path(Path::new("base"));
-    let mut ours_input = MergeFileInput::new();
-    ours_input.content(ours).path(Path::new("ours"));
-    let mut theirs_input = MergeFileInput::new();
-    theirs_input.content(theirs).path(Path::new("theirs"));
+    let mut head_input = MergeFileInput::new();
+    head_input.content(head).path(Path::new("incoming"));
+    let mut pending_input = MergeFileInput::new();
+    pending_input.content(pending).path(Path::new("current"));
     let mut options = git2::MergeFileOptions::new();
-    let result = git2::merge_file(&ancestor, &ours_input, &theirs_input, Some(&mut options))
+    let result = git2::merge_file(&ancestor, &pending_input, &head_input, Some(&mut options))
         .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
     let bytes = result.content().to_vec();
     if result.is_automergeable() {
         Ok((Some(bytes), None))
     } else if bytes.is_empty() {
         // A binary file has no marker view, so the local bytes stay in the worktree.
-        Ok((None, Some(ours.to_vec())))
+        Ok((None, Some(pending.to_vec())))
     } else {
         Ok((None, Some(bytes)))
     }

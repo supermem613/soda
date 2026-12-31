@@ -78,7 +78,8 @@ pub struct MergeTransaction {
         skip_serializing_if = "Option::is_none"
     )]
     pub sidequest_name: Option<String>,
-    /// The remote to push to when the merge is complete. Only `sd sync` sets it.
+    /// The remote that still needs a push when the merge is complete. Only `sd sync` sets it, and
+    /// no command pushes because of it.
     #[serde(
         rename = "publishRemote",
         default,

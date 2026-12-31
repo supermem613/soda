@@ -252,8 +252,8 @@ published sidequests cannot finish locally. Use `sd sidequest close <name>` afte
 review or `sd sidequest abandon <name>` to discard it. An explicit recorded-target
 pull may report `target-contained` as an allowed fast-forward; its following
 argumentless `sd push` may make the review empty. If a bound `sd sync` conflicts,
-resolve it and run `sd continue`; that finalizes and publishes the bound review
-branch, so do not run `sd sync` again.
+resolve it and run `sd continue`; that finalizes the merge but does not publish it.
+Check the result, then run `sd push`.
 
 ## Resolve conflicts
 

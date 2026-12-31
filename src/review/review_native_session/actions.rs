@@ -61,24 +61,33 @@ impl NativeReviewSession {
         } else {
             crate::merge::run_abort_guarded(&options.repo_root, &expected_id)
         };
-        if let Err(error) = result {
-            return match error {
-                crate::merge::MergeError::Invalid(message) => {
-                    NativeActionResult::Refused(format!("soda: {message}"))
+        let value = match result {
+            Ok(value) => value,
+            Err(error) => {
+                return match error {
+                    crate::merge::MergeError::Invalid(message) => {
+                        NativeActionResult::Refused(format!("soda: {message}"))
+                    }
+                    crate::merge::MergeError::Failed(message)
+                        if message.contains("no merge in progress")
+                            || message.contains("unresolved conflicts remain")
+                            || message.contains("unresolved index stages remain")
+                            || message.contains("conflict markers remain") =>
+                    {
+                        NativeActionResult::Refused(format!("soda: {message}"))
+                    }
+                    crate::merge::MergeError::Failed(message) => {
+                        NativeActionResult::Failed(message)
+                    }
                 }
-                crate::merge::MergeError::Failed(message)
-                    if message.contains("no merge in progress")
-                        || message.contains("unresolved conflicts remain")
-                        || message.contains("unresolved index stages remain")
-                        || message.contains("conflict markers remain") =>
-                {
-                    NativeActionResult::Refused(format!("soda: {message}"))
-                }
-                crate::merge::MergeError::Failed(message) => NativeActionResult::Failed(message),
-            };
-        }
+            }
+        };
         let message = if is_continue {
-            format!("Continued merge transaction for {}.", live_tx.target_ref)
+            let mut message = format!("Continued merge transaction for {}.", live_tx.target_ref);
+            if let Some(next) = value[0]["next"].as_str() {
+                message.push_str(&format!(" The result is not published. Run '{next}'."));
+            }
+            message
         } else {
             format!("Aborted merge transaction for {}.", live_tx.target_ref)
         };

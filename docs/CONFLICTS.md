@@ -68,13 +68,32 @@ The command/state matrix is:
 | Operation | Origin | Current side | Incoming side | Finalizer | Continue result | Abort result | Blocked while active |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `sd pull -M merge` on the default branch | `"pull"` | Local branch tip | Remote branch tip | `"pull"` | Finalizes the recorded pull merge and advances only declared targetRefs | Restores restoreData for refs, index, worktree, conflict records, and state | Second pull, sync, merge, sidequest finish, submit |
-| `sd sync -M merge` pull step on the default branch | `"sync-step"` | Local branch tip | Remote branch tip | `"sync-step"` | Finalizes the merge, then publishes it to the remote of the sync | Restores restoreData without publishing | Pull, second sync, merge, sidequest finish, submit |
+| `sd sync -M merge` pull step on the default branch | `"sync-step"` | Local branch tip | Remote branch tip | `"sync-step"` | Finalizes the merge without publishing it, and reports `published: false` and `next` | Restores restoreData without publishing | Pull, second sync, merge, sidequest finish, submit |
 | `sd merge <stream>` | `"stream-merge"` | Current stream | Source stream | `"stream-merge"` | Finalizes the two-parent stream merge | Restores current stream worktree and clears transaction state | Pull, sync, second merge, sidequest finish, submit |
 | `sd pull` on a bound stream | `"branch-divergence"` | Current stream | Bound remote branch | `"branch-divergence"` | Finalizes the divergence merge and preserves stream binding ownership | Restores the stream worktree without changing the remote binding lease | Pull, sync, merge, sidequest finish, submit |
 | `sd sidequest refresh <name>` (rebase) | `"sidequest-rebase"` | Replay tip | Child commit being replayed | `"sidequest-refresh"` | Resumes replay; another commit can conflict | Restores the original child before the new tip is published | Pull, sync, merge, finish, submit |
 | `sd sidequest refresh <name>` (merge) | `"sidequest-refresh"` | Sidequest stream | Origin line | `"sidequest-refresh"` | Updates the sidequest base and leaves the sidequest active | Restores the sidequest worktree and leaves origin untouched | Pull, sync, merge, finish, submit |
 | `sd sidequest finish <name>` (merge) | `"sidequest-finish"` | Origin line | Sidequest stream | `"sidequest-finish"` | Finalizes the finish merge and prunes only the leased sidequest | Restores origin and reactivates only that sidequest | Pull, sync, merge, refresh, submit |
-| Pending-work carry during rebase or refresh | `"carry"` | Rebasing or refreshed worktree | Pending edits being carried | `"carry"` | Keeps carried conflicts in the same resolve loop until resolved, then resumes the originating finalizer | Restores restoreData and does not drop pending edits silently | Pull, sync, merge, sidequest finish, submit |
+| Pending edits that a pull keeps | `"stream-rebase"` | Pending edits | Pulled commit | None | Not needed. The pull is complete, and each resolved file stays a pending edit | Not available | Submit |
+| Pending-work carry during rebase or refresh | `"carry"` | Rebased or refreshed worktree | Pending edits being carried | `"carry"` | Keeps carried conflicts in the same resolve loop until resolved, then resumes the originating finalizer | Restores restoreData and does not drop pending edits silently | Pull, sync, merge, sidequest finish, submit |
+
+### Publication after a conflict
+
+Only a command that asks for a push publishes: `sd push`, `sd sync` without a
+conflict, `sd submit -p`, and `sd repair -p`. To finish a merge is never a push,
+because nobody has checked the resolved result yet. The command that started the
+merge does not change this.
+
+| Finish the merge with | Publishes |
+| --- | --- |
+| `sd continue` or `sd merge continue` | No |
+| `sd submit` | No |
+| Continue in the viewer | No |
+| `sd submit -p` | Yes |
+
+After a conflicted `sd sync`, the first three report that the result is not
+published and name the next command, which is normally `sd push`. The law
+`soda/push-only-on-request` keeps push calls out of all other code.
 
 ### PR-target branch-divergence transactions
 
@@ -101,8 +120,8 @@ When the target pull is clean, `sd pull` finalizes the local two-parent merge
 itself and leaves no pending transaction or opened merge files. For a conflicted
 target pull, `sd continue` finalizes the recorded branch-divergence transaction
 before that following push. For a conflicted ordinary bound
-`sd sync`, resolve every conflict and run `sd continue`; it finalizes and
-publishes the bound review branch, so do not run `sd sync` again.
+`sd sync`, resolve every conflict and run `sd continue`; it finalizes the merge
+without publishing it. Check the result, then run `sd push`.
 
 Use the executable command `sd push <branch> -t <target>` when explicit
 target metadata is needed. Supplying `-t` records explicit target

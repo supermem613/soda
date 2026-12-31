@@ -60,9 +60,6 @@ fn guarded_merge_context(requested_root: &Path) -> Result<(WorkspaceContext, Str
     Ok((context, timestamp))
 }
 
-/// Tells the caller of `continue` that `sd sync` started the merge and still has to push it.
-pub(crate) const PUBLISH_REMOTE: &str = "publishRemote";
-
 pub fn run(args: &[String], requested_root: &Path) -> Result<Value, MergeError> {
     run_with_repository(args, requested_root, None)
 }
@@ -100,16 +97,7 @@ pub(crate) fn run_with_repository(
         } => run_locked(&context, || {
             ancestry_locked(&context, &source, preview, reason.as_deref(), &timestamp)
         }),
-        MergeMode::Continue => {
-            let paths = WorkspacePaths::new(context.store.workspace_root());
-            let remote = read_transaction(&paths.merge_transaction_path(&context.worktree))?
-                .and_then(|transaction| transaction.publish_remote);
-            let mut value = run_locked(&context, || continue_merge_locked(&context, None))?;
-            if let Some(remote) = remote {
-                value[0][PUBLISH_REMOTE] = json!(remote);
-            }
-            Ok(value)
-        }
+        MergeMode::Continue => run_locked(&context, || finish_merge_locked(&context, None)),
         MergeMode::Abort => run_locked(&context, || abort_merge_locked(&context, None)),
     }
 }
@@ -120,7 +108,7 @@ pub fn run_continue_guarded(
 ) -> Result<Value, MergeError> {
     let (context, _) = guarded_merge_context(requested_root)?;
     run_locked(&context, || {
-        continue_merge_locked(&context, Some(expected_transaction_id))
+        finish_merge_locked(&context, Some(expected_transaction_id))
     })
 }
 
@@ -457,7 +445,7 @@ pub fn assert_no_active_merge(context: &WorkspaceContext) -> Result<(), MergeErr
 }
 
 pub fn continue_from_submit(context: &WorkspaceContext) -> Result<Value, MergeError> {
-    run_locked(context, || continue_merge_locked(context, None))
+    run_locked(context, || finish_merge_locked(context, None))
 }
 
 pub struct SidequestRefreshInput<'a> {
@@ -895,6 +883,38 @@ fn start_locked(
                 .map(|conflict| &conflict.path),
         ))
     }
+}
+
+/// Completes the merge and never pushes. Only a command that asks for a push publishes, because
+/// nobody has checked the result of a conflict yet. A merge that `sd sync` started names the push
+/// that is still missing.
+fn finish_merge_locked(
+    context: &WorkspaceContext,
+    expected_transaction_id: Option<&str>,
+) -> Result<Value, MergeError> {
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    // Read this first, so that no error can follow a merge that is already complete.
+    let next = read_transaction(&paths.merge_transaction_path(&context.worktree))?
+        .and_then(|transaction| transaction.publish_remote)
+        .map(|remote| push_command(context, &remote))
+        .transpose()?;
+    let mut value = continue_merge_locked(context, expected_transaction_id)?;
+    if let Some(next) = next {
+        value[0]["published"] = json!(false);
+        value[0]["next"] = json!(next);
+    }
+    Ok(value)
+}
+
+/// Names the remote only if a plain `sd push` goes to a different one.
+fn push_command(context: &WorkspaceContext, remote: &str) -> Result<String, MergeError> {
+    let binding = stream::read_binding(context, &timestamp_now()?, false)
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    Ok(if binding.remote.as_deref().unwrap_or("origin") == remote {
+        "sd push".to_owned()
+    } else {
+        format!("sd push -R {remote}")
+    })
 }
 
 fn continue_merge_locked(

@@ -184,8 +184,8 @@ refuses a published sidequest, so it cannot finish locally. The coordinator's
 terminal choices are `sd sidequest close <name>` or `sd sidequest abandon <name>`.
 `target-contained` is an allowed fast-forward result whose following argumentless
 `sd push` may empty the review. If a bound `sd sync` conflicts, resolve it and run
-`sd continue`; that finalizes and publishes the bound review branch, so do not run
-`sd sync` again.
+`sd continue`; that finalizes the merge but does not publish it. Check the result,
+then run `sd push`.
 
 ---
 

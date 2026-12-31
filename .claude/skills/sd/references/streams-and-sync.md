@@ -230,8 +230,8 @@ sd sync -k              # skip lifecycle hooks for this run
   the bound source branch—never the PR integration target).
 - An unbound named stream refuses until bound with `sd push <branch>`.
 - If `sd sync` returns `status: "conflicted"` (merge mode), resolve with
-  `sd resolve` and run `sd continue`. It completes the merge and publishes it
-  (`published: true`), so do not run `sd sync` a second time.
+  `sd resolve` and run `sd continue`. It completes the merge but never
+  publishes it (`published: false`). Check the result, then run `sd push`.
 - If the error says that the push failed because the remote moved, nothing is
   lost. Run `sd sync` again.
 

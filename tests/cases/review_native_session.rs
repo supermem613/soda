@@ -2485,6 +2485,31 @@ fn merge_transaction_controls_guard_continue_and_abort_through_core_merge() {
         "ours\ntheirs\n"
     );
 
+    // A merge that `sd sync` started must say in the viewer that nothing was pushed.
+    assert!(
+        matches!(&continued, NativeActionResult::Applied(msg) if !msg.contains("published")),
+        "{continued:?}"
+    );
+    let (_synced, synced_root) = setup_conflict_repo();
+    let resolved = soda_rs::render_at(&synced_root, ["resolve", "shared.txt", "-u"]);
+    assert_eq!(resolved.exit_code, 0, "{}", resolved.stdout);
+    let transaction_path = soda_rs::workspace_paths::WorkspacePaths::from_repo_root(&synced_root)
+        .merge_transaction_path("main");
+    let mut transaction: serde_json::Value =
+        serde_json::from_slice(&fs::read(&transaction_path).expect("read transaction"))
+            .expect("parse transaction");
+    transaction["publishRemote"] = json!("origin");
+    fs::write(&transaction_path, transaction.to_string()).expect("mark the merge as a sync");
+    let mut synced = NativeReviewSession::open_live(&synced_root, &[]).expect("live sync merge");
+    let transaction_id = synced.merge_transaction().expect("sync transaction").id;
+    let finished =
+        synced.apply_merge_transaction_action(NativeFileAction::ContinueMerge { transaction_id });
+    assert!(
+        matches!(&finished, NativeActionResult::Applied(msg)
+            if msg.ends_with("The result is not published. Run 'sd push'.")),
+        "{finished:?}"
+    );
+
     // 2. Guarded Abort in an isolated conflict repo restores pre-merge file content.
     let (_fixture2, repo_root2) = setup_conflict_repo();
     let mut session2 = NativeReviewSession::open_live(&repo_root2, &[]).expect("live conflict 2");

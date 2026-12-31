@@ -1195,36 +1195,91 @@ mod p5 {
         Ok(())
     }
 
-    /// `sd sync` promises to publish, so `sd continue` must do the push that the conflict stopped.
+    /// Publication law: only a command that asks for a push publishes. The command that started the
+    /// merge does not matter, and a finished sync says that its result is still local.
     #[test]
-    fn p5_continue_publishes_a_conflicted_sync_but_not_a_pull() -> TestResult {
-        for (command, follow) in [
-            ("sync", &["continue"][..]),
-            ("sync", &["merge", "continue"][..]),
-            ("pull", &["continue"][..]),
-        ] {
-            let fixture = OracleFixture::new("p5-sync-continue")?;
-            run_ok(&fixture, &["pull"])?;
-            submit_file(&fixture, "shared.txt", "local\n")?;
-            publish_remote_file(&fixture, "shared.txt")?;
-            let incoming = remote_main(&fixture)?;
-            let stopped = run_ok(&fixture, &[command, "-M", "merge"])?;
-            assert_eq!(stopped["data"][0]["status"], "conflicted", "{stopped}");
-            assert_eq!(remote_main(&fixture)?, incoming);
-            fs::write(fixture.root.join("shared.txt"), "both\n")?;
-            run_ok(&fixture, &["resolve", "shared.txt"])?;
-            let done = run_ok(&fixture, follow)?;
-            let repository = Repository::open(&fixture.root)?;
-            let head = repository.head()?.peel_to_commit()?;
-            assert_eq!(head.parent_count(), 2, "{done}");
-            assert!(done["data"][0]["publishRemote"].is_null(), "{done}");
-            if command == "sync" {
-                assert_eq!(done["data"][0]["published"], true, "{done}");
-                assert_eq!(remote_main(&fixture)?, head.id(), "{done}");
-            } else {
-                assert!(done["data"][0]["published"].is_null(), "{done}");
-                assert_eq!(remote_main(&fixture)?, incoming, "{done}");
+    fn p5_only_a_command_that_asks_for_a_push_publishes_a_finished_merge() -> TestResult {
+        for started in ["sync", "pull"] {
+            for (finish, publishes) in [
+                (&["continue"][..], false),
+                (&["merge", "continue"][..], false),
+                (&["submit", "-d", "done"][..], false),
+                (&["submit", "-p", "-d", "done"][..], true),
+            ] {
+                let label = format!("{started}, then {finish:?}");
+                let fixture = OracleFixture::new("p5-publication")?;
+                run_ok(&fixture, &["pull"])?;
+                submit_file(&fixture, "shared.txt", "local\n")?;
+                publish_remote_file(&fixture, "shared.txt")?;
+                let incoming = remote_main(&fixture)?;
+                let stopped = run_ok(&fixture, &[started, "-M", "merge"])?;
+                assert_eq!(stopped["data"][0]["status"], "conflicted", "{stopped}");
+                assert_eq!(remote_main(&fixture)?, incoming, "{label}");
+                fs::write(fixture.root.join("shared.txt"), "both\n")?;
+                run_ok(&fixture, &["resolve", "shared.txt"])?;
+
+                let done = run_ok(&fixture, finish)?;
+                let repository = Repository::open(&fixture.root)?;
+                let head = repository.head()?.peel_to_commit()?;
+                assert_eq!(head.parent_count(), 2, "{label}: {done}");
+                let result = &done["data"][0];
+                assert!(result["publishRemote"].is_null(), "{label}: {done}");
+                if publishes {
+                    assert_eq!(remote_main(&fixture)?, head.id(), "{label}: {done}");
+                    assert_eq!(result["push"]["commit"], head.id().to_string(), "{done}");
+                    assert!(result["next"].is_null(), "{label}: {done}");
+                    continue;
+                }
+                assert_eq!(remote_main(&fixture)?, incoming, "{label}: {done}");
+                assert!(result["push"].is_null(), "{label}: {done}");
+                if started == "sync" {
+                    assert_eq!(result["published"], false, "{label}: {done}");
+                    assert_eq!(result["next"], "sd push", "{label}: {done}");
+                }
+                run_ok(&fixture, &["push"])?;
+                assert_eq!(remote_main(&fixture)?, head.id(), "{label}");
             }
+        }
+        Ok(())
+    }
+
+    /// A pull keeps pending edits on a local stream. `-u` keeps the pulled file and `-i` keeps the
+    /// pending edit, as for a shelf restore.
+    #[test]
+    fn p5_carried_edits_on_a_local_stream_resolve_by_side() -> TestResult {
+        for (args, expected) in [
+            (&["resolve", "shared.txt", "-u"][..], "pending\n"),
+            (&["resolve", "shared.txt", "-i"][..], "incoming\n"),
+            (&["resolve", "shared.txt", "-r", "base"][..], "first\n"),
+        ] {
+            let fixture = OracleFixture::new("p5-carry-sides")?;
+            run_ok(&fixture, &["pull"])?;
+            submit_file(&fixture, "shared.txt", "first\n")?;
+            run_ok(&fixture, &["push"])?;
+            run_ok(&fixture, &["stream", "create", "topic"])?;
+            fs::write(fixture.root.join("shared.txt"), "pending\n")?;
+            publish_remote_file(&fixture, "shared.txt")?;
+            let pulled = run_ok(&fixture, &["pull"])?;
+            let listed = run_ok(&fixture, &["conflicts", "-l"])?;
+            let chunk = &listed["data"][0];
+            assert_eq!(chunk["current"], "cGVuZGluZwo=", "{pulled}\n{listed}");
+            assert_eq!(chunk["incoming"], "aW5jb21pbmcK", "{listed}");
+            assert!(chunk["currentRef"].is_string(), "{listed}");
+            assert!(chunk["otherRef"].is_string(), "{listed}");
+            let markers = fs::read_to_string(fixture.root.join("shared.txt"))?;
+            assert!(
+                markers.find("pending") < markers.find("incoming"),
+                "{markers}"
+            );
+
+            run_ok(&fixture, args)?;
+            assert_eq!(
+                fs::read_to_string(fixture.root.join("shared.txt"))?,
+                expected,
+                "{args:?}"
+            );
+            let left = run_ok(&fixture, &["conflicts"])?;
+            assert_eq!(left["data"], json!([]));
         }
         Ok(())
     }
@@ -1232,7 +1287,7 @@ mod p5 {
     /// `continue` must move HEAD with the stream. Before, HEAD stayed on the old commit, the merged
     /// file looked like a new edit, and the stream could not publish.
     #[test]
-    fn p5_continue_moves_a_named_stream_and_publishes_its_sync() -> TestResult {
+    fn p5_continue_moves_a_named_stream_and_leaves_the_push_to_the_user() -> TestResult {
         for command in ["sync", "pull"] {
             let fixture = OracleFixture::new("p5-stream-continue")?;
             run_ok(&fixture, &["stream", "create", "review"])?;
@@ -1250,10 +1305,8 @@ mod p5 {
             assert_eq!(repository.refname_to_id("refs/sd/streams/review")?, head);
             let status = run_ok(&fixture, &["status"])?;
             assert_eq!(status["data"]["files"], json!([]), "{command}: {status}");
-            if command == "pull" {
-                assert_ne!(remote_main(&fixture)?, head);
-                run_ok(&fixture, &["push"])?;
-            }
+            assert_ne!(remote_main(&fixture)?, head);
+            run_ok(&fixture, &["push"])?;
             assert_eq!(remote_main(&fixture)?, head, "{command}");
         }
         Ok(())
@@ -1261,7 +1314,7 @@ mod p5 {
 
     /// The merge is complete even if the push is refused, and the error must say so.
     #[test]
-    fn p5_continue_reports_a_push_that_failed_after_the_merge() -> TestResult {
+    fn p5_submit_reports_a_push_that_failed_after_the_merge() -> TestResult {
         let fixture = OracleFixture::new("p5-sync-continue-blocked")?;
         run_ok(&fixture, &["pull"])?;
         submit_file(&fixture, "shared.txt", "local\n")?;
@@ -1269,18 +1322,20 @@ mod p5 {
         let incoming = remote_main(&fixture)?;
         run_ok(&fixture, &["sync", "-M", "merge"])?;
         run_ok(&fixture, &["resolve", "shared.txt", "-i"])?;
-        run_ok(&fixture, &["config", "set", "push.blocked", "true"])?;
-        let (code, out, _) = fixture.raw(&["continue"]);
+        // The lock makes the remote readable but refuses the update, so only the push can fail.
+        let lock = fixture.origin.join("refs").join("heads").join("main.lock");
+        fs::write(&lock, "")?;
+        let (code, out, _) = fixture.raw(&["submit", "-p", "-d", "done"]);
         assert_eq!(code, 1, "{out}");
         let refusal: Value = serde_json::from_str(&out)?;
         let repository = Repository::open(&fixture.root)?;
         let head = repository.head()?.peel_to_commit()?;
         assert_eq!(head.parent_count(), 2, "{refusal}");
-        let commit = &refusal["detail"]["continue"]["commit"];
+        let commit = &refusal["detail"]["submit"]["commit"];
         assert_eq!(commit, &head.id().to_string(), "{refusal}");
         assert_eq!(remote_main(&fixture)?, incoming);
-        run_ok(&fixture, &["config", "set", "push.blocked", "false"])?;
-        run_ok(&fixture, &["sync"])?;
+        fs::remove_file(&lock)?;
+        run_ok(&fixture, &["push"])?;
         assert_eq!(remote_main(&fixture)?, head.id());
         Ok(())
     }

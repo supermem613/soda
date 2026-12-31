@@ -112,7 +112,7 @@ sd sync
 
 Ordinary `sd sync` pulls and pushes only the stored source branch for its remote
 repository. If it reports conflicts, use `sd resolve`, then `sd continue`;
-continuation finalizes and publishes the bound source branch, so do not run
-`sd sync` again. `sd sync` never pulls or publishes the integration target. The
+continuation finalizes the merge without publishing it. Check the result, then
+run `sd push`. `sd sync` never pulls or publishes the integration target. The
 explicit target-pull workflow above remains separate; use it to reconcile the
 recorded PR target while preserving the existing sidequest and review binding.

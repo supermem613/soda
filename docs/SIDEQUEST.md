@@ -156,8 +156,8 @@ are not additional command arguments. Run the executable forms above.
 An explicit recorded-target pull may report `target-contained` when the target
 already contains the review stream. This is an allowed fast-forward outcome, and
 the following argumentless `sd push` may make the review empty. If a bound
-`sd sync` conflicts, resolve it and run `sd continue`; that finalizes and
-publishes the bound review branch, so do not run `sd sync` again.
+`sd sync` conflicts, resolve it and run `sd continue`; that finalizes the merge
+but does not publish it. Check the result, then run `sd push`.
 
 This lifecycle does not change local-only semantics: a local sidequest still
 uses `sd sidequest refresh` in its own worktree and then

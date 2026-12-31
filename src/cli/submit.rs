@@ -210,9 +210,33 @@ pub(super) fn run_submit(
                 "guarded submit requires a single parent. Run 'sd merge continue' and review the merge before pushing.".to_owned(),
             ));
         }
-        return crate::merge::continue_from_submit(&context).map_err(|error| {
+        let mut value = crate::merge::continue_from_submit(&context).map_err(|error| {
             CliCommandError::Failed(format!("could not finalize merge during submit: {error}"))
-        });
+        })?;
+        if push {
+            let mut push_args = Vec::new();
+            if let Some(binding) = expected_binding {
+                push_args.extend(["-b".to_owned(), binding]);
+            }
+            if let Some(tip) = expected_tip {
+                push_args.extend(["-e".to_owned(), tip]);
+            }
+            push_receipt(
+                &context,
+                &mut value[0],
+                &push_args,
+                prefetched_push.as_ref(),
+                hook_journal,
+            )?;
+            // A sync with another remote still needs its own push, so that note must stay.
+            if value[0]["next"] == "sd push" {
+                if let Some(receipt) = value[0].as_object_mut() {
+                    receipt.remove("published");
+                    receipt.remove("next");
+                }
+            }
+        }
+        return Ok(value);
     }
     crate::merge::assert_no_active_merge(&context)
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
@@ -1534,36 +1558,59 @@ pub(super) fn run_submit(
         if let Some(endpoint) = expected_endpoint {
             push_args.extend(["-E".to_owned(), endpoint]);
         }
-        let push_failure = |error: String| CliCommandError::FailedWithDetail {
-            error: format!("submitted {commit}, but push failed: {error}"),
-            hint: "Check 'sd push -n' before retrying. Do not resubmit the local commit.",
-            detail: json!({"submit": receipt}).to_string(),
-        };
         if expected_source.is_some() {
             if has_remaining {
                 return Err(push_failure(
-                    "committed paths remain open in another changelist".to_owned(),
+                    &receipt,
+                    "committed paths remain open in another changelist",
                 ));
             }
             push_args.extend(["-s".to_owned(), commit.to_string()]);
         }
-        migrate_workspace_config_version_for_push(repo_root).map_err(push_failure)?;
-        let push_timestamp = timestamp_now().map_err(|error| push_failure(error.message()))?;
-        let push_value = crate::workflows::remote_sync::run_push_with_context(
+        push_receipt(
             &context,
-            &push_timestamp,
+            &mut receipt,
             &push_args,
             prefetched_push.as_ref(),
             hook_journal,
-        )
-        .map_err(|error| push_failure(error.to_string()))?;
-        let push_value = match push_value {
-            Value::Array(mut data) if data.len() == 1 && data[0].is_object() => data.remove(0),
-            push_value => push_value,
-        };
-        receipt["push"] = push_value;
+        )?;
     }
     Ok(Value::Array(vec![receipt]))
+}
+
+fn push_failure(receipt: &Value, error: &str) -> CliCommandError {
+    let commit = receipt["commit"].as_str().unwrap_or_default();
+    CliCommandError::FailedWithDetail {
+        error: format!("submitted {commit}, but push failed: {error}"),
+        hint: "Check 'sd push -n' before retrying. Do not resubmit the local commit.",
+        detail: json!({ "submit": receipt }).to_string(),
+    }
+}
+
+/// Runs the push that `-p` asked for, and adds its result to the receipt of the finished commit.
+fn push_receipt(
+    context: &WorkspaceContext,
+    receipt: &mut Value,
+    push_args: &[String],
+    prefetched: Option<&crate::workflows::remote_sync::PrefetchedRemoteTip>,
+    hook_journal: &mut Vec<JournalLifecycleHook>,
+) -> Result<(), CliCommandError> {
+    migrate_workspace_config_version_for_push(&context.repo_root)
+        .map_err(|error| push_failure(receipt, &error))?;
+    let timestamp = timestamp_now().map_err(|error| push_failure(receipt, &error.message()))?;
+    let pushed = crate::workflows::remote_sync::run_push_with_context(
+        context,
+        &timestamp,
+        push_args,
+        prefetched,
+        hook_journal,
+    )
+    .map_err(|error| push_failure(receipt, &error.to_string()))?;
+    receipt["push"] = match pushed {
+        Value::Array(mut data) if data.len() == 1 && data[0].is_object() => data.remove(0),
+        pushed => pushed,
+    };
+    Ok(())
 }
 
 fn verified_case_moves(
