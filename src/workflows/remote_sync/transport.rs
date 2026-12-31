@@ -433,7 +433,7 @@ pub(super) fn refuse_nested_repository_overwrite(
         return Ok(());
     }
     Err(RemoteSyncError::Failed(format!(
-        "incoming files would overwrite a separate Git repository: {}",
+        "pulled files would overwrite a separate Git repository: {}",
         blocked.join(", ")
     )))
 }
@@ -479,17 +479,17 @@ pub(super) fn capture_carried_worktree(
             .repository
             .read_head_file_mode(path)
             .map_err(git_error)?;
-        let ours_mode = context
+        let mine_mode = context
             .repository
             .read_worktree_file_mode(path)
             .map_err(git_error)?;
-        if base_mode == GitFileMode::Symlink || ours_mode == GitFileMode::Symlink {
+        if base_mode == GitFileMode::Symlink || mine_mode == GitFileMode::Symlink {
             return Err(RemoteSyncError::Failed(format!(
                 "cannot carry symlink changes across a named-stream rebase at {}",
                 entry.path
             )));
         }
-        if base_mode == GitFileMode::Directory || ours_mode == GitFileMode::Directory {
+        if base_mode == GitFileMode::Directory || mine_mode == GitFileMode::Directory {
             return Err(RemoteSyncError::Failed(format!(
                 "cannot carry a directory path across a named-stream rebase at {}",
                 entry.path
@@ -499,11 +499,11 @@ pub(super) fn capture_carried_worktree(
             .repository
             .read_head_worktree_form(path)
             .map_err(git_error)?;
-        let ours = context
+        let mine = context
             .repository
             .read_worktree_bytes(path)
             .map_err(git_error)?;
-        if base == ours && base_mode == ours_mode {
+        if base == mine && base_mode == mine_mode {
             continue;
         }
         let mut cls = pending
@@ -524,9 +524,9 @@ pub(super) fn capture_carried_worktree(
             path: entry.path,
             cls,
             base,
-            ours,
+            mine,
             base_mode,
-            ours_mode,
+            mine_mode,
         });
     }
     Ok(carried)
@@ -560,19 +560,18 @@ pub(super) fn reapply_carried_worktree(
     conflict_path: &Path,
     extra: &std::collections::BTreeMap<String, Value>,
 ) -> Result<usize, RemoteSyncError> {
-    // The pending edit is the user's own work, so it is the current side, as in a pull of commits.
-    let side = |name: &str, current: bool, commit: Oid| conflicts::SideRef {
+    // The pending edit is the user's own work, so it is the side `mine`, as in a pull of commits.
+    let side = |name: &str, commit: Oid| conflicts::SideRef {
         r#ref: name.to_owned(),
         name: name.to_owned(),
         kind: "commit".to_owned(),
         location: "local".to_owned(),
-        current,
         commit: commit.to_string(),
         extra: std::collections::BTreeMap::new(),
     };
     let new_head = context.repository.head_commit().map_err(git_error)?;
-    let head_side = side(&new_head.to_string(), false, new_head);
-    let pending_side = side("pending", true, old_head);
+    let head_side = side(&new_head.to_string(), new_head);
+    let pending_side = side("pending", old_head);
     let mut results = Vec::with_capacity(carried.len());
     let mut conflict_records = Vec::new();
     for file in carried {
@@ -585,30 +584,30 @@ pub(super) fn reapply_carried_worktree(
             .read_head_file_mode(&file.path)
             .map_err(git_error)?;
         let (bytes, marker_bytes) = merge_carried_file(file, head_bytes.as_deref())?;
-        let mode = file_mode_number(if file.ours.is_some() {
-            file.ours_mode
+        let mode = file_mode_number(if file.mine.is_some() {
+            file.mine_mode
         } else {
             head_mode
         });
         let conflict = marker_bytes.as_deref().map(|markers| {
             let record = conflicts::CarriedConflict {
                 path: file.path.clone(),
-                current_ref: Some(pending_side.clone()),
+                mine_ref: Some(pending_side.clone()),
                 other_ref: Some(head_side.clone()),
                 cls: file.cls.clone(),
                 base: encode_optional_base64(file.base.as_deref()),
-                ours: encode_optional_base64(file.ours.as_deref()),
-                theirs: encode_optional_base64(head_bytes.as_deref()),
+                mine: encode_optional_base64(file.mine.as_deref()),
+                other: encode_optional_base64(head_bytes.as_deref()),
                 base_mode: file_mode_name(file.base_mode),
-                ours_mode: file_mode_name(file.ours_mode),
-                theirs_mode: file_mode_name(head_mode),
+                mine_mode: file_mode_name(file.mine_mode),
+                other_mode: file_mode_name(head_mode),
                 materialized: Some(conflicts::encode_base64(markers)),
                 view_flushed: Some(false),
                 created_at: timestamp.to_owned(),
                 origin: Some("stream-rebase".to_owned()),
                 triple_hash: Some(conflicts::conflict_chunk_id(
                     file.base.as_deref(),
-                    file.ours.as_deref(),
+                    file.mine.as_deref(),
                     head_bytes.as_deref(),
                 )),
                 decisions: None,
@@ -649,21 +648,21 @@ pub(super) fn merge_carried_file(
     file: &CarriedWorktreeFile,
     head: Option<&[u8]>,
 ) -> Result<CarriedMergeBytes, RemoteSyncError> {
-    if file.ours.as_deref() == head {
-        return Ok((file.ours.clone(), None));
+    if file.mine.as_deref() == head {
+        return Ok((file.mine.clone(), None));
     }
     if file.base.as_deref() == head {
-        return Ok((file.ours.clone(), None));
+        return Ok((file.mine.clone(), None));
     }
     let base = file.base.as_deref().unwrap_or_default();
-    let pending = file.ours.as_deref().unwrap_or_default();
+    let pending = file.mine.as_deref().unwrap_or_default();
     let head = head.unwrap_or_default();
     let mut ancestor = MergeFileInput::new();
     ancestor.content(base).path(Path::new("base"));
     let mut head_input = MergeFileInput::new();
-    head_input.content(head).path(Path::new("incoming"));
+    head_input.content(head).path(Path::new("other"));
     let mut pending_input = MergeFileInput::new();
-    pending_input.content(pending).path(Path::new("current"));
+    pending_input.content(pending).path(Path::new("mine"));
     let mut options = git2::MergeFileOptions::new();
     let result = git2::merge_file(&ancestor, &pending_input, &head_input, Some(&mut options))
         .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
@@ -727,8 +726,8 @@ pub(super) fn restore_carried_files(
             merge::materialize_write(
                 &context.repo_root,
                 &file.path,
-                file.ours.as_deref(),
-                file_mode_number(file.ours_mode),
+                file.mine.as_deref(),
+                file_mode_number(file.mine_mode),
             )
             .err()
             .map(|error| format!("restoring {} failed: {error}", file.path))
@@ -844,7 +843,7 @@ pub(super) fn push_core(
             false,
         )?,
     };
-    check_source(options.expected_source, target.ours)?;
+    check_source(options.expected_source, target.mine)?;
     if let Some(value) = &options.expected_binding {
         let (expected_remote, expected_branch) =
             resolve_expected_binding(context, timestamp, value)?;
@@ -938,10 +937,10 @@ fn push_to(
                 )));
             }
         }
-        let pushed = commit_count_from_root(context, target.ours)?;
+        let pushed = commit_count_from_root(context, target.mine)?;
         let commits = context
             .repository
-            .list_commits(Some(target.ours), pushed)
+            .list_commits(Some(target.mine), pushed)
             .map_err(git_error)?
             .into_iter()
             .map(|commit| PulledCommit {
@@ -951,7 +950,7 @@ fn push_to(
             .collect();
         let files_changed = context
             .repository
-            .list_tree(target.ours)
+            .list_tree(target.mine)
             .map_err(git_error)?
             .len();
         if options.preview {
@@ -961,9 +960,9 @@ fn push_to(
                 remote: target.remote,
                 branch: target.branch,
                 target_ref: target.target_ref,
-                previous_tip: target.ours,
-                ours: target.ours,
-                theirs: None,
+                previous_tip: target.mine,
+                mine: target.mine,
+                other: None,
                 ahead: pushed,
                 behind: 0,
                 pulled: 0,
@@ -993,7 +992,7 @@ fn push_to(
             timestamp,
             &target.remote,
             &target.branch,
-            &target.ours.to_string(),
+            &target.mine.to_string(),
             options.target.as_deref(),
         )
         .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
@@ -1003,9 +1002,9 @@ fn push_to(
             remote: target.remote,
             branch: target.branch,
             target_ref: target.target_ref,
-            previous_tip: target.ours,
-            ours: target.ours,
-            theirs: None,
+            previous_tip: target.mine,
+            mine: target.mine,
+            other: None,
             ahead: pushed,
             behind: 0,
             pulled: 0,
@@ -1032,11 +1031,11 @@ fn push_to(
 
     crate::progress::phase("Comparing local and remote history");
     let repository = &context.repository;
-    let (ahead, behind) = if remote_tip == target.ours {
+    let (ahead, behind) = if remote_tip == target.mine {
         (0, 0)
     } else {
         repository
-            .ahead_behind(target.ours, remote_tip)
+            .ahead_behind(target.mine, remote_tip)
             .map_err(git_error)?
     };
     let same_target = target.lease_allowed
@@ -1044,7 +1043,7 @@ fn push_to(
             .last_pushed_tip
             .map(|tip| tip == remote_tip)
             .unwrap_or(false);
-    let action = if remote_tip == target.ours {
+    let action = if remote_tip == target.mine {
         "up-to-date"
     } else if options.force {
         "force-with-lease"
@@ -1057,7 +1056,7 @@ fn push_to(
     };
 
     let push_commits = if ahead > 0 {
-        incoming_commits(repository, remote_tip, target.ours)?
+        incoming_commits(repository, remote_tip, target.mine)?
     } else {
         Vec::new()
     };
@@ -1065,11 +1064,11 @@ fn push_to(
         0
     } else if action == "force-with-lease" || action == "fast-forward" {
         repository
-            .diff_commits(remote_tip, target.ours)
+            .diff_commits(remote_tip, target.mine)
             .map_err(git_error)?
             .len()
     } else {
-        incoming_files_changed(repository, remote_tip, target.ours)?
+        incoming_files_changed(repository, remote_tip, target.mine)?
     };
 
     if options.preview {
@@ -1079,9 +1078,9 @@ fn push_to(
             remote: target.remote,
             branch: target.branch,
             target_ref: target.target_ref,
-            previous_tip: target.ours,
-            ours: target.ours,
-            theirs: Some(remote_tip),
+            previous_tip: target.mine,
+            mine: target.mine,
+            other: Some(remote_tip),
             ahead,
             behind,
             pulled: 0,
@@ -1120,7 +1119,7 @@ fn push_to(
         timestamp,
         &target.remote,
         &target.branch,
-        &target.ours.to_string(),
+        &target.mine.to_string(),
         options.target.as_deref(),
     )
     .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
@@ -1134,9 +1133,9 @@ fn push_to(
         remote: target.remote,
         branch: target.branch,
         target_ref: target.target_ref,
-        previous_tip: target.ours,
-        ours: target.ours,
-        theirs: Some(remote_tip),
+        previous_tip: target.mine,
+        mine: target.mine,
+        other: Some(remote_tip),
         ahead,
         behind,
         pulled: 0,
@@ -1229,7 +1228,7 @@ pub(super) fn resolve_target_with_binding(
     } else {
         format!("refs/sd/streams/{}", binding.name)
     };
-    let ours = context.repository.head_commit().map_err(git_error)?;
+    let mine = context.repository.head_commit().map_err(git_error)?;
     let default_branch = binding.default_branch.clone().or_else(|| {
         info.head_name
             .as_deref()
@@ -1287,7 +1286,7 @@ pub(super) fn resolve_target_with_binding(
         branch,
         target_ref: source_ref.clone(),
         source_ref,
-        ours,
+        mine,
         last_pushed_tip: binding
             .last_pushed_tip
             .as_deref()
@@ -1370,7 +1369,7 @@ fn push_ref_checked(
             &target.remote,
             &[refspec.as_str()],
             &target_ref,
-            target.ours,
+            target.mine,
             lease,
             Some(endpoint),
         )
@@ -1393,10 +1392,10 @@ pub(super) fn run_pre_push_guard(
             let remote_ref = format!("refs/heads/{}", target.branch);
             let old_oid = remote_tip
                 .map(|oid| oid.to_string())
-                .unwrap_or_else(|| "0".repeat(target.ours.to_string().len()));
+                .unwrap_or_else(|| "0".repeat(target.mine.to_string().len()));
             let stdin = format!(
                 "{} {} {} {}\n",
-                target.source_ref, target.ours, remote_ref, old_oid
+                target.source_ref, target.mine, remote_ref, old_oid
             );
             Ok((
                 vec![target.remote.clone().into(), remote_url.into()],
@@ -1433,14 +1432,14 @@ pub(super) fn update_target(
         .repository
         .checkout_reference_cas(
             &target.target_ref,
-            target.ours,
+            target.mine,
             new_tip,
             target.stream == DEFAULT_STREAM,
         )
         .map_err(git_error)?;
     // WHY: Keep `.sd/streams.json` metadata tip aligned with `refs/sd/streams/<name>` after pull updates.
     if target.stream != DEFAULT_STREAM {
-        stream::record_rebased_head(context, timestamp, &target.stream, target.ours, new_tip)
+        stream::record_rebased_head(context, timestamp, &target.stream, target.mine, new_tip)
             .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
     }
     Ok(())
@@ -1450,18 +1449,18 @@ pub(super) fn merge_remote(
     context: &WorkspaceContext,
     timestamp: &str,
     target: &StreamTarget,
-    theirs: Oid,
+    other: Oid,
     (ahead, behind): (usize, usize),
     options: &PullOptions,
 ) -> Result<Outcome, RemoteSyncError> {
     crate::progress::phase("Merging remote changes");
     let base = context
         .repository
-        .merge_base(target.ours, theirs)
+        .merge_base(target.mine, other)
         .map_err(git_error)?;
     let result = context
         .repository
-        .merge_commits(base, target.ours, theirs)
+        .merge_commits(base, target.mine, other)
         .map_err(git_error)?;
     let paths = WorkspacePaths::new(context.store.workspace_root());
     let transaction_path = paths.merge_transaction_path(&context.worktree);
@@ -1477,7 +1476,7 @@ pub(super) fn merge_remote(
             .repository
             .commit_object(
                 result.partial_tree,
-                &[target.ours, theirs],
+                &[target.mine, other],
                 &format!("Merge {remote_ref}"),
                 &signature,
                 &signature,
@@ -1490,13 +1489,13 @@ pub(super) fn merge_remote(
             .repository
             .checkout_reference_cas(
                 &target.target_ref,
-                target.ours,
+                target.mine,
                 commit,
                 target.stream == DEFAULT_STREAM,
             )
             .map_err(git_error)?;
         if target.stream != DEFAULT_STREAM {
-            stream::record_rebased_head(context, timestamp, &target.stream, target.ours, commit)
+            stream::record_rebased_head(context, timestamp, &target.stream, target.mine, commit)
                 .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
         }
         let _ = fs_remove(&transaction_path);
@@ -1505,10 +1504,10 @@ pub(super) fn merge_remote(
             conflicts::write_conflict_store(&conflicts_path, Vec::new())
                 .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
         }
-        let commits = incoming_commits(&context.repository, target.ours, theirs)?;
+        let commits = incoming_commits(&context.repository, target.mine, other)?;
         let files_changed = context
             .repository
-            .diff_commits(target.ours, commit)
+            .diff_commits(target.mine, commit)
             .map_err(git_error)?
             .len();
         return Ok(Outcome {
@@ -1517,9 +1516,9 @@ pub(super) fn merge_remote(
             remote: target.remote.clone(),
             branch: target.branch.clone(),
             target_ref: target.target_ref.clone(),
-            previous_tip: target.ours,
-            ours: commit,
-            theirs: Some(theirs),
+            previous_tip: target.mine,
+            mine: commit,
+            other: Some(other),
             ahead,
             behind,
             pulled: behind,
@@ -1535,14 +1534,14 @@ pub(super) fn merge_remote(
     context.repository.with_index_transaction(|| {
         context
             .repository
-            .ensure_clean_worktree_for_checkout(theirs)
+            .ensure_clean_worktree_for_checkout(other)
             .map_err(git_error)?;
         let transaction = MergeTransaction {
             version: 2,
             id: Uuid::new_v4().to_string(),
             origin: "remote-pull".to_owned(),
-            current_commit: target.ours.to_string(),
-            incoming_commit: theirs.to_string(),
+            mine_commit: target.mine.to_string(),
+            other_commit: other.to_string(),
             base: base.to_string(),
             partial_tree: result.partial_tree.to_string(),
             conflict_paths: result
@@ -1563,11 +1562,11 @@ pub(super) fn merge_remote(
         for conflict in &result.conflicts {
             let triple_hash = crate::resolution_cache::triple_hash(
                 conflict.base.bytes.as_deref(),
-                conflict.ours.bytes.as_deref(),
-                conflict.theirs.bytes.as_deref(),
+                conflict.mine.bytes.as_deref(),
+                conflict.other.bytes.as_deref(),
                 conflict.base.mode,
-                conflict.ours.mode,
-                conflict.theirs.mode,
+                conflict.mine.mode,
+                conflict.other.mode,
             );
             conflict_records.push(
                 merge::conflict_record(
@@ -1581,8 +1580,7 @@ pub(super) fn merge_remote(
                             "stream".to_owned()
                         },
                         location: "local".to_owned(),
-                        current: true,
-                        commit: target.ours.to_string(),
+                        commit: target.mine.to_string(),
                         extra: std::collections::BTreeMap::new(),
                     },
                     SideRef {
@@ -1590,8 +1588,7 @@ pub(super) fn merge_remote(
                         name: remote_ref.clone(),
                         kind: "remote-branch".to_owned(),
                         location: "remote".to_owned(),
-                        current: false,
-                        commit: theirs.to_string(),
+                        commit: other.to_string(),
                         extra: std::collections::BTreeMap::new(),
                     },
                     triple_hash,
@@ -1619,7 +1616,7 @@ pub(super) fn merge_remote(
                 &context.repo_root,
                 &conflict.path,
                 Some(&conflict.marker_bytes),
-                conflict.ours.mode.or(conflict.theirs.mode),
+                conflict.mine.mode.or(conflict.other.mode),
             )
             .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
         }
@@ -1639,9 +1636,9 @@ pub(super) fn merge_remote(
             remote: target.remote.clone(),
             branch: target.branch.clone(),
             target_ref: target.target_ref.clone(),
-            previous_tip: target.ours,
-            ours: target.ours,
-            theirs: Some(theirs),
+            previous_tip: target.mine,
+            mine: target.mine,
+            other: Some(other),
             ahead,
             behind,
             pulled: 0,
@@ -1657,14 +1654,14 @@ pub(super) fn merge_remote(
 
 pub(crate) fn commit_count_from_root(
     context: &WorkspaceContext,
-    ours: Oid,
+    mine: Oid,
 ) -> Result<usize, RemoteSyncError> {
     let Some(first) = context.repository.first_commit().map_err(git_error)? else {
         return Ok(1);
     };
     context
         .repository
-        .rev_list_count(first, ours)
+        .rev_list_count(first, mine)
         .map(|count| count + 1)
         .map_err(git_error)
 }

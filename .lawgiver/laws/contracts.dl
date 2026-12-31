@@ -278,6 +278,37 @@ violation(File, Line, Col, Text) :-
     production_literal(File, Line, Col, Text),
     matches(Text, "^(--[A-Za-z_]|-[A-Za-z][A-Za-z0-9])[A-Za-z0-9_=-]*$").
 
+@law soda/conflict-side-names
+@severity error
+@locked true
+@message "The sides of a conflict are mine (the user's work), other (what it is combined with), and base. Fix: use these names in output, markers, labels, and help."
+side_text_file(File) :-
+    file(File, "rust"),
+    matches(File, "^(src|ui-contract/src|windows/src)/"),
+    not contains(File, "/tests/"),
+    not ends_with(File, "/tests.rs"),
+    not ends_with(File, "_tests.rs").
+in_side_test_module(File, Line) :-
+    string_lit(File, Line, _, _),
+    rust_mod(File, ModLine, _, _, true, true),
+    ModLine < Line.
+violation(File, Line, Col, Text) :-
+    side_text_file(File),
+    string_lit(File, Line, Col, Text),
+    not in_side_test_module(File, Line),
+    matches(Text, "(^|[^A-Za-z0-9_:{-])([Oo]urs|[Tt]heirs|[Ii]ncoming)($|[^A-Za-z0-9_=-])").
+// A marker line names mine or other. The line starts of Git markers without a name are allowed.
+violation(File, Line, Col, Text) :-
+    side_text_file(File),
+    string_lit(File, Line, Col, Text),
+    not in_side_test_module(File, Line),
+    matches(Text, "(<<<<<<< |>>>>>>> )[A-Za-z]"),
+    not matches(Text, "^[^<>]*(<<<<<<< mine|>>>>>>> other)[^<>]*$").
+violation(File, Line, 1, Text) :-
+    data_scalar(File, Line, _, Text, "string"),
+    matches(File, "^src/[a-z_]+\\.json$"),
+    matches(Text, "(^|[^A-Za-z0-9_-])([Oo]urs|[Tt]heirs|[Ii]ncoming)($|[^A-Za-z0-9_-])").
+
 @law soda/push-only-on-request
 @severity error
 @lang rust

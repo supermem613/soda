@@ -106,7 +106,7 @@ fn vdiff_static_export_captured_file_is_retired() {
                     {
                         "kind": "merge",
                         "path": "conflict.txt",
-                        "currentRef": "main",
+                        "mineRef": "main",
                         "otherRef": "feature",
                         "result": "resolved\n"
                     },
@@ -117,8 +117,8 @@ fn vdiff_static_export_captured_file_is_retired() {
                         "ordinal": 0,
                         "status": "unresolved",
                         "base": "base\n",
-                        "current": "ours\n",
-                        "other": "theirs\n"
+                        "current": "mine\n",
+                        "other": "other\n"
                     }
                 ]
             })

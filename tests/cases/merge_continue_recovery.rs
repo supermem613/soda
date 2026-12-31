@@ -149,8 +149,8 @@ impl Fixture {
             version: 2,
             id: Uuid::new_v4().to_string(),
             origin: "remote-pull".to_owned(),
-            current_commit: current.to_string(),
-            incoming_commit: incoming.to_string(),
+            mine_commit: current.to_string(),
+            other_commit: incoming.to_string(),
             base: base.to_string(),
             partial_tree: result.partial_tree.to_string(),
             conflict_paths: result.conflicts.iter().map(|c| c.path.clone()).collect(),
@@ -184,8 +184,8 @@ impl Fixture {
     fn complete(&self, merge: &MergeFixture) -> TestResult<git2::Oid> {
         let repo = Repository::open(&self.root)?;
         let tree = repo.find_tree(merge.resolved)?;
-        let ours = repo.find_commit(merge.current)?;
-        let theirs = repo.find_commit(merge.incoming)?;
+        let mine = repo.find_commit(merge.current)?;
+        let other = repo.find_commit(merge.incoming)?;
         let signature = Signature::now("Relay Merge Regression", "relay-recovery@example.invalid")?;
         let completed = repo.commit(
             Some("refs/heads/main"),
@@ -193,11 +193,11 @@ impl Fixture {
             &signature,
             "Merge refs/remotes/origin/main",
             &tree,
-            &[&ours, &theirs],
+            &[&mine, &other],
         )?;
         drop(tree);
-        drop(theirs);
-        drop(ours);
+        drop(other);
+        drop(mine);
         drop(repo);
         let engine = GitRepository::discover(&self.root)?;
         fs::write(self.root.join(".git").join("index.lock"), LOCK_SENTINEL)?;
@@ -676,8 +676,8 @@ fn merge_continue_reversed_parents_retain_state() -> TestResult {
     let (fixture, merge) = Fixture::new()?;
     let completed = fixture.complete(&merge)?;
     let mut tx = read_transaction(&fixture)?;
-    tx.current_commit = merge.incoming.to_string();
-    tx.incoming_commit = merge.current.to_string();
+    tx.mine_commit = merge.incoming.to_string();
+    tx.other_commit = merge.current.to_string();
     tx.source_stream = None;
     write_transaction(&fixture, &tx)?;
     let tx_before = fixture.transaction_bytes()?;
@@ -707,8 +707,8 @@ fn merge_continue_wrong_completed_tree_retain_state() -> TestResult {
     );
 
     let wrong_tree = wrong_completed_tree(&repo, merge.resolved)?;
-    let ours = repo.find_commit(merge.current)?;
-    let theirs = repo.find_commit(merge.incoming)?;
+    let mine = repo.find_commit(merge.current)?;
+    let other = repo.find_commit(merge.incoming)?;
     let signature = Signature::now("Relay Merge Regression", "relay-recovery@example.invalid")?;
     let candidate = repo.commit(
         None,
@@ -716,7 +716,7 @@ fn merge_continue_wrong_completed_tree_retain_state() -> TestResult {
         &signature,
         "wrong completed candidate",
         &repo.find_tree(wrong_tree)?,
-        &[&ours, &theirs],
+        &[&mine, &other],
     )?;
     repo.reference_matching(
         "refs/heads/main",
@@ -725,8 +725,8 @@ fn merge_continue_wrong_completed_tree_retain_state() -> TestResult {
         completed,
         "set wrong completed candidate",
     )?;
-    drop(theirs);
-    drop(ours);
+    drop(other);
+    drop(mine);
 
     let retry = fixture.public(&["continue"])?;
     assert_ne!(retry.status.code(), Some(0));

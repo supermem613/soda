@@ -147,12 +147,12 @@ fn add_index_conflict(repository: &Repository, path: &str) {
     let ancestor = repository
         .blob(b"ancestor")
         .required("create ancestor conflict blob");
-    let ours = repository
-        .blob(b"ours")
-        .required("create ours conflict blob");
-    let theirs = repository
-        .blob(b"theirs")
-        .required("create theirs conflict blob");
+    let mine = repository
+        .blob(b"mine")
+        .required("create mine conflict blob");
+    let other = repository
+        .blob(b"other")
+        .required("create other conflict blob");
     let entry = |oid, stage: u16| git2::IndexEntry {
         ctime: git2::IndexTime::new(0, 0),
         mtime: git2::IndexTime::new(0, 0),
@@ -168,12 +168,12 @@ fn add_index_conflict(repository: &Repository, path: &str) {
         path: path.as_bytes().to_vec(),
     };
     let ancestor = entry(ancestor, 1);
-    let ours = entry(ours, 2);
-    let theirs = entry(theirs, 3);
+    let mine = entry(mine, 2);
+    let other = entry(other, 3);
     let mut index = repository.index().required("read test index for conflict");
     index.add(&ancestor).required("add ancestor conflict entry");
-    index.add(&ours).required("add ours conflict entry");
-    index.add(&theirs).required("add theirs conflict entry");
+    index.add(&mine).required("add mine conflict entry");
+    index.add(&other).required("add other conflict entry");
     index.write().required("write conflicted test index");
 }
 

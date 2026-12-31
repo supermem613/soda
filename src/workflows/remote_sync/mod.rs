@@ -117,7 +117,7 @@ struct StreamTarget {
     branch: String,
     target_ref: String,
     source_ref: String,
-    ours: Oid,
+    mine: Oid,
     last_pushed_tip: Option<Oid>,
     lease_allowed: bool,
 }
@@ -134,7 +134,7 @@ impl From<StreamTarget> for PublicationTarget {
         Self {
             remote: target.remote,
             branch: target.branch,
-            head: Some(target.ours),
+            head: Some(target.mine),
         }
     }
 }
@@ -184,9 +184,9 @@ struct CarriedWorktreeFile {
     path: String,
     cls: Vec<String>,
     base: Option<Vec<u8>>,
-    ours: Option<Vec<u8>>,
+    mine: Option<Vec<u8>>,
     base_mode: GitFileMode,
-    ours_mode: GitFileMode,
+    mine_mode: GitFileMode,
 }
 
 struct CarriedFileResult {
@@ -219,8 +219,8 @@ struct Outcome {
     branch: String,
     target_ref: String,
     previous_tip: Oid,
-    ours: Oid,
-    theirs: Option<Oid>,
+    mine: Oid,
+    other: Option<Oid>,
     ahead: usize,
     behind: usize,
     pulled: usize,
@@ -249,11 +249,11 @@ fn commits_value(commits: &[PulledCommit]) -> Value {
 
 fn incoming_commits(
     repository: &GitRepository,
-    ours: Oid,
-    theirs: Oid,
+    mine: Oid,
+    other: Oid,
 ) -> Result<Vec<PulledCommit>, RemoteSyncError> {
     let commits = repository
-        .list_commits_between(ours, theirs)
+        .list_commits_between(mine, other)
         .map_err(git_error)?;
     Ok(commits
         .into_iter()
@@ -266,19 +266,19 @@ fn incoming_commits(
 
 fn incoming_files_changed(
     repository: &GitRepository,
-    ours: Oid,
-    theirs: Oid,
+    mine: Oid,
+    other: Oid,
 ) -> Result<usize, RemoteSyncError> {
     let _sample = crate::perf::sample("sync:incoming-files");
-    if ours == theirs || repository.is_ancestor(theirs, ours).map_err(git_error)? {
+    if mine == other || repository.is_ancestor(other, mine).map_err(git_error)? {
         return Ok(0);
     }
-    let base = match repository.merge_base(ours, theirs) {
+    let base = match repository.merge_base(mine, other) {
         Ok(base) => base,
-        Err(_) => ours,
+        Err(_) => mine,
     };
     Ok(repository
-        .diff_commits(base, theirs)
+        .diff_commits(base, other)
         .map_err(git_error)?
         .len())
 }
@@ -287,10 +287,10 @@ impl Outcome {
     fn pull_value(&self, fetch_only: bool) -> Value {
         if fetch_only {
             let mut value = json!({
-                "status": if self.theirs.is_some() { "fetched" } else { "up-to-date" },
+                "status": if self.other.is_some() { "fetched" } else { "up-to-date" },
                 "remote": self.remote,
                 "upstream": format!("{}/{}", self.remote, self.branch),
-                "commit": self.ours.to_string(),
+                "commit": self.mine.to_string(),
                 "ahead": self.ahead,
                 "behind": self.behind,
                 "commits": commits_value(&self.commits),
@@ -299,7 +299,7 @@ impl Outcome {
                 "published": false,
             });
             if self.action.as_deref() != Some("no-remote") {
-                value["fetched"] = json!(self.theirs.map(|tip| tip.to_string()));
+                value["fetched"] = json!(self.other.map(|tip| tip.to_string()));
             }
             return Value::Array(vec![value]);
         }
@@ -311,7 +311,7 @@ impl Outcome {
                 "remote": self.remote,
                 "upstream": format!("{}/{}", self.remote, self.branch),
                 "previousTip": self.previous_tip.to_string(),
-                "commit": self.ours.to_string(),
+                "commit": self.mine.to_string(),
                 "ahead": self.ahead,
                 "behind": self.behind,
                 "worktree": true,
@@ -322,8 +322,8 @@ impl Outcome {
                 "commits": commits_value(&self.commits),
                 "filesChanged": self.files_changed,
             });
-            if let Some(theirs) = self.theirs {
-                value["remoteTip"] = json!(theirs.to_string());
+            if let Some(other) = self.other {
+                value["remoteTip"] = json!(other.to_string());
             }
             return Value::Array(vec![value]);
         }
@@ -343,14 +343,14 @@ impl Outcome {
             "status": status,
             "branch": self.branch,
             "upstream": format!("{}/{}", self.remote, self.branch),
-            "commit": self.ours.to_string(),
+            "commit": self.mine.to_string(),
             "ahead": self.ahead,
             "behind": self.behind,
             "commits": commits_value(&self.commits),
             "filesChanged": self.files_changed,
         });
-        if let Some(theirs) = self.theirs {
-            value["remoteTip"] = json!(theirs.to_string());
+        if let Some(other) = self.other {
+            value["remoteTip"] = json!(other.to_string());
         }
         if let Some(integration) = &self.integration {
             integration.add_preview(&mut value);
@@ -366,24 +366,24 @@ impl Outcome {
                 "branch": self.branch,
                 "remote": self.remote,
                 "upstream": format!("{}/{}", self.remote, self.branch),
-                "commit": self.ours.to_string(),
-                "remoteTip": self.ours.to_string(),
+                "commit": self.mine.to_string(),
+                "remoteTip": self.mine.to_string(),
                 "ahead": self.ahead,
                 "behind": self.behind,
                 "pushed": self.pushed,
                 "commits": commits_value(&self.commits),
                 "filesChanged": self.files_changed,
             });
-            if let Some(previous_remote) = self.theirs {
+            if let Some(previous_remote) = self.other {
                 value["previousTip"] = json!(previous_remote.to_string());
             }
             return Value::Array(vec![value]);
         }
         let mut value = self.value();
-        if let Some(previous_remote) = self.theirs {
+        if let Some(previous_remote) = self.other {
             value[0]["previousTip"] = json!(previous_remote.to_string());
         }
-        value[0]["remoteTip"] = json!(self.ours.to_string());
+        value[0]["remoteTip"] = json!(self.mine.to_string());
         value[0]["pushed"] = json!(self.pushed);
         value[0]["commits"] = commits_value(&self.commits);
         value[0]["filesChanged"] = json!(self.files_changed);
@@ -398,13 +398,13 @@ impl Outcome {
             "branch": self.branch,
             "targetRef": self.target_ref,
             "upstream": format!("{}/{}", self.remote, self.branch),
-            "commit": self.ours.to_string(),
+            "commit": self.mine.to_string(),
             "ahead": self.ahead,
             "behind": self.behind,
             "conflicts": self.conflicts,
         });
-        if let Some(theirs) = self.theirs {
-            value["remoteTip"] = json!(theirs.to_string());
+        if let Some(other) = self.other {
+            value["remoteTip"] = json!(other.to_string());
         }
         if let Some(action) = &self.action {
             value["action"] = json!(action);
@@ -417,14 +417,14 @@ impl Outcome {
             "status": status,
             "branch": self.branch,
             "upstream": format!("{}/{}", self.remote, self.branch),
-            "commit": self.ours.to_string(),
+            "commit": self.mine.to_string(),
             "ahead": self.ahead,
             "behind": self.behind,
             "commits": commits_value(&self.commits),
             "filesChanged": self.files_changed,
         });
-        if let Some(theirs) = self.theirs {
-            value["remoteTip"] = json!(theirs.to_string());
+        if let Some(other) = self.other {
+            value["remoteTip"] = json!(other.to_string());
         }
         Value::Array(vec![value])
     }
@@ -607,7 +607,7 @@ fn force_pull(
         ));
     }
     let target = resolve_target(context, timestamp, None, None, false, true)?;
-    let theirs =
+    let other =
         fetch_branch(&context.repository, &target.remote, &target.branch)?.ok_or_else(|| {
             RemoteSyncError::Failed(format!(
                 "remote branch {}/{} does not exist",
@@ -616,16 +616,16 @@ fn force_pull(
         })?;
     context
         .repository
-        .check_ignored_checkout_collisions(theirs)
+        .check_ignored_checkout_collisions(other)
         .map_err(git_error)?;
     let (ahead, behind) = context
         .repository
-        .ahead_behind(target.ours, theirs)
+        .ahead_behind(target.mine, other)
         .map_err(git_error)?;
-    let commits = incoming_commits(&context.repository, target.ours, theirs)?;
+    let commits = incoming_commits(&context.repository, target.mine, other)?;
     let files_changed = context
         .repository
-        .diff_commits(target.ours, theirs)
+        .diff_commits(target.mine, other)
         .map_err(git_error)?
         .len();
     if options.preview {
@@ -635,9 +635,9 @@ fn force_pull(
             "stream": target.stream,
             "remote": target.remote,
             "branch": target.branch,
-            "tip": target.ours.to_string(),
-            "commit": target.ours.to_string(),
-            "remoteTip": theirs.to_string(),
+            "tip": target.mine.to_string(),
+            "commit": target.mine.to_string(),
+            "remoteTip": other.to_string(),
             "ahead": ahead,
             "behind": behind,
             "commits": commits_value(&commits),
@@ -652,7 +652,7 @@ fn force_pull(
                 context,
                 timestamp,
                 &target,
-                theirs,
+                other,
                 ForcePullSummary {
                     ahead,
                     behind,
@@ -670,7 +670,7 @@ fn force_pull_locked(
     context: &WorkspaceContext,
     timestamp: &str,
     target: &StreamTarget,
-    theirs: Oid,
+    other: Oid,
     summary: ForcePullSummary<'_>,
 ) -> Result<Value, RemoteSyncError> {
     crate::snapshot::assert_workspace_ownership_supported(&context.store.workspace_root())
@@ -679,15 +679,15 @@ fn force_pull_locked(
     let head_ref = format!("refs/sd/recovery/force-pull/{id}/head");
     let stash_ref = format!("refs/sd/recovery/force-pull/{id}/stash");
     crate::progress::phase("Backing up local work");
-    let backup = crate::recovery::backup_force_pull(context, &id, &head_ref, &stash_ref, theirs)
+    let backup = crate::recovery::backup_force_pull(context, &id, &head_ref, &stash_ref, other)
         .map_err(|error| RemoteSyncError::Failed(format!("force-pull backup failed: {error}")))?;
     let repository = &context.repository;
     repository
-        .update_reference_no_deref(&head_ref, target.ours, None)
+        .update_reference_no_deref(&head_ref, target.mine, None)
         .map_err(git_error)?;
     let mut backup_complete = false;
     let result = (|| {
-        if repository.head_commit().map_err(git_error)? != target.ours {
+        if repository.head_commit().map_err(git_error)? != target.mine {
             return Err(RemoteSyncError::Failed(
                 "HEAD changed before force pull".to_owned(),
             ));
@@ -701,7 +701,7 @@ fn force_pull_locked(
                 .map_err(git_error)?;
         }
         if !repository
-            .changes_blocking_update(Some(theirs))
+            .changes_blocking_update(Some(other))
             .map_err(git_error)?
             .is_empty()
         {
@@ -710,7 +710,7 @@ fn force_pull_locked(
             ));
         }
         backup_complete = true;
-        update_target(context, timestamp, target, theirs)?;
+        update_target(context, timestamp, target, other)?;
         let mut pending = context
             .store
             .read(timestamp.to_owned())
@@ -728,9 +728,9 @@ fn force_pull_locked(
             "stream": target.stream,
             "remote": target.remote,
             "branch": target.branch,
-            "previousTip": target.ours.to_string(),
-            "commit": theirs.to_string(),
-            "remoteTip": theirs.to_string(),
+            "previousTip": target.mine.to_string(),
+            "commit": other.to_string(),
+            "remoteTip": other.to_string(),
             "ahead": summary.ahead,
             "behind": summary.behind,
             "pulled": summary.behind,
@@ -804,7 +804,7 @@ fn run_sync(
     .map_err(|error| match error {
         // The pull part is already installed, so the user must know that only the push is missing.
         RemoteSyncError::Failed(message)
-            if !options.preview && pulled.ours != pulled.previous_tip =>
+            if !options.preview && pulled.mine != pulled.previous_tip =>
         {
             RemoteSyncError::Failed(format!(
                 "the pull is complete, but the push failed: {message}; run sd sync again"
@@ -818,7 +818,7 @@ fn run_sync(
             "status": status,
             "branch": pushed.branch,
             "upstream": format!("{}/{}", pushed.remote, pushed.branch),
-            "commit": pushed.ours.to_string(),
+            "commit": pushed.mine.to_string(),
             "behind": pulled.behind,
             "ahead": pushed.ahead,
             "pullCommits": commits_value(&pulled.commits),
@@ -826,7 +826,7 @@ fn run_sync(
             "pullFilesChanged": pulled.files_changed,
             "pushFilesChanged": pushed.files_changed,
         });
-        if let Some(remote_tip) = pulled.theirs.or(pushed.theirs) {
+        if let Some(remote_tip) = pulled.other.or(pushed.other) {
             value["remoteTip"] = json!(remote_tip.to_string());
         }
         if let Some(integration) = &pulled.integration {
@@ -840,9 +840,9 @@ fn run_sync(
         "remote": pushed.remote,
         "branch": pushed.branch,
         "previousTip": pulled.previous_tip.to_string(),
-        "tip": pushed.ours.to_string(),
-        "commit": pushed.ours.to_string(),
-        "remoteTip": pushed.ours.to_string(),
+        "tip": pushed.mine.to_string(),
+        "commit": pushed.mine.to_string(),
+        "remoteTip": pushed.mine.to_string(),
         "pullStatus": pulled.status,
         "pushStatus": pushed.status,
         "pullAction": pulled.action,
@@ -900,9 +900,9 @@ fn pull_core(
                 remote: target.remote,
                 branch: target.branch,
                 target_ref: target.target_ref,
-                previous_tip: target.ours,
-                ours: target.ours,
-                theirs: None,
+                previous_tip: target.mine,
+                mine: target.mine,
+                other: None,
                 ahead: 0,
                 behind: 0,
                 pulled: 0,
@@ -935,7 +935,7 @@ fn pull_core(
         endpoint: fetch_remote.fetch_url.clone(),
         publication: false,
     });
-    let Some(theirs) = remote_tip else {
+    let Some(other) = remote_tip else {
         let remote_name = target.remote.clone();
         let branch_name = target.branch.clone();
         let outcome = Outcome {
@@ -944,9 +944,9 @@ fn pull_core(
             remote: remote_name.clone(),
             branch: branch_name.clone(),
             target_ref: target.target_ref,
-            previous_tip: target.ours,
-            ours: target.ours,
-            theirs: None,
+            previous_tip: target.mine,
+            mine: target.mine,
+            other: None,
             ahead: 0,
             behind: 0,
             pulled: 0,
@@ -968,17 +968,17 @@ fn pull_core(
 
     crate::progress::phase("Comparing local and remote history");
     let repository = &context.repository;
-    let (ahead, behind) = if target.ours == theirs {
+    let (ahead, behind) = if target.mine == other {
         (0, 0)
     } else {
         repository
-            .ahead_behind(target.ours, theirs)
+            .ahead_behind(target.mine, other)
             .map_err(git_error)?
     };
 
     if options.fetch_only {
-        let commits = incoming_commits(repository, target.ours, theirs)?;
-        let files_changed = incoming_files_changed(repository, target.ours, theirs)?;
+        let commits = incoming_commits(repository, target.mine, other)?;
+        let files_changed = incoming_files_changed(repository, target.mine, other)?;
         return Ok((
             Outcome {
                 status: "fetched".to_owned(),
@@ -986,9 +986,9 @@ fn pull_core(
                 remote: target.remote,
                 branch: target.branch,
                 target_ref: target.target_ref,
-                previous_tip: target.ours,
-                ours: target.ours,
-                theirs: Some(theirs),
+                previous_tip: target.mine,
+                mine: target.mine,
+                other: Some(other),
                 ahead,
                 behind,
                 pulled: 0,
@@ -1003,7 +1003,7 @@ fn pull_core(
         ));
     }
 
-    let status = if target.ours == theirs {
+    let status = if target.mine == other {
         "up-to-date"
     } else if ahead == 0 {
         "fast-forward"
@@ -1015,13 +1015,13 @@ fn pull_core(
 
     if options.preview {
         let commits = if behind > 0 {
-            incoming_commits(repository, target.ours, theirs)?
+            incoming_commits(repository, target.mine, other)?
         } else {
             Vec::new()
         };
-        let files_changed = incoming_files_changed(repository, target.ours, theirs)?;
+        let files_changed = incoming_files_changed(repository, target.mine, other)?;
         let integration = if status == "diverged" {
-            Some(rebase::preview(context, &target, theirs, options)?)
+            Some(rebase::preview(context, &target, other, options)?)
         } else {
             None
         };
@@ -1032,9 +1032,9 @@ fn pull_core(
                 remote: target.remote,
                 branch: target.branch,
                 target_ref: target.target_ref,
-                previous_tip: target.ours,
-                ours: target.ours,
-                theirs: Some(theirs),
+                previous_tip: target.mine,
+                mine: target.mine,
+                other: Some(other),
                 ahead,
                 behind,
                 pulled: 0,
@@ -1056,9 +1056,9 @@ fn pull_core(
             remote: target.remote,
             branch: target.branch,
             target_ref: target.target_ref,
-            previous_tip: target.ours,
-            ours: target.ours,
-            theirs: Some(theirs),
+            previous_tip: target.mine,
+            mine: target.mine,
+            other: Some(other),
             ahead,
             behind,
             pulled: 0,
@@ -1075,9 +1075,9 @@ fn pull_core(
             remote: target.remote,
             branch: target.branch,
             target_ref: target.target_ref,
-            previous_tip: target.ours,
-            ours: target.ours,
-            theirs: Some(theirs),
+            previous_tip: target.mine,
+            mine: target.mine,
+            other: Some(other),
             ahead,
             behind,
             pulled: 0,
@@ -1089,21 +1089,21 @@ fn pull_core(
             integration: None,
         },
         "fast-forward" => {
-            let commits = incoming_commits(repository, target.ours, theirs)?;
+            let commits = incoming_commits(repository, target.mine, other)?;
             let files_changed = repository
-                .diff_commits(target.ours, theirs)
+                .diff_commits(target.mine, other)
                 .map_err(git_error)?
                 .len();
-            update_target(context, timestamp, &target, theirs)?;
+            update_target(context, timestamp, &target, other)?;
             Outcome {
                 status: "fast-forward".to_owned(),
                 stream: target.stream,
                 remote: target.remote,
                 branch: target.branch,
                 target_ref: target.target_ref,
-                previous_tip: target.ours,
-                ours: theirs,
-                theirs: Some(theirs),
+                previous_tip: target.mine,
+                mine: other,
+                other: Some(other),
                 ahead,
                 behind,
                 pulled: behind,
@@ -1116,22 +1116,12 @@ fn pull_core(
             }
         }
         "diverged" => match rebase::integration_mode(context, &target, options.mode)? {
-            IntegrationMode::Rebase => rebase::rebase_remote(
-                context,
-                timestamp,
-                &target,
-                theirs,
-                (ahead, behind),
-                options,
-            )?,
-            IntegrationMode::Merge => merge_remote(
-                context,
-                timestamp,
-                &target,
-                theirs,
-                (ahead, behind),
-                options,
-            )?,
+            IntegrationMode::Rebase => {
+                rebase::rebase_remote(context, timestamp, &target, other, (ahead, behind), options)?
+            }
+            IntegrationMode::Merge => {
+                merge_remote(context, timestamp, &target, other, (ahead, behind), options)?
+            }
         },
         _ => unreachable!(),
     };
@@ -1385,8 +1375,8 @@ fn unbound_stream_outcome(
         branch: branch.to_owned(),
         target_ref: format!("refs/sd/streams/{}", binding.name),
         previous_tip: comparison.previous_tip,
-        ours: comparison.head,
-        theirs: Some(comparison.base),
+        mine: comparison.head,
+        other: Some(comparison.base),
         ahead,
         behind,
         pulled: comparison.pulled,

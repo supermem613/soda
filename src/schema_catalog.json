@@ -1060,7 +1060,7 @@
       },
       "output": {
         "documented": true,
-        "schema": "{ path, cls, currentRef, otherRef, base, ours, theirs }[] (with -l adds chunk, ordinal, current, incoming, advice, status, accepted?)"
+        "schema": "{ path, cls, mineRef, otherRef, base, mine, other }[] (with -l adds chunk, ordinal, advice, status, accepted?). mine is your work, and other is what it is combined with."
       },
       "examples": [
         "conflicts",
@@ -1121,23 +1121,13 @@
             "name": "-r",
             "type": "string",
             "value": "<rev>",
-            "summary": "Accept one side of the conflict by revision: a stream, origin/<branch>, or base for the common ancestor."
+            "summary": "Accept one side: mine (your work), other (what it is combined with), base (the common ancestor), or the revision of a side."
           },
           {
             "name": "-l",
             "type": "string",
             "value": "<id>",
-            "summary": "Accept just one conflict chunk by id (from 'sd conflicts -l'); requires -u, -i, or -r."
-          },
-          {
-            "name": "-u",
-            "type": "boolean",
-            "summary": "Accept the current side of the conflict."
-          },
-          {
-            "name": "-i",
-            "type": "boolean",
-            "summary": "Accept the incoming side of the conflict."
+            "summary": "Accept just one conflict chunk by id (from 'sd conflicts -l'); requires -r."
           }
         ]
       },
@@ -1147,8 +1137,8 @@
       },
       "examples": [
         "resolve src/main.ts",
-        "resolve src/main.ts -u",
-        "resolve src/main.ts -l <id> -i"
+        "resolve src/main.ts -r mine",
+        "resolve src/main.ts -l <id> -r other"
       ],
       "arguments": [
         {
@@ -1166,12 +1156,12 @@
         },
         {
           "label": "Example 2",
-          "command": "resolve src/main.ts -u",
+          "command": "resolve src/main.ts -r mine",
           "explanation": "Clear a carried conflict after reconciling the file."
         },
         {
           "label": "Example 3",
-          "command": "resolve src/main.ts -l <id> -i",
+          "command": "resolve src/main.ts -l <id> -r other",
           "explanation": "Clear a carried conflict after reconciling the file."
         }
       ],
@@ -1536,7 +1526,7 @@
         "Execution retains the current tree exactly."
       ],
       "pitfalls": [
-        "This records ancestry. It does not merge incoming content."
+        "This records ancestry. It does not merge content."
       ],
       "seeAlso": [
         {
@@ -5244,7 +5234,7 @@
         }
       ],
       "aliases": [],
-      "description": "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -p is passed. Omitted id uses the sole shelf when exactly one exists. Restore records a conflict if HEAD and the shelf changed the same lines, if one side deleted a file that the other changed, or if both changed a binary file. Use `sd resolve <path> -u` for HEAD or `-i` for the shelf.",
+      "description": "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -p is passed. Omitted id uses the sole shelf when exactly one exists. Restore records a conflict if HEAD and the shelf changed the same lines, if one side deleted a file that the other changed, or if both changed a binary file. Use `sd resolve <path> -r mine` for the shelf or `-r other` for HEAD.",
       "labeledExamples": [
         {
           "label": "Run",
@@ -6377,7 +6367,7 @@
       "pitfalls": [
         "Run sidequest finish with -n before changing local-only sidequest state.",
         "Use ordinary 'sd pull', 'sd push', or 'sd sync' for remote work: argumentless pull stays on the existing bound branch, explicit pull names the recorded PR target, and argumentless push publishes from the stored binding.",
-        "Use 'sd sync' for the bound pull-then-push workflow; after conflicts, continue so publication resumes on the stored branch and remote.",
+        "Use 'sd sync' for the bound pull-then-push workflow; after conflicts, continue, check the result, then push.",
         "Sidequest names are globally unique and shared across the local registry."
       ],
       "seeAlso": [

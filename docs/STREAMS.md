@@ -136,7 +136,7 @@ refresh-first:
 sd pull                                     # argumentless bound-branch pull
 sd pull main                                # exact recorded PR target from the bound remote
 sd conflicts -l                       # if branch divergence is reported
-sd resolve <path> -u                 # or -i / -r base
+sd resolve <path> -r mine            # or -r other / -r base
 sd continue                                 # only after resolving reported conflicts
 sd push                                     # argumentless push to the preserved review binding
 ```
@@ -548,7 +548,7 @@ uncommitted work.
 
 ### First publish
 
-`ours` is the stream tip (`refs/sd/streams/<name>` = the detached HEAD).
+Push sends the stream tip (`refs/sd/streams/<name>` = the detached HEAD).
 **Push never reconciles** — it only creates a branch or fast-forwards. Adopting
 or integrating an existing branch's history is `sd pull`'s job, never a silent
 side effect of push.
@@ -771,7 +771,7 @@ cd "$(sd sidequest path pr-review | jq -r .data[0].path)"
 sd sync                                     # bound-source pull + bound-review push
 sd pull main                                # separate explicit recorded-target pull
 sd conflicts -l
-sd resolve <path> -u
+sd resolve <path> -r mine
 sd continue
 sd push                                     # argumentless push to the bound review branch
 sd sidequest status pr-review

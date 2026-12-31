@@ -1670,10 +1670,10 @@ fn native_merge_actions_require_exact_reference_chunk_and_conflict_revision() {
     let mut conflicts = json!({"version":3,"conflicts":[{
         "path":"tracked.txt","cls":["default"],"origin":"branch-divergence",
         "createdAt":"2026-10-15T00:00:00.000Z",
-        "base":"YmVmb3JlCg==","ours":"cmVzb2x2ZWQK","theirs":"aW5jb21pbmcK",
-        "baseMode":"100644","oursMode":"100644","theirsMode":"100644",
-        "currentRef":{"ref":"refs/heads/main","name":"main","kind":"stream","location":"local","current":true,"commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-        "otherRef":{"ref":"refs/heads/topic","name":"topic","kind":"stream","location":"local","current":false,"commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+        "base":"YmVmb3JlCg==","mine":"cmVzb2x2ZWQK","other":"aW5jb21pbmcK",
+        "baseMode":"100644","mineMode":"100644","otherMode":"100644",
+        "mineRef":{"ref":"refs/heads/main","name":"main","kind":"stream","location":"local","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        "otherRef":{"ref":"refs/heads/topic","name":"topic","kind":"stream","location":"local","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
     }]});
     fs::write(&path, conflicts.to_string()).expect("canonical merge");
     let mut session = NativeReviewSession::open_live(&fixture.0, &[]).expect("live merge source");
@@ -1732,7 +1732,7 @@ fn native_merge_actions_require_exact_reference_chunk_and_conflict_revision() {
             );
         }
     }
-    conflicts["conflicts"][0]["currentRef"]["commit"] =
+    conflicts["conflicts"][0]["mineRef"]["commit"] =
         json!("cccccccccccccccccccccccccccccccccccccccc");
     fs::write(&path, conflicts.to_string()).expect("replace only stored reference revision");
     for action in [
@@ -2160,10 +2160,10 @@ fn staged_conflict_apply_writes_resolution_and_rejects_stale_or_incomplete_draft
     let conflicts = json!({"version":3,"conflicts":[{
         "path":"tracked.txt","cls":["default"],"origin":"branch-divergence",
         "createdAt":"2026-10-15T00:00:00.000Z",
-        "base":"YmVmb3JlCg==","ours":"cmVzb2x2ZWQK","theirs":"aW5jb21pbmcK",
-        "baseMode":"100644","oursMode":"100644","theirsMode":"100644",
-        "currentRef":{"ref":"refs/heads/main","name":"main","kind":"stream","location":"local","current":true,"commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-        "otherRef":{"ref":"refs/heads/topic","name":"topic","kind":"stream","location":"local","current":false,"commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+        "base":"YmVmb3JlCg==","mine":"cmVzb2x2ZWQK","other":"aW5jb21pbmcK",
+        "baseMode":"100644","mineMode":"100644","otherMode":"100644",
+        "mineRef":{"ref":"refs/heads/main","name":"main","kind":"stream","location":"local","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        "otherRef":{"ref":"refs/heads/topic","name":"topic","kind":"stream","location":"local","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
     }]});
     fs::write(&conflict_path, conflicts.to_string()).expect("write carried conflict");
 
@@ -2187,7 +2187,7 @@ fn staged_conflict_apply_writes_resolution_and_rejects_stale_or_incomplete_draft
             guard: staged.guard.clone(),
             resolved_bytes: Some(b"resolved\nincoming\n".to_vec()),
             resolved_chunks: Vec::new(),
-            provenance: "staged-both-ours-first".to_owned(),
+            provenance: "staged-both-mine-first".to_owned(),
         },
     );
     assert!(
@@ -2208,7 +2208,7 @@ fn staged_conflict_apply_writes_resolution_and_rejects_stale_or_incomplete_draft
             guard: stale_guard,
             resolved_bytes: Some(b"resolved\nincoming\n".to_vec()),
             resolved_chunks: vec![chunk_id.clone()],
-            provenance: "staged-both-ours-first".to_owned(),
+            provenance: "staged-both-mine-first".to_owned(),
         },
     );
     assert!(
@@ -2223,7 +2223,7 @@ fn staged_conflict_apply_writes_resolution_and_rejects_stale_or_incomplete_draft
             guard: staged.guard.clone(),
             resolved_bytes: Some(b"resolved\nincoming\n".to_vec()),
             resolved_chunks: vec![chunk_id],
-            provenance: "staged-both-ours-first".to_owned(),
+            provenance: "staged-both-mine-first".to_owned(),
         },
     );
     assert!(
@@ -2252,14 +2252,14 @@ fn staged_manual_edit_preserves_utf8_bom_lf_and_rejects_conflict_markers() {
     let paths = WorkspacePaths::new(fixture.0.join(".sd"));
     let conflict_path = paths.conflicts_path(worktree);
     fs::create_dir_all(conflict_path.parent().expect("conflict parent")).expect("conflict dir");
-    // UTF-8 BOM + LF on ours/base/theirs ("before\n", "ours\n", "theirs\n").
+    // UTF-8 BOM + LF on mine/base/other ("before\n", "mine\n", "other\n").
     let conflicts = json!({"version":3,"conflicts":[{
         "path":"tracked.txt","cls":["default"],"origin":"branch-divergence",
         "createdAt":"2026-10-15T00:00:00.000Z",
-        "base":"77u/YmVmb3JlCg==","ours":"77u/b3Vycwo=","theirs":"77u/dGhlaXJzCg==",
-        "baseMode":"100644","oursMode":"100644","theirsMode":"100644",
-        "currentRef":{"ref":"refs/heads/main","name":"main","kind":"stream","location":"local","current":true,"commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-        "otherRef":{"ref":"refs/heads/topic","name":"topic","kind":"stream","location":"local","current":false,"commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+        "base":"77u/YmVmb3JlCg==","mine":"77u/bWluZQo=","other":"77u/b3RoZXIK",
+        "baseMode":"100644","mineMode":"100644","otherMode":"100644",
+        "mineRef":{"ref":"refs/heads/main","name":"main","kind":"stream","location":"local","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        "otherRef":{"ref":"refs/heads/topic","name":"topic","kind":"stream","location":"local","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
     }]});
     fs::write(&conflict_path, conflicts.to_string()).expect("write carried conflict");
 
@@ -2282,7 +2282,7 @@ fn staged_manual_edit_preserves_utf8_bom_lf_and_rejects_conflict_markers() {
         NativeFileAction::ApplyStagedResolution {
             guard: staged.guard.clone(),
             resolved_bytes: Some(
-                b"\xEF\xBB\xBF<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs\n".to_vec(),
+                b"\xEF\xBB\xBF<<<<<<< mine\nours\n=======\ntheirs\n>>>>>>> other\n".to_vec(),
             ),
             resolved_chunks: vec![chunk_id.clone()],
             provenance: "staged-manual-edit".to_owned(),
@@ -2294,7 +2294,7 @@ fn staged_manual_edit_preserves_utf8_bom_lf_and_rejects_conflict_markers() {
     );
 
     // Valid UTF-8 BOM + LF manual edit writes exact bytes and clears conflict store.
-    let manual_bytes = b"\xEF\xBB\xBFours + theirs \xE2\x9C\x93\n".to_vec();
+    let manual_bytes = b"\xEF\xBB\xBFours + other \xE2\x9C\x93\n".to_vec();
     let applied = session.apply_file_action(
         &context,
         NativeFileAction::ApplyStagedResolution {
@@ -2315,15 +2315,15 @@ fn staged_manual_edit_preserves_utf8_bom_lf_and_rejects_conflict_markers() {
     let remaining = soda_rs::conflicts::read_carried_conflicts(&conflict_path).expect("conflicts");
     assert!(remaining.is_empty());
 
-    // LF Ours + MIXED Theirs must report line_ending == "MIXED", and canonical
+    // LF Mine + MIXED Other must report line_ending == "MIXED", and canonical
     // symlink side mode (120000) must disable editable_utf8.
     let mixed_conflicts = json!({"version":3,"conflicts":[{
         "path":"tracked.txt","cls":["default"],"origin":"branch-divergence",
         "createdAt":"2026-10-15T00:00:00.000Z",
-        "base":"YmVmb3JlCg==","ours":"b3Vycwo=","theirs":"Y3JsZg0KbGYK",
-        "baseMode":"100644","oursMode":"100644","theirsMode":"100644",
-        "currentRef":{"ref":"refs/heads/main","name":"main","kind":"stream","location":"local","current":true,"commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-        "otherRef":{"ref":"refs/heads/topic","name":"topic","kind":"stream","location":"local","current":false,"commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+        "base":"YmVmb3JlCg==","mine":"bWluZQo=","other":"Y3JsZg0KbGYK",
+        "baseMode":"100644","mineMode":"100644","otherMode":"100644",
+        "mineRef":{"ref":"refs/heads/main","name":"main","kind":"stream","location":"local","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        "otherRef":{"ref":"refs/heads/topic","name":"topic","kind":"stream","location":"local","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
     }]});
     fs::write(&conflict_path, mixed_conflicts.to_string()).expect("write mixed conflict");
     let mixed_staged = soda_rs::resolve::inspect_staged_conflict(
@@ -2339,10 +2339,10 @@ fn staged_manual_edit_preserves_utf8_bom_lf_and_rejects_conflict_markers() {
     let symlink_conflicts = json!({"version":3,"conflicts":[{
         "path":"tracked.txt","cls":["default"],"origin":"branch-divergence",
         "createdAt":"2026-10-15T00:00:00.000Z",
-        "base":"YmVmb3JlCg==","ours":"dGFyZ2V0","theirs":"b3RoZXI=",
-        "baseMode":"100644","oursMode":"120000","theirsMode":"100644",
-        "currentRef":{"ref":"refs/heads/main","name":"main","kind":"stream","location":"local","current":true,"commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-        "otherRef":{"ref":"refs/heads/topic","name":"topic","kind":"stream","location":"local","current":false,"commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+        "base":"YmVmb3JlCg==","mine":"dGFyZ2V0","other":"b3RoZXI=",
+        "baseMode":"100644","mineMode":"120000","otherMode":"100644",
+        "mineRef":{"ref":"refs/heads/main","name":"main","kind":"stream","location":"local","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        "otherRef":{"ref":"refs/heads/topic","name":"topic","kind":"stream","location":"local","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
     }]});
     fs::write(&conflict_path, symlink_conflicts.to_string()).expect("write symlink conflict");
     let symlink_staged = soda_rs::resolve::inspect_staged_conflict(
@@ -2399,10 +2399,10 @@ fn merge_transaction_controls_guard_continue_and_abort_through_core_merge() {
             .expect("create feature stream");
         soda_rs::stream::run(&["switch".to_owned(), "topic".to_owned()], &root)
             .expect("switch topic stream");
-        submit_shared(&root, "theirs\n", "topic change");
+        submit_shared(&root, "other\n", "topic change");
         soda_rs::stream::run(&["switch".to_owned(), "feature".to_owned()], &root)
             .expect("switch feature");
-        submit_shared(&root, "ours\n", "feature change");
+        submit_shared(&root, "mine\n", "feature change");
 
         let merge_res = soda_rs::merge::run(&["topic".to_owned()], &root)
             .expect("merge returns conflict status");
@@ -2453,9 +2453,9 @@ fn merge_transaction_controls_guard_continue_and_abort_through_core_merge() {
         &context,
         NativeFileAction::ApplyStagedResolution {
             guard: staged.guard.clone(),
-            resolved_bytes: Some(b"ours\ntheirs\n".to_vec()),
+            resolved_bytes: Some(b"mine\ntheirs\n".to_vec()),
             resolved_chunks: vec![chunk_id],
-            provenance: "staged-both-ours-first".to_owned(),
+            provenance: "staged-both-mine-first".to_owned(),
         },
     );
     assert!(
@@ -2482,7 +2482,7 @@ fn merge_transaction_controls_guard_continue_and_abort_through_core_merge() {
     );
     assert_eq!(
         fs::read_to_string(repo_root.join("shared.txt")).expect("continued file"),
-        "ours\ntheirs\n"
+        "mine\ntheirs\n"
     );
 
     // A merge that `sd sync` started must say in the viewer that nothing was pushed.
@@ -2491,7 +2491,7 @@ fn merge_transaction_controls_guard_continue_and_abort_through_core_merge() {
         "{continued:?}"
     );
     let (_synced, synced_root) = setup_conflict_repo();
-    let resolved = soda_rs::render_at(&synced_root, ["resolve", "shared.txt", "-u"]);
+    let resolved = soda_rs::render_at(&synced_root, ["resolve", "shared.txt", "-r", "mine"]);
     assert_eq!(resolved.exit_code, 0, "{}", resolved.stdout);
     let transaction_path = soda_rs::workspace_paths::WorkspacePaths::from_repo_root(&synced_root)
         .merge_transaction_path("main");
@@ -2551,6 +2551,6 @@ fn merge_transaction_controls_guard_continue_and_abort_through_core_merge() {
     );
     assert_eq!(
         fs::read_to_string(repo_root2.join("shared.txt")).expect("restored file"),
-        "ours\n"
+        "mine\n"
     );
 }

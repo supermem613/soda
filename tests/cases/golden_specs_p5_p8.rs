@@ -683,10 +683,14 @@ mod p5 {
     /// A rewind changes only the worktree and the pending list, so `revert` can always go back.
     /// Adds one commit with one new file to `main` in the remote repository.
     fn publish_remote_file(fixture: &OracleFixture, path: &str) -> TestResult {
+        publish_remote_text(fixture, path, "incoming\n")
+    }
+
+    fn publish_remote_text(fixture: &OracleFixture, path: &str, text: &str) -> TestResult {
         let remote = Repository::open(&fixture.origin)?;
         let parent = remote.find_reference("refs/heads/main")?.peel_to_commit()?;
         let mut update = git2::build::TreeUpdateBuilder::new();
-        update.upsert(path, remote.blob(b"incoming\n")?, git2::FileMode::Blob);
+        update.upsert(path, remote.blob(text.as_bytes())?, git2::FileMode::Blob);
         let tree = remote.find_tree(update.create_updated(&remote, &parent.tree()?)?)?;
         let author = parent.author();
         remote.commit(
@@ -1248,8 +1252,8 @@ mod p5 {
     #[test]
     fn p5_carried_edits_on_a_local_stream_resolve_by_side() -> TestResult {
         for (args, expected) in [
-            (&["resolve", "shared.txt", "-u"][..], "pending\n"),
-            (&["resolve", "shared.txt", "-i"][..], "incoming\n"),
+            (&["resolve", "shared.txt", "-r", "mine"][..], "pending\n"),
+            (&["resolve", "shared.txt", "-r", "other"][..], "incoming\n"),
             (&["resolve", "shared.txt", "-r", "base"][..], "first\n"),
         ] {
             let fixture = OracleFixture::new("p5-carry-sides")?;
@@ -1262,9 +1266,9 @@ mod p5 {
             let pulled = run_ok(&fixture, &["pull"])?;
             let listed = run_ok(&fixture, &["conflicts", "-l"])?;
             let chunk = &listed["data"][0];
-            assert_eq!(chunk["current"], "cGVuZGluZwo=", "{pulled}\n{listed}");
-            assert_eq!(chunk["incoming"], "aW5jb21pbmcK", "{listed}");
-            assert!(chunk["currentRef"].is_string(), "{listed}");
+            assert_eq!(chunk["mine"], "cGVuZGluZwo=", "{pulled}\n{listed}");
+            assert_eq!(chunk["other"], "aW5jb21pbmcK", "{listed}");
+            assert!(chunk["mineRef"].is_string(), "{listed}");
             assert!(chunk["otherRef"].is_string(), "{listed}");
             let markers = fs::read_to_string(fixture.root.join("shared.txt"))?;
             assert!(
@@ -1282,6 +1286,93 @@ mod p5 {
             assert_eq!(left["data"], json!([]));
         }
         Ok(())
+    }
+
+    /// Side law: `mine` is your work and `other` is what it is combined with, in every operation.
+    /// The direction in which Git combines them does not matter.
+    #[test]
+    fn p5_mine_is_always_your_work() -> TestResult {
+        for case in [
+            "pull",
+            "stream merge",
+            "sidequest merge",
+            "sidequest rebase",
+            "shelf",
+            "pending",
+        ] {
+            for (side, expected) in [("mine", "mine\n"), ("other", "other\n"), ("base", "base\n")] {
+                let label = format!("{case}, {side}");
+                let fixture = OracleFixture::new("p5-sides")?;
+                run_ok(&fixture, &["pull"])?;
+                submit_file(&fixture, "a.txt", "base\n")?;
+                run_ok(&fixture, &["push"])?;
+                let mut root = fixture.root.clone();
+                let write = |root: &Path, text: &str| fs::write(root.join("a.txt"), text);
+                match case {
+                    "pull" | "pending" => {
+                        publish_remote_text(&fixture, "a.txt", "other\n")?;
+                        if case == "pull" {
+                            submit_file(&fixture, "a.txt", "mine\n")?;
+                            run_ok(&fixture, &["pull", "-M", "merge"])?;
+                        } else {
+                            run_ok(&fixture, &["stream", "create", "topic"])?;
+                            write(&root, "mine\n")?;
+                            run_ok(&fixture, &["pull"])?;
+                        }
+                    }
+                    "stream merge" => {
+                        run_ok(&fixture, &["stream", "create", "feature"])?;
+                        run_ok(&fixture, &["stream", "create", "topic"])?;
+                        run_ok(&fixture, &["stream", "switch", "topic"])?;
+                        submit_file(&fixture, "a.txt", "other\n")?;
+                        run_ok(&fixture, &["stream", "switch", "feature"])?;
+                        submit_file(&fixture, "a.txt", "mine\n")?;
+                        run_ok(&fixture, &["merge", "topic"])?;
+                    }
+                    "shelf" => {
+                        write(&root, "mine\n")?;
+                        run_ok(&fixture, &["shelf", "save", "default"])?;
+                        submit_file(&fixture, "a.txt", "other\n")?;
+                        run_ok(&fixture, &["shelf", "restore"])?;
+                    }
+                    _ => {
+                        let mode = case.trim_start_matches("sidequest ");
+                        let start = ["sidequest", "start", "child", "-s", "off", "-M", mode];
+                        let started = run_ok(&fixture, &start)?;
+                        root =
+                            PathBuf::from(started["data"][0]["path"].as_str().ok_or("child path")?);
+                        write(&root, "mine\n")?;
+                        run_in(&fixture, &root, &["submit", "-d", "mine"])?;
+                        submit_file(&fixture, "a.txt", "other\n")?;
+                        run_ok(&fixture, &["sidequest", "refresh", "child"])?;
+                    }
+                }
+
+                let listed = run_in(&fixture, &root, &["conflicts", "-l"])?;
+                let chunk = &listed["data"][0];
+                assert_eq!(chunk["mine"], "bWluZQo=", "{label}: {listed}");
+                assert_eq!(chunk["other"], "b3RoZXIK", "{label}: {listed}");
+                assert_eq!(chunk["base"], "YmFzZQo=", "{label}: {listed}");
+                assert!(chunk["mineRef"].is_string(), "{label}: {listed}");
+                assert!(chunk["otherRef"].is_string(), "{label}: {listed}");
+                let markers =
+                    fs::read_to_string(root.join("a.txt"))?.replace("||||||| base\nbase\n", "");
+                assert_eq!(
+                    markers, "<<<<<<< mine\nmine\n=======\nother\n>>>>>>> other\n",
+                    "{label}"
+                );
+
+                run_in(&fixture, &root, &["resolve", "a.txt", "-r", side])?;
+                assert_eq!(fs::read_to_string(root.join("a.txt"))?, expected, "{label}");
+            }
+        }
+        Ok(())
+    }
+
+    fn run_in(fixture: &OracleFixture, root: &Path, args: &[&str]) -> TestResult<Value> {
+        let (code, stdout, stderr) = run_in_process_cli(root, &fixture.home, args.iter().copied());
+        assert_eq!(code, 0, "{args:?}: {stdout}{stderr}");
+        Ok(serde_json::from_str(&stdout)?)
     }
 
     /// `continue` must move HEAD with the stream. Before, HEAD stayed on the old commit, the merged
@@ -1321,7 +1412,7 @@ mod p5 {
         publish_remote_file(&fixture, "shared.txt")?;
         let incoming = remote_main(&fixture)?;
         run_ok(&fixture, &["sync", "-M", "merge"])?;
-        run_ok(&fixture, &["resolve", "shared.txt", "-i"])?;
+        run_ok(&fixture, &["resolve", "shared.txt", "-r", "other"])?;
         // The lock makes the remote readable but refuses the update, so only the push can fail.
         let lock = fixture.origin.join("refs").join("heads").join("main.lock");
         fs::write(&lock, "")?;
@@ -3073,7 +3164,7 @@ mod p6 {
         for (label, edit, incoming) in [
             ("plain", "", ""),
             ("edited", "mine\n", ""),
-            ("edited on both sides", "mine\n", "theirs\n"),
+            ("edited on both sides", "mine\n", "other\n"),
         ] {
             let fixture = OracleFixture::new("p6-shelf-rename")?;
             fs::write(fixture.root.join("tracked.txt"), &body)?;
@@ -3152,7 +3243,7 @@ mod p6 {
             ("binary delete", Some(b"\0base"), None, Some(b"\0head")),
         ];
         for (label, base, shelf, head) in cases {
-            for (side, expected) in [("-u", head), ("-i", shelf)] {
+            for (side, expected) in [("mine", shelf), ("other", head)] {
                 let fixture = OracleFixture::new("p6-shelf-conflict")?;
                 let path = fixture.root.join("file.dat");
                 let put = |bytes: Bytes| match bytes {
@@ -3174,12 +3265,12 @@ mod p6 {
                     conflicts["data"][0]["path"], "file.dat",
                     "{label}: {conflicts}"
                 );
-                shelf_ok(&fixture, &["resolve", "file.dat", side])?;
+                shelf_ok(&fixture, &["resolve", "file.dat", "-r", side])?;
                 assert_eq!(fs::read(&path).ok().as_deref(), expected, "{label} {side}");
                 let left = shelf_ok(&fixture, &["conflicts"])?;
                 assert_eq!(left["data"], json!([]), "{label} {side}");
                 let opened = status_files(&fixture)?.len();
-                assert_eq!(opened, usize::from(side == "-i"), "{label} {side}");
+                assert_eq!(opened, usize::from(side == "mine"), "{label} {side}");
             }
         }
         Ok(())
@@ -4609,7 +4700,11 @@ mod p8 {
             (&["conflicts", "-c"], "-c", "-l"),
             (&["history", "-u", "-n"], "-n", "-x"),
             (&["journal", "-c", "submit"], "-c", "-v"),
-            (&["resolve", "tracked.txt", "-c", "id", "-u"], "-c", "-l"),
+            (
+                &["resolve", "tracked.txt", "-c", "id", "-r", "mine"],
+                "-c",
+                "-l",
+            ),
             (&["sidequest", "start", "child", "-m", "a=b"], "-m", "-p"),
             (&["assign", "-f", "list"], "-f", "-T"),
             (&["assign", "-o", "tracked.txt"], "-o", "-x"),

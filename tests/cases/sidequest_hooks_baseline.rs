@@ -372,7 +372,7 @@ fn sibling_can_refresh_and_finish_after_batch_prunes_first_hook_owner() {
     let refresh = run(&origin, &["sidequest", "refresh", "beta"]);
     assert_eq!(refresh["status"], "conflicted", "{refresh}");
     assert_eq!(run(&beta, &["hooks", "status"])["protected"], true);
-    run(&beta, &["resolve", "shared.txt", "-i"]);
+    run(&beta, &["resolve", "shared.txt", "-r", "mine"]);
     let resumed = run(&beta, &["continue"]);
     let landed = run(&origin, &["sidequest", "finish", "beta"]);
     assert_eq!(landed[0]["finishMode"], "preserve");

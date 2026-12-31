@@ -116,7 +116,7 @@ Commands:
   chunk -u <file>:<start>-<end>         Return changed chunks to default
   chunks [<path>]                       Read changed chunk ownership
   conflicts                             Read native whole-file conflicts
-  resolve <file> -u|-i|-r base          Resolve one native index conflict
+  resolve <file> -r mine|other|base       Resolve one native index conflict
   merge <stream> [-f]                   Merge a local named stream
   merge continue                        Finalize a resolved stream merge
   merge abort                           Abort and restore a stream merge

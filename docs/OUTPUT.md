@@ -258,7 +258,7 @@ not a license to flatten agent trees.
   existing fields.
 - Refusal records must carry their cause in structured fields on the command
   record itself. Use a stable `reason` plus the concrete comparison inputs that
-  made the command refuse, such as current and incoming commit IDs, merge base,
+  made the command refuse, such as the commit IDs in `mine` and `other`, merge base,
   ahead/behind counts, and binding names. The journal only preserves command
   output preview as forensic evidence, so do not rely on hidden text or runtime
   journal code to recover omitted cause data later.

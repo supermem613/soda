@@ -336,7 +336,7 @@ fn rebase_refresh_repeats_conflicts_and_preserves_original_until_complete() {
         .expect("pause");
         assert_eq!(paused["step"], 1, "identify first replay conflict");
         assert_eq!(paused["conflicts"], serde_json::json!([FILES[0].0]));
-        fixture.command(&["resolve", FILES[0].0, "-i"]);
+        fixture.command(&["resolve", FILES[0].0, "-r", "mine"]);
         let again = fixture.command(&["continue"]);
         assert_eq!(again["data"][0]["step"], 2);
         assert_eq!(
@@ -366,7 +366,7 @@ fn rebase_refresh_repeats_conflicts_and_preserves_original_until_complete() {
         } else {
             fs::write(fixture.origin.join("later"), "later").expect("late edit");
             let later = fixture.submit_at(&fixture.origin, "advance while paused");
-            fixture.command(&["resolve", "second.txt", "-i"]);
+            fixture.command(&["resolve", "second.txt", "-r", "mine"]);
             fixture.command(&["continue"]);
             assert_eq!(
                 repo.revparse_single("HEAD~2")
@@ -409,7 +409,7 @@ fn rebase_continue_protects_edits_to_the_next_conflict_path() {
             &fixture.home,
             &["sidequest", "refresh", NAME],
         );
-        fixture.command(&["resolve", FILES[0].0, "-i"]);
+        fixture.command(&["resolve", FILES[0].0, "-r", "mine"]);
         let next = fixture.child.join("second.txt");
         let edit = b"local edit made during the first pause\n";
         fs::write(&next, edit).expect("edit before next replay");
@@ -430,7 +430,7 @@ fn rebase_continue_protects_edits_to_the_next_conflict_path() {
             fs::write(&next, b"child second\n").expect("restore after saving the edit");
             let paused = fixture.command(&["continue"]);
             assert_eq!(paused["data"][0]["step"], 2);
-            fixture.command(&["resolve", "second.txt", "-i"]);
+            fixture.command(&["resolve", "second.txt", "-r", "mine"]);
             let resumed = fixture.command(&["continue"]);
             assert_eq!(resumed["data"][0]["status"], "refreshed");
             assert_eq!(
@@ -459,7 +459,7 @@ fn rebase_continue_preserves_ignored_file_recreated_at_a_deleted_path() {
         &fixture.home,
         &["sidequest", "refresh", NAME],
     );
-    fixture.command(&["resolve", FILES[0].0, "-i"]);
+    fixture.command(&["resolve", FILES[0].0, "-r", "mine"]);
     let generated = b"local output during replay\n";
     fs::write(&path, generated).expect("recreate ignored file");
 
@@ -1287,7 +1287,7 @@ fn assert_refreshed_sidequest_submits(diverged: bool, conflict: bool) {
     )
     .expect("refresh sidequest");
     if conflict {
-        successful(&fixture.child, &["resolve", "origin.txt", "-i"]);
+        successful(&fixture.child, &["resolve", "origin.txt", "-r", "mine"]);
         // Select the fixture home without changing other test threads.
         let output = crate::support::native_cli::run_in_process_output(
             &fixture.child,

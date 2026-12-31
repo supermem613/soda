@@ -614,8 +614,8 @@ fn assert_planned_row(
     assert_eq!(row["name"], name);
     assert_eq!(row["stream"], name);
     assert_eq!(row["stale"], stale);
-    assert_eq!(row["current"], current.to_string());
-    assert_eq!(row["incoming"], incoming.to_string());
+    assert_eq!(row["other"], current.to_string());
+    assert_eq!(row["mine"], incoming.to_string());
     assert_eq!(row["base"], base.to_string());
     assert_eq!(row["tip"], incoming.to_string());
     assert_eq!(row["next"], json!([format!("sd sidequest {next} {name}")]));

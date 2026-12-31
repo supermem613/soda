@@ -40,13 +40,13 @@ impl Drop for TempRoot {
 #[test]
 fn conflict_marker_scan_requires_marker_lines() {
     assert!(!conflicts::contains_conflict_marker(
-        b"let marker = b\"<<<<<<< current\\n\";\n"
+        b"let marker = b\"<<<<<<< mine\\n\";\n"
     ));
     assert!(!conflicts::contains_conflict_marker(
-        b"marker.extend_from_slice(b\">>>>>>> incoming\\n\");\n"
+        b"marker.extend_from_slice(b\">>>>>>> other\\n\");\n"
     ));
     assert!(conflicts::contains_conflict_marker(
-        b"<<<<<<< current\nline\n=======\nother\n>>>>>>> incoming\n"
+        b"<<<<<<< mine\nline\n=======\nother\n>>>>>>> other\n"
     ));
 }
 
@@ -63,14 +63,14 @@ fn chunk_cli_request_names_a_chunk_and_ref_identity() {
         _ => panic!("expected chunk choice"),
     }
     for args in [
-        ["tracked.txt", "-l", "chunk-id", "-u"],
-        ["tracked.txt", "-u", "-l", "chunk-id"],
+        ["tracked.txt", "-l", "chunk-id", "-r", "mine"],
+        ["tracked.txt", "-r", "mine", "-l", "chunk-id"],
     ] {
         let args = args.map(str::to_owned);
         let request = parse_request(&args).test_value("role flag and chunk are valid");
         assert!(matches!(
             request.choice,
-            Choice::Chunk { id, reference } if id == "chunk-id" && reference == "current"
+            Choice::Chunk { id, reference } if id == "chunk-id" && reference == "mine"
         ));
     }
 }
@@ -92,12 +92,11 @@ fn chunk_resolution_guards_invalid_requests_and_persists_partial_then_final() {
     .test_value("create conflict store directory");
     let conflict = CarriedConflict {
         path: "tracked.txt".to_owned(),
-        current_ref: Some(conflicts::SideRef {
+        mine_ref: Some(conflicts::SideRef {
             r#ref: "refs/heads/main".to_owned(),
             name: "main".to_owned(),
             kind: "branch".to_owned(),
             location: "local".to_owned(),
-            current: true,
             commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
             extra: std::collections::BTreeMap::new(),
         }),
@@ -106,17 +105,16 @@ fn chunk_resolution_guards_invalid_requests_and_persists_partial_then_final() {
             name: "topic".to_owned(),
             kind: "branch".to_owned(),
             location: "local".to_owned(),
-            current: false,
             commit: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
             extra: std::collections::BTreeMap::new(),
         }),
         cls: vec!["default".to_owned()],
         base: Some(conflicts::encode_base64(b"top\nORIG\nmid\nORIG2\nbot\n")),
-        ours: Some(conflicts::encode_base64(b"top\nAAA\nmid\nXXX\nbot\n")),
-        theirs: Some(conflicts::encode_base64(b"top\nBBB\nmid\nYYY\nbot\n")),
+        mine: Some(conflicts::encode_base64(b"top\nAAA\nmid\nXXX\nbot\n")),
+        other: Some(conflicts::encode_base64(b"top\nBBB\nmid\nYYY\nbot\n")),
         base_mode: Some("100644".to_owned()),
-        ours_mode: Some("100644".to_owned()),
-        theirs_mode: Some("100644".to_owned()),
+        mine_mode: Some("100644".to_owned()),
+        other_mode: Some("100644".to_owned()),
         materialized: None,
         view_flushed: None,
         created_at: "2026-09-29T00:00:00.000Z".to_owned(),
@@ -220,12 +218,12 @@ fn chunk_resolution_guards_invalid_requests_and_persists_partial_then_final() {
             "status": "resolved",
             "path": "tracked.txt",
             "chunk": first,
-            "accepted": "refs/heads/main"
+            "accepted": "mine"
         }])
     );
     assert_eq!(
         fs::read(&file).test_value("read partially resolved worktree"),
-        b"top\nAAA\nmid\n<<<<<<< refs/heads/main\nXXX\n=======\nYYY\n>>>>>>> refs/heads/topic\nbot\n"
+        b"top\nAAA\nmid\n<<<<<<< mine\nXXX\n=======\nYYY\n>>>>>>> other\nbot\n"
     );
     let (partial, _) = conflicts::read_conflict_store(&conflict_path)
         .test_value("read partially resolved conflict store");
@@ -263,7 +261,7 @@ fn chunk_resolution_guards_invalid_requests_and_persists_partial_then_final() {
             "status": "resolved",
             "path": "tracked.txt",
             "chunk": second,
-            "accepted": "refs/heads/topic"
+            "accepted": "other"
         }])
     );
     assert_eq!(
@@ -303,12 +301,11 @@ fn whole_file_carried_resolution_heals_before_accepting_worktree() {
     let markers = b"<<<<<<< main\nours\n=======\ntheirs\n>>>>>>> topic\n";
     let record = CarriedConflict {
         path: "tracked.txt".to_owned(),
-        current_ref: Some(conflicts::SideRef {
+        mine_ref: Some(conflicts::SideRef {
             r#ref: "refs/heads/main".to_owned(),
             name: "main".to_owned(),
             kind: "branch".to_owned(),
             location: "local".to_owned(),
-            current: true,
             commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
             extra: std::collections::BTreeMap::new(),
         }),
@@ -317,17 +314,16 @@ fn whole_file_carried_resolution_heals_before_accepting_worktree() {
             name: "topic".to_owned(),
             kind: "branch".to_owned(),
             location: "local".to_owned(),
-            current: false,
             commit: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
             extra: std::collections::BTreeMap::new(),
         }),
         cls: vec!["default".to_owned()],
         base: Some(conflicts::encode_base64(b"base\n")),
-        ours: Some(conflicts::encode_base64(b"ours\n")),
-        theirs: Some(conflicts::encode_base64(b"theirs\n")),
+        mine: Some(conflicts::encode_base64(b"mine\n")),
+        other: Some(conflicts::encode_base64(b"other\n")),
         base_mode: Some("100644".to_owned()),
-        ours_mode: Some("100644".to_owned()),
-        theirs_mode: Some("100644".to_owned()),
+        mine_mode: Some("100644".to_owned()),
+        other_mode: Some("100644".to_owned()),
         materialized: Some(conflicts::encode_base64(markers)),
         view_flushed: Some(false),
         created_at: "2026-09-29T00:00:00.000Z".to_owned(),
@@ -396,7 +392,7 @@ fn whole_file_carried_resolution_heals_before_accepting_worktree() {
     );
     assert_eq!(
         fs::read(root.join("tracked.txt")).test_value("read resolved worktree"),
-        b"theirs\n"
+        b"other\n"
     );
     assert!(conflicts::read_conflict_store(&conflict_path)
         .test_value("read resolved conflict store")
@@ -405,25 +401,25 @@ fn whole_file_carried_resolution_heals_before_accepting_worktree() {
         .is_empty());
 }
 
-fn legacy_record(path: &str) -> Value {
+fn old_record(path: &str) -> Value {
     json!({
         "path": path,
-        "currentRef": "refs/heads/main",
+        "mineRef": "refs/heads/main",
         "otherRef": "refs/heads/topic",
         "base": "YmFzZQo=",
-        "ours": "b3Vycwo=",
-        "theirs": "dGhlaXJzCg==",
+        "left": "bWluZQo=",
+        "right": "b3RoZXIK",
         "baseMode": 33188,
-        "oursMode": 33188,
-        "theirsMode": 33188,
-        "tripleHash": "legacy-decimal-triple",
+        "mineMode": 33188,
+        "otherMode": 33188,
+        "tripleHash": "old-triple",
         "futureRecordField": {"retained": true}
     })
 }
 
 #[test]
-fn resolve_rejects_legacy_conflict_store_with_doctor_hint_without_mutating() {
-    let root = std::env::temp_dir().join(format!("soda-legacy-reject-{}", uuid::Uuid::new_v4()));
+fn resolve_rejects_a_conflict_from_an_older_version_without_changes() {
+    let root = std::env::temp_dir().join(format!("soda-old-reject-{}", uuid::Uuid::new_v4()));
     let _cleanup = TempRoot(root.clone());
     fs::create_dir_all(&root).test_value("create repository fixture directory");
     git2::Repository::init(&root).test_value("initialize repository fixture");
@@ -433,19 +429,26 @@ fn resolve_rejects_legacy_conflict_store_with_doctor_hint_without_mutating() {
     let conflict_path = paths.conflicts_path("main");
     let input = json!({
         "version": 3,
-        "conflicts": [legacy_record("tracked.txt")]
+        "conflicts": [old_record("tracked.txt")]
     });
     let raw_bytes = serde_json::to_vec(&input).test_value("serialize conflict store fixture");
     fs::write(&conflict_path, &raw_bytes).test_value("write conflict store fixture");
     let file = root.join("tracked.txt");
     fs::write(&file, b"before\n").test_value("write worktree fixture");
 
-    let error = run(&["tracked.txt".to_owned(), "-i".to_owned()], &root)
-        .err()
-        .test_value("normal resolve must reject legacy conflict store");
+    let error = run(
+        &[
+            "tracked.txt".to_owned(),
+            "-r".to_owned(),
+            "other".to_owned(),
+        ],
+        &root,
+    )
+    .err()
+    .test_value("resolve must reject an old conflict store");
 
     assert!(
-        error.to_string().contains("sd doctor fix"),
+        error.to_string().contains("An older sd version wrote it"),
         "unexpected error: {error}"
     );
     assert_eq!(
@@ -484,12 +487,11 @@ fn staged_apply_fixture(
     .test_value("create conflict store parent");
     let conflict = CarriedConflict {
         path: "tracked.txt".to_owned(),
-        current_ref: Some(conflicts::SideRef {
+        mine_ref: Some(conflicts::SideRef {
             r#ref: "refs/heads/main".to_owned(),
             name: "main".to_owned(),
             kind: "branch".to_owned(),
             location: "local".to_owned(),
-            current: true,
             commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
             extra: BTreeMap::new(),
         }),
@@ -498,17 +500,16 @@ fn staged_apply_fixture(
             name: "topic".to_owned(),
             kind: "branch".to_owned(),
             location: "local".to_owned(),
-            current: false,
             commit: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
             extra: BTreeMap::new(),
         }),
         cls: vec!["default".to_owned()],
         base: Some(conflicts::encode_base64(b"top\nORIG\nmid\nORIG2\nbot\n")),
-        ours: Some(conflicts::encode_base64(b"top\nAAA\nmid\nXXX\nbot\n")),
-        theirs: Some(conflicts::encode_base64(b"top\nBBB\nmid\nYYY\nbot\n")),
+        mine: Some(conflicts::encode_base64(b"top\nAAA\nmid\nXXX\nbot\n")),
+        other: Some(conflicts::encode_base64(b"top\nBBB\nmid\nYYY\nbot\n")),
         base_mode: Some("100644".to_owned()),
-        ours_mode: Some("100644".to_owned()),
-        theirs_mode: Some("100644".to_owned()),
+        mine_mode: Some("100644".to_owned()),
+        other_mode: Some("100644".to_owned()),
         materialized: None,
         view_flushed: None,
         created_at: "2026-09-29T00:00:00.000Z".to_owned(),
@@ -521,7 +522,7 @@ fn staged_apply_fixture(
         .test_value("write staged apply conflict fixture");
     fs::write(
         root.join("tracked.txt"),
-        b"<<<<<<< ours\nAAA\n=======\nBBB\n>>>>>>> theirs\n",
+        b"<<<<<<< mine\nAAA\n=======\nBBB\n>>>>>>> other\n",
     )
     .test_value("write initial conflicted worktree");
     (root, cleanup, repository, paths, conflict)
@@ -619,7 +620,7 @@ fn staged_apply_rejects_concurrent_decision_and_finalization() {
         first_chunk,
         conflicts::ChunkDecision {
             kind: "take-ref".to_owned(),
-            r#ref: "ours".to_owned(),
+            r#ref: "mine".to_owned(),
         },
     );
     updated.decisions = Some(decisions);
@@ -681,7 +682,7 @@ fn staged_apply_rejects_incomplete_chunks_and_markers() {
     let marked = StagedResolutionInput {
         file: "tracked.txt".to_owned(),
         guard: guard.clone(),
-        resolved_bytes: Some(b"<<<<<<< ours\nAAA\n=======\nBBB\n>>>>>>> theirs\n".to_vec()),
+        resolved_bytes: Some(b"<<<<<<< mine\nAAA\n=======\nBBB\n>>>>>>> other\n".to_vec()),
         resolved_chunks: guard.expected_unresolved_chunks.clone(),
         provenance: "staged-resolve".to_owned(),
     };
@@ -828,7 +829,7 @@ fn run_chunk_rolls_back_worktree_when_resolution_cache_write_fails() {
             id.clone(),
             conflicts::ChunkDecision {
                 kind: "take-ref".to_owned(),
-                r#ref: "ours".to_owned(),
+                r#ref: "mine".to_owned(),
             },
         );
     }
@@ -840,7 +841,7 @@ fn run_chunk_rolls_back_worktree_when_resolution_cache_write_fails() {
     fs::create_dir_all(paths.resolution_cache_path()).test_value("obstruct cache path");
 
     let last_chunk = &chunk_ids[chunk_ids.len() - 1];
-    let error = run_chunk("tracked.txt", last_chunk, "current", &root)
+    let error = run_chunk("tracked.txt", last_chunk, "mine", &root)
         .required_err("run_chunk must fail when resolution cache write fails");
     assert!(
         error.to_string().contains("resolution-cache.json"),
@@ -873,7 +874,7 @@ fn resolve_carried_whole_rolls_back_worktree_when_resolution_cache_write_fails()
     // Obstruct resolution-cache.json with a directory so cache write fails.
     fs::create_dir_all(paths.resolution_cache_path()).test_value("obstruct cache path");
 
-    let args = vec!["tracked.txt".to_owned(), "-u".to_owned()];
+    let args = vec!["tracked.txt".to_owned(), "-r".to_owned(), "mine".to_owned()];
     let error = run(&args, &root)
         .required_err("carried whole resolve must fail when resolution cache write fails");
     assert!(

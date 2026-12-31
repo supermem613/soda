@@ -719,19 +719,19 @@ fn p2_p3_p4_performance_capture_names_undo_diff_and_merge_steps() -> TestResult 
         }
         Ok(())
     };
-    fixture.sd_json(&["stream", "create", "theirs"])?;
-    fixture.sd_json(&["stream", "create", "ours"])?;
-    fixture.sd_json(&["stream", "switch", "theirs"])?;
-    fs::write(fixture.root.join("shared.txt"), "theirs\n")?;
-    fixture.sd_json(&["submit", "-d", "theirs"])?;
-    fixture.sd_json(&["stream", "switch", "ours"])?;
-    fs::write(fixture.root.join("shared.txt"), "ours\n")?;
+    fixture.sd_json(&["stream", "create", "other"])?;
+    fixture.sd_json(&["stream", "create", "mine"])?;
+    fixture.sd_json(&["stream", "switch", "other"])?;
+    fs::write(fixture.root.join("shared.txt"), "other\n")?;
+    fixture.sd_json(&["submit", "-d", "other"])?;
+    fixture.sd_json(&["stream", "switch", "mine"])?;
+    fs::write(fixture.root.join("shared.txt"), "mine\n")?;
     captured(&["diff"], &["diff:render-file"])?;
-    fixture.sd_json(&["submit", "-d", "ours"])?;
+    fixture.sd_json(&["submit", "-d", "mine"])?;
 
-    captured(&["merge", "theirs"], &["merge:start"])?;
+    captured(&["merge", "other"], &["merge:start"])?;
     captured(&["merge", "abort"], &["merge:abort"])?;
-    fixture.sd_raw(&["merge", "theirs"]);
+    fixture.sd_raw(&["merge", "other"]);
     fs::write(fixture.root.join("shared.txt"), "both\n")?;
     captured(&["resolve", "shared.txt"], &["resolve:apply"])?;
     captured(&["continue"], &["merge:continue", "merge:advance-head"])?;
@@ -2682,7 +2682,7 @@ fn p4_sidequest_oracle_interrupted_conflict_presentation_is_recoverable() -> Tes
     let marker = paths.merge_transaction_path(wt);
     let mut tx: Value = serde_json::from_slice(&fs::read(&marker)?)?;
     assert_eq!(tx["replay"]["onto"], upstream);
-    assert_eq!(tx["currentCommit"], original);
+    assert_eq!(tx["mineCommit"], original);
     // Simulate process exit between checkpointing the step and writing its conflicts.
     tx["replay"]["phase"] = "presenting".into();
     fs::write(&marker, serde_json::to_vec(&tx)?)?;
@@ -2727,15 +2727,15 @@ impl P4OracleDriver {
     fn new() -> TestResult<Self> {
         let fixture = GoldenFixture::new(&[("conflict.txt", "base\n")])?;
         fixture.sd_json(&["init"])?;
-        fixture.sd_json(&["stream", "create", "ours"])?;
-        fixture.sd_json(&["stream", "create", "theirs"])?;
-        fixture.sd_json(&["stream", "switch", "ours"])?;
-        fixture.write("conflict.txt", "ours\n")?;
-        fixture.sd_json(&["submit", "-d", "ours stream"])?;
-        fixture.sd_json(&["stream", "switch", "theirs"])?;
-        fixture.write("conflict.txt", "theirs\n")?;
-        fixture.sd_json(&["submit", "-d", "theirs stream"])?;
-        fixture.sd_json(&["stream", "switch", "ours"])?;
+        fixture.sd_json(&["stream", "create", "mine"])?;
+        fixture.sd_json(&["stream", "create", "other"])?;
+        fixture.sd_json(&["stream", "switch", "mine"])?;
+        fixture.write("conflict.txt", "mine\n")?;
+        fixture.sd_json(&["submit", "-d", "mine stream"])?;
+        fixture.sd_json(&["stream", "switch", "other"])?;
+        fixture.write("conflict.txt", "other\n")?;
+        fixture.sd_json(&["submit", "-d", "other stream"])?;
+        fixture.sd_json(&["stream", "switch", "mine"])?;
         Ok(Self {
             initial_head: fixture.head_id()?,
             fixture,
@@ -2752,8 +2752,8 @@ fn p4_source_guard_refuses_to_finalize_a_resolved_merge() -> TestResult {
     let remote = Repository::init_bare(&destination)?;
     Repository::open(&fixture.root)?
         .remote("origin", destination.to_str().ok_or("remote path")?)?;
-    fixture.sd_json(&["stream", "bind", "origin/ours"])?;
-    fixture.sd_raw(&["merge", "theirs", "-f"]);
+    fixture.sd_json(&["stream", "bind", "origin/mine"])?;
+    fixture.sd_raw(&["merge", "other", "-f"]);
     fixture.write(P4_CONFLICT, "resolved\n")?;
     fixture.sd_json(&["resolve", P4_CONFLICT])?;
     let (code, out, _) = fixture.sd_raw(&["submit", "-p", "-s", &driver.initial_head]);
@@ -2781,12 +2781,12 @@ impl OracleDriver for P4OracleDriver {
         let before_sd = self.fixture.snapshot_sd().expect("P4 .sd snapshot");
         let (code, stdout, stderr) = match action {
             P4Action::Merge | P4Action::MergeAgain => {
-                self.fixture.sd_raw(&["merge", "theirs", "-f"])
+                self.fixture.sd_raw(&["merge", "other", "-f"])
             }
             P4Action::Conflicts => self.fixture.sd_raw(&["conflicts"]),
             P4Action::Resolve | P4Action::ResolveAgain => {
                 let content = if *action == P4Action::Resolve {
-                    "resolved ours\n"
+                    "resolved mine\n"
                 } else {
                     "resolved final\n"
                 };
@@ -2820,7 +2820,7 @@ impl OracleDriver for P4OracleDriver {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(error) => panic!("P4 reading conflict state: {error}"),
         };
-        let stream_tip = self.fixture.streams_json().expect("P4 streams JSON")["streams"]["ours"]
+        let stream_tip = self.fixture.streams_json().expect("P4 streams JSON")["streams"]["mine"]
             ["tip"]
             .as_str()
             .map(str::to_owned);
@@ -2901,7 +2901,7 @@ impl OracleDriver for P4OracleDriver {
                 let expected = if model.retried {
                     "resolved final\n"
                 } else {
-                    "resolved ours\n"
+                    "resolved mine\n"
                 };
                 work_modified
                     && observed.conflict_content == expected
@@ -2918,12 +2918,12 @@ impl OracleDriver for P4OracleDriver {
                     )
                 });
                 if action == P4Action::Abort {
-                    removed_tx && work_modified && observed.conflict_content == "ours\n"
+                    removed_tx && work_modified && observed.conflict_content == "mine\n"
                 } else {
                     let expected = if model.retried {
                         "resolved final\n"
                     } else {
-                        "resolved ours\n"
+                        "resolved mine\n"
                     };
                     removed_tx
                         && observed.conflict_content == expected

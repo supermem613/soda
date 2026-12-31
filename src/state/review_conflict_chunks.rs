@@ -12,13 +12,9 @@ pub struct ChunkDecision {
     pub r#ref: String,
 }
 
-pub fn conflict_chunk_id(
-    base: Option<&[u8]>,
-    ours: Option<&[u8]>,
-    theirs: Option<&[u8]>,
-) -> String {
+pub fn conflict_chunk_id(base: Option<&[u8]>, mine: Option<&[u8]>, other: Option<&[u8]>) -> String {
     let mut digest = Sha1::new();
-    for side in [base, ours, theirs] {
+    for side in [base, mine, other] {
         match side {
             Some(bytes) => {
                 digest.update([1]);
@@ -45,8 +41,8 @@ pub(crate) enum ConflictChunk {
     Conflict {
         id: String,
         base: Option<Vec<u8>>,
-        ours: Option<Vec<u8>>,
-        theirs: Option<Vec<u8>>,
+        mine: Option<Vec<u8>>,
+        other: Option<Vec<u8>>,
     },
 }
 
@@ -67,8 +63,6 @@ impl ConflictChunks {
     pub(crate) fn project(
         &self,
         decisions: &BTreeMap<String, ChunkDecision>,
-        ours_label: Option<&str>,
-        theirs_label: Option<&str>,
     ) -> Result<ChunkProjection, String> {
         let mut bytes = Vec::new();
         let mut unresolved = false;
@@ -79,8 +73,8 @@ impl ConflictChunks {
                 ConflictChunk::Conflict {
                     id,
                     base,
-                    ours,
-                    theirs,
+                    mine,
+                    other,
                 } => {
                     if let Some(decision) = decisions.get(id) {
                         if decision.kind != "take-ref" {
@@ -88,8 +82,8 @@ impl ConflictChunks {
                         }
                         let side = match decision.r#ref.as_str() {
                             "base" => base,
-                            "ours" => ours,
-                            "theirs" => theirs,
+                            "mine" => mine,
+                            "other" => other,
                             other => {
                                 return Err(format!(
                                     "invalid conflict chunk ref {other:?} for {id}"
@@ -103,15 +97,15 @@ impl ConflictChunks {
                         }
                     } else {
                         unresolved = true;
-                        append_fence(&mut bytes, b'<', self.marker_size, ours_label);
-                        if let Some(ours) = ours {
-                            bytes.extend_from_slice(ours);
+                        append_fence(&mut bytes, b'<', self.marker_size, Some("mine"));
+                        if let Some(mine) = mine {
+                            bytes.extend_from_slice(mine);
                         }
                         append_fence(&mut bytes, b'=', self.marker_size, None);
-                        if let Some(theirs) = theirs {
-                            bytes.extend_from_slice(theirs);
+                        if let Some(other) = other {
+                            bytes.extend_from_slice(other);
                         }
-                        append_fence(&mut bytes, b'>', self.marker_size, theirs_label);
+                        append_fence(&mut bytes, b'>', self.marker_size, Some("other"));
                     }
                 }
             }
@@ -140,46 +134,46 @@ fn append_fence(bytes: &mut Vec<u8>, marker: u8, size: u16, label: Option<&str>)
 
 pub(crate) fn chunks_of(
     base: Option<&[u8]>,
-    ours: Option<&[u8]>,
-    theirs: Option<&[u8]>,
+    mine: Option<&[u8]>,
+    other: Option<&[u8]>,
 ) -> Result<ConflictChunks, String> {
-    let marker_size = marker_size_for([base, ours, theirs])?;
-    if ours.is_none() || theirs.is_none() {
+    let marker_size = marker_size_for([base, mine, other])?;
+    if mine.is_none() || other.is_none() {
         return Ok(ConflictChunks {
             chunks: vec![ConflictChunk::Conflict {
-                id: conflict_chunk_id(base, ours, theirs),
+                id: conflict_chunk_id(base, mine, other),
                 base: base.map(ToOwned::to_owned),
-                ours: ours.map(ToOwned::to_owned),
-                theirs: theirs.map(ToOwned::to_owned),
+                mine: mine.map(ToOwned::to_owned),
+                other: other.map(ToOwned::to_owned),
             }],
             marker_size,
         });
     }
 
     let base_bytes = base.unwrap_or(&[]);
-    let (Some(ours_bytes), Some(theirs_bytes)) = (ours, theirs) else {
+    let (Some(mine_bytes), Some(other_bytes)) = (mine, other) else {
         return Err("present-side merge received an absent side".to_owned());
     };
     // git2::merge_file does not initialize libgit2 before its first call.
     git2::Config::new().map_err(|error| error.to_string())?;
     let mut ancestor = git2::MergeFileInput::new();
     ancestor.content(base_bytes);
-    let mut ours_input = git2::MergeFileInput::new();
-    ours_input.content(ours_bytes);
-    let mut theirs_input = git2::MergeFileInput::new();
-    theirs_input.content(theirs_bytes);
+    let mut mine_input = git2::MergeFileInput::new();
+    mine_input.content(mine_bytes);
+    let mut other_input = git2::MergeFileInput::new();
+    other_input.content(other_bytes);
     let mut options = git2::MergeFileOptions::new();
     options.style_diff3(true).marker_size(marker_size);
-    let result = git2::merge_file(&ancestor, &ours_input, &theirs_input, Some(&mut options))
+    let result = git2::merge_file(&ancestor, &mine_input, &other_input, Some(&mut options))
         .map_err(|error| error.to_string())?;
     if !result.is_automergeable() && result.content().is_empty() {
         // A binary side has no chunks to compare, so the whole file is the conflict.
         return Ok(ConflictChunks {
             chunks: vec![ConflictChunk::Conflict {
-                id: conflict_chunk_id(base, ours, theirs),
+                id: conflict_chunk_id(base, mine, other),
                 base: base.map(ToOwned::to_owned),
-                ours: ours.map(ToOwned::to_owned),
-                theirs: theirs.map(ToOwned::to_owned),
+                mine: mine.map(ToOwned::to_owned),
+                other: other.map(ToOwned::to_owned),
             }],
             marker_size,
         });
@@ -251,7 +245,7 @@ fn parse_diff3(bytes: &[u8], marker_size: u16) -> Result<Vec<ConflictChunk>, Str
         }
         index += 1;
 
-        let ours_start = index;
+        let mine_start = index;
         while index < lines.len() && !is_fence(&lines[index], b'|', marker_size) {
             if is_any_fence(&lines[index], marker_size) {
                 return Err("malformed diff3 output: missing base fence".to_owned());
@@ -261,7 +255,7 @@ fn parse_diff3(bytes: &[u8], marker_size: u16) -> Result<Vec<ConflictChunk>, Str
         if index == lines.len() {
             return Err("malformed diff3 output: missing base fence".to_owned());
         }
-        let ours = join_lines(&lines[ours_start..index]);
+        let mine = join_lines(&lines[mine_start..index]);
         index += 1;
 
         let base_start = index;
@@ -277,7 +271,7 @@ fn parse_diff3(bytes: &[u8], marker_size: u16) -> Result<Vec<ConflictChunk>, Str
         let base = join_lines(&lines[base_start..index]);
         index += 1;
 
-        let theirs_start = index;
+        let other_start = index;
         while index < lines.len() && !is_fence(&lines[index], b'>', marker_size) {
             if is_any_fence(&lines[index], marker_size) {
                 return Err("malformed diff3 output: missing closing fence".to_owned());
@@ -287,14 +281,14 @@ fn parse_diff3(bytes: &[u8], marker_size: u16) -> Result<Vec<ConflictChunk>, Str
         if index == lines.len() {
             return Err("malformed diff3 output: missing closing fence".to_owned());
         }
-        let theirs = join_lines(&lines[theirs_start..index]);
+        let other = join_lines(&lines[other_start..index]);
         index += 1;
 
         chunks.push(ConflictChunk::Conflict {
-            id: conflict_chunk_id(Some(&base), Some(&ours), Some(&theirs)),
+            id: conflict_chunk_id(Some(&base), Some(&mine), Some(&other)),
             base: Some(base),
-            ours: Some(ours),
-            theirs: Some(theirs),
+            mine: Some(mine),
+            other: Some(other),
         });
     }
 
@@ -337,13 +331,13 @@ mod tests {
             ConflictChunk::Conflict {
                 id,
                 base,
-                ours,
-                theirs,
+                mine,
+                other,
             } => {
                 assert_eq!(id, "2aa5a044316fef5200fea83f8712c2fd358fef2d");
                 assert_eq!(base.as_deref(), Some(b"ORIG\n".as_slice()));
-                assert_eq!(ours.as_deref(), Some(b"AAA\n".as_slice()));
-                assert_eq!(theirs.as_deref(), Some(b"BBB\n".as_slice()));
+                assert_eq!(mine.as_deref(), Some(b"AAA\n".as_slice()));
+                assert_eq!(other.as_deref(), Some(b"BBB\n".as_slice()));
             }
             ConflictChunk::Stable { .. } => panic!("expected first conflict"),
         }
@@ -352,13 +346,13 @@ mod tests {
             ConflictChunk::Conflict {
                 id,
                 base,
-                ours,
-                theirs,
+                mine,
+                other,
             } => {
                 assert_eq!(id, "60b29b5dd7f80b16c4211c8ea70fddfaa575d105");
                 assert_eq!(base.as_deref(), Some(b"ORIG2\n".as_slice()));
-                assert_eq!(ours.as_deref(), Some(b"XXX\n".as_slice()));
-                assert_eq!(theirs.as_deref(), Some(b"YYY\n".as_slice()));
+                assert_eq!(mine.as_deref(), Some(b"XXX\n".as_slice()));
+                assert_eq!(other.as_deref(), Some(b"YYY\n".as_slice()));
             }
             ConflictChunk::Stable { .. } => panic!("expected second conflict"),
         }
@@ -367,8 +361,8 @@ mod tests {
 
     #[test]
     fn preserves_absent_side_and_distinguishes_it_from_empty_present_side() -> Result<(), String> {
-        let absent = chunks_of(Some(b"base\n"), None, Some(b"theirs\n"))?;
-        let empty = chunks_of(Some(b"base\n"), Some(b""), Some(b"theirs\n"))?;
+        let absent = chunks_of(Some(b"base\n"), None, Some(b"other\n"))?;
+        let empty = chunks_of(Some(b"base\n"), Some(b""), Some(b"other\n"))?;
 
         assert_eq!(absent.chunks.len(), 1);
         assert_eq!(empty.chunks.len(), 1);
@@ -377,24 +371,24 @@ mod tests {
             ConflictChunk::Conflict {
                 id,
                 base,
-                ours,
-                theirs,
+                mine,
+                other,
             } => {
                 assert_eq!(base.as_deref(), Some(b"base\n".as_slice()));
-                assert_eq!(*ours, None);
-                assert_eq!(theirs.as_deref(), Some(b"theirs\n".as_slice()));
+                assert_eq!(*mine, None);
+                assert_eq!(other.as_deref(), Some(b"other\n".as_slice()));
                 id
             }
             ConflictChunk::Stable { .. } => panic!("expected absent-side conflict"),
         };
         assert_eq!(
             absent_id,
-            &conflict_chunk_id(Some(b"base\n"), None, Some(b"theirs\n"))
+            &conflict_chunk_id(Some(b"base\n"), None, Some(b"other\n"))
         );
 
         let empty_id = match &empty.chunks[0] {
-            ConflictChunk::Conflict { id, ours, .. } => {
-                assert_eq!(ours.as_deref(), Some(b"".as_slice()));
+            ConflictChunk::Conflict { id, mine, .. } => {
+                assert_eq!(mine.as_deref(), Some(b"".as_slice()));
                 id
             }
             ConflictChunk::Stable { .. } => panic!("expected empty-side conflict"),
@@ -416,10 +410,10 @@ mod tests {
             matches!(
                 chunk,
                 ConflictChunk::Conflict {
-                    ours: Some(ours),
-                    theirs: Some(theirs),
+                    mine: Some(mine),
+                    other: Some(other),
                     ..
-                } if ours == b"========\nAAA\n" && theirs == b"========\nBBB\n"
+                } if mine == b"========\nAAA\n" && other == b"========\nBBB\n"
             )
         }));
         Ok(())
@@ -441,7 +435,7 @@ mod tests {
     #[test]
     fn rejects_marker_sizes_that_do_not_fit_u16() -> Result<(), String> {
         let content = vec![b'='; u16::MAX as usize];
-        let error = match chunks_of(Some(&content), Some(b"ours\n"), Some(b"theirs\n")) {
+        let error = match chunks_of(Some(&content), Some(b"mine\n"), Some(b"other\n")) {
             Ok(_) => return Err("oversized marker was unexpectedly accepted".to_owned()),
             Err(error) => error,
         };
@@ -462,24 +456,24 @@ mod tests {
             "2aa5a044316fef5200fea83f8712c2fd358fef2d".to_owned(),
             ChunkDecision {
                 kind: "take-ref".to_owned(),
-                r#ref: "ours".to_owned(),
+                r#ref: "mine".to_owned(),
             },
         )]);
         assert_eq!(
-            chunks.project(&decisions, Some("main"), Some("topic"))?,
+            chunks.project(&decisions)?,
             super::ChunkProjection::Pending(
-                b"top\nAAA\nmid\n<<<<<<< main\nXXX\n=======\nYYY\n>>>>>>> topic\nbot\n".to_vec()
+                b"top\nAAA\nmid\n<<<<<<< mine\nXXX\n=======\nYYY\n>>>>>>> other\nbot\n".to_vec()
             )
         );
         decisions.insert(
             "60b29b5dd7f80b16c4211c8ea70fddfaa575d105".to_owned(),
             ChunkDecision {
                 kind: "take-ref".to_owned(),
-                r#ref: "theirs".to_owned(),
+                r#ref: "other".to_owned(),
             },
         );
         assert_eq!(
-            chunks.project(&decisions, None, None)?,
+            chunks.project(&decisions)?,
             super::ChunkProjection::Content(b"top\nAAA\nmid\nYYY\nbot\n".to_vec())
         );
         Ok(())
@@ -496,13 +490,10 @@ mod tests {
             id,
             ChunkDecision {
                 kind: "take-ref".to_owned(),
-                r#ref: "ours".to_owned(),
+                r#ref: "mine".to_owned(),
             },
         )]);
-        assert_eq!(
-            chunks.project(&decisions, None, None)?,
-            super::ChunkProjection::Deleted
-        );
+        assert_eq!(chunks.project(&decisions)?, super::ChunkProjection::Deleted);
         Ok(())
     }
 }

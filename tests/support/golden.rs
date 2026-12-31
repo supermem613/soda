@@ -991,20 +991,20 @@ fn quality_normalize_preserves_unicode() {
 #[test]
 fn marker_label_normalization_preserves_only_reference_side_names() {
     assert_eq!(
-        normalized_marker_label("<<<<<<< /tmp/sd-carry-random/ours", "<<<<<<< "),
-        "ours"
+        normalized_marker_label("<<<<<<< /tmp/sd-carry-random/mine", "<<<<<<< "),
+        "mine"
     );
     assert_eq!(
-        normalized_marker_label(r">>>>>>> C:\Temp\sd-carry-random\theirs", ">>>>>>> "),
-        "theirs"
+        normalized_marker_label(r">>>>>>> C:\Temp\sd-carry-random\other", ">>>>>>> "),
+        "other"
     );
     assert_eq!(
-        normalized_marker_label("<<<<<<< notes/ours", "<<<<<<< "),
-        "notes/ours"
+        normalized_marker_label("<<<<<<< notes/mine", "<<<<<<< "),
+        "notes/mine"
     );
     assert_eq!(
-        normalized_marker_label(r"<<<<<<< notes\ours", "<<<<<<< "),
-        r"notes\ours"
+        normalized_marker_label(r"<<<<<<< notes\mine", "<<<<<<< "),
+        r"notes\mine"
     );
 }
 
@@ -1464,12 +1464,12 @@ fn execute_named(name: &str) {
                 "carried conflict must use the reference's two-way marker layout: {conflict:?}"
             );
             assert!(lines[0].starts_with("<<<<<<< "));
-            assert_eq!(normalized_marker_label(lines[0], "<<<<<<< "), "current");
+            assert_eq!(normalized_marker_label(lines[0], "<<<<<<< "), "mine");
             assert_eq!(lines[1], "PENDING");
             assert_eq!(lines[2], "=======");
             assert_eq!(lines[3], "BASE-CHANGED");
             assert!(lines[4].starts_with(">>>>>>> "));
-            assert_eq!(normalized_marker_label(lines[4], ">>>>>>> "), "incoming");
+            assert_eq!(normalized_marker_label(lines[4], ">>>>>>> "), "other");
         }
         "conflicts-chunks" => {
             let repo = GoldenRepo::new(

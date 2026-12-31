@@ -63,11 +63,11 @@ sidequest and inspect the recorded chunks:
 
 ```text
 sd conflicts -l
-sd resolve <path> [-l <id>] -u|-i|-r base
+sd resolve <path> [-l <id>] -r mine|other|base
 sd continue
 ```
 
-Here `current` is the bound sidequest, `incoming` is the recorded PR target, and
+Here `mine` is the bound sidequest, `other` is the recorded PR target, and
 `base` is their common ancestor. Resolve every recorded conflict, then run
 `sd continue`. If the resolution is not safe, use `sd abort` from the sidequest
 instead of publishing an incomplete result. After continuation, verify that the

@@ -1170,8 +1170,8 @@ fn fill_missing_history_text(record: &mut serde_json::Map<String, Value>) {
 
 fn native_merge_sides(record: &serde_json::Map<String, Value>) -> Vec<NativeMergeSide> {
     [
-        ("currentRef", "currentName", "current", "Current"),
-        ("otherRef", "otherName", "other", "Incoming"),
+        ("mineRef", "mineName", "mine", "Mine"),
+        ("otherRef", "otherName", "other", "Other"),
         ("baseRef", "baseName", "base", "Base"),
     ]
     .into_iter()
@@ -1179,11 +1179,7 @@ fn native_merge_sides(record: &serde_json::Map<String, Value>) -> Vec<NativeMerg
         let reference = record
             .get(reference)
             .and_then(Value::as_str)
-            .unwrap_or(match content {
-                "current" => "current",
-                "other" => "incoming",
-                _ => "base",
-            });
+            .unwrap_or(content);
         let name = record
             .get(name)
             .and_then(Value::as_str)

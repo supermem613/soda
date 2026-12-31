@@ -265,14 +265,14 @@ impl Drop for TestRepository {
 fn seed_index_conflict(repository: &TestRepository) -> (Oid, Oid, Oid) {
     let git = Repository::open(&repository.path).required("open seeded conflict repository");
     let base = git.blob(b"base\n").required("create seeded base blob");
-    let ours = git.blob(b"ours\n").required("create seeded ours blob");
-    let theirs = git.blob(b"theirs\n").required("create seeded theirs blob");
+    let mine = git.blob(b"mine\n").required("create seeded mine blob");
+    let other = git.blob(b"other\n").required("create seeded other blob");
     let path = Path::new("conflict.txt");
     let mut index = git.index().required("read seeded conflict index");
     index
         .remove_path(path)
         .required("remove seeded stage zero entry");
-    for (stage, oid) in [(1, base), (2, ours), (3, theirs)] {
+    for (stage, oid) in [(1, base), (2, mine), (3, other)] {
         index
             .add(&IndexEntry {
                 ctime: IndexTime::new(0, 0),
@@ -291,9 +291,9 @@ fn seed_index_conflict(repository: &TestRepository) -> (Oid, Oid, Oid) {
             .required("add seeded conflict stage");
     }
     index.write().required("write seeded conflict index");
-    fs::write(repository.path.join(path), b"<<<<<<< ours\nconflict\n")
+    fs::write(repository.path.join(path), b"<<<<<<< mine\nconflict\n")
         .required("write seeded conflict markers");
-    (base, ours, theirs)
+    (base, mine, other)
 }
 
 fn json_output(output: &CliOutput) -> Value {
@@ -685,46 +685,6 @@ fn submit_lock_failure_preserves_commit_id() {
 
 #[test]
 fn help_exceptions_render_text_and_succeed() {
-    let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened add/edit/delete files\n  submit [-c <changelist>] [-d <description>]\n                                         Submit opened add/edit files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -u <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  resolve <file> -u|-i|-r base          Resolve one native index conflict\n  merge <stream> [-f]                   Merge a local named stream\n  merge continue                        Finalize a resolved stream merge\n          merge abort                           Abort and restore a stream merge\n  describe <cl>                         Read native commit summary\n  diff [-p <file.dpk>]                 Read the native worktree or DPK diff\n  pack [<changelist>] [-o <file.dpk>]    Write a portable DPK archive\n  apply <file.dpk> [-f] [-c <cl>] [-n]    Apply a DPK archive\n  materialize <path> [-c <cl>]            Read base and post images\n  filelog <path>                        Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  label <name>                          Create, annotate, or delete a label\n  labels [pattern]                      Read native git tag names matching pattern\n  opened [-c <changelist>] [-a]         Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
-    let expected = expected.replace("sd v0.1.0", &format!("sd v{}", super::VERSION));
-    let expected = expected.replace(
-        "Submit opened add/edit files\n  assign -c",
-        "Submit opened add/edit files\n  unsubmit                               Move the unpublished branch tip back and reopen its changes\n  assign -c",
-    );
-    let expected = expected.replace(
-        "          merge abort                           Abort and restore the stream",
-        "  merge abort                           Abort and restore a stream merge",
-    );
-    let expected = expected.replace(
-        "revert [-a] [-c <changelist>] <path>...\n                                         Revert opened add/edit/delete files",
-        "revert [-f] [-a] [-c <changelist>] <path-or-change>...\n                                         Revert opened files or a submitted change",
-    );
-    let expected = expected.replace(
-        "Revert opened files or a submitted change\n  submit",
-        "Revert opened files or a submitted change\n  undo <eventId> [-n]                     Undo a specific operation by event ID\n  redo <eventId> [-n]                     Redo a specific operation by event ID\n  submit",
-    );
-    let expected = expected.replace(
-        "  status                                 Read repository and workspace status\n",
-        "  shelf save [cl]                       Save a pending changelist as a shelf\n  shelf list                            List saved shelves\n  shelf show [id]                       Show a saved shelf\n  shelf restore [id] [-c <target-cl>] [-k] [-n] [-d <text>] [-f]\n                                         Restore a saved shelf\n  shelf delete <id>                     Delete a saved shelf\n  init [path]                           Initialize or adopt a repository workspace\n  connect [repository-or-url]           Connect a repository to Soda\n  clone <repository-or-url> [destination]\n                                         Clone a repository and initialize Soda\n  uninit                                Remove this repository's .sd workspace\n  status                                 Read repository and workspace status\n  stream [list]                          List named streams\n  stream create <name>                   Create and enter a detached named stream\n  stream switch <name>                   Switch between the default and named streams\n  stream delete <name>                   Delete a named stream\n  stream bind <remote>/<branch>          Bind the current stream to a remote branch\n  stream unbind                           Clear or restore the current stream binding\n  stream compact [-n] [-d <text>] [-b <rev>] [-t <bytes>]\n                                         Collapse unpushed history onto a verified base\n  rewind [-n] [-f] <path-or-pattern>...  Restore tracked files from a revision\n  clean [-n] [-x]                         Archive and remove untracked files\n",
-    );
-    let expected = expected.replace(
-        "  status                                 Read repository and workspace status\n  stream [list]",
-        "  status                                 Read repository and workspace status\n  hooks status                          Report live managed-hooks state\n  dev git-interlock disable -d <reason> Disable raw git interlock hooks locally\n  dev git-interlock enable              Enable raw git interlock hooks locally\n  dev git-interlock status              Report local git interlock bypass state\n  dev perf <on|off|status>              Toggle or report the sticky perf marker\n  stream [list]",
-    );
-    let expected = expected.replace(
-        "  rewind [-n] [-f] <path-or-pattern>...  Restore tracked files from a revision\n",
-        "  pull [-r <remote>] [-n] [-f] [-e] [<branch>]\n                                         Reconcile the current stream from a remote\n  push [-r <remote>] [-n] [-t <target>] [<branch>]\n                                         Publish the current stream to a remote\n  sync [-r <remote>] [-n] [-f]            Reconcile and publish the current stream\n  rewind [-n] [-f] <path-or-pattern>...  Restore tracked files from a revision\n",
-    );
-    let expected = expected.replace(
-        "  sync [-r <remote>] [-n] [-f]            Reconcile and publish the current stream\n  rewind",
-        "  sync [-r <remote>] [-n] [-f]            Reconcile and publish the current stream\n  update                                 Run `sd sync`, then build Soda\n  config [list|get|set|unset|path|migrate] Manage soda configuration\n  schema [path...] [-s]                 Emit the machine-readable command catalog\n  doctor [fix]                          Check repository health\n  report <create|inspect>               Create or inspect a diagnostic bundle\n  recovery [scan|export|import|fix]     Inspect or repair stale checkout state\n  repair [-n] [-p]                      Repair the default stream from upstream\n  sidequest <verb> [name]               Manage sidequest worktrees\n  rewind",
-    );
-
-    let expected = expected.replace(
-        "merge continue                        Finalize a resolved stream merge\n          merge abort",
-        "merge continue                        Finalize a resolved stream merge\n  merge abort",
-    );
-
     let short = render(["-h"]);
     let long = render(["--help"]);
     assert_eq!(short.exit_code, SUCCESS_EXIT_CODE);
@@ -732,7 +692,6 @@ fn help_exceptions_render_text_and_succeed() {
     assert!(short.stdout.contains("Run 'sd help <command>' for details"));
     assert_eq!(long.exit_code, INVALID_INPUT_EXIT_CODE);
     assert!(long.stdout.contains("public flag --help is not allowed"));
-    assert!(!expected.is_empty());
 }
 
 #[test]

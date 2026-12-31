@@ -127,7 +127,7 @@ sd pull                                     # pull the bound source/review branc
 sd sync                                     # pull that bound source, then push it
 sd pull main                                # separate: exact recorded PR target
 sd conflicts -l                       # if branch divergence is reported
-sd resolve <path> -u                 # or -i / -r base
+sd resolve <path> -r mine            # or -r other / -r base
 sd continue                                 # only after resolving reported conflicts
 sd push                                     # publish to the bound review branch
 ```
@@ -427,7 +427,7 @@ sd sidequest finish feature-x -n
 sd sidequest refresh feature-x
 cd "$(sd sidequest path feature-x | jq -r .data.path)"
 sd conflicts -l
-sd resolve app.txt -u     # or -i / -r base / manual edit + bare resolve
+sd resolve app.txt -r mine   # or -r other / -r base / manual edit + bare resolve
 sd continue
 
 # Fold the refreshed work back into the origin LOCAL repo.
@@ -674,14 +674,14 @@ from the recorded base.
 
 Refresh pins the current local origin tip and records the original child tip,
 replay progress, and replayed tip in the transaction. Each conflict pause identifies
-the step-specific **current** replay tip, **incoming** sidequest commit, and
-**parent**/base commit in the transaction diagnostics. Resolve the markers in
+your sidequest commit (`mine`), the replay tip (`other`: the origin plus the commits
+already replayed), and the parent of your commit (`base`). Resolve the markers in
 the child:
 
 ```bash
 cd "$(sd sidequest path feature-x | jq -r .data.path)"
 sd conflicts -l
-sd resolve app.txt -u       # or -i / -r base / manual edit plus bare resolve
+sd resolve app.txt -r mine  # or -r other / -r base / manual edit plus bare resolve
 sd continue                 # replay the remaining commits
 ```
 
@@ -704,8 +704,8 @@ sidequest worktree, not the origin. The origin stays untouched.
 sd sidequest refresh feature-x
 cd "$(sd sidequest path feature-x | jq -r .data.path)"
 sd conflicts -l
-sd resolve app.txt -l <id> -i
-sd resolve app.txt -u
+sd resolve app.txt -l <id> -r other
+sd resolve app.txt -r mine
 sd continue
 ```
 
@@ -902,7 +902,7 @@ sd sidequest finish feature-x -n
 sd sidequest refresh feature-x
 cd "$(sd sidequest path feature-x | jq -r .data.path)"
 sd conflicts -l
-sd resolve app.txt -u
+sd resolve app.txt -r mine
 sd continue
 cd <origin-repo>
 sd sidequest finish feature-x
@@ -1064,7 +1064,7 @@ Run conflict commands from the sidequest path:
 sd sidequest path <name>
 cd <that-path>
 sd conflicts -l
-sd resolve <path> [-l <id>] -u|-i|-r base
+sd resolve <path> [-l <id>] -r mine|other|base
 sd continue
 ```
 

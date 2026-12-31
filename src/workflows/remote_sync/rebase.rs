@@ -130,12 +130,12 @@ impl Integration {
     fn plan(
         context: &WorkspaceContext,
         target: &StreamTarget,
-        theirs: Oid,
+        other: Oid,
         sync: bool,
     ) -> Result<Self, RemoteSyncError> {
         let _sample = crate::perf::sample("sync:plan-rebase");
         let mut integration = Self::new(IntegrationMode::Rebase, sync);
-        match integration.build(context, target, theirs) {
+        match integration.build(context, target, other) {
             Ok(()) => {}
             Err(Stop::Refused(refusal)) => integration.refusal = Some(refusal),
             Err(Stop::Failed(error)) => return Err(error),
@@ -148,12 +148,12 @@ impl Integration {
         &mut self,
         context: &WorkspaceContext,
         target: &StreamTarget,
-        theirs: Oid,
+        other: Oid,
     ) -> Result<(), Stop> {
         let repository = &context.repository;
         refuse_open_transaction(context)?;
         let base = repository
-            .merge_base(target.ours, theirs)
+            .merge_base(target.mine, other)
             .map_err(|error| match &error {
                 GitRepositoryError::Reference(details) if details.code == "NotFound" => {
                     Stop::Refused(Refusal::new(
@@ -165,7 +165,7 @@ impl Integration {
             })?;
         self.base = Some(base);
         self.replay = repository
-            .list_commits_between(theirs, target.ours)?
+            .list_commits_between(other, target.mine)?
             .into_iter()
             .rev()
             .map(|commit| ReplayedCommit {
@@ -193,7 +193,7 @@ impl Integration {
             .require_commit_allowed()
             .map_err(|error| Refusal::new("commit-policy", error.to_string()))?;
 
-        let mut tip = theirs;
+        let mut tip = other;
         for (index, commit) in self.replay.iter_mut().enumerate() {
             tip = replay(repository, tip, commit.old, index + 1)?;
             commit.new = Some(tip);
@@ -320,11 +320,11 @@ pub(super) fn integration_mode(
 pub(super) fn preview(
     context: &WorkspaceContext,
     target: &StreamTarget,
-    theirs: Oid,
+    other: Oid,
     options: &PullOptions,
 ) -> Result<Integration, RemoteSyncError> {
     match integration_mode(context, target, options.mode)? {
-        IntegrationMode::Rebase => Integration::plan(context, target, theirs, options.sync),
+        IntegrationMode::Rebase => Integration::plan(context, target, other, options.sync),
         mode => Ok(Integration::new(mode, options.sync)),
     }
 }
@@ -333,12 +333,12 @@ pub(super) fn rebase_remote(
     context: &WorkspaceContext,
     timestamp: &str,
     target: &StreamTarget,
-    theirs: Oid,
+    other: Oid,
     (ahead, behind): (usize, usize),
     options: &PullOptions,
 ) -> Result<Outcome, RemoteSyncError> {
     crate::progress::phase("Replaying local commits");
-    let integration = Integration::plan(context, target, theirs, options.sync)?;
+    let integration = Integration::plan(context, target, other, options.sync)?;
     if let Some(refusal) = &integration.refusal {
         return Err(RemoteSyncError::Rebase(
             refusal.message.clone(),
@@ -362,16 +362,16 @@ pub(super) fn rebase_remote(
         remote: target.remote.clone(),
         branch: target.branch.clone(),
         target_ref: target.target_ref.clone(),
-        previous_tip: target.ours,
-        ours: tip,
-        theirs: Some(theirs),
+        previous_tip: target.mine,
+        mine: tip,
+        other: Some(other),
         ahead,
         behind,
         pulled: behind,
         pushed: 0,
         conflicts: 0,
-        commits: incoming_commits(repository, target.ours, theirs)?,
-        files_changed: repository.diff_commits(target.ours, tip)?.len(),
+        commits: incoming_commits(repository, target.mine, other)?,
+        files_changed: repository.diff_commits(target.mine, tip)?.len(),
         action: Some("rebase".to_owned()),
         integration: Some(integration),
     })
@@ -393,7 +393,7 @@ fn install(
     }
     context
         .repository
-        .update_reference(RECOVERY_REF, target.ours)?;
+        .update_reference(RECOVERY_REF, target.mine)?;
     // The checkout compares the branch with the old tip and restores it if a step fails.
     update_target(context, timestamp, target, tip)
 }

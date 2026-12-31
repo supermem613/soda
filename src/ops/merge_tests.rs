@@ -150,13 +150,12 @@ fn completed_pull_recovery_rechecks_index_after_lock_boundary(
     Ok(())
 }
 
-fn side_ref(name: &str, current: bool) -> SideRef {
+fn side_ref(name: &str) -> SideRef {
     SideRef {
         r#ref: format!("refs/heads/{name}"),
         name: name.to_owned(),
         kind: "branch".to_owned(),
         location: "local".to_owned(),
-        current,
         commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
         extra: BTreeMap::new(),
     }
@@ -299,16 +298,16 @@ fn stream_merge_continue_advances_detached_head_to_merge_commit(
 #[test]
 fn conflict_marker_scan_requires_marker_lines() {
     assert!(!crate::conflicts::contains_conflict_marker(
-        b"let marker = b\"<<<<<<< current\\n\";\n"
+        b"let marker = b\"<<<<<<< mine\\n\";\n"
     ));
     assert!(!crate::conflicts::contains_conflict_marker(
-        b"marker.extend_from_slice(b\">>>>>>> incoming\\n\");\n"
+        b"marker.extend_from_slice(b\">>>>>>> other\\n\");\n"
     ));
     assert!(crate::conflicts::contains_conflict_marker(
-        b"<<<<<<< current\nline\n=======\nother\n>>>>>>> incoming\n"
+        b"<<<<<<< mine\nline\n=======\nother\n>>>>>>> other\n"
     ));
     assert!(crate::conflicts::contains_conflict_marker(
-        b"<<<<<<< current\r\nline\r\n=======\r\nother\r\n>>>>>>> incoming\r\n"
+        b"<<<<<<< mine\r\nline\r\n=======\r\nother\r\n>>>>>>> other\r\n"
     ));
 }
 
@@ -321,23 +320,23 @@ fn conflict_record_reports_unsupported_mode_before_serialization() {
             mode: Some(0o100664),
             bytes: Some(b"base\n".to_vec()),
         },
-        ours: GitMergeSide {
+        mine: GitMergeSide {
             oid: None,
             mode: Some(0o100644),
-            bytes: Some(b"ours\n".to_vec()),
+            bytes: Some(b"mine\n".to_vec()),
         },
-        theirs: GitMergeSide {
+        other: GitMergeSide {
             oid: None,
             mode: Some(0o100644),
-            bytes: Some(b"theirs\n".to_vec()),
+            bytes: Some(b"other\n".to_vec()),
         },
         marker_bytes: b"markers\n".to_vec(),
     };
 
     let error = conflict_record(
         &conflict,
-        side_ref("main", true),
-        side_ref("topic", false),
+        side_ref("main"),
+        side_ref("topic"),
         "triple".to_owned(),
         "stream-merge",
         "2026-09-29T00:00:00.000Z",

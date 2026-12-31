@@ -439,7 +439,7 @@ fn submit_refuses_opened_path_with_durable_carried_conflict() {
         .target()
         .required("carried conflict submit HEAD has an object id");
 
-    let marker = b"<<<<<<< carried\nmarker bytes\n=======\nbase\n>>>>>>> incoming\n";
+    let marker = b"<<<<<<< carried\nmarker bytes\n=======\nbase\n>>>>>>> other\n";
     fs::write(&conf_path, marker).required("write carried conflict markers");
     let context = crate::workspace_init::cli_workspace(root, "seed")
         .required("open carried conflict submit workspace");
@@ -468,8 +468,8 @@ fn submit_refuses_opened_path_with_durable_carried_conflict() {
                 "path": "conf.txt",
                 "cls": [],
                 "base": null,
-                "ours": null,
-                "theirs": null,
+                "mine": null,
+                "other": null,
                 "createdAt": "seed",
             }],
         }))
@@ -562,12 +562,12 @@ fn submit_reports_all_overlapping_durable_carried_conflicts() {
 
     fs::write(
         root.join("conf.txt"),
-        b"<<<<<<< carried\nconf marker\n=======\nconf base\n>>>>>>> incoming\n",
+        b"<<<<<<< carried\nconf marker\n=======\nconf base\n>>>>>>> other\n",
     )
     .required("write first carried conflict markers");
     fs::write(
         root.join("other.txt"),
-        b"<<<<<<< carried\nother marker\n=======\nother base\n>>>>>>> incoming\n",
+        b"<<<<<<< carried\nother marker\n=======\nother base\n>>>>>>> other\n",
     )
     .required("write second carried conflict markers");
     let context = crate::workspace_init::cli_workspace(root, "seed")
@@ -603,16 +603,16 @@ fn submit_reports_all_overlapping_durable_carried_conflicts() {
                     "path": "conf.txt",
                     "cls": [],
                     "base": null,
-                    "ours": null,
-                    "theirs": null,
+                    "mine": null,
+                    "other": null,
                     "createdAt": "seed",
                 },
                 {
                     "path": "other.txt",
                     "cls": [],
                     "base": null,
-                    "ours": null,
-                    "theirs": null,
+                    "mine": null,
+                    "other": null,
                     "createdAt": "seed",
                 },
             ],
@@ -691,8 +691,8 @@ fn submit_allows_opened_path_with_unrelated_durable_carried_conflict() {
                 "path": "other.txt",
                 "cls": [],
                 "base": null,
-                "ours": null,
-                "theirs": null,
+                "mine": null,
+                "other": null,
                 "createdAt": "seed",
             }],
         }))

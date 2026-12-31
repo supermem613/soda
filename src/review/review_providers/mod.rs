@@ -887,16 +887,16 @@ impl ReviewProviders {
                 .read_worktree_bytes(&conflict.path)
                 .map_err(|error| ReviewProviderError::Failed(error.to_string()))?
                 .and_then(|bytes| String::from_utf8(bytes).ok());
-            let current_ref = conflict.current_ref.as_ref().map(|side| side.r#ref.clone());
-            let current_name = conflict.current_ref.as_ref().map(|side| side.name.clone());
+            let mine_ref = conflict.mine_ref.as_ref().map(|side| side.r#ref.clone());
+            let mine_name = conflict.mine_ref.as_ref().map(|side| side.name.clone());
             let other_ref = conflict.other_ref.as_ref().map(|side| side.r#ref.clone());
             let other_name = conflict.other_ref.as_ref().map(|side| side.name.clone());
             let base_bytes = decode_conflict_side(conflict.base.as_deref())?;
-            let current_bytes = decode_conflict_side(conflict.ours.as_deref())?;
-            let other_bytes = decode_conflict_side(conflict.theirs.as_deref())?;
+            let mine_bytes = decode_conflict_side(conflict.mine.as_deref())?;
+            let other_bytes = decode_conflict_side(conflict.other.as_deref())?;
             let chunks = chunks_of(
                 base_bytes.as_deref(),
-                current_bytes.as_deref(),
+                mine_bytes.as_deref(),
                 other_bytes.as_deref(),
             )
             .map_err(ReviewProviderError::Failed)?;
@@ -920,12 +920,12 @@ impl ReviewProviders {
                     "kind": "merge",
                     "path": conflict.path,
                     "cl": owners,
-                    "currentRef": current_ref,
-                    "currentName": current_name,
+                    "mineRef": mine_ref,
+                    "mineName": mine_name,
                     "otherRef": other_ref,
                     "otherName": other_name,
                     "base": side_text(base_bytes.as_deref()),
-                    "current": side_text(current_bytes.as_deref()),
+                    "mine": side_text(mine_bytes.as_deref()),
                     "other": side_text(other_bytes.as_deref()),
                     "result": result,
                     "total": conflict_chunks.len(),
@@ -939,8 +939,8 @@ impl ReviewProviders {
                 let ConflictChunk::Conflict {
                     id,
                     base,
-                    ours,
-                    theirs,
+                    mine,
+                    other,
                 } = chunk
                 else {
                     continue;
@@ -950,9 +950,7 @@ impl ReviewProviders {
                     .as_ref()
                     .and_then(|decisions| decisions.get(id));
                 let accepted = match decision.map(|decision| decision.r#ref.as_str()) {
-                    Some("base") => Some("base".to_owned()),
-                    Some("ours") => conflict.current_ref.as_ref().map(|side| side.r#ref.clone()),
-                    Some("theirs") => conflict.other_ref.as_ref().map(|side| side.r#ref.clone()),
+                    Some(side @ ("base" | "mine" | "other")) => Some(side.to_owned()),
                     Some(other) => {
                         return Err(ReviewProviderError::Invalid(format!(
                             "invalid conflict chunk decision ref {other:?} for {}",
@@ -967,13 +965,13 @@ impl ReviewProviders {
                         "path": conflict.path,
                         "chunk": id,
                         "ordinal": ordinal,
-                        "currentRef": conflict.current_ref.as_ref().map(|side| side.r#ref.clone()),
-                        "currentName": conflict.current_ref.as_ref().map(|side| side.name.clone()),
+                        "mineRef": conflict.mine_ref.as_ref().map(|side| side.r#ref.clone()),
+                        "mineName": conflict.mine_ref.as_ref().map(|side| side.name.clone()),
                         "otherRef": conflict.other_ref.as_ref().map(|side| side.r#ref.clone()),
                         "otherName": conflict.other_ref.as_ref().map(|side| side.name.clone()),
                         "base": side_text(base.as_deref()),
-                        "current": side_text(ours.as_deref()),
-                        "other": side_text(theirs.as_deref()),
+                        "mine": side_text(mine.as_deref()),
+                        "other": side_text(other.as_deref()),
                         "status": if decision.is_some() { "resolved" } else { "unresolved" },
                         "accepted": accepted,
                     })

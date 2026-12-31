@@ -397,3 +397,32 @@ fn dispatch(command: &str) {
 }
 """
 expect = "pass"
+
+[[case]]
+name = "rejects other names for the sides of a conflict"
+law = "soda/conflict-side-names"
+file = "src/state/conflicts.rs"
+code = """
+fn render() {
+    let record = json!({ "ours": 1, "mine": 2 });
+    let label = "Incoming: topic";
+    let marker = "<<<<<<< current\\n";
+    let text = "take theirs";
+}
+"""
+expect_lines = [2, 3, 4, 5]
+
+[[case]]
+name = "allows mine, other, and words that only look similar"
+law = "soda/conflict-side-names"
+file = "src/state/conflicts.rs"
+code = """
+fn render() {
+    let record = json!({ "mine": 1, "other": 2, "current": 3 });
+    let marker = "<<<<<<< mine\\n";
+    let end = ">>>>>>> other\\n";
+    let sample = perf::sample("sync:incoming-files");
+    let hours = "lock is hours old";
+}
+"""
+expect = "pass"

@@ -1200,18 +1200,18 @@ impl State {
                 (ACTION_STATUS_CONTROL, self.action_label),
                 (MERGE_REFERENCE_CONTROL, self.merge_reference),
                 (MERGE_CHUNK_CONTROL, self.merge_chunk),
-                (STAGE_OURS_COMMAND, self.merge_stage_buttons[0]),
-                (STAGE_THEIRS_COMMAND, self.merge_stage_buttons[1]),
+                (STAGE_MINE_COMMAND, self.merge_stage_buttons[0]),
+                (STAGE_OTHER_COMMAND, self.merge_stage_buttons[1]),
                 (STAGE_BASE_COMMAND, self.merge_stage_buttons[2]),
-                (STAGE_BOTH_OURS_FIRST_COMMAND, self.merge_stage_buttons[3]),
-                (STAGE_BOTH_THEIRS_FIRST_COMMAND, self.merge_stage_buttons[4]),
+                (STAGE_BOTH_MINE_FIRST_COMMAND, self.merge_stage_buttons[3]),
+                (STAGE_BOTH_OTHER_FIRST_COMMAND, self.merge_stage_buttons[4]),
                 (EDIT_RESULT_COMMAND, self.merge_stage_buttons[5]),
                 (UNDO_STAGED_COMMAND, self.merge_stage_buttons[6]),
                 (DISCARD_STAGED_COMMAND, self.merge_stage_buttons[7]),
                 (MERGE_PREVIEW_CONTROL, self.merge_preview),
-                (MERGE_PANE_OURS_CONTROL, self.merge_panes[0]),
+                (MERGE_PANE_MINE_CONTROL, self.merge_panes[0]),
                 (MERGE_PANE_BASE_CONTROL, self.merge_panes[1]),
-                (MERGE_PANE_THEIRS_CONTROL, self.merge_panes[2]),
+                (MERGE_PANE_OTHER_CONTROL, self.merge_panes[2]),
                 (REVIEW_TEXT_CONTROL, self.review.blame_text),
                 (CLOSE_REVIEW_COMMAND, self.review.blame_close),
             ] {
@@ -1388,14 +1388,14 @@ impl State {
             ACTION_STATUS_CONTROL => return self.action_edit_text(self.action_label),
             MERGE_REFERENCE_CONTROL => "Choose the source whose content will resolve the conflict.",
             MERGE_CHUNK_CONTROL => "Choose the conflict chunk to resolve.",
-            STAGE_OURS_COMMAND => "Stage current (ours) locally without writing to disk.",
-            STAGE_THEIRS_COMMAND => "Stage incoming (theirs) locally without writing to disk.",
+            STAGE_MINE_COMMAND => "Stage mine locally without writing to disk.",
+            STAGE_OTHER_COMMAND => "Stage other locally without writing to disk.",
             STAGE_BASE_COMMAND => "Stage base locally without writing to disk.",
-            STAGE_BOTH_OURS_FIRST_COMMAND => {
-                "Stage both sides (ours then theirs) locally without writing to disk."
+            STAGE_BOTH_MINE_FIRST_COMMAND => {
+                "Stage both sides (mine then other) locally without writing to disk."
             }
-            STAGE_BOTH_THEIRS_FIRST_COMMAND => {
-                "Stage both sides (theirs then ours) locally without writing to disk."
+            STAGE_BOTH_OTHER_FIRST_COMMAND => {
+                "Stage both sides (other then mine) locally without writing to disk."
             }
             EDIT_RESULT_COMMAND => {
                 "Toggle manual UTF-8 editing of the staged conflict result before Apply."
@@ -1403,11 +1403,9 @@ impl State {
             UNDO_STAGED_COMMAND => "Undo the previous local staged conflict pick before Apply.",
             DISCARD_STAGED_COMMAND => "Discard all unsaved local staged conflict picks.",
             MERGE_PREVIEW_CONTROL => "Preview the content from the chosen conflict source.",
-            MERGE_PANE_OURS_CONTROL => "Read-only preview of the current (ours) conflict source.",
+            MERGE_PANE_MINE_CONTROL => "Read-only preview of the mine conflict source.",
             MERGE_PANE_BASE_CONTROL => "Read-only preview of the common base conflict source.",
-            MERGE_PANE_THEIRS_CONTROL => {
-                "Read-only preview of the incoming (theirs) conflict source."
-            }
+            MERGE_PANE_OTHER_CONTROL => "Read-only preview of the other conflict source.",
             POST_NOTE_COMMAND => "Post a review note for the selected file and line.",
             REPLY_NOTE_COMMAND => "Add a reply to the selected review thread.",
             RESOLVE_THREAD_COMMAND => "Resolve the selected review thread as human.",

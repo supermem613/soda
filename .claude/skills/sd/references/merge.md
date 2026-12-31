@@ -24,8 +24,8 @@ before finalizing:
 
 ```text
 sd conflicts -l                       # inspect conflict files and per-chunk IDs
-sd resolve <path> -u|-i|-r base            # resolve whole file (current / incoming / base)
-sd resolve <path> -l <id> -r <ref>    # resolve one conflict chunk by ref
+sd resolve <path> -r mine|other|base       # resolve whole file
+sd resolve <path> -l <id> -r mine|other|base  # resolve one conflict chunk
 sd merge continue                     # finalize the two-parent stream merge (or `sd continue`)
 ```
 
@@ -36,19 +36,14 @@ and pending state:
 sd merge abort                        # or `sd abort`
 ```
 
-Role mapping during `sd merge <stream>`:
-
-| Role | Flag | Side |
-| --- | --- | --- |
-| `current` | `-u` | Active stream receiving the merge |
-| `incoming` | `-i` | Source `<stream>` being merged in |
-| `base` | `-r base` | Common ancestor |
+In `sd merge <stream>`, `mine` is the active stream, `other` is `<stream>`, and
+`base` is their common ancestor.
 
 ## Record remote ancestry without changing tree bytes (`sd merge ancestry`)
 
 Use `sd merge ancestry` when the current tree already holds the exact desired
 state and you need a two-parent merge commit recording a fetched remote branch
-as the second parent (similar in intent to `git merge -s ours`):
+as the second parent:
 
 ```text
 sd merge ancestry -n <remote>/<branch>                  # preview without changing history

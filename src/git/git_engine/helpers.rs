@@ -113,19 +113,19 @@ pub(super) fn collect_tree_merge_changes(
 }
 
 pub(super) fn merge_changes_are_disjoint(
-    ours: &TreeMergeChanges,
-    theirs: &TreeMergeChanges,
+    mine: &TreeMergeChanges,
+    other: &TreeMergeChanges,
 ) -> bool {
-    if ours.is_empty() || theirs.is_empty() {
+    if mine.is_empty() || other.is_empty() {
         return true;
     }
-    for path in ours.keys() {
-        if theirs.contains_key(path) || has_ancestor_in(path, theirs) {
+    for path in mine.keys() {
+        if other.contains_key(path) || has_ancestor_in(path, other) {
             return false;
         }
     }
-    for path in theirs.keys() {
-        if has_ancestor_in(path, ours) {
+    for path in other.keys() {
+        if has_ancestor_in(path, mine) {
             return false;
         }
     }
@@ -169,12 +169,12 @@ pub(super) fn merge_index_side(
     })
 }
 
-pub(super) fn merge_marker_bytes(ours: Option<&[u8]>, theirs: Option<&[u8]>) -> Vec<u8> {
-    let mut marker = b"<<<<<<< current\n".to_vec();
-    append_marker_side(&mut marker, ours);
+pub(super) fn merge_marker_bytes(mine: Option<&[u8]>, other: Option<&[u8]>) -> Vec<u8> {
+    let mut marker = b"<<<<<<< mine\n".to_vec();
+    append_marker_side(&mut marker, mine);
     marker.extend_from_slice(b"=======\n");
-    append_marker_side(&mut marker, theirs);
-    marker.extend_from_slice(b">>>>>>> incoming\n");
+    append_marker_side(&mut marker, other);
+    marker.extend_from_slice(b">>>>>>> other\n");
     marker
 }
 

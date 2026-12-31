@@ -2708,10 +2708,10 @@ fn public_native_merge_actions_use_selected_reference_and_canonical_chunk() {
             "version": 3, "conflicts": [{
                 "path":"tracked.txt", "cls":["default"],
                 "createdAt":"2026-10-15T00:00:00.000Z", "origin":"branch-divergence",
-                "base":"YmVmb3JlCg==", "ours":"cmVzb2x2ZWQK", "theirs":"aW5jb21pbmcK",
-                "baseMode":"100644", "oursMode":"100644", "theirsMode":"100644",
-                "currentRef":{"ref":"refs/heads/main","name":"main","kind":"stream","location":"local","current":true,"commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-                "otherRef":{"ref":"refs/heads/topic","name":"topic","kind":"stream","location":"local","current":false,"commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+                "base":"YmVmb3JlCg==", "mine":"cmVzb2x2ZWQK", "other":"aW5jb21pbmcK",
+                "baseMode":"100644", "mineMode":"100644", "otherMode":"100644",
+                "mineRef":{"ref":"refs/heads/main","name":"main","kind":"stream","location":"local","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+                "otherRef":{"ref":"refs/heads/topic","name":"topic","kind":"stream","location":"local","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
             }]
         }).to_string()).expect("canonical conflict");
         let chunk_id = soda_rs::conflicts::conflict_chunk_id(
@@ -2822,8 +2822,8 @@ fn public_native_merge_without_canonical_chunks_disables_chunk_resolution() {
     fs::create_dir_all(path.parent().expect("conflict parent")).expect("conflict directory");
     fs::write(&path, serde_json::json!({"version":3,"conflicts":[{
         "path":"tracked.txt","cls":["default"],"createdAt":"2026-10-15T00:00:00.000Z","origin":"branch-divergence",
-        "base":"YmVmb3JlCg==","ours":"YmVmb3JlCg==","theirs":"YmVmb3JlCg==",
-        "baseMode":"100644","oursMode":"100644","theirsMode":"100644"
+        "base":"YmVmb3JlCg==","mine":"YmVmb3JlCg==","other":"YmVmb3JlCg==",
+        "baseMode":"100644","mineMode":"100644","otherMode":"100644"
     }]}).to_string()).expect("carried file without conflict chunks");
     let _desktop =
         soda_native_test_support::ActiveDesktop::reserve().expect("owned availability workflow");

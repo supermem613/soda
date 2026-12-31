@@ -309,19 +309,16 @@ fn native_controls_tooltips_explain_every_button_and_selector() {
             "Choose the source whose content will resolve the conflict.",
         ),
         (22, "Choose the conflict chunk to resolve."),
-        (25, "Stage current (ours) locally without writing to disk."),
-        (
-            26,
-            "Stage incoming (theirs) locally without writing to disk.",
-        ),
+        (25, "Stage mine locally without writing to disk."),
+        (26, "Stage other locally without writing to disk."),
         (27, "Stage base locally without writing to disk."),
         (
             28,
-            "Stage both sides (ours then theirs) locally without writing to disk.",
+            "Stage both sides (mine then other) locally without writing to disk.",
         ),
         (
             29,
-            "Stage both sides (theirs then ours) locally without writing to disk.",
+            "Stage both sides (other then mine) locally without writing to disk.",
         ),
         (
             32,
@@ -333,15 +330,9 @@ fn native_controls_tooltips_explain_every_button_and_selector() {
         ),
         (31, "Discard all unsaved local staged conflict picks."),
         (23, "Preview the content from the chosen conflict source."),
-        (
-            50,
-            "Read-only preview of the current (ours) conflict source.",
-        ),
+        (50, "Read-only preview of the mine conflict source."),
         (51, "Read-only preview of the common base conflict source."),
-        (
-            52,
-            "Read-only preview of the incoming (theirs) conflict source.",
-        ),
+        (52, "Read-only preview of the other conflict source."),
         (45, "Close the review panel without changing its notes."),
         (48, "Read the messages in the selected review thread."),
     ];

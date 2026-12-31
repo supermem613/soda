@@ -190,7 +190,7 @@ sd pull                   # ✅ on a stream: fetch + advance the default, rebase
                           #    CLs onto it, and represent any overlap as a
                           #    first-class worktree conflict — pull never aborts
 sd status                 # ✅ shows opened files and flags carried conflicts
-sd conflicts              # ✅ list the carried conflicts as base/ours/theirs
+sd conflicts              # ✅ list the carried conflicts as base/mine/other
 sd resolve auth.ts -r origin/main   # ✅ clear one by ref, or edit the markers away
 sd submit -d "..."        # ✅ land your work once reconciled
 ```

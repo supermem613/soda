@@ -576,9 +576,9 @@ fn p4_e2e_conflict_merge_resolution() -> TestResult {
     set_origin(&fixture.root, &bare)?;
     fixture.sd_success(&["init"])?;
     fixture.sd_success(&["stream", "bind", "origin/main"])?;
-    fs::write(fixture.root.join("conflict.txt"), "ours conflict\n")?;
+    fs::write(fixture.root.join("conflict.txt"), "mine conflict\n")?;
     fixture.sd_success(&["assign", "-c", "default", "conflict.txt"])?;
-    fixture.commit_current("ours conflict commit")?;
+    fixture.commit_current("mine conflict commit")?;
 
     let sibling = fixture.base.join("sibling");
     git2::build::RepoBuilder::new().clone(bare.to_string_lossy().as_ref(), &sibling)?;
@@ -587,7 +587,7 @@ fn p4_e2e_conflict_merge_resolution() -> TestResult {
         &sibling_repository,
         "incoming conflict",
         "conflict.txt",
-        b"theirs conflict\n",
+        b"other conflict\n",
     )?;
     let mut remote = sibling_repository.find_remote("origin")?;
     remote.push(&["refs/heads/main:refs/heads/main"], None)?;
@@ -796,7 +796,7 @@ fn p4_fuzz_conflict_and_resolve_inputs() -> TestResult {
     fixture.sd_success(&["init"])?;
     let mut oracle = BoundaryOracle::new(&fixture)?;
     for value in &hostile_pool(0x5034_0004, &fixture.outside) {
-        oracle.reject(&["resolve", value, "-u"])?;
+        oracle.reject(&["resolve", value, "-r", "mine"])?;
         oracle.reject(&["merge", value])?;
     }
     for command in ["conflicts", "continue", "abort"] {

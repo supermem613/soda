@@ -112,6 +112,6 @@ Rules:
   again at the old path: assign or remove that file first.
 - If `HEAD` and the shelf changed the same lines, or one side deleted a file that
   the other changed, or both changed a binary file, restore records a conflict.
-  Use `sd conflicts`, then `sd resolve <path> -u` (HEAD) or `-i` (shelf). Binary
+  Use `sd conflicts`, then `sd resolve <path> -r mine` (shelf) or `-r other` (HEAD). Binary
   and delete conflicts have no markers.
 - Address shelves by ID (`s-...`), not source CL name (stored only as metadata).

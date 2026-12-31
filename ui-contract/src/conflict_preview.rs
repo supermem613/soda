@@ -7,9 +7,9 @@ const ABSENT_TEXT: &str = "(Source is absent or text is unavailable.)";
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ThreePanePreview {
     pub heading: String,
-    pub ours: String,
+    pub mine: String,
     pub base: String,
-    pub theirs: String,
+    pub other: String,
     pub selected: String,
 }
 
@@ -41,7 +41,7 @@ fn format_pane(
     format!("{}{marker}\r\n\r\n{body}", side.label)
 }
 
-/// Builds read-only Ours / Base / Theirs pane text plus selected-source preview
+/// Builds read-only Mine / Base / Other pane text plus selected-source preview
 /// from stored `conflicts.json` v3 sources without altering resolution semantics.
 pub fn build_three_pane_preview(
     context: &NativeActionContext,
@@ -64,8 +64,8 @@ pub fn build_three_pane_preview(
         ),
     };
 
-    let ours_side = find_side_by_prefix(sides, "Current:", 0);
-    let theirs_side = find_side_by_prefix(sides, "Incoming:", 1);
+    let mine_side = find_side_by_prefix(sides, "Mine:", 0);
+    let other_side = find_side_by_prefix(sides, "Other:", 1);
     let base_side = find_side_by_prefix(sides, "Base:", 2);
 
     let selected = match selected_reference {
@@ -86,14 +86,14 @@ pub fn build_three_pane_preview(
 
     Ok(ThreePanePreview {
         heading,
-        ours: format_pane("Current", ours_side, selected_reference),
+        mine: format_pane("Mine", mine_side, selected_reference),
         base: format_pane("Base", base_side, selected_reference),
-        theirs: format_pane("Incoming", theirs_side, selected_reference),
+        other: format_pane("Other", other_side, selected_reference),
         selected,
     })
 }
 
-/// Computes `(x, width)` for three equal-width side-by-side panes: Ours | Base | Theirs.
+/// Computes `(x, width)` for three equal-width side-by-side panes: Mine | Base | Other.
 pub fn three_pane_columns(total_width: i32, gap: i32) -> [(i32, i32); 3] {
     let width = total_width.max(0);
     let gap = gap.max(0);
@@ -118,7 +118,7 @@ mod tests {
             file: "src/lib.rs".to_owned(),
             changelist: "default".to_owned(),
             old_content: "base\n".to_owned(),
-            new_content: "<<<<<<<\nours\n=======\ntheirs\n>>>>>>>\n".to_owned(),
+            new_content: "<<<<<<<\nmine\n=======\nother\n>>>>>>>\n".to_owned(),
             changelist_files: vec!["src/lib.rs".to_owned()],
             available_changelists: vec!["default".to_owned()],
             assignable_files: vec![crate::NativeAssignableFile {
@@ -128,13 +128,13 @@ mod tests {
             merge_references: vec![
                 NativeMergeSide {
                     reference: "refs/heads/main".to_owned(),
-                    label: "Current: main [refs/heads/main]".to_owned(),
-                    content: Some("ours-whole\n".to_owned()),
+                    label: "Mine: main [refs/heads/main]".to_owned(),
+                    content: Some("mine-whole\n".to_owned()),
                 },
                 NativeMergeSide {
                     reference: "refs/heads/topic".to_owned(),
-                    label: "Incoming: topic [refs/heads/topic]".to_owned(),
-                    content: Some("theirs-whole\n".to_owned()),
+                    label: "Other: topic [refs/heads/topic]".to_owned(),
+                    content: Some("other-whole\n".to_owned()),
                 },
                 NativeMergeSide {
                     reference: "base-oid".to_owned(),
@@ -148,12 +148,12 @@ mod tests {
                 sides: vec![
                     NativeMergeSide {
                         reference: "refs/heads/main".to_owned(),
-                        label: "Current: main [refs/heads/main]".to_owned(),
-                        content: Some("ours-chunk\n".to_owned()),
+                        label: "Mine: main [refs/heads/main]".to_owned(),
+                        content: Some("mine-chunk\n".to_owned()),
                     },
                     NativeMergeSide {
                         reference: "refs/heads/topic".to_owned(),
-                        label: "Incoming: topic [refs/heads/topic]".to_owned(),
+                        label: "Other: topic [refs/heads/topic]".to_owned(),
                         content: None,
                     },
                     NativeMergeSide {
@@ -172,17 +172,17 @@ mod tests {
     fn builds_whole_file_three_pane_preview_with_selection_marker() {
         let context = sample_context();
         let initial = build_three_pane_preview(&context, None, None).expect("initial preview");
-        assert!(initial.ours.contains("ours-whole"));
+        assert!(initial.mine.contains("mine-whole"));
         assert!(initial.base.contains("base-whole"));
-        assert!(initial.theirs.contains("theirs-whole"));
+        assert!(initial.other.contains("other-whole"));
         assert!(initial.selected.contains("Choose a reference"));
 
         let picked = build_three_pane_preview(&context, Some("refs/heads/topic"), None)
             .expect("picked preview");
-        assert!(picked.theirs.contains("[SELECTED]"));
-        assert!(!picked.ours.contains("[SELECTED]"));
+        assert!(picked.other.contains("[SELECTED]"));
+        assert!(!picked.mine.contains("[SELECTED]"));
         assert!(!picked.base.contains("[SELECTED]"));
-        assert!(picked.selected.contains("theirs-whole"));
+        assert!(picked.selected.contains("other-whole"));
     }
 
     #[test]
@@ -192,12 +192,12 @@ mod tests {
             build_three_pane_preview(&context, Some("refs/heads/main"), Some("chunk-001"))
                 .expect("chunk preview");
         assert!(preview.heading.contains("Chunk 1 [chunk-001]"));
-        assert!(preview.ours.contains("[SELECTED]"));
-        assert!(preview.ours.contains("ours-chunk"));
+        assert!(preview.mine.contains("[SELECTED]"));
+        assert!(preview.mine.contains("mine-chunk"));
         assert!(preview.base.contains("base-chunk"));
-        assert!(preview.theirs.contains(ABSENT_TEXT));
+        assert!(preview.other.contains(ABSENT_TEXT));
         assert!(preview.selected.contains("chunk-001"));
-        assert!(preview.selected.contains("ours-chunk"));
+        assert!(preview.selected.contains("mine-chunk"));
     }
 
     #[test]

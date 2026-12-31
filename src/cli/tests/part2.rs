@@ -883,16 +883,14 @@ fn conflicts_command_returns_sorted_native_whole_file_conflicts() {
     let root = repository.path.as_path();
     let git = Repository::open(root).required("open conflicts test repository");
     let base = git.blob(b"base\n").required("create base conflict blob");
-    let ours = git.blob(b"ours\n").required("create ours conflict blob");
-    let theirs = git
-        .blob(b"theirs\n")
-        .required("create theirs conflict blob");
+    let mine = git.blob(b"mine\n").required("create mine conflict blob");
+    let other = git.blob(b"other\n").required("create other conflict blob");
     let mut index = git.index().required("read conflicts test index");
     let path = Path::new("conflict.txt");
     index
         .remove_path(path)
         .required("remove stage zero conflict entry");
-    for (stage, oid) in [(1, base), (2, ours), (3, theirs)] {
+    for (stage, oid) in [(1, base), (2, mine), (3, other)] {
         index
             .add(&IndexEntry {
                 ctime: IndexTime::new(0, 0),
@@ -919,11 +917,11 @@ fn conflicts_command_returns_sorted_native_whole_file_conflicts() {
         serde_json::json!([{
             "path": "conflict.txt",
             "cls": [],
-            "currentRef": null,
+            "mineRef": null,
             "otherRef": null,
             "base": "YmFzZQo=",
-            "ours": "b3Vycwo=",
-            "theirs": "dGhlaXJzCg==",
+            "mine": "bWluZQo=",
+            "other": "b3RoZXIK",
         }])
     );
     assert!(!root.join(".sd").exists());
@@ -931,19 +929,19 @@ fn conflicts_command_returns_sorted_native_whole_file_conflicts() {
 }
 
 #[test]
-fn resolve_current_index_conflict_selects_ours_and_clears_conflict() {
+fn resolve_mine_selects_your_side_and_clears_conflict() {
     let repository = TestRepository::new();
     let root = repository.path.as_path();
     let git = Repository::open(root).required("open resolve test repository");
     let base = git.blob(b"base\n").required("create resolve base blob");
-    let ours = git.blob(b"ours\n").required("create resolve ours blob");
-    let theirs = git.blob(b"theirs\n").required("create resolve theirs blob");
+    let mine = git.blob(b"mine\n").required("create resolve mine blob");
+    let other = git.blob(b"other\n").required("create resolve other blob");
     let path = Path::new("conflict.txt");
     let mut index = git.index().required("read resolve conflict index");
     index
         .remove_path(path)
         .required("remove resolve stage zero entry");
-    for (stage, oid) in [(1, base), (2, ours), (3, theirs)] {
+    for (stage, oid) in [(1, base), (2, mine), (3, other)] {
         index
             .add(&IndexEntry {
                 ctime: IndexTime::new(0, 0),
@@ -962,21 +960,21 @@ fn resolve_current_index_conflict_selects_ours_and_clears_conflict() {
             .required("add resolve conflict stage");
     }
     index.write().required("write resolve conflict index");
-    fs::write(root.join(path), b"<<<<<<< ours\nconflict\n").required("write resolve markers");
+    fs::write(root.join(path), b"<<<<<<< mine\nconflict\n").required("write resolve markers");
 
-    let output = render_at(root, ["resolve", "conflict.txt", "-u"]);
+    let output = render_at(root, ["resolve", "conflict.txt", "-r", "mine"]);
     let value = assert_success(&output, "resolve");
     assert_eq!(
         value["data"],
         json!([{
             "status": "resolved",
             "path": "conflict.txt",
-            "accepted": "current",
+            "accepted": "mine",
         }])
     );
     assert_eq!(
         fs::read(root.join(path)).required("read resolved worktree"),
-        b"ours\n"
+        b"mine\n"
     );
     let entries = Repository::open(root)
         .required("reopen resolved repository")
@@ -987,18 +985,18 @@ fn resolve_current_index_conflict_selects_ours_and_clears_conflict() {
         .collect::<Vec<_>>();
     assert_eq!(entries.len(), 1);
     assert_eq!((entries[0].flags >> 12) & 0x3, 0);
-    assert_eq!(entries[0].id, ours);
+    assert_eq!(entries[0].id, mine);
 }
 
 #[test]
-fn resolve_index_conflict_selects_incoming_and_base() {
+fn resolve_index_conflict_selects_other_and_base() {
     for (flags, accepted, expected) in [
-        (&["-i"][..], "incoming", b"theirs\n".as_slice()),
+        (&["-r", "other"], "other", b"other\n".as_slice()),
         (&["-r", "base"], "base", b"base\n".as_slice()),
     ] {
         let repository = TestRepository::new();
-        let (base, _ours, theirs) = seed_index_conflict(&repository);
-        let selected = if accepted == "incoming" { theirs } else { base };
+        let (base, _mine, other) = seed_index_conflict(&repository);
+        let selected = if accepted == "other" { other } else { base };
 
         let value = assert_success(
             &render_at(
@@ -1040,7 +1038,10 @@ fn resolve_refuses_invalid_operand_and_non_conflicted_path() {
         "resolve",
     );
     let error = assert_failed(
-        &render_at(repository.path.as_path(), ["resolve", "src/main.rs", "-u"]),
+        &render_at(
+            repository.path.as_path(),
+            ["resolve", "src/main.rs", "-r", "mine"],
+        ),
         "resolve",
     );
     assert!(error["error"]

@@ -40,14 +40,9 @@ pub(super) fn persistent_state_schema_check(repo_root: &Path, fix: bool) -> Chec
                     problems.push(("pending-state".to_owned(), path.join("pending.json"), error))
                 }
             }
-            match conflicts_schema_record(&context.workspace, &worktree, fix) {
-                Ok(Some(record)) => records.push(record),
-                Ok(None) => {}
-                Err(error) => problems.push((
-                    "conflict-store".to_owned(),
-                    path.join("conflicts.json"),
-                    error,
-                )),
+            let conflicts = path.join("conflicts.json");
+            if let Err(error) = crate::conflicts::read_conflict_store(&conflicts) {
+                problems.push(("conflict-store".to_owned(), conflicts, error.to_string()));
             }
             inspect_version_file(
                 &path.join("state.json"),
@@ -57,14 +52,9 @@ pub(super) fn persistent_state_schema_check(repo_root: &Path, fix: bool) -> Chec
             );
         }
     }
-    match resolution_cache_schema_record(&context.workspace, fix) {
-        Ok(Some(record)) => records.push(record),
-        Ok(None) => {}
-        Err(error) => problems.push((
-            "resolution-cache".to_owned(),
-            context.workspace.resolution_cache_path(),
-            error,
-        )),
+    let cache = context.workspace.resolution_cache_path();
+    if let Err(error) = crate::resolution_cache::read_resolution_cache(&cache) {
+        problems.push(("resolution-cache".to_owned(), cache, error.to_string()));
     }
     match workspace_config_schema_record(&context.workspace, fix) {
         Ok(Some(record)) => records.push(record),
@@ -149,81 +139,6 @@ pub(super) fn pending_schema_record(
         "persistent-state-schema",
         Some("pending-state"),
         "migrated supported pending state to the current native schema",
-        "migrated",
-        Some(&path),
-        "migrated",
-    )))
-}
-
-pub(super) fn conflicts_schema_record(
-    workspace: &WorkspacePaths,
-    worktree: &str,
-    fix: bool,
-) -> Result<Option<Value>, String> {
-    let path = workspace.conflicts_path(worktree);
-    let has_legacy =
-        crate::conflicts::has_legacy_conflict_records(&path).map_err(|error| error.to_string())?;
-    if !has_legacy {
-        return Ok(None);
-    }
-    if !fix {
-        return Ok(Some(record(
-            "issue",
-            "persistent-state-schema",
-            false,
-            Some("conflict-store"),
-            &format!("{} has a supported legacy conflict schema", path.display()),
-            "run sd doctor fix",
-            Some(&path),
-        )));
-    }
-    let now = timestamp();
-    let lock_path = WorkspaceStore::new(workspace.clone(), worktree).lock_path();
-    crate::locks::run_guarded(&lock_path, crate::locks::LockOptions::default(), || {
-        crate::conflicts::migrate_legacy_conflict_store_for_doctor(&path, &now)
-            .map_err(|error| error.to_string())
-    })
-    .map_err(|error| error.to_string())?;
-    Ok(Some(fixed_record(
-        "persistent-state-schema",
-        Some("conflict-store"),
-        "migrated legacy conflict records to the canonical schema",
-        "migrated",
-        Some(&path),
-        "migrated",
-    )))
-}
-
-pub(super) fn resolution_cache_schema_record(
-    workspace: &WorkspacePaths,
-    fix: bool,
-) -> Result<Option<Value>, String> {
-    let path = workspace.resolution_cache_path();
-    let has_legacy = crate::resolution_cache::inspect_legacy_resolution_cache(&path)
-        .map_err(|error| error.to_string())?;
-    if !has_legacy {
-        return Ok(None);
-    }
-    if !fix {
-        return Ok(Some(record(
-            "issue",
-            "persistent-state-schema",
-            false,
-            Some("resolution-cache"),
-            &format!(
-                "{} has a supported legacy resolution-cache schema",
-                path.display()
-            ),
-            "run sd doctor fix",
-            Some(&path),
-        )));
-    }
-    crate::resolution_cache::migrate_legacy_resolution_cache_for_doctor(&path)
-        .map_err(|error| error.to_string())?;
-    Ok(Some(fixed_record(
-        "persistent-state-schema",
-        Some("resolution-cache"),
-        "migrated legacy resolution cache to the current schema",
         "migrated",
         Some(&path),
         "migrated",

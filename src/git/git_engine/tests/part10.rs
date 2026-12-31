@@ -77,12 +77,12 @@ fn index_listing_preserves_conflict_stages_in_path_order() {
     let ancestor_entry = index
         .get_path(Path::new("conflict.txt"), 0)
         .required("read conflict base entry");
-    let ours_entry = index
+    let mine_entry = index
         .get_path(Path::new("conflict.txt"), 0)
-        .required("read conflict ours entry");
-    let theirs_entry = index
+        .required("read conflict mine entry");
+    let other_entry = index
         .get_path(Path::new("conflict.txt"), 0)
-        .required("read conflict theirs entry");
+        .required("read conflict other entry");
     index
         .remove_path(Path::new("conflict.txt"))
         .required("remove conflict stage-zero entry");
@@ -92,19 +92,19 @@ fn index_listing_preserves_conflict_stages_in_path_order() {
         .blob(b"ancestor")
         .required("create ancestor conflict blob");
     ancestor.flags = (ancestor.flags & !0x3000) | (1 << 12);
-    let mut ours = ours_entry;
-    ours.id = repository
-        .blob(b"ours")
-        .required("create ours conflict blob");
-    ours.flags = (ours.flags & !0x3000) | (2 << 12);
-    let mut theirs = theirs_entry;
-    theirs.id = repository
-        .blob(b"theirs")
-        .required("create theirs conflict blob");
-    theirs.flags = (theirs.flags & !0x3000) | (3 << 12);
-    index.add(&theirs).required("add theirs conflict entry");
+    let mut mine = mine_entry;
+    mine.id = repository
+        .blob(b"mine")
+        .required("create mine conflict blob");
+    mine.flags = (mine.flags & !0x3000) | (2 << 12);
+    let mut other = other_entry;
+    other.id = repository
+        .blob(b"other")
+        .required("create other conflict blob");
+    other.flags = (other.flags & !0x3000) | (3 << 12);
+    index.add(&other).required("add other conflict entry");
     index.add(&ancestor).required("add ancestor conflict entry");
-    index.add(&ours).required("add ours conflict entry");
+    index.add(&mine).required("add mine conflict entry");
     index.write().required("write conflict index");
     let discovered = GitRepository::discover(test_repository.path()).required("discover");
 
@@ -124,8 +124,8 @@ fn index_listing_preserves_conflict_stages_in_path_order() {
         ]
     );
     assert_eq!(entries[0].oid, ancestor.id);
-    assert_eq!(entries[1].oid, ours.id);
-    assert_eq!(entries[2].oid, theirs.id);
+    assert_eq!(entries[1].oid, mine.id);
+    assert_eq!(entries[2].oid, other.id);
     drop(repository);
 }
 
@@ -233,12 +233,12 @@ fn merge_commits_does_not_delete_a_directory_whose_tree_changed() {
             false,
         )
         .required("create incoming branch");
-    commit_file(&repository, ".github/keep.txt", "ours\n");
-    let ours = repository
+    commit_file(&repository, ".github/keep.txt", "mine\n");
+    let mine = repository
         .head()
-        .required("read ours HEAD")
+        .required("read mine HEAD")
         .peel_to_commit()
-        .required("find ours commit")
+        .required("find mine commit")
         .id();
     repository
         .set_head("refs/heads/incoming")
@@ -246,17 +246,17 @@ fn merge_commits_does_not_delete_a_directory_whose_tree_changed() {
     repository
         .checkout_head(Some(CheckoutBuilder::default().force()))
         .required("checkout incoming");
-    commit_file(&repository, "note.txt", "theirs\n");
-    let theirs = repository
+    commit_file(&repository, "note.txt", "other\n");
+    let other = repository
         .head()
-        .required("read theirs HEAD")
+        .required("read other HEAD")
         .peel_to_commit()
-        .required("find theirs commit")
+        .required("find other commit")
         .id();
     let discovered = GitRepository::discover(test_repository.path()).required("discover");
 
     let result = discovered
-        .merge_commits(base, ours, theirs)
+        .merge_commits(base, mine, other)
         .required("merge commits with a changed directory tree");
 
     assert!(
@@ -265,12 +265,12 @@ fn merge_commits_does_not_delete_a_directory_whose_tree_changed() {
     );
     assert!(result.touched_paths.iter().all(|path| path != ".github"));
     assert!(result.writes.iter().any(|write| {
-        write.path == ".github/keep.txt" && write.bytes.as_deref() == Some(b"ours\n")
+        write.path == ".github/keep.txt" && write.bytes.as_deref() == Some(b"mine\n")
     }));
     assert!(result
         .writes
         .iter()
-        .any(|write| write.path == "note.txt" && write.bytes.as_deref() == Some(b"theirs\n")));
+        .any(|write| write.path == "note.txt" && write.bytes.as_deref() == Some(b"other\n")));
     drop(repository);
 }
 
@@ -306,17 +306,17 @@ fn merge_commits_preserves_clean_deletion_with_other_conflict() {
     .required("remove clean-deletion test file");
     let mut index = repository
         .index()
-        .required("open clean-deletion ours index");
+        .required("open clean-deletion mine index");
     index
         .remove_path(Path::new("clean.txt"))
-        .required("stage clean-deletion ours remove");
-    index.write().required("write clean-deletion ours index");
-    commit_file(&repository, "conflict.txt", "ours conflict\n");
-    let ours = repository
+        .required("stage clean-deletion mine remove");
+    index.write().required("write clean-deletion mine index");
+    commit_file(&repository, "conflict.txt", "mine conflict\n");
+    let mine = repository
         .head()
-        .required("read clean-deletion ours HEAD")
+        .required("read clean-deletion mine HEAD")
         .peel_to_commit()
-        .required("find clean-deletion ours commit")
+        .required("find clean-deletion mine commit")
         .id();
 
     repository
@@ -325,18 +325,18 @@ fn merge_commits_preserves_clean_deletion_with_other_conflict() {
     repository
         .checkout_head(Some(CheckoutBuilder::default().force()))
         .required("checkout clean-deletion incoming");
-    commit_file(&repository, "conflict.txt", "theirs conflict\n");
-    let theirs = repository
+    commit_file(&repository, "conflict.txt", "other conflict\n");
+    let other = repository
         .head()
-        .required("read clean-deletion theirs HEAD")
+        .required("read clean-deletion other HEAD")
         .peel_to_commit()
-        .required("find clean-deletion theirs commit")
+        .required("find clean-deletion other commit")
         .id();
     let discovered = GitRepository::discover(test_repository.path())
         .required("discover clean-deletion merge repository");
 
     let result = discovered
-        .merge_commits(base, ours, theirs)
+        .merge_commits(base, mine, other)
         .required("merge clean deletion with conflict");
     let partial = repository
         .find_tree(result.partial_tree)
