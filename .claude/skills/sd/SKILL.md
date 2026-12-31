@@ -1,13 +1,17 @@
 ---
 name: sd
 description: |
-  Use when editing files or running version control in a soda-managed repo (one containing a `.sd/` directory): organizing changes into named changelists, chunks, move/rename, remove/untrack, submit, unsubmit, reword, revert, rewind, clean, labels, streams, bind, compact, pull, push, sync, merge, conflict resolution, sidequests (start, refresh, finish, target-pull, metadata, review, recover), DPK packs, shelves, history/diff/blame inspection, journal/undo/redo, recovery/doctor/repair/hooks, or config/perf/diagnostics. Prefer `sd` over raw `git` there. Does not apply in a plain-git repo with no `.sd/`; use git directly.
+  Use ONLY in a repo that contains a `.sd/` directory: when editing files or running version control there, or when the user says "merge", "pull", "sync", or "get latest". In a plain Git repo do not use this skill; use git, also for "merge". Covers organizing changes into named changelists, chunks, move/rename, remove/untrack, submit, unsubmit, reword, revert, rewind, clean, labels, streams, bind, compact, pull, push, sync, merge, conflict resolution, sidequests (start, refresh, finish, target-pull, metadata, review, recover), DPK packs, shelves, history/diff/blame inspection, journal/undo/redo, recovery/doctor/repair/hooks, or config/perf/diagnostics. Without `.sd/`, use it only if the user explicitly asks for Soda.
 ---
 
 # sd — drive version control through soda, not git
 
 Resolve `<skill-base>` from this skill's reported base directory. All paths that
 use it are relative to that installed copy, not the repository working directory.
+
+**Check first:** if the repository has no `.sd/`, stop reading this skill and do the
+task with `git`. Do not suggest Soda or run `sd init`, unless the user explicitly
+asks for Soda.
 
 In a soda-managed repo (`.sd/` present), run version control through **`sd`**,
 not raw `git`. Open the matching file in `references/` before running unfamiliar
@@ -101,6 +105,7 @@ Load the reference that matches the task before running multi-step commands:
 | --- | --- | --- |
 | Pending work, commits, undo-commit, tags | [Changelists, chunks, and commits](references/changelists-and-commits.md) | `opened`, `change`, `assign`, `move`, `remove`, `chunk`, `chunks`, `submit`, `unsubmit`, `reword`, `revert`, `rewind`, `clean`, `label`, `labels`, path selectors, freezing verified work |
 | Repo setup, streams, remote sync | [Streams, adoption, and remote sync](references/streams-and-sync.md) | `init`, `clone`, `connect`, `uninit`, `stream` (`create`/`switch`/`delete`/`bind`/`unbind`/`compact`), `pull` (`-e`/`-f`/`-n`/`-k`/`-M`), `push` (`-n`/`-f`/`-t`/`-s`/`-e`/`-b`/`-E`), guarded `submit -p`, `sync` (`-n`/`-M`/`-f`/`-k`), `repair` |
+| "Merge", "get latest", or pull with uncommitted work | [Update from the remote](references/update-from-remote.md) | shelve, `pull`, restore, resolve, verify, clean up |
 | Folding streams or recording ancestry | [Merging streams](references/merge.md) | `merge <stream>`, `merge -f`, `merge ancestry`, `merge continue`, `merge abort` |
 | Resolving conflicts in any transaction | [Conflict workflow](references/conflict-workflow.md) | `conflicts`, `resolve` (`-u`/`-i`/`-r`/`-l`), `continue`, `abort`, transaction matrix |
 | Isolated worktrees & PR-backed sidequests | [Sidequest workflows](references/sidequest/README.md) | All 15 `sidequest` verbs → [start](references/sidequest/start.md), [finish](references/sidequest/finish.md), [target-pull](references/sidequest/target-pull.md) |
