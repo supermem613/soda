@@ -650,6 +650,22 @@ fn doctor_fix_preserves_reference_locks_without_safe_recovery_proof() {
             vec!["doctor", "fix"]
         };
         let result = envelope(&fixture.run_sd(&fixture.main, &args));
+        // Only Windows can prove that a process has the file open. Elsewhere the age of 24 hours decides.
+        if case == "held" && !cfg!(windows) {
+            let records = result["data"].as_array().expect("doctor records");
+            assert!(
+                records.iter().any(|record| {
+                    record["recordType"] == "fix"
+                        && record["ok"] == true
+                        && record["path"]
+                            .as_str()
+                            .is_some_and(|value| Path::new(value) == lock_path)
+                }),
+                "doctor must remove a lock that is older than 24 hours: {result}"
+            );
+            assert!(!lock_path.exists());
+            continue;
+        }
         assert!(
             result["data"]
                 .as_array()
