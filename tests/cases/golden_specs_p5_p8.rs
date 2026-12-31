@@ -3697,6 +3697,7 @@ mod p8 {
         for (args, expected) in [
             (&["status"][..], "git:status"),
             (&["status"], "status:scan-worktree"),
+            (&["status"], "runtime:check-format"),
             (&["opened"], "git:status"),
             (&["diff"], "git:diff-worktree"),
             (&["diff"], "diff:read-files"),
@@ -3739,6 +3740,16 @@ mod p8 {
                     && phase["maxMs"].is_number() == (phase["count"] != 1)),
                 "{args:?}: {report}"
             );
+            if args == ["status"] {
+                // The fixture has files only in the top folder, so one folder is read.
+                let events = report["events"].as_array().ok_or("events")?;
+                assert!(
+                    events
+                        .iter()
+                        .any(|event| event["name"] == "git:folders-read" && event["value"] == 1),
+                    "{report}"
+                );
+            }
             if args == ["uninit"] {
                 // Capture must not restore the directory that the command removed.
                 assert!(!fixture.root.join(".sd").exists());

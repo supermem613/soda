@@ -339,6 +339,7 @@ pub(crate) fn refuse_format_mismatch(
     {
         return None;
     }
+    let _sample = crate::perf::sample("runtime:check-format");
     let mismatch = crate::workspace_init::format_mismatch(repo_root)?;
     Some(CliOutput {
         stdout: format!(
