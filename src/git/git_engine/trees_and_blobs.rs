@@ -12,6 +12,9 @@ pub(crate) struct WorktreeCleanSession<'a> {
     index: Option<git2::Index>,
     scratch_repo: Option<git2::Repository>,
     ephemeral_blob_writer: bool,
+    /// Whether global attribute files and the attribute file of each folder change line endings only.
+    global_only_line_endings: Option<bool>,
+    folder_only_line_endings: HashMap<PathBuf, bool>,
 }
 
 impl<'a> WorktreeCleanSession<'a> {
@@ -26,6 +29,8 @@ impl<'a> WorktreeCleanSession<'a> {
             index: None,
             scratch_repo: None,
             ephemeral_blob_writer: false,
+            global_only_line_endings: None,
+            folder_only_line_endings: HashMap::new(),
         }
     }
 
@@ -36,20 +41,67 @@ impl<'a> WorktreeCleanSession<'a> {
         }
     }
 
-    fn index_blob_has_cr(&mut self, path: &Path) -> Result<bool, GitRepositoryError> {
-        if self.index.is_none() {
-            let index = self
-                .repo
-                ._repository
-                .index()
-                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-            self.index = Some(index);
+    /// Reports that Git can change only the line endings of `path`. The clean form of a file is
+    /// then the file itself, or the file with LF in place of CRLF.
+    ///
+    /// WHY: libgit2 reads all attribute files of a path again for each question, which costs about
+    /// 0.4 ms for each file. A `false` result only means that libgit2 must decide.
+    pub(super) fn only_line_endings(&mut self, path: &Path) -> Result<bool, GitRepositoryError> {
+        let global = match self.global_only_line_endings {
+            Some(global) => global,
+            None => {
+                let (_, safecrlf_fatal) = self.cached_effective_clean_config()?;
+                let global =
+                    !safecrlf_fatal && global_attributes_change_only_line_endings(self.repo);
+                self.global_only_line_endings = Some(global);
+                global
+            }
+        };
+        if !global {
+            return Ok(false);
         }
-        let Some(entry) = self
-            .index
-            .as_ref()
-            .and_then(|index| index.get_path(path, 0))
-        else {
+        for folder in path.ancestors().skip(1) {
+            let known = self.folder_only_line_endings.get(folder).copied();
+            let only = match known {
+                Some(only) => only,
+                None => {
+                    let only = self.folder_changes_only_line_endings(folder)?;
+                    self.folder_only_line_endings
+                        .insert(folder.to_path_buf(), only);
+                    only
+                }
+            };
+            if !only {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// libgit2 uses the worktree file and also the staged file, so both must be safe.
+    fn folder_changes_only_line_endings(
+        &mut self,
+        folder: &Path,
+    ) -> Result<bool, GitRepositoryError> {
+        let path = folder.join(".gitattributes");
+        let Some(root) = self.repo.info.worktree.as_deref() else {
+            return Ok(false);
+        };
+        if !attribute_file_changes_only_line_endings(&root.join(&path)) {
+            return Ok(false);
+        }
+        let Some(entry) = self.index()?.get_path(&path, 0) else {
+            return Ok(true);
+        };
+        Ok(self
+            .repo
+            ._repository
+            .find_blob(entry.id)
+            .is_ok_and(|blob| attributes_change_only_line_endings(blob.content())))
+    }
+
+    fn index_blob_has_cr(&mut self, path: &Path) -> Result<bool, GitRepositoryError> {
+        let Some(entry) = self.index()?.get_path(path, 0) else {
             return Ok(false);
         };
         let blob = match self.repo._repository.find_blob(entry.id) {
@@ -57,6 +109,18 @@ impl<'a> WorktreeCleanSession<'a> {
             Err(_) => return Ok(true),
         };
         Ok(blob.content().contains(&b'\r'))
+    }
+
+    fn index(&mut self) -> Result<&git2::Index, GitRepositoryError> {
+        if let Some(ref index) = self.index {
+            return Ok(index);
+        }
+        let index = self
+            .repo
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        Ok(self.index.insert(index))
     }
 
     fn cached_scratch_repo(&mut self) -> Result<&git2::Repository, GitRepositoryError> {
@@ -320,6 +384,57 @@ impl<'a> WorktreeCleanSession<'a> {
     }
 }
 
+fn global_attributes_change_only_line_endings(repo: &GitRepository) -> bool {
+    let Ok(config) = repo._repository.config() else {
+        return false;
+    };
+    let mut files = match config.get_path("core.attributesfile") {
+        Ok(path) => vec![path],
+        Err(error) if error.code() == ErrorCode::NotFound => Vec::new(),
+        Err(_) => return false,
+    };
+    for (level, name) in [
+        (git2::ConfigLevel::System, "gitattributes"),
+        (git2::ConfigLevel::ProgramData, "gitattributes"),
+        (git2::ConfigLevel::XDG, "attributes"),
+    ] {
+        let Ok(folders) = git2::opts::search_paths(level) else {
+            return false;
+        };
+        files.extend(folders.into_iter().map(|folder| folder.join(name)));
+    }
+    for git_dir in [&repo.info.common_git_dir, &repo.info.git_dir] {
+        files.push(git_dir.join("info").join("attributes"));
+    }
+    files
+        .iter()
+        .all(|file| attribute_file_changes_only_line_endings(file))
+}
+
+fn attribute_file_changes_only_line_endings(path: &Path) -> bool {
+    match std::fs::read(path) {
+        Ok(bytes) => attributes_change_only_line_endings(&bytes),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// A macro can hide a filter, so a file with a macro is not safe. `eol` without a value is an error
+/// that the exact check must report.
+fn attributes_change_only_line_endings(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    !["filter", "working-tree-encoding", "ident", "[attr]"]
+        .iter()
+        .any(|name| text.contains(name))
+        && text
+            .split_ascii_whitespace()
+            .all(|word| !word.contains("eol") || matches!(word, "eol=lf" | "eol=crlf"))
+        && text
+            .split_ascii_whitespace()
+            .all(|word| !word.starts_with("text=") || word == "text=auto")
+}
+
 fn is_definitely_text_with_crlf_only(bytes: &[u8]) -> bool {
     let mut index = 0;
     while index < bytes.len() {
@@ -336,7 +451,7 @@ fn is_definitely_text_with_crlf_only(bytes: &[u8]) -> bool {
     true
 }
 
-fn strip_crlf(bytes: &[u8]) -> Vec<u8> {
+pub(super) fn strip_crlf(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
