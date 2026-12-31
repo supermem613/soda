@@ -255,6 +255,8 @@ impl WorkspaceStore {
                 } else {
                     None
                 };
+                let mut phases = crate::perf::Steps::start("revert:read-files");
+                crate::perf::event("revert:files", targets.len());
                 let mut checkout_session = repository
                     .map(GitRepository::checkout_worktree_form_session)
                     .transpose()
@@ -446,6 +448,7 @@ impl WorkspaceStore {
                     }
                 }
 
+                phases.next("revert:read-saved-content");
                 let mut planned_state = state.clone();
                 let mut planned_files = std::collections::BTreeMap::new();
                 let mut extra_planned_files =
@@ -794,6 +797,7 @@ impl WorkspaceStore {
                 for (path, bytes) in extra_planned_files {
                     final_disk_ops.insert(path, bytes);
                 }
+                phases.next("revert:write-files");
                 let rollback_files = original_files;
                 let mut created_directories = Vec::new();
                 // Remove deleted paths before writing restored paths so case-only renames

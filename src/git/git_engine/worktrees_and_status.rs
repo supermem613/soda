@@ -503,9 +503,12 @@ impl GitRepository {
             options.no_refresh(true);
         }
         let status_repo = fast_repo.as_ref().unwrap_or(&self._repository);
+        let scan = crate::perf::sample("git:scan-worktree");
         let statuses = status_repo
             .statuses(Some(&mut options))
             .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
+        drop(scan);
+        crate::perf::event("git:changed-files", statuses.len());
         let mut raw_entries = Vec::with_capacity(statuses.len());
         for status_entry in statuses.iter() {
             let path = std::str::from_utf8(status_entry.path_bytes())
@@ -738,6 +741,31 @@ impl GitRepository {
         }
     }
 
+    /// Counts the unchanged-size files that libgit2 reads in every scan, because the size and time in
+    /// the index are not from the file on disk. It runs only to explain a slow scan in a report.
+    pub(super) fn count_unsure_files(&self) -> Result<(), GitRepositoryError> {
+        let Some(worktree) = self.info.worktree.as_deref() else {
+            return Ok(());
+        };
+        let filemode_enabled = self.core_filemode_enabled()?;
+        let index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let entries = index.iter().collect::<Vec<_>>();
+        let sizes = crate::parallel::map_ordered(&entries, |entry| {
+            is_fast_clean_candidate_mismatched(entry, worktree, filemode_enabled)
+                .filter(|size| entry.file_size == 0 || u64::from(entry.file_size) == *size)
+        });
+        let sizes = sizes.into_iter().flatten();
+        crate::perf::event("status:files-read-again", sizes.clone().count());
+        crate::perf::event(
+            "status:bytes-read-again",
+            usize::try_from(sizes.sum::<u64>()).unwrap_or(usize::MAX),
+        );
+        Ok(())
+    }
+
     /// Returns a fresh read-only `git2::Repository` whose in-memory index marks
     /// provably unchanged tracked files `VALID` (assume-unchanged) without
     /// writing `.git/index`. Callers must set `StatusOptions::no_refresh(true)`
@@ -788,6 +816,7 @@ impl GitRepository {
                 }
                 idx += step;
             }
+            crate::perf::event("status:sampled-files-changed", probe_hits);
             if probe_hits < FAST_CLEAN_INDEX_PROBE_MIN_HITS {
                 return Ok(None);
             }

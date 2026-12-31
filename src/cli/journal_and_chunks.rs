@@ -600,6 +600,7 @@ pub(super) fn run_assign_with_repository(
         })?;
     }
 
+    let mut phases = crate::perf::Steps::start("assign:select-files");
     let mut state = context
         .store
         .read(timestamp_now()?)
@@ -697,6 +698,7 @@ pub(super) fn run_assign_with_repository(
         }
     }
 
+    phases.next("assign:check-tracked");
     let mut opened_index = OpenedIndex::new(&state, &context.repo_root);
     let mut candidate_paths = Vec::new();
     let mut seen_candidates = HashSet::new();
@@ -751,6 +753,7 @@ pub(super) fn run_assign_with_repository(
         }
     }
 
+    phases.next("assign:match-files");
     let mut stored_paths = Vec::new();
     let mut seen_stored_paths = HashSet::new();
     let mut files_to_open = Vec::new();
@@ -957,9 +960,11 @@ pub(super) fn run_assign_with_repository(
         }
         records.push(Value::Object(record));
     }
+    crate::perf::event("assign:files", stored_paths.len());
     if files_to_open.is_empty() && stored_paths.is_empty() {
         return Ok(Value::Array(records));
     }
+    phases.next("assign:save");
     context
         .store
         .open_and_assign_files_with_description_with_repository(

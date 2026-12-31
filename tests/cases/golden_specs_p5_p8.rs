@@ -3645,8 +3645,16 @@ mod p8 {
             (&["hooks", "status"], "hook:inspect-interlock"),
             (&["sidequest", "list"], "sidequest:load-registry"),
             (&["pack", "-o", &archive], "archive:write"),
-            (&["shelf", "save"], "shelf:verify"),
-            (&["stream", "create", "topic"], "stream:create"),
+            (
+                &["assign", "-c", "work", "tracked.txt"],
+                "assign:match-files",
+            ),
+            (&["shelf", "save", "work"], "shelf:verify"),
+            (&["shelf", "restore"], "shelf:restore-files"),
+            (&["revert", "-a"], "revert:write-files"),
+            (&["describe", "HEAD"], "git:compare-trees"),
+            (&["doctor"], "undo:check-snapshot"),
+            (&["stream", "create", "topic"], "stream:checkout"),
             (&["uninit"], "file:remove-tree"),
         ] {
             let mut captured = args.to_vec();
@@ -3661,7 +3669,8 @@ mod p8 {
                 "{args:?} is missing {expected}: {report}"
             );
             assert!(
-                phases.iter().all(|phase| phase["selfMs"].is_number()),
+                phases.iter().all(|phase| phase["selfMs"].is_number()
+                    && phase["maxMs"].is_number() == (phase["count"] != 1)),
                 "{args:?}: {report}"
             );
             if args == ["uninit"] {

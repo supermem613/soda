@@ -1,3 +1,4 @@
+use super::rename_status::TreeDelta;
 use super::*;
 
 use sha2::{Digest, Sha256};
@@ -703,17 +704,8 @@ impl GitRepository {
             .map(git2::Commit::tree)
             .transpose()
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        let mut options = DiffOptions::new();
-        options
-            .context_lines(0)
-            .force_text(true)
-            .include_typechange(true);
-        let mut diff = self
-            ._repository
-            .diff_tree_to_tree(old_tree.as_ref(), Some(&new_tree), Some(&mut options))
-            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        diff.find_similar(None)
-            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let paths = selected.iter().map(|item| item.path.as_str()).collect();
+        let diff = self.diff_selected_files(old_tree.as_ref(), &new_tree, &paths)?;
         let mut result = FileHistoryParent {
             oid: parent.map(git2::Commit::id),
             selections: Vec::new(),
@@ -931,29 +923,13 @@ impl GitRepository {
             };
             let mut options = DiffOptions::new();
             options.context_lines(0).include_typechange(true);
-            let mut diff = self
+            let diff = self
                 ._repository
                 .diff_tree_to_tree(parent_tree.as_ref(), Some(&commit_tree), Some(&mut options))
                 .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-            let (mut has_added, mut has_deleted) = (false, false);
-            for delta in diff.deltas() {
-                match delta.status() {
-                    git2::Delta::Added => has_added = true,
-                    git2::Delta::Deleted => has_deleted = true,
-                    _ => {}
-                }
-                if has_added && has_deleted {
-                    break;
-                }
-            }
-            if has_added && has_deleted {
-                diff.find_similar(None)
-                    .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-            }
-
             let mut files = Vec::new();
-            for delta in diff.deltas() {
-                let status = match delta.status() {
+            for delta in self.tree_deltas_with_moves(diff)? {
+                let status = match delta.status {
                     git2::Delta::Added => "added",
                     git2::Delta::Modified => "modified",
                     git2::Delta::Deleted => "deleted",
@@ -962,19 +938,12 @@ impl GitRepository {
                     git2::Delta::Typechange => "typechange",
                     _ => continue,
                 };
-                let file_path = |file: git2::DiffFile<'_>| {
-                    file.path()
-                        .and_then(Path::to_str)
-                        .map(str::to_owned)
-                        .ok_or(GitRepositoryError::NonUtf8Path)
+                let file_path = |path: Vec<u8>| {
+                    String::from_utf8(path).map_err(|_| GitRepositoryError::NonUtf8Path)
                 };
-                let path = file_path(if status == "deleted" {
-                    delta.old_file()
-                } else {
-                    delta.new_file()
-                })?;
+                let path = file_path(delta.new_path)?;
                 let old_path = (status == "renamed")
-                    .then(|| file_path(delta.old_file()))
+                    .then(|| file_path(delta.old_path))
                     .transpose()?;
                 if let Some(matches) = path_filter {
                     if !matches(&path) && !old_path.as_deref().is_some_and(matches) {
@@ -985,7 +954,7 @@ impl GitRepository {
                 let (blob_oid, sha256, crlf_sha256) = if status == "deleted" {
                     (None, None, None)
                 } else {
-                    let oid = delta.new_file().id();
+                    let oid = delta.new_blob;
                     if oid == Oid::ZERO_SHA1 {
                         (None, None, None)
                     } else {
@@ -1657,9 +1626,9 @@ impl GitRepository {
                 .iter()
                 .map(|tree| TreeDirCache::new(&self._repository, tree))
                 .collect();
-            let mut parent_diffs: Vec<Option<git2::Diff<'_>>> =
+            let mut parent_diffs: Vec<Option<Vec<TreeDelta>>> =
                 (0..parent_trees.len()).map(|_| None).collect();
-            let mut root_diff: Option<git2::Diff<'_>> = None;
+            let mut root_diff: Option<Vec<TreeDelta>> = None;
             let mut commit_val: Option<GitCommit> = None;
 
             for (target_index, target_paths) in merged_targets {
@@ -1686,12 +1655,7 @@ impl GitRepository {
                                 next_paths.push(sel_path.clone());
                             }
                             Some(_) => {
-                                let diff = get_or_build_history_diff(
-                                    &self._repository,
-                                    &mut root_diff,
-                                    None,
-                                    &new_tree,
-                                )?;
+                                let diff = self.history_deltas(&mut root_diff, None, &new_tree)?;
                                 let (path_changed, next_path) = self.eval_history_diff_fallback(
                                     diff,
                                     commit.id(),
@@ -1750,8 +1714,7 @@ impl GitRepository {
                                 continue;
                             }
 
-                            let diff = get_or_build_history_diff(
-                                &self._repository,
+                            let diff = self.history_deltas(
                                 &mut parent_diffs[parent_index],
                                 Some(&parent_trees[parent_index]),
                                 &new_tree,
@@ -1819,22 +1782,44 @@ impl GitRepository {
             .collect())
     }
 
+    /// Compares two trees one time for all selected files.
+    fn history_deltas<'a>(
+        &self,
+        slot: &'a mut Option<Vec<TreeDelta>>,
+        old_tree: Option<&git2::Tree<'_>>,
+        new_tree: &git2::Tree<'_>,
+    ) -> Result<&'a [TreeDelta], GitRepositoryError> {
+        if slot.is_none() {
+            let mut options = DiffOptions::new();
+            options.context_lines(0).include_typechange(true);
+            let diff = self
+                ._repository
+                .diff_tree_to_tree(old_tree, Some(new_tree), Some(&mut options))
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            *slot = Some(self.tree_deltas_with_moves(diff)?);
+        }
+        slot.as_deref()
+            .ok_or_else(|| file_history_error("native history diff unavailable"))
+    }
+
     fn eval_history_diff_fallback(
         &self,
-        diff: &git2::Diff<'_>,
+        deltas: &[TreeDelta],
         commit_oid: Oid,
         parent_oid: Option<Oid>,
         sel_path: &str,
         search: Option<&str>,
     ) -> Result<(bool, String), GitRepositoryError> {
-        let delta = diff.deltas().find(|delta| {
-            delta.new_file().path().and_then(Path::to_str) == Some(sel_path)
-                || (delta.status() == git2::Delta::Deleted
-                    && delta.old_file().path().and_then(Path::to_str) == Some(sel_path))
-        });
-        let old_path = match delta.as_ref() {
-            Some(delta) if delta.status() == git2::Delta::Added => None,
-            Some(delta) => diff_path(delta.old_file().path())?,
+        // A deleted file also has its path as the new path.
+        let delta = deltas
+            .iter()
+            .find(|delta| delta.new_path == sel_path.as_bytes());
+        let old_path = match delta {
+            Some(delta) if delta.status == git2::Delta::Added => None,
+            Some(delta) => Some(
+                String::from_utf8(delta.old_path.clone())
+                    .map_err(|_| GitRepositoryError::NonUtf8Path)?,
+            ),
             None => Some(sel_path.to_owned()),
         };
         let changed = if let Some(needle) = search {
@@ -1980,27 +1965,4 @@ impl<'repo> TreeDirCache<'repo> {
             .get_name(name)
             .map(|entry| (entry.id(), entry.filemode(), entry.kind())))
     }
-}
-
-fn get_or_build_history_diff<'repo, 'a>(
-    repo: &'repo git2::Repository,
-    slot: &'a mut Option<git2::Diff<'repo>>,
-    old_tree: Option<&git2::Tree<'repo>>,
-    new_tree: &git2::Tree<'repo>,
-) -> Result<&'a git2::Diff<'repo>, GitRepositoryError> {
-    if slot.is_none() {
-        let mut options = DiffOptions::new();
-        options
-            .context_lines(0)
-            .force_text(true)
-            .include_typechange(true);
-        let mut diff = repo
-            .diff_tree_to_tree(old_tree, Some(new_tree), Some(&mut options))
-            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        diff.find_similar(None)
-            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        *slot = Some(diff);
-    }
-    slot.as_ref()
-        .ok_or_else(|| file_history_error("native history diff unavailable"))
 }

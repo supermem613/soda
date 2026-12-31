@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use super::rename_status::TreeDelta;
 use super::*;
 
 pub(crate) struct WorktreeCleanSession<'a> {
@@ -1205,20 +1206,13 @@ impl GitRepository {
             .map(|parent| parent.tree())
             .transpose()
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        let mut diff = self
+        let compare = crate::perf::sample("git:compare-trees");
+        let diff = self
             ._repository
             .diff_tree_to_tree(old_tree.as_ref(), Some(&new_tree), None)
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        diff.find_similar(None)
-            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-
-        let mut output = Vec::new();
-        diff.print(git2::DiffFormat::NameStatus, |_, _, line| {
-            output.extend_from_slice(line.content());
-            true
-        })
-        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        Ok(output)
+        drop(compare);
+        Ok(name_status(&self.tree_deltas_with_moves(diff)?))
     }
 
     pub fn diff_commit_to_worktree(
@@ -1251,10 +1245,14 @@ impl GitRepository {
                 options.pathspec(pathspec);
             }
         }
+        let scan = crate::perf::sample("git:scan-worktree");
         let diff = self
             ._repository
             .diff_tree_to_workdir_with_index(tree.as_ref(), Some(&mut options))
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        drop(scan);
+        crate::perf::add("git:changed-files", diff.deltas().len());
+        let _check = crate::perf::sample("git:check-changed-files");
         let odb = self
             ._repository
             .odb()
@@ -2051,6 +2049,35 @@ impl GitRepository {
         }
         Ok(blobs)
     }
+}
+
+/// Writes the name-status format of libgit2.
+fn name_status(deltas: &[TreeDelta]) -> Vec<u8> {
+    let suffix = |mode: u32| if mode & 0o100 == 0 { b' ' } else { b'*' };
+    let mut output = Vec::new();
+    for delta in deltas {
+        output.push(match delta.status {
+            git2::Delta::Added => b'A',
+            git2::Delta::Deleted => b'D',
+            git2::Delta::Modified => b'M',
+            git2::Delta::Renamed => b'R',
+            git2::Delta::Copied => b'C',
+            git2::Delta::Typechange => b'T',
+            _ => continue,
+        });
+        output.push(b'\t');
+        output.extend_from_slice(&delta.old_path);
+        let has_two_modes = delta.old_mode != 0 && delta.new_mode != 0;
+        if delta.old_path != delta.new_path || (has_two_modes && delta.old_mode != delta.new_mode) {
+            output.extend_from_slice(&[suffix(delta.old_mode), b' ']);
+            output.extend_from_slice(&delta.new_path);
+            output.push(suffix(delta.new_mode));
+        } else if suffix(delta.old_mode) == b'*' {
+            output.push(b'*');
+        }
+        output.push(b'\n');
+    }
+    output
 }
 
 pub(super) fn index_matches_tree_exact(

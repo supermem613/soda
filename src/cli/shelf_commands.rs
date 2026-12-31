@@ -523,6 +523,13 @@ pub(super) fn build_shelf_archive(
         ));
     }
 
+    crate::perf::event("shelf:files", records.len());
+    let size = |bytes: &Option<Vec<u8>>| bytes.as_ref().map_or(0, Vec::len);
+    let bytes = records
+        .iter()
+        .map(|file| size(&file.changed) + size(&file.original))
+        .sum();
+    crate::perf::event("shelf:bytes", bytes);
     Ok(ShelfArchive::new(metadata, records))
 }
 

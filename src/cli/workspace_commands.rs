@@ -993,6 +993,7 @@ pub(super) fn run_history_move(
             )));
         }
     }
+    let mut phases = crate::perf::Steps::start("undo:read-history");
     let history_path = context.store.undo_history_path();
     let history =
         read_history(&history_path).map_err(|error| CliCommandError::Failed(error.to_string()))?;
@@ -1007,6 +1008,7 @@ pub(super) fn run_history_move(
         HistoryDirection::Undo => &plan.operation.after,
         HistoryDirection::Redo => &plan.operation.before,
     };
+    phases.next("undo:read-manifest");
     let manifest = read_snapshot_manifest(Path::new(&source_snapshot.file))
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     assert_snapshot_ownership_supported(Path::new(&source_snapshot.file), &manifest)
@@ -1057,6 +1059,8 @@ pub(super) fn run_history_move(
             .join(format!("{event_id}-current-{}", Uuid::new_v4()))
     };
     let current_snapshot_path = current_snapshot_dir.clone();
+    crate::perf::event("undo:files", captured_paths.len());
+    phases.next("undo:save-current-state");
     let current_snapshot = match capture_history_snapshot(
         &context,
         &pending,
@@ -1091,6 +1095,7 @@ pub(super) fn run_history_move(
         ));
     }
 
+    phases.next("undo:begin-restore");
     let resumed = unfinished.is_some();
     if !drifted && !resumed {
         cleanup_history_snapshot(&current_snapshot_path).map_err(CliCommandError::Failed)?;
@@ -1136,6 +1141,7 @@ pub(super) fn run_history_move(
     } else {
         None
     };
+    phases.next("undo:find-target-files");
     let mut target_worktree_paths = transaction
         .plan()
         .manifest
@@ -1178,6 +1184,7 @@ pub(super) fn run_history_move(
         sidequests_path: sidequests_path.as_deref(),
     };
 
+    drop(phases);
     let (_, operation) =
         restore_history_transaction_with_options(transaction, &input, preserve_unscoped_worktree)
             .map_err(|error| {

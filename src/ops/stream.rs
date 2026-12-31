@@ -1165,6 +1165,7 @@ fn create_stream(
     timestamp: &str,
 ) -> Result<Value, StreamError> {
     let _sample = crate::perf::sample("stream:create");
+    let mut phases = crate::perf::Steps::start("stream:create-ref");
     if name == DEFAULT_STREAM || loaded.state.streams.contains_key(name) {
         return Err(StreamError::Failed(format!("stream {name} already exists")));
     }
@@ -1174,6 +1175,7 @@ fn create_stream(
         .repository
         .update_reference_cas(&named_ref(name), head, None)
         .map_err(|error| StreamError::Failed(error.to_string()))?;
+    phases.next("stream:checkout");
     let checkout_result = context
         .repository
         .checkout_detached(head)
@@ -1186,6 +1188,7 @@ fn create_stream(
         return Err(compose_cleanup_error(error, cleanup, rollback));
     }
 
+    phases.next("stream:save-state");
     if loaded.state.default_branch.is_none() {
         loaded.state.default_branch = current_branch(context.repository.info());
     }

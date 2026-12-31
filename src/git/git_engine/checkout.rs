@@ -922,9 +922,13 @@ impl GitRepository {
         } else {
             None
         };
+        let scan = crate::perf::sample("git:scan-worktree");
         let diff = diff_repo
             .diff_index_to_workdir(diff_index.as_ref(), None)
             .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        drop(scan);
+        crate::perf::event("git:changed-files", diff.deltas().len());
+        let _check = crate::perf::sample("git:check-changed-files");
         let mut clean_session = trees_and_blobs::WorktreeCleanSession::new(&admission);
         for delta in diff.deltas() {
             if delta.status() != git2::Delta::Modified
@@ -1014,6 +1018,7 @@ impl GitRepository {
         sparse: Option<&BTreeSet<PathBuf>>,
         worktree_verified_clean: bool,
     ) -> Result<(), GitRepositoryError> {
+        let mut phases = crate::perf::Steps::start("checkout:plan");
         let full_scope =
             scopes.is_empty() || scopes.iter().any(|scope| scope.as_os_str().is_empty());
         let exact_scopes: HashSet<&Path> = if full_scope {
@@ -1236,6 +1241,8 @@ impl GitRepository {
         if leaves.is_empty() && deletions.is_empty() && sparse.is_none() {
             return Ok(());
         }
+        crate::perf::add("checkout:files", leaves.len());
+        phases.next("checkout:read-files");
         let (writer, metadata) = {
             let open = || {
                 open_native_repository(&self.info.git_dir)
@@ -1315,6 +1322,7 @@ impl GitRepository {
         filter_pool
             .finish()
             .map_err(GitRepositoryError::CheckoutForm)?;
+        phases.next("checkout:write-files");
         if let Some(selected) = sparse {
             let empty_tree = empty_tree_on(&writer)?;
             for entry in original.iter() {

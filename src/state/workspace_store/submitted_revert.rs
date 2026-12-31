@@ -695,8 +695,11 @@ impl WorkspaceStore {
             ));
         }
 
+        let check = crate::perf::span("assign:check-paths");
         self.validate_assign_git_paths(workspace_paths, repository)?;
+        drop(check);
         self.mutate(timestamp, |state| {
+            let _step = crate::perf::span("assign:move-files");
             if state.ownership.is_some() || state.transition.is_some() {
                 return Err(WorkspaceOpError::TypeScriptOwnershipUnsupported);
             }

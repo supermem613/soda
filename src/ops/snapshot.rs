@@ -588,6 +588,7 @@ fn capture_snapshot_with_worktree_filter(
         .collect::<Vec<_>>();
     let loaded = crate::parallel::map_ordered(&sources, |entry| load_entry(input, reuse, entry));
     phases.next("snapshot:write");
+    let mut read_bytes = 0;
     let mut hash_entries = Vec::new();
     let mut entries = Vec::new();
     for (source, loaded) in sources.iter().zip(loaded) {
@@ -595,8 +596,11 @@ fn capture_snapshot_with_worktree_filter(
             continue;
         };
         hash_entries.push(SnapshotHashEntry::new(source.name.clone(), hash_bytes));
+        read_bytes += entry.len();
         entries.push(entry);
     }
+    crate::perf::event("snapshot:files", entries.len());
+    crate::perf::event("snapshot:bytes", read_bytes);
     for relative in &deleted_worktree_files {
         hash_entries.push(SnapshotHashEntry::new(
             format!("{WORKTREE_DELETED_PREFIX}{relative}"),

@@ -139,7 +139,12 @@ catch a command that is slow only sometimes.
 Inspect `phases` (`runtime:build-context`, `runtime:command`, `submit:<step>`,
 `reconcile:<step>`, `snapshot:<step>`, `git:<verb>`) and `events` in the report. Sort `phases` by `selfMs` to find the slow step. `selfMs` excludes child
 phases. `depth` gives the nesting. `count` gives the number of iterations that
-one phase sums, such as one per file.
+one phase sums, such as one per file. `maxMs` is the slowest of these iterations.
+
+Compare the time with `events`, which count files and bytes (`status:tracked-files`,
+`moves:edited`, `diff:bytes-read`, `checkout:files`). A long phase with little work waits
+for something else, such as a virus scanner. When a status scan takes more than 500 ms,
+`status:files-read-again` counts the files with an old size or time in the Git index.
 
 ## Maintenance, diagnostics, and surface discovery
 
