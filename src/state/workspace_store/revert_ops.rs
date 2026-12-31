@@ -862,8 +862,28 @@ impl WorkspaceStore {
                     Self::restore_files_and_directories(&rollback_files, &created_directories)?;
                     return Err(MutationError::Sidecar(error));
                 }
+                phases.next("revert:update-index");
+                if let Some(repository) = repository {
+                    // The files are correct already, so a failure here must not fail the revert.
+                    let _ = update_index_stats(repository, &repo_root, &final_disk_ops);
+                }
                 Ok(results)
             },
         ))
     }
+}
+
+/// Records the size and time of the restored files. Without this, every status reads them again.
+fn update_index_stats(
+    repository: &GitRepository,
+    repo_root: &Path,
+    files: &std::collections::BTreeMap<PathBuf, Option<Vec<u8>>>,
+) -> Result<(), crate::git_engine::GitRepositoryError> {
+    let mut stats = repository.rewritten_index_stats()?;
+    for (path, bytes) in files {
+        if let (Some(bytes), Ok(metadata)) = (bytes, fs::metadata(path)) {
+            stats.add(&rel_repo_path(path, repo_root), bytes, &metadata);
+        }
+    }
+    stats.write()
 }

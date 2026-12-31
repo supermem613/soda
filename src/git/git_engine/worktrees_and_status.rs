@@ -55,7 +55,8 @@ fn is_fast_clean_candidate_mismatched(
 }
 
 /// Index stat data for files that a restore writes. Line-ending conversion lets a file that equals
-/// its blob have another size, and Git then reports it as modified.
+/// its blob have another size, and Git then reports it as modified. A file with the same size and
+/// a new time is read again by every status.
 pub(crate) struct RewrittenIndexStats<'a> {
     repo: &'a GitRepository,
     index: git2::Index,
@@ -69,7 +70,8 @@ impl RewrittenIndexStats<'_> {
         let Some(mut entry) = self.index.get_path(Path::new(path), 0) else {
             return;
         };
-        if entry.file_size == bytes.len() as u32 || metadata.len() != bytes.len() as u64 {
+        let size = bytes.len() as u64;
+        if metadata.len() != size || index_stat_matches_metadata(&entry, metadata, size) {
             return;
         }
         let unchanged = self
