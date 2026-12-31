@@ -1592,19 +1592,28 @@ pub(super) fn chunk_record(path: &str, view: &ChunkView) -> Value {
     })
 }
 
-pub(super) fn opened_workspace_type(
+/// Replaces the recorded type with the type of the worktree file. A deleted file keeps its record.
+fn classify_opened_files(
     repo_root: &Path,
-    action: &str,
-    path: &str,
-    status_type: &str,
-) -> Result<String, CliCommandError> {
-    if action == "delete" || path.is_empty() {
-        return Ok(status_type.to_owned());
+    files_by_cl: &mut BTreeMap<String, Vec<Value>>,
+) -> Result<(), CliCommandError> {
+    let _sample = crate::perf::sample("opened:classify-files");
+    let mut present = files_by_cl
+        .values_mut()
+        .flatten()
+        .filter(|file| file["action"] != "delete" && file["path"] != "")
+        .collect::<Vec<_>>();
+    let paths = present
+        .iter()
+        .map(|file| repo_root.join(file["path"].as_str().unwrap_or_default()))
+        .collect::<Vec<_>>();
+    let types = crate::parallel::map_ordered(&paths, |path| classify_workspace_file(path));
+    for (file, file_type) in present.iter_mut().zip(types) {
+        let file_type = file_type.map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        file["type"] = json!(file_type.as_str());
     }
-    Ok(classify_workspace_file(repo_root.join(path))
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?
-        .as_str()
-        .to_owned())
+    crate::perf::event("opened:files-classified", paths.len());
+    Ok(())
 }
 
 pub(super) struct OpenedRunOutput {
@@ -1744,6 +1753,7 @@ pub(super) fn run_opened_with_repository(
         }
         None => None,
     };
+    let steps = crate::perf::sample("opened:match-changelists");
     let mut status_index_by_normalized =
         std::collections::HashMap::with_capacity(opened_status.files.len());
     for (index, status_file) in opened_status.files.iter().enumerate() {
@@ -1800,8 +1810,6 @@ pub(super) fn run_opened_with_repository(
                     .and_then(|file| file["action"].as_str())
                     .unwrap_or(&file.action)
             };
-            let file_type =
-                opened_workspace_type(&context.repo_root, action, path, &file.file_type)?;
             let mut record = serde_json::Map::new();
             record.insert("path".to_owned(), json!(path));
             if let Some(old_path) = moved_from_path {
@@ -1816,7 +1824,7 @@ pub(super) fn run_opened_with_repository(
             if is_untrack {
                 record.insert("keepLocal".to_owned(), json!(true));
             }
-            record.insert("type".to_owned(), json!(file_type));
+            record.insert("type".to_owned(), json!(file.file_type));
             files_by_cl
                 .entry(name.clone())
                 .or_default()
@@ -1844,28 +1852,23 @@ pub(super) fn run_opened_with_repository(
         }) {
             continue;
         }
-        let file_type = opened_workspace_type(
-            &context.repo_root,
-            action,
-            path,
-            if action == "delete" && !path.is_empty() {
-                state
-                    .changelists
-                    .get(file_changelist)
-                    .and_then(|cl| {
-                        cl.files.iter().find(|f| {
-                            f.action == "delete"
-                                && normalize_workspace_path(&f.workspace_path)
-                                    == normalize_workspace_path(path)
-                        })
+        let file_type = if action == "delete" && !path.is_empty() {
+            state
+                .changelists
+                .get(file_changelist)
+                .and_then(|cl| {
+                    cl.files.iter().find(|f| {
+                        f.action == "delete"
+                            && normalize_workspace_path(&f.workspace_path)
+                                == normalize_workspace_path(path)
                     })
-                    .map_or(file["type"].as_str().unwrap_or(""), |f| {
-                        f.file_type.as_str()
-                    })
-            } else {
-                file["type"].as_str().unwrap_or("")
-            },
-        )?;
+                })
+                .map_or(file["type"].as_str().unwrap_or(""), |f| {
+                    f.file_type.as_str()
+                })
+        } else {
+            file["type"].as_str().unwrap_or("")
+        };
         let mut record = json!({
             "path": file["path"],
             "cl": file_changelist,
@@ -1881,6 +1884,8 @@ pub(super) fn run_opened_with_repository(
             .or_default()
             .push(record);
     }
+    drop(steps);
+    classify_opened_files(&context.repo_root, &mut files_by_cl)?;
 
     let mut changelists = Vec::new();
     for (name, value) in &state.changelists {

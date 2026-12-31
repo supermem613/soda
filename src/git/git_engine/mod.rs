@@ -1192,6 +1192,7 @@ impl GitRepository {
     }
 
     fn from_native_repository(repository: Repository) -> Result<Self, GitRepositoryError> {
+        let sample = crate::perf::sample("git:read-format");
         let config_path = repository.commondir().join("config");
         let config = git2::Config::open(&config_path)
             .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
@@ -1208,6 +1209,8 @@ impl GitRepository {
             },
         };
         Self::validate_object_format(object_format)?;
+        drop(sample);
+        let _sample = crate::perf::sample("git:read-head");
         let (head, head_name, detached) = Self::read_head_info(&repository)?;
         let info = RepositoryInfo {
             git_dir: repository.path().to_path_buf(),
