@@ -2430,6 +2430,36 @@ mod p6 {
         Ok(())
     }
 
+    /// The refusal of a move must not depend on the files that come before it.
+    #[test]
+    fn p6_shelf_save_refuses_a_move_before_it_reads_files() -> TestResult {
+        let fixture = OracleFixture::new("p6-shelf-move")?;
+        fs::write(fixture.root.join("a.txt"), b"new\n")?;
+        let (code, stdout, stderr) = fixture.raw(&["assign", "-c", "work", "a.txt"]);
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        let (code, stdout, stderr) = fixture.raw(&["move", "-c", "work", "tracked.txt", "z.txt"]);
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        let (code, stdout, stderr) = fixture.raw(&["shelf", "save", "work", "-z"]);
+        assert_ne!(code, 0, "{stdout}{stderr}");
+        let envelope: Value = serde_json::from_str(&stdout)?;
+        assert!(
+            envelope["error"].as_str().is_some_and(
+                |error| error.contains("z.txt - shelf save does not support action 'move'")
+            ),
+            "{envelope}"
+        );
+        let phases = envelope["performance"]["phases"]
+            .as_array()
+            .ok_or("phases")?;
+        assert!(
+            phases
+                .iter()
+                .all(|phase| phase["name"] != "shelf:collect-files"),
+            "{envelope}"
+        );
+        Ok(())
+    }
+
     #[test]
     fn p6_branch_pack_refuses_to_drop_staged_only_bytes() -> TestResult {
         let fixture = OracleFixture::new("p6-staged")?;

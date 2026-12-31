@@ -304,6 +304,17 @@ fn repository_relative_path(
 }
 
 fn is_missing(repository: &GitRepository, repo_rel: &str) -> Result<bool, WorkspaceRepairError> {
+    // WHY: This check runs for each opened file in every command. The first read of a new file can
+    // wait 9 ms for a virus scanner, so a read of 6,000 restored files took 52 s.
+    let is_file = repository
+        .info()
+        .worktree
+        .as_deref()
+        .and_then(|root| std::fs::metadata(root.join(repo_rel)).ok())
+        .is_some_and(|metadata| metadata.is_file());
+    if is_file {
+        return Ok(false);
+    }
     match repository.read_worktree_bytes(Path::new(repo_rel)) {
         Ok(Some(_)) => Ok(false),
         Ok(None) => Ok(true),
@@ -348,6 +359,23 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_another_program_holds_is_not_missing() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let (_store, root, repository) = fixture("held-file");
+        fs::write(root.join("held.txt"), b"held\n").required("write held file");
+        let _held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(root.join("held.txt"))
+            .required("hold the file");
+        // A read fails here, so this result proves that the check does not read the file.
+        assert!(!is_missing(&repository, "held.txt").required("check held file"));
+        assert!(is_missing(&repository, "gone.txt").required("check missing file"));
+    }
 
     fn fixture(name: &str) -> (WorkspaceStore, PathBuf, GitRepository) {
         let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
