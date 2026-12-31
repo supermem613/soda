@@ -1975,12 +1975,14 @@ fn unset_effective_hooks_path(repo_root: &Path) -> Result<(), GitInterlockError>
 
 pub(crate) use crate::workspace_paths::{normalize_path, paths_equal, slash_path};
 mod inspection;
+mod rebuild;
 use inspection::*;
 pub(crate) use inspection::{
     has_external_or_included_hooks_path, inspect_empty_managed_hooks, install_fresh_baseline,
     provenance_prior_path, recover_empty_managed_hooks, resolve_adopted_prior_hooks_path,
     resolve_prior_hooks_policy, valid_provenance, EmptyRecoveryOutcome,
 };
+pub(crate) use rebuild::{other_worktree_bypass, rebuild_git_interlock};
 
 #[cfg(test)]
 pub(crate) mod tests;

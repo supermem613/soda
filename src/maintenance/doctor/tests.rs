@@ -451,8 +451,8 @@ fn audit_orphan_repair_reports_and_preserves_conflict_data() {
         let check = sidequest_root_check(&root, true);
         assert_eq!(
             (
-                check.records.iter().any(|record| record["ok"] == false
-                    && record["fixStatus"] == "retained"
+                check.records.iter().any(|record| record["ok"] == true
+                    && record["fixStatus"] == "reactivated"
                     && record["path"].as_str() == orphan.to_str()),
                 read_json(&profile.join("sidequests.json"))
                     .required("registry")
@@ -460,7 +460,7 @@ fn audit_orphan_repair_reports_and_preserves_conflict_data() {
                     .clone(),
                 fs::read_to_string(path).required("retained conflict data"),
             ),
-            (true, serde_json::json!("orphaned"), contents.to_owned()),
+            (true, serde_json::json!("active"), contents.to_owned()),
             "{label}: {:?}",
             check.records
         );
@@ -513,7 +513,7 @@ fn audit_integrity_checks_the_native_worktree_path() {
     let mut registry = read_json(&path).required("registry").required("registry");
     registry["sidequests"]["orphan"]["state"] = Value::String("active".to_owned());
     write_json(&path, &registry).required("active entry");
-    let check = sidequest_integrity_check(&root, false);
+    let check = damaged_state::damaged_state_check(&root, false).required("a finding");
     assert!(
         check
             .records
@@ -527,7 +527,7 @@ fn audit_integrity_checks_the_native_worktree_path() {
 
 #[test]
 fn audit_orphan_repair_reports_and_preserves_user_data() {
-    let (root, _, orphan) = orphan_fixture("orphan-user-data");
+    let (root, profile, orphan) = orphan_fixture("orphan-user-data");
     let path = orphan.join("valuable.txt");
     fs::write(&path, b"unsubmitted user data").required("user file");
     let check = sidequest_root_check(&root, true);
@@ -536,10 +536,19 @@ fn audit_orphan_repair_reports_and_preserves_user_data() {
             check
                 .records
                 .iter()
-                .any(|record| record["ok"] == false && record["path"].as_str() == orphan.to_str()),
-            fs::read(&path).required("retained user data")
+                .any(|record| record["fixStatus"] == "reactivated"
+                    && record["path"].as_str() == orphan.to_str()),
+            fs::read(&path).required("retained user data"),
+            read_json(&profile.join("sidequests.json"))
+                .required("registry")
+                .required("registry")["sidequests"]["orphan"]["state"]
+                .clone(),
         ),
-        (true, b"unsubmitted user data".to_vec())
+        (
+            true,
+            b"unsubmitted user data".to_vec(),
+            serde_json::json!("active")
+        )
     );
     fs::remove_dir_all(root).required("cleanup");
 }
@@ -581,10 +590,13 @@ fn audit_orphan_repair_preserves_a_selected_hook_dispatcher() {
         .required("selected hooks");
     let check = sidequest_root_check(&root, true);
     assert!(
-        check.records.iter().any(|record| record["ok"] == false
-            && record["detail"]
-                .as_str()
-                .is_some_and(|detail| detail.contains("selected Git hook"))),
+        check
+            .records
+            .iter()
+            .any(|record| record["fixStatus"] == "reactivated"
+                && record["detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.contains("selected Git hook"))),
         "{:?}",
         check.records
     );
@@ -617,10 +629,13 @@ fn audit_orphan_repair_preserves_unmerged_stream_work() {
         .required("stream ref");
     let check = sidequest_root_check(&root, true);
     assert!(
-        check.records.iter().any(|record| record["ok"] == false
-            && record["detail"]
-                .as_str()
-                .is_some_and(|detail| detail.contains("unmerged"))),
+        check
+            .records
+            .iter()
+            .any(|record| record["fixStatus"] == "reactivated"
+                && record["detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.contains("unmerged"))),
         "{:?}",
         check.records
     );

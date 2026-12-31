@@ -212,9 +212,26 @@ fn git_lock_check(repo_root: &Path, lock: &GitLock<'_>, fix: bool) -> Option<Che
     let metadata = snapshot.metadata;
     let file_id = snapshot.file_id;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
+        // Git writes only regular lock files, so no Git process owns this entry.
+        if fix && damaged_state::set_aside(repo_root, lock_path).is_ok() {
+            return Some(Check {
+                name: "git-reference-lock",
+                ok: true,
+                detail: format!("moved an unsupported lock entry of {label} to the backup"),
+                hint: None,
+                records: vec![fixed_record(
+                    "git-reference-lock",
+                    Some("reference-lock"),
+                    "moved an unsupported lock entry to .sd/damaged-state",
+                    "removed",
+                    Some(lock_path),
+                    "removed",
+                )],
+            });
+        }
         return issue(
-            "reference lock is not a non-redirected regular file; preserved",
-            "inspect `sd journal -t error` and the lock content before manual recovery",
+            "reference lock is not a non-redirected regular file",
+            "run `sd doctor fix`",
         );
     }
     match snapshot.ownership {

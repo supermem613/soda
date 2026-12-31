@@ -148,21 +148,23 @@ pub(super) fn undo_storage_check(repo_root: &Path, fix: bool) -> Check {
             records,
         };
     }
-    let mut records = scan
-        .unreadable
-        .iter()
-        .map(|(event, reason)| {
-            record(
-                "issue",
-                STORAGE,
-                false,
-                Some("undo-unreadable"),
-                &format!("operation {event} cannot be undone: {reason}"),
-                "run `sd doctor fix`",
-                Some(&undo_dir),
-            )
-        })
-        .collect::<Vec<_>>();
+    let mut records = Vec::new();
+    if !scan.unreadable.is_empty() {
+        let events = scan
+            .unreadable
+            .iter()
+            .map(|(event, reason)| format!("{event} ({reason})"))
+            .collect::<Vec<_>>();
+        records.push(record(
+            "issue",
+            STORAGE,
+            false,
+            Some("undo-unreadable"),
+            &format!("these operations cannot be undone: {}", events.join(", ")),
+            "run `sd doctor fix`",
+            Some(&undo_dir),
+        ));
+    }
     if refs > 0 {
         records.push(record(
             "issue",

@@ -51,7 +51,7 @@
       "path": [
         "doctor"
       ],
-      "summary": "Verify environment, configuration, streams, and recovery semantics; with doctor fix, repair safe doctor issues.",
+      "summary": "Verify environment, configuration, streams, and recovery semantics; with doctor fix, repair each finding and save replaced files in .sd/damaged-state.",
       "effect": "read",
       "input": {
         "positionals": [
@@ -94,21 +94,21 @@
       "arguments": [
         {
           "name": "fix",
-          "summary": "Apply conservative repairs for doctor findings, including stream migrations, stale metadata, and stray sidequest worktree dirs."
+          "summary": "Repair each doctor finding, including damaged or newer state files, damaged Git references, stream migrations, stale metadata, and stray sidequest worktree dirs."
         }
       ],
       "aliases": [],
-      "description": "Verify environment, configuration, streams, and recovery semantics; with doctor fix, repair safe doctor issues.",
+      "description": "Verify environment, configuration, streams, and recovery semantics; with doctor fix, repair each finding and save replaced files in .sd/damaged-state.",
       "labeledExamples": [
         {
           "label": "Run",
           "command": "doctor",
-          "explanation": "Verify environment, configuration, streams, and recovery semantics; with doctor fix, repair safe doctor issues."
+          "explanation": "Verify environment, configuration, streams, and recovery semantics; with doctor fix, repair each finding and save replaced files in .sd/damaged-state."
         },
         {
           "label": "Example 2",
           "command": "doctor fix",
-          "explanation": "Verify environment, configuration, streams, and recovery semantics; with doctor fix, repair safe doctor issues."
+          "explanation": "Verify environment, configuration, streams, and recovery semantics; with doctor fix, repair each finding and save replaced files in .sd/damaged-state."
         },
         {
           "label": "Fresh hook baseline",
@@ -117,7 +117,7 @@
         }
       ],
       "criticalCases": [
-        "Verify environment, configuration, streams, and recovery semantics; with doctor fix, repair safe doctor issues."
+        "Verify environment, configuration, streams, and recovery semantics; with doctor fix, repair each finding and save replaced files in .sd/damaged-state."
       ],
       "pitfalls": [
         "Use `sd help` for command-specific guidance.",

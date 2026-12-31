@@ -333,8 +333,9 @@ untouched and the sidequest stays active.
 
 `sd abort` also works if no command can read the conflict records, because an older
 `sd` wrote them or because they are damaged. `sd doctor` reports such a record and
-names `sd abort`. `sd doctor fix` does not abort, because an abort removes your
-resolutions.
+names the next command. `sd doctor fix` closes the operation in the same way as
+`sd abort`. A conflict with readable records is not damage, so `sd doctor fix` leaves it
+open.
 
 Abort first saves a backup in `.sd/aborted-conflicts/<id>`: the records, and each
 file that it is about to change. Then it does one of two things:

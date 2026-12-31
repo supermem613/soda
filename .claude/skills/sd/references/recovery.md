@@ -21,23 +21,27 @@ Inspect every category returned in one pass:
 
 ```text
 sd doctor                                       # read-only health check (never mutates or auto-reconciles hooks)
-sd doctor fix                                   # repair stale checkout markers, hooks, orphaned worktrees, stale index.lock, undo residue
+sd doctor fix                                   # repair every finding; replaced files go to .sd/damaged-state
 sd doctor fix -p <hook-dir> -o <backup.zip>     # rebuild managed hooks from an explicit fresh user-hook baseline
 ```
 
 What `sd doctor` checks and `sd doctor fix` repairs:
 
+- **Damaged, missing, or newer files** (`damaged-state`): state files, Git
+  `HEAD`, `config`, `packed-refs`, references, and lost objects. Repaired from Git,
+  then from undo snapshots, else a clean file. `detail` names what was lost and
+  `backup` names the folder with the replaced files. Tell the user about both.
+- **Unreadable conflict records**: closes the operation as `sd abort` does. A
+  readable conflict stays open.
 - **Stale checkout markers** (`semantic-recovery` / `stale-checkout-marker`):
   repaired via the same guarded refresh path as `sd recovery fix`.
-- **Managed hooks**: restores missing hook files or rebinds intact moved repos;
+- **Managed hooks**: rebuilds missing or damaged hooks and keeps the user's own hooks active;
   use `-p <dir> -o <backup>` when an explicit fresh baseline is needed, or
   `sd hooks rebind -o <backup>` after copying a checkout.
 - **Orphaned sidequest worktrees**: reclaims directories left behind after
   inside-sidequest finish.
-- **Interrupted sidequest abandon**: clears the stale registry entry when its
-  unregistered profile directory is empty or already gone. The stream and
-  pending ledger are kept. Directories with files or native registrations remain
-  for inspection.
+- **Broken sidequests**: connects a folder with files again. Without a folder, it
+  removes the registry entry and keeps the stream.
 - **Git lock files** (`index.lock`, `HEAD.lock`, `config.lock`,
   `packed-refs.lock`, and every ref lock): one rule for all. A lock of a dead
   Soda process goes at once. A lock without a live owner goes after 5 minutes on

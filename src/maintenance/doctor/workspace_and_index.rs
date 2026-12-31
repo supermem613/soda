@@ -58,26 +58,16 @@ pub(super) fn journal_structure_check(repo_root: &Path, fix: bool) -> Check {
             if name == ".lock" || name.ends_with(".lock") || name.ends_with(".lock.owner") {
                 return fs::remove_dir(&path);
             }
-            entry.file_type().and_then(|kind| {
-                let is_directory = kind.is_dir();
-                #[cfg(windows)]
-                let is_directory = {
-                    use std::os::windows::fs::FileTypeExt;
-                    is_directory || kind.is_symlink_dir()
-                };
-                if is_directory {
-                    fs::remove_dir_all(&path)
-                } else {
-                    fs::remove_file(&path)
-                }
-            })
+            damaged_state::set_aside(repo_root, &path)
+                .map(drop)
+                .map_err(std::io::Error::other)
         });
         match removal {
             Some(Ok(())) => {
                 records.push(fixed_record(
                     "journal-structure",
                     Some("unexpected-entry"),
-                    &format!("removed unexpected journal entry {name}"),
+                    &format!("moved unexpected journal entry {name} to .sd/damaged-state"),
                     "removed",
                     Some(&path),
                     "removed",
@@ -97,11 +87,7 @@ pub(super) fn journal_structure_check(repo_root: &Path, fix: bool) -> Check {
                     false,
                     Some("unexpected-entry"),
                     &detail,
-                    if fix {
-                        "manual action required"
-                    } else {
-                        "run sd doctor fix"
-                    },
+                    if fix { RETRY } else { "run sd doctor fix" },
                     Some(&path),
                 ));
             }
@@ -209,7 +195,7 @@ pub(super) fn vdiff_logs_check_with_grace(repo_root: &Path, fix: bool, grace_ms:
                 false,
                 Some("vdiff-logs"),
                 &format!("could not remove stale vdiff log {}", path.display()),
-                "manual action required",
+                RETRY,
                 Some(&path),
             ));
         }
@@ -372,7 +358,7 @@ pub(super) fn perf_reports_check(repo_root: &Path, fix: bool) -> Check {
                 false,
                 Some("perf-reports"),
                 &format!("could not remove old perf report {}", path.display()),
-                "manual action required",
+                RETRY,
                 Some(&path),
             ));
         }
@@ -595,7 +581,7 @@ pub(super) fn missing_workspace_opened_check(repo_root: &Path, fix: bool) -> Che
                         false,
                         Some("missing-workspace-opened"),
                         &format!("{} could not be repaired", item.depot_path),
-                        "manual action required",
+                        RETRY,
                         Some(Path::new(&item.repo_rel)),
                     ));
                 }
@@ -608,7 +594,10 @@ pub(super) fn missing_workspace_opened_check(repo_root: &Path, fix: bool) -> Che
                         repair.restored.len(),
                         repair.retained.len()
                     ),
-                    hint: Some("restore or revert retained missing edits manually".to_owned()),
+                    hint: Some(
+                        "restore or revert the files that stay missing, then run `sd doctor fix`"
+                            .to_owned(),
+                    ),
                     records,
                 }
             }
@@ -787,7 +776,7 @@ pub(super) fn phantom_dirty_check(repo_root: &Path, fix: bool) -> Check {
                     false,
                     Some("phantom-dirty"),
                     &error.to_string(),
-                    "manual action required",
+                    RETRY,
                     Some(Path::new(&path)),
                 ));
             }
@@ -800,7 +789,7 @@ pub(super) fn phantom_dirty_check(repo_root: &Path, fix: bool) -> Check {
             "restored {} phantom-dirty path(s)",
             records.len() - unresolved
         ),
-        hint: Some("manual action is required for paths that could not be restored".to_owned()),
+        hint: (unresolved > 0).then(|| RETRY.to_owned()),
         records,
     }
 }
@@ -888,17 +877,34 @@ pub(super) fn git_index_check(repo_root: &Path, fix: bool) -> Check {
             Err(error) => return Some(error_check("git-index", error)),
         };
         if !metadata.is_file() || metadata.file_type().is_symlink() {
+            // Git writes only regular lock files, so no Git process owns this entry.
+            if fix && damaged_state::set_aside(repo_root, lock_path).is_ok() {
+                return Some(Check {
+                    name: "git-index",
+                    ok: true,
+                    detail: "moved an unsupported index lock entry to the backup".to_owned(),
+                    hint: None,
+                    records: vec![fixed_record(
+                        "git-index-lock",
+                        Some("unsupported-index-lock"),
+                        "moved an unsupported index lock entry to .sd/damaged-state",
+                        "removed",
+                        Some(lock_path),
+                        "removed",
+                    )],
+                });
+            }
             return Some(Check::issue(
                 "git-index",
                 "git index lock is not a regular file",
-                "inspect the unsupported index lock entry manually",
+                "run `sd doctor fix`",
                 CheckRecord::new(
                     "issue",
                     "git-index-lock",
                     false,
                     Some("unsupported-index-lock"),
                     "the Git index lock is not a non-redirected regular file",
-                    "inspect and remove only after proving no Git writer owns it",
+                    "run `sd doctor fix`",
                     Some(lock_path),
                 ),
             ));
@@ -1358,7 +1364,60 @@ pub(super) fn is_ignored_path(repo_root: &Path, relative: &str) -> Result<bool, 
         .map_err(|error| error.to_string())
 }
 
+/// Reports the hook state, and rebuilds the hooks when no other repair can.
 pub(super) fn git_interlock_check(
+    repo_root: &Path,
+    fix: bool,
+    baseline: Option<&Path>,
+    backup: Option<&Path>,
+) -> Check {
+    let mut check = inspect_git_interlock_state(repo_root, fix, baseline, backup);
+    let adopted = repo_context(repo_root).is_ok_and(|context| workspace_present(&context));
+    if check.ok || baseline.is_some() || !adopted {
+        return check;
+    }
+    // A bypass is a choice of the developer and not damage.
+    if let Some(owner) = interlock::other_worktree_bypass(repo_root) {
+        let detail = format!("the interlock is developer-disabled in {}", owner.display());
+        return Check::ok("git-interlock", detail);
+    }
+    if !fix {
+        let action = "run `sd doctor fix`, or run `sd doctor fix -p <baseline> -o <external-backup>` to choose the folder with your own hooks";
+        check.hint = Some(action.to_owned());
+        for record in &mut check.records {
+            record["action"] = Value::String(action.to_owned());
+        }
+        return check;
+    }
+    let (result, folder) = match damaged_state::rebuild_hooks(repo_root) {
+        Ok(rebuilt) => rebuilt,
+        Err(error) => return error_check("git-interlock", format!("{}. {error}", check.detail)),
+    };
+    let remaining = inspect_git_interlock_state(repo_root, false, None, None);
+    if !remaining.ok {
+        return remaining;
+    }
+    let mut record = fixed_record(
+        "git-interlock",
+        Some("git-interlock"),
+        &format!("{}. {result}", check.detail),
+        "repaired",
+        Some(&WorkspacePaths::from_repo_root(repo_root).git_interlock_hooks_dir()),
+        "repaired",
+    );
+    if let Some(folder) = folder {
+        record["backup"] = Value::String(folder.to_string_lossy().into_owned());
+    }
+    Check {
+        name: "git-interlock",
+        ok: true,
+        detail: result,
+        hint: None,
+        records: vec![record],
+    }
+}
+
+fn inspect_git_interlock_state(
     repo_root: &Path,
     fix: bool,
     baseline: Option<&Path>,
@@ -1473,7 +1532,9 @@ pub(super) fn git_interlock_check(
         Ok(inspection) => inspection,
         Err(error) => return error_check("git-interlock", error),
     };
-    if inspection.is_managed && inspection.developer_disabled {
+    // The hooks that Git uses can belong to the main worktree, and the bypass is still a choice.
+    let complete = inspection.missing_hooks.is_empty() && inspection.stale_hooks.is_empty();
+    if inspection.developer_disabled && (inspection.is_managed || complete) {
         let detail = inspection.developer_disabled_reason.map_or_else(
             || "managed git interlock is explicitly developer-disabled".to_owned(),
             |reason| format!("managed git interlock is explicitly developer-disabled: {reason}"),
@@ -1576,11 +1637,7 @@ pub(super) fn git_interlock_check(
     interlock_issue_check(
         "managed git interlock hooks are missing or stale",
         "run `sd doctor fix` to recreate the managed git interlock hooks",
-        if inspection.developer_disabled {
-            "re-enable the developer-disabled hooks manually"
-        } else {
-            "run `sd doctor fix`"
-        },
+        "run `sd doctor fix`",
         &inspection.hooks_dir,
     )
 }

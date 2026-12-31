@@ -395,6 +395,11 @@ impl WorkspacePaths {
         self.root().join("aborted-conflicts")
     }
 
+    /// Backups that `sd doctor fix` makes before it replaces damaged state.
+    pub fn damaged_state_root(&self) -> PathBuf {
+        self.root().join("damaged-state")
+    }
+
     pub fn merge_transaction_path(&self, worktree: impl AsRef<Path>) -> PathBuf {
         self.worktree_dir(worktree).join("merge-transaction.json")
     }

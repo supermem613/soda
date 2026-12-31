@@ -1270,6 +1270,7 @@ mod payload;
 mod pins;
 mod restore_record;
 mod retention;
+mod saved_payloads;
 mod upgrade;
 pub(crate) use image::{blob_id, write_recovery_image, ImageEntry};
 pub(crate) use manifest::append_canonical_json;
@@ -1292,6 +1293,7 @@ pub use retention::{
     record_successful_mutation_with_retention, scan_undo_hygiene, MutationHistoryTransactionError,
     UndoRetentionPrune, UndoRetentionScan,
 };
+pub(crate) use saved_payloads::{newest_saved_payload, readable_operation};
 pub(crate) use upgrade::{
     operations_to_convert, repair_undo_storage, scan_undo_storage, upgrade_undo_storage,
     UndoStorageChange,

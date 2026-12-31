@@ -2278,6 +2278,37 @@ mod p5 {
     }
 
     #[test]
+    fn p5_doctor_fix_restores_a_damaged_stream_list_so_that_push_works() -> TestResult {
+        let fixture = OracleFixture::new("p5-damaged-streams")?;
+        let list = fixture.root.join(".sd/streams.json");
+        for damage in ["", "{", "[]"] {
+            fs::write(&list, damage)?;
+            let (code, stdout, _) = fixture.raw(&["doctor"]);
+            assert_eq!(code, 1, "{damage:?}: {stdout}");
+            assert!(stdout.contains("streams.json"), "{damage:?}: {stdout}");
+            assert_eq!(fs::read_to_string(&list)?, damage, "plain doctor wrote");
+
+            let (code, stdout, stderr) = fixture.raw(&["doctor", "fix"]);
+            assert_eq!(code, 0, "{damage:?}: {stdout}\n{stderr}");
+            fs::write(
+                fixture.root.join("tracked.txt"),
+                format!("after {damage:?}\n"),
+            )?;
+            for args in [&["submit", "-d", "after the repair"][..], &["push"]] {
+                let (code, stdout, stderr) = fixture.raw(args);
+                assert_eq!(code, 0, "{damage:?} {args:?}: {stdout}\n{stderr}");
+            }
+            let head = |path: &Path| -> TestResult<Option<Oid>> {
+                Ok(Repository::open(path)?
+                    .find_reference("refs/heads/main")?
+                    .target())
+            };
+            assert_eq!(head(&fixture.origin)?, head(&fixture.root)?, "{damage:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn p5_submit_push_binding_guard() -> TestResult {
         let fixture = OracleFixture::new("p5-submit-push-binding")?;
         fs::write(fixture.root.join("tracked.txt"), PENDING_BYTES)?;
@@ -4039,6 +4070,39 @@ mod p7 {
         Ok(())
     }
 
+    /// An included file has the same setting, so only a value at the end of the config is in effect.
+    #[test]
+    fn p7_doctor_fix_rebuilds_hooks_behind_an_included_setting() -> TestResult {
+        let fixture = OracleFixture::new("p7-included-hooks")?;
+        let user_hooks = fixture.base.join("user-hooks");
+        fs::create_dir_all(&user_hooks)?;
+        let included = fixture.root.join(".git/hooks.inc");
+        let user_text = user_hooks.to_string_lossy().replace('\\', "/");
+        let included_text = format!("[core]\n\thooksPath = {user_text}\n");
+        fs::write(&included, &included_text)?;
+        fs::remove_file(fixture.root.join(".sd/git-hooks-meta.json"))?;
+        fs::remove_dir_all(fixture.root.join(".sd/git-hooks"))?;
+        let config = fixture.root.join(".git/config");
+        git2::Config::open(&config)?.remove("core.hooksPath")?;
+        let text = fs::read_to_string(&config)?;
+        fs::write(&config, format!("{text}\n[include]\n\tpath = hooks.inc\n"))?;
+
+        let (code, stdout, stderr) = fixture.raw(&["doctor", "fix"]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        let effective = Repository::open(&fixture.root)?
+            .config()?
+            .get_string("core.hooksPath")?;
+        assert!(Path::new(&effective).join("pre-commit").is_file());
+        assert_eq!(
+            fs::read_to_string(Path::new(&effective).join("prior.path"))?.trim(),
+            user_text,
+            "the hooks of the user must stay active"
+        );
+        assert_eq!(fs::read_to_string(&included)?, included_text);
+        assert!(!fixture.root.join(".git/config.lock").exists());
+        Ok(())
+    }
+
     #[test]
     fn p7_interlock_empty_managed_hooks_recovered_by_doctor_fix() -> TestResult {
         let fixture = OracleFixture::new("p7-interlock-empty-hooks")?;
@@ -5320,6 +5384,32 @@ mod p8 {
         let envelope: Value = serde_json::from_str(&stdout)?;
         assert_eq!(envelope["data"][0]["stream"], "review", "{envelope}");
         assert!(Path::new(&children).join("bound/tracked.txt").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn p8_doctor_fix_drops_only_the_invalid_setting() -> TestResult {
+        let fixture = OracleFixture::new("p8-invalid-setting")?;
+        let path = fixture.root.join(".sd/config.json");
+        let mut config = json!({ "version": 1, "commit": { "blocked": "true" } });
+        let valid = config.clone();
+        config["doctor"] = json!({ "indexLockStaleHours": "text" });
+        let damaged = serde_json::to_vec(&config)?;
+        fs::write(&path, &damaged)?;
+
+        let (code, stdout, stderr) = fixture.raw(&["doctor", "fix"]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        let result: Value = serde_json::from_str(&stdout)?;
+        let backup = result["data"][0]["backup"].as_str().ok_or("backup")?;
+        assert_eq!(
+            fs::read(Path::new(backup).join(".sd/config.json"))?,
+            damaged
+        );
+        let repaired: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        assert!(repaired["doctor"]["indexLockStaleHours"].is_null());
+        for (key, value) in valid.as_object().ok_or("config object")? {
+            assert_eq!(&repaired[key], value, "{key}: {repaired}");
+        }
         Ok(())
     }
 

@@ -1555,6 +1555,8 @@ fn is_workspace_config_tracked_in_git(config_path: &Path) -> bool {
 
 mod cli;
 mod git_includes;
+mod recover;
+pub(crate) use recover::{inspect_config_file, recover_config_file};
 mod repo_defaults;
 #[cfg(test)]
 use cli::{mutate_config_with_options, run_with_paths, ConfigPaths};

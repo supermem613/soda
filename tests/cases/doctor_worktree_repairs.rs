@@ -73,7 +73,7 @@ impl DoctorRepo {
         let mut meta: Value =
             serde_json::from_slice(&fs::read(&meta_path).expect("read fixture metadata"))
                 .expect("parse fixture metadata");
-        meta["repoPath"] = json!(cwd);
+        meta["repoPath"] = json!(self.main);
         fs::write(
             meta_path,
             serde_json::to_vec(&meta).expect("serialize fixture metadata"),
@@ -621,14 +621,11 @@ fn doctor_fix_reclaims_recent_dead_soda_reference_locks() {
 
 #[test]
 fn doctor_fix_preserves_reference_locks_without_safe_recovery_proof() {
-    for case in ["recent", "directory", "held", "configured"] {
+    for case in ["recent", "held", "configured"] {
         let fixture = DoctorRepo::new();
         let lock_path = fixture.main.join(".git").join("refs/heads/main.lock");
         let contents: &[u8] = b"";
-        let held = if case == "directory" {
-            fs::create_dir(&lock_path).expect("seed nonregular reference lock");
-            None
-        } else {
+        let held = {
             fs::write(&lock_path, contents).expect("seed reference lock");
             let file = OpenOptions::new()
                 .write(true)
@@ -667,14 +664,10 @@ fn doctor_fix_preserves_reference_locks_without_safe_recovery_proof() {
                 }),
             "doctor must preserve and report the {case} reference lock: {result}"
         );
-        if case == "directory" {
-            assert!(lock_path.is_dir());
-        } else {
-            assert_eq!(
-                fs::read(&lock_path).expect("reference lock retained"),
-                contents
-            );
-        }
+        assert_eq!(
+            fs::read(&lock_path).expect("reference lock retained"),
+            contents
+        );
         drop(held);
     }
 }

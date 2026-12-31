@@ -61,6 +61,13 @@ fn guarded_merge_context(requested_root: &Path) -> Result<(WorkspaceContext, Str
     Ok((context, timestamp))
 }
 
+/// Closes a conflict whose records cannot be read. Returns `None` if they are readable.
+pub(crate) fn abort_unreadable(requested_root: &Path) -> Result<Option<Value>, MergeError> {
+    let (context, _) = guarded_merge_context(requested_root)?;
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    run_locked(&context, || unreadable::abort(&context, &paths))
+}
+
 pub fn run(args: &[String], requested_root: &Path) -> Result<Value, MergeError> {
     run_with_repository(args, requested_root, None)
 }
