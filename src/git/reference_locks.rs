@@ -28,6 +28,15 @@ pub(crate) fn reference_lock_reclaim_path(anchor_dir: &Path) -> PathBuf {
     anchor_dir.join(REFERENCE_RECLAIM_GUARD_NAME)
 }
 
+/// The writers of `index.lock` serialize on their own guard file.
+fn reclaim_guard_name(relative_lock: &Path) -> &'static str {
+    if relative_lock == Path::new("index.lock") {
+        "index.lock.soda-reclaim"
+    } else {
+        REFERENCE_RECLAIM_GUARD_NAME
+    }
+}
+
 /// Resolves the canonical `(anchor_dir, relative_lock_path)` for a Git reference lock.
 pub(crate) fn reference_lock_anchor<'a>(
     git_dir: &'a Path,
@@ -74,8 +83,8 @@ fn classify_pinned_git_lock_owner(
     classify_git_lock_owner_record(owner, file_id)
 }
 
-fn is_empty_regular_file(metadata: &fs::Metadata) -> bool {
-    metadata.is_file() && !metadata.file_type().is_symlink() && metadata.len() == 0
+fn is_regular_file(metadata: &fs::Metadata) -> bool {
+    metadata.is_file() && !metadata.file_type().is_symlink()
 }
 
 #[cfg(windows)]
@@ -282,7 +291,7 @@ fn reclaim_reference_lock_windows(
         .join(reference_lock_leaf_name(relative_lock)?);
     let file = handle.file();
     let metadata = file.metadata()?;
-    if !is_empty_regular_file(&metadata) {
+    if !is_regular_file(&metadata) {
         return Ok(None);
     }
     if let Some((expected_modified, stale_after)) = stale_check {
@@ -298,7 +307,7 @@ fn reclaim_reference_lock_windows(
     // INVARIANT: Acquire the reclaim guard before classifying the sidecar or requesting
     // deletion so a guard acquisition failure can never leave deletion requested and
     // sidecar cleanup always serializes with concurrent owner writes.
-    let _guard = GitReclaimGuard::acquire_at(reference_lock_reclaim_path(anchor_dir))?;
+    let _guard = GitReclaimGuard::acquire_at(anchor_dir.join(reclaim_guard_name(relative_lock)))?;
     let file_id = lock_file_identity_from_file(file)?;
     let owner_path = git_lock_owner_path(&pinned);
     let dead_owner = match (
@@ -306,7 +315,7 @@ fn reclaim_reference_lock_windows(
         read_owner_record(&owner_path).map(|owner| classify_git_lock_owner_record(owner, &file_id)),
     ) {
         (_, Some(GitLockOwnership::SodaDead(owner))) => Some(owner),
-        (true, Some(GitLockOwnership::Foreign) | None) => None,
+        (true, Some(GitLockOwnership::Foreign | GitLockOwnership::HostMismatch(_)) | None) => None,
         _ => return Ok(None),
     };
     if !soda_windows::file_id::delete_open_file(file)? {
@@ -318,7 +327,7 @@ fn reclaim_reference_lock_windows(
     Ok(Some(dead_owner))
 }
 
-/// Reclaims an empty reference lock proved by `.soda-owner` to belong to a dead local Soda process.
+/// Reclaims a lock proved by `.soda-owner` to belong to a dead local Soda process.
 pub(crate) fn reclaim_dead_soda_reference_lock(
     anchor_dir: &Path,
     relative_lock: &Path,
@@ -330,90 +339,112 @@ pub(crate) fn reclaim_dead_soda_reference_lock(
     }
     #[cfg(unix)]
     {
-        // INVARIANT: Open `anchor_dir` once and bind both `soda-ref-reclaim` and the
-        // relative lock traversal to that same pinned directory descriptor.
-        let anchor_fd = match open_unix_anchor_dir(anchor_dir) {
-            Ok(fd) => fd,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let precheck = match open_pinned_unix_reference_lock_from_anchor(&anchor_fd, relative_lock)
-        {
-            Ok(pinned) => pinned,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-                ) =>
-            {
-                return Ok(None);
-            }
-            Err(error) => return Err(error),
-        };
-        let pre_meta = precheck.file.metadata()?;
-        if !is_empty_regular_file(&pre_meta)
-            || lock_file_identity_from_file(&precheck.file)? != *expected
-        {
-            return Ok(None);
-        }
-        drop(precheck);
-
-        let reclaim_path = reference_lock_reclaim_path(anchor_dir);
-        let Some(_guard) = GitReclaimGuard::try_acquire_with_file(&reclaim_path, || {
-            let guard_fd = rustix::fs::openat(
-                &anchor_fd,
-                REFERENCE_RECLAIM_GUARD_NAME,
-                OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::RUSR | Mode::WUSR,
-            )
-            .map_err(map_unix_nofollow_error)?;
-            Ok(fs::File::from(guard_fd))
-        })?
-        else {
-            return Ok(None);
-        };
-        let pinned = match open_pinned_unix_reference_lock_from_anchor(&anchor_fd, relative_lock) {
-            Ok(pinned) => pinned,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-                ) =>
-            {
-                return Ok(None);
-            }
-            Err(error) => return Err(error),
-        };
-        let metadata = pinned.file.metadata()?;
-        let file_id = lock_file_identity_from_file(&pinned.file)?;
-        if !is_empty_regular_file(&metadata) || &file_id != expected {
-            return Ok(None);
-        }
-        let GitLockOwnership::SodaDead(dead_owner) =
-            classify_pinned_unix_lock_owner(&pinned, &metadata, &file_id)
-        else {
-            return Ok(None);
-        };
-        match rustix::fs::unlinkat(&pinned.parent_fd, &pinned.leaf_name, AtFlags::empty()) {
-            Ok(()) => {}
-            Err(rustix::io::Errno::NOENT) => return Ok(None),
-            Err(errno) => return Err(io::Error::from(errno)),
-        }
-        if read_pinned_unix_owner_record(&pinned.parent_fd, &pinned.leaf_name)
-            .is_some_and(|current| current.token == dead_owner.token)
-        {
-            let owner_name = owner_leaf_name(&pinned.leaf_name);
-            match rustix::fs::unlinkat(&pinned.parent_fd, &owner_name, AtFlags::empty()) {
-                Ok(()) | Err(rustix::io::Errno::NOENT) => {}
-                Err(errno) => return Err(io::Error::from(errno)),
-            }
-        }
-        Ok(Some(dead_owner))
+        Ok(reclaim_lock_unix(anchor_dir, relative_lock, expected, None)?.flatten())
     }
 }
 
-/// Reclaims only an expired empty reference lock pinned without an open owner.
-#[cfg(windows)]
+#[cfg(unix)]
+fn reclaim_lock_unix(
+    anchor_dir: &Path,
+    relative_lock: &Path,
+    expected: &LockFileIdentity,
+    stale_check: Option<(SystemTime, Duration)>,
+) -> io::Result<Option<Option<LockOwnerRecord>>> {
+    // INVARIANT: Open `anchor_dir` once and bind both `soda-ref-reclaim` and the
+    // relative lock traversal to that same pinned directory descriptor.
+    let anchor_fd = match open_unix_anchor_dir(anchor_dir) {
+        Ok(fd) => fd,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let precheck = match open_pinned_unix_reference_lock_from_anchor(&anchor_fd, relative_lock) {
+        Ok(pinned) => pinned,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    let pre_meta = precheck.file.metadata()?;
+    if !is_regular_file(&pre_meta) || lock_file_identity_from_file(&precheck.file)? != *expected {
+        return Ok(None);
+    }
+    drop(precheck);
+
+    let guard_name = reclaim_guard_name(relative_lock);
+    let reclaim_path = anchor_dir.join(guard_name);
+    let Some(_guard) = GitReclaimGuard::try_acquire_with_file(&reclaim_path, || {
+        let guard_fd = rustix::fs::openat(
+            &anchor_fd,
+            guard_name,
+            OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map_err(map_unix_nofollow_error)?;
+        Ok(fs::File::from(guard_fd))
+    })?
+    else {
+        return Ok(None);
+    };
+    let pinned = match open_pinned_unix_reference_lock_from_anchor(&anchor_fd, relative_lock) {
+        Ok(pinned) => pinned,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    let metadata = pinned.file.metadata()?;
+    let file_id = lock_file_identity_from_file(&pinned.file)?;
+    if !is_regular_file(&metadata) || &file_id != expected {
+        return Ok(None);
+    }
+    if let Some((expected_modified, stale_after)) = stale_check {
+        let modified = metadata.modified()?;
+        if modified != expected_modified
+            || !SystemTime::now()
+                .duration_since(modified)
+                .is_ok_and(|age| age >= stale_after)
+        {
+            return Ok(None);
+        }
+    }
+    let dead_owner = match (
+        stale_check.is_some(),
+        classify_pinned_unix_lock_owner(&pinned, &metadata, &file_id),
+    ) {
+        (_, GitLockOwnership::SodaDead(owner)) => Some(owner),
+        (true, GitLockOwnership::Foreign | GitLockOwnership::HostMismatch(_)) => None,
+        _ => return Ok(None),
+    };
+    match rustix::fs::unlinkat(&pinned.parent_fd, &pinned.leaf_name, AtFlags::empty()) {
+        Ok(()) => {}
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(errno) => return Err(io::Error::from(errno)),
+    }
+    if read_pinned_unix_owner_record(&pinned.parent_fd, &pinned.leaf_name)
+        .zip(dead_owner.as_ref())
+        .is_some_and(|(current, dead)| current.token == dead.token)
+    {
+        let owner_name = owner_leaf_name(&pinned.leaf_name);
+        match rustix::fs::unlinkat(&pinned.parent_fd, &owner_name, AtFlags::empty()) {
+            Ok(()) | Err(rustix::io::Errno::NOENT) => {}
+            Err(errno) => return Err(io::Error::from(errno)),
+        }
+    }
+    Ok(Some(dead_owner))
+}
+
+/// Reclaims an expired lock that has no live owner. Windows also proves that no process has the file
+/// open. Other platforms cannot prove that, so their callers must use a longer age.
 pub fn reclaim_stale_reference_lock(
     anchor_dir: &Path,
     relative_lock: &Path,
@@ -422,19 +453,11 @@ pub fn reclaim_stale_reference_lock(
     stale_after: Duration,
 ) -> io::Result<bool> {
     let stale = Some((expected_modified, stale_after));
-    Ok(reclaim_reference_lock_windows(anchor_dir, relative_lock, expected, stale)?.is_some())
-}
-
-#[cfg(not(windows))]
-pub fn reclaim_stale_reference_lock(
-    _: &Path,
-    _: &Path,
-    _: &LockFileIdentity,
-    _: SystemTime,
-    _: Duration,
-) -> io::Result<bool> {
-    let msg = "cannot verify that an anonymous reference lock has no open owner on this platform";
-    Err(io::Error::new(io::ErrorKind::Unsupported, msg))
+    #[cfg(windows)]
+    let reclaimed = reclaim_reference_lock_windows(anchor_dir, relative_lock, expected, stale)?;
+    #[cfg(unix)]
+    let reclaimed = reclaim_lock_unix(anchor_dir, relative_lock, expected, stale)?;
+    Ok(reclaimed.is_some())
 }
 
 pub(crate) fn write_git_reference_lock_owner(
@@ -547,22 +570,21 @@ mod tests {
                 modified,
                 Duration::from_secs(24 * 60 * 60),
             );
-            if cfg!(windows) && case == "dead" {
-                assert!(result.required("recover verified dead owner"));
+            if matches!(case, "dead" | "other-host") {
+                assert!(
+                    result.required("recover a lock without a live owner"),
+                    "{case}"
+                );
                 assert!(!lock_path.exists());
-                assert!(!git_lock_owner_path(&lock_path).exists());
+                assert_eq!(
+                    git_lock_owner_path(&lock_path).exists(),
+                    case == "other-host"
+                );
             } else {
-                if cfg!(windows) {
-                    assert!(
-                        !result.required("preserve live owner or changed file"),
-                        "{case}"
-                    );
-                } else {
-                    assert_eq!(
-                        result.required_err("unsupported owner proof").kind(),
-                        io::ErrorKind::Unsupported
-                    );
-                }
+                assert!(
+                    !result.required("preserve live owner or changed file"),
+                    "{case}"
+                );
                 assert_eq!(
                     lock_file_identity(&lock_path).required("lock retained"),
                     retained,
@@ -616,17 +638,17 @@ mod tests {
             let reclaimed =
                 reclaim_dead_soda_reference_lock(&root, Path::new("main.lock"), &snapshot.file_id)
                     .required("reclaim dead soda reference lock");
-            if case == "dead" {
+            if matches!(case, "dead" | "nonempty") {
                 assert!(
                     reclaimed.is_some(),
-                    "recent empty dead Soda reference lock must be reclaimed"
+                    "recent dead Soda reference lock must be reclaimed"
                 );
                 assert!(!lock_path.exists());
                 assert!(!git_lock_owner_path(&lock_path).exists());
             } else {
                 assert!(
                     reclaimed.is_none(),
-                    "non-dead, foreign, replaced, or nonempty reference lock must be preserved: {case}"
+                    "non-dead, foreign, or replaced reference lock must be preserved: {case}"
                 );
                 assert!(lock_path.exists(), "lock must remain intact for {case}");
             }

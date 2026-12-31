@@ -38,15 +38,13 @@ What `sd doctor` checks and `sd doctor fix` repairs:
   unregistered profile directory is empty or already gone. The stream and
   pending ledger are kept. Directories with files or native registrations remain
   for inspection.
-- **Stale `.git/index.lock`**: flagged/removed only when older than
-  `doctor.indexLockStaleHours` (default 24h).
-- **Reference locks**: reports private `HEAD.lock` and the current branch or
-  named-stream lock, including shared refs in linked worktrees. On Windows,
-  `doctor fix` can recover an empty regular reference lock older than
-  `doctor.indexLockStaleHours` only after exclusive-handle verification.
-  File identity and last-write time must remain unchanged. Live Soda owners,
-  other-host owners, open handles, recent locks, nonempty files, and redirected
-  paths prevent recovery. Anonymous locks remain intact on other platforms.
+- **Git lock files** (`index.lock`, `HEAD.lock`, `config.lock`,
+  `packed-refs.lock`, and every ref lock): one rule for all. A lock of a dead
+  Soda process goes at once. A lock without a live owner goes after 5 minutes on
+  Windows, if no process has the file open, and after 24 hours on other
+  platforms, which cannot prove that. `doctor.indexLockStaleHours` replaces
+  both limits. A lock of a live Soda process always stays, and `doctor` names
+  the process.
 - **Undo storage hygiene**: reclaims grace-expired unreachable undo snapshots
   and temp files under the reclamation lease (reports `reclaimedBytes`).
 - **Interlock bypasses**: reports when `sd dev git-interlock disable` is active.

@@ -1470,7 +1470,7 @@ mod reference_locks;
 mod schema_and_sidequests;
 mod undo_storage;
 mod workspace_and_index;
-use reference_locks::git_reference_locks_check;
+use reference_locks::{git_reference_locks_check, unowned_lock_stale_age};
 use schema_and_sidequests::*;
 use undo_storage::{undo_format_check, undo_storage_check};
 use workspace_and_index::*;
