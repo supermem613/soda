@@ -107,4 +107,11 @@ Rules:
   non-empty pending CL, and refuses with candidates when ambiguous.
 - Omitting `[id]` on `show` or `restore` selects the sole shelf and refuses when
   zero or multiple shelves exist.
+- A rename stays one rename through save and restore (`action: "move"` with
+  `oldPath`), also if `HEAD` changed the old file. Save refuses if a file exists
+  again at the old path: assign or remove that file first.
+- If `HEAD` and the shelf changed the same lines, or one side deleted a file that
+  the other changed, or both changed a binary file, restore records a conflict.
+  Use `sd conflicts`, then `sd resolve <path> -u` (HEAD) or `-i` (shelf). Binary
+  and delete conflicts have no markers.
 - Address shelves by ID (`s-...`), not source CL name (stored only as metadata).

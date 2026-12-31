@@ -11,7 +11,8 @@ metadata, and `.cargo_vcs_info.json`. Unused upstream extras (`examples/`,
 `[[example]]` manifest targets were trimmed. No registry cache file was changed.
 The upstream package records commit `dffaf272eb0e62ac15b74283c4e488252db9afc3`.
 
-Only `src/build.rs`, `src/lib.rs`, `src/odb.rs`, and `src/remote.rs` differ from the imported files:
+Only `src/build.rs`, `src/lib.rs`, `src/merge.rs`, `src/odb.rs`, and `src/remote.rs` differ from the
+imported files:
 
 1. `src/build.rs` adds the safe `CheckoutBuilder::dry_run_with_notifications()`
    setter. The setter clears legacy `GIT_CHECKOUT_NONE` and enables the existing
@@ -35,6 +36,10 @@ Only `src/build.rs`, `src/lib.rs`, `src/odb.rs`, and `src/remote.rs` differ from
    reuse the same connection for an explicit `refs/heads/*` fetch without
    triggering libgit2's `"HEAD"` DWIM expansion or a second `/info/refs`
    request.
+4. `src/merge.rs` makes `MergeFileResult::content()` return an empty slice when
+   libgit2 returns a null pointer, as it does for a binary side. The import made
+   a slice from the null pointer, which is undefined behavior and aborts a build
+   with debug assertions.
 
 The root Cargo patch selects this package as a workspace path dependency
 (`vendor/git2`, opting out of workspace Clippy lints in its own `Cargo.toml`).

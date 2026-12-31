@@ -469,7 +469,7 @@ pub(super) fn validate_set(
     key: ConfigKey,
     value: &str,
 ) -> Result<(), ConfigCommandError> {
-    key.validate_sidequest_mode(value)
+    key.validate_mode(value)
         .map_err(|message| invalid(&format!("config key {key} {message}"), ""))?;
     if key == ConfigKey::DoctorIndexLockStaleHours {
         parse_index_lock_stale_age(value)
@@ -705,6 +705,11 @@ impl ConfigFile {
                     .get_or_insert_with(CommitConfig::default)
                     .blocked = Some(value.to_owned())
             }
+            ConfigKey::PullIntegrationMode => {
+                self.pull
+                    .get_or_insert_with(PullConfig::default)
+                    .integration_mode = Some(value.to_owned())
+            }
             ConfigKey::SidequestEnabled => {
                 self.sidequest
                     .get_or_insert_with(SidequestConfig::default)
@@ -815,6 +820,10 @@ impl ConfigFile {
             ConfigKey::PackClient => self.pack.as_mut().map(|value| value.client = None),
             ConfigKey::PushBlocked => self.push.as_mut().map(|value| value.blocked = None),
             ConfigKey::CommitBlocked => self.commit.as_mut().map(|value| value.blocked = None),
+            ConfigKey::PullIntegrationMode => self
+                .pull
+                .as_mut()
+                .map(|value| value.integration_mode = None),
             ConfigKey::SidequestEnabled => {
                 self.sidequest.as_mut().map(|value| value.enabled = None)
             }
@@ -897,6 +906,13 @@ impl ConfigFile {
             .is_some_and(|value| value.blocked.is_none())
         {
             self.commit = None;
+        }
+        if self
+            .pull
+            .as_ref()
+            .is_some_and(|value| value.integration_mode.is_none())
+        {
+            self.pull = None;
         }
         if self
             .sidequest

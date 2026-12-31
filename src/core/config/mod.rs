@@ -31,6 +31,7 @@ pub enum ConfigKey {
     PackClient,
     PushBlocked,
     CommitBlocked,
+    PullIntegrationMode,
     SidequestEnabled,
     SidequestRoot,
     SidequestSetup,
@@ -52,12 +53,13 @@ pub enum ConfigKey {
 }
 
 impl ConfigKey {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::UserName,
         Self::UserEmail,
         Self::PackClient,
         Self::PushBlocked,
         Self::CommitBlocked,
+        Self::PullIntegrationMode,
         Self::SidequestEnabled,
         Self::SidequestRoot,
         Self::SidequestSetup,
@@ -85,6 +87,7 @@ impl ConfigKey {
             Self::PackClient => "pack.client",
             Self::PushBlocked => "push.blocked",
             Self::CommitBlocked => "commit.blocked",
+            Self::PullIntegrationMode => "pull.integrationMode",
             Self::SidequestEnabled => "sidequest.enabled",
             Self::SidequestRoot => "sidequest.root",
             Self::SidequestSetup => "sidequest.setup",
@@ -295,6 +298,8 @@ pub struct ConfigFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<CommitConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull: Option<PullConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidequest: Option<SidequestConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub journal: Option<JournalConfig>,
@@ -373,6 +378,17 @@ pub struct CommitConfig {
     pub blocked: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PullConfig {
+    #[serde(
+        default,
+        rename = "integrationMode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub integration_mode: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum IntegrationMode {
@@ -419,9 +435,11 @@ impl FinishMode {
 }
 
 impl ConfigKey {
-    fn validate_sidequest_mode(self, value: &str) -> Result<(), &'static str> {
+    fn validate_mode(self, value: &str) -> Result<(), &'static str> {
         match self {
-            Self::SidequestIntegrationMode => IntegrationMode::parse(value).map(|_| ()),
+            Self::PullIntegrationMode | Self::SidequestIntegrationMode => {
+                IntegrationMode::parse(value).map(|_| ())
+            }
             Self::SidequestFinishMode => FinishMode::parse(value).map(|_| ()),
             _ => Ok(()),
         }
@@ -560,6 +578,7 @@ impl ConfigFile {
             ConfigKey::PackClient => self.pack.as_ref()?.client.as_deref(),
             ConfigKey::PushBlocked => self.push.as_ref()?.blocked.as_deref(),
             ConfigKey::CommitBlocked => self.commit.as_ref()?.blocked.as_deref(),
+            ConfigKey::PullIntegrationMode => self.pull.as_ref()?.integration_mode.as_deref(),
             ConfigKey::SidequestEnabled => self.sidequest.as_ref()?.enabled.as_deref(),
             ConfigKey::SidequestRoot => self.sidequest.as_ref()?.root.as_deref(),
             ConfigKey::SidequestSetup => self.sidequest.as_ref()?.setup.as_deref(),
@@ -753,7 +772,7 @@ pub fn parse_cli_override(pair: &str, target: &mut CliConfigOverrides) -> Result
 }
 
 fn validate_cli_override_value(key: ConfigKey, value: &str) -> Result<(), String> {
-    key.validate_sidequest_mode(value)
+    key.validate_mode(value)
         .map_err(|message| format!("config key {key} {message}"))?;
     if key == ConfigKey::DoctorIndexLockStaleHours {
         parse_index_lock_stale_age(value)

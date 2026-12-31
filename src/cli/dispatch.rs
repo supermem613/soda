@@ -653,12 +653,14 @@ pub(super) fn run_workspace_command(
                 crate::merge::MergeError::Invalid(message) => CliCommandError::Invalid(message),
                 crate::merge::MergeError::Failed(message) => CliCommandError::Failed(message),
             })
+            .and_then(|value| publish_synced_merge(value, repo_root, hook_journal))
         }
         "merge" => crate::merge::run_with_repository(args, repo_root, discovered_repository.take())
             .map_err(|error| match error {
                 crate::merge::MergeError::Invalid(message) => CliCommandError::Invalid(message),
                 crate::merge::MergeError::Failed(message) => CliCommandError::Failed(message),
-            }),
+            })
+            .and_then(|value| publish_synced_merge(value, repo_root, hook_journal)),
         "describe" => crate::describe::run(args, repo_root).map_err(|error| match error {
             crate::describe::DescribeError::Invalid(message) => CliCommandError::Invalid(message),
             crate::describe::DescribeError::Failed(message) => CliCommandError::Failed(message),
@@ -773,9 +775,8 @@ pub(super) fn run_workspace_command(
             crate::remote_sync::RemoteSyncError::Failed(message) => {
                 CliCommandError::Failed(message)
             }
-            error @ crate::remote_sync::RemoteSyncError::Publication(..) => {
-                publication_error(error)
-            }
+            error @ (crate::remote_sync::RemoteSyncError::Publication(..)
+            | crate::remote_sync::RemoteSyncError::Rebase(..)) => publication_error(error),
             crate::remote_sync::RemoteSyncError::SidequestsDisabled => {
                 CliCommandError::FailedWithDetail {
                     error: crate::config::SIDEQUEST_DISABLED_MESSAGE.to_owned(),
@@ -798,6 +799,33 @@ pub(super) fn run_workspace_command(
             "unsupported command '{command}'"
         ))),
     }
+}
+
+/// Does the push part of a `sd sync` that stopped on conflicts, after `continue` ends the merge.
+fn publish_synced_merge(
+    mut value: Value,
+    repo_root: &Path,
+    hook_journal: &mut Vec<JournalLifecycleHook>,
+) -> Result<Value, CliCommandError> {
+    let Some(receipt) = value.get_mut(0).and_then(Value::as_object_mut) else {
+        return Ok(value);
+    };
+    let Some(remote) = receipt.remove(crate::merge::PUBLISH_REMOTE) else {
+        return Ok(value);
+    };
+    let args = [
+        "-R".to_owned(),
+        remote.as_str().unwrap_or_default().to_owned(),
+    ];
+    let pushed = crate::remote_sync::run_with_hook_journal("push", &args, repo_root, hook_journal)
+        .map_err(|error| CliCommandError::FailedWithDetail {
+            error: format!("the merge is complete, but the push failed: {error}"),
+            hint: "Do not run 'sd continue' again. Correct the reason and run 'sd sync'.",
+            detail: json!({ "continue": receipt }).to_string(),
+        })?;
+    receipt.insert("push".to_owned(), pushed[0].clone());
+    receipt.insert("published".to_owned(), json!(true));
+    Ok(value)
 }
 
 #[cfg(test)]

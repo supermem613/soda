@@ -173,7 +173,7 @@ The read-only diff reader preserves its broader legacy support: versions 1 throu
 - `ocd` — three characters, one per facet (orig, changed, diff).
 - `depotspec` — server-side depot path, e.g. `//depot/path/to/file.txt`.
 - `base` — base revision number as a positive integer (text), or `0` for adds.
-- `mappedspec` — client-side path. soda emits the depot path verbatim (no client view rewriting). Apply ignores it on incoming packs.
+- `mappedspec` — client-side path. soda emits the depot path verbatim (no client view rewriting). Apply ignores it on incoming packs. A shelf uses it for a rename: the `add` record of the new path has the old depot path here, and a `delete` record for the old path follows. The delete record is absent if the shelf has another record for the old path, or if only the case of the name changed. An older `sd` restores such a shelf as a delete and an add.
 
 DPK records carry content and file type, but no executable-mode field. Pack and apply therefore preserve the existing destination mode for an edit and do not promise mode transfer for a newly created path.
 
@@ -229,7 +229,7 @@ An entry is present in the zip if and only if the corresponding OCD position is 
 Facet contents:
 
 - `orig` — exact bytes of the file at `base` revision, in git's stored blob (clean) form. No line-ending normalization is applied on top.
-- `changed` — exact bytes of the file in the change package. Ordinary pending-change packs use stored blob form, so both facets share one form. For a text edit whose chunks are split across changelists, the pending-pack facet is rebuilt as `orig` plus only that changelist's chunks. That rebuild runs in checkout form and is cleaned back to blob form for the archive. Shelf archives keep raw selected checkout bytes for each changelist, including text line endings and sibling chunks excluded from the selected owner.
+- `changed` — exact bytes of the file in the change package. Ordinary pending-change packs use stored blob form, so both facets share one form. For a text edit whose chunks are split across changelists, the pending-pack facet is rebuilt as `orig` plus only that changelist's chunks. That rebuild runs in checkout form and is cleaned back to blob form for the archive. A shelf also has the provenance header `X-Soda-BaseCommit`, the `HEAD` commit at save time, so restore can prove what each side changed. Shelf archives keep raw selected checkout bytes for each changelist, including text line endings and sibling chunks excluded from the selected owner.
 - `diff` — a diff-style facet when present. soda does not generate diff facets and does not apply records that depend on them.
 
 `base` revision policy: soda emits a synthetic integer (`1` for edit and delete records, `0` for add records). The true content identity check on apply is byte-for-byte comparison of the `orig` facet against the working tree, not the integer value.

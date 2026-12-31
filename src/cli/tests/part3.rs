@@ -1424,6 +1424,38 @@ fn reference_transaction_committed_failure_reports_post_mutation_and_cleans_pend
     assert_eq!(history.undo[0].command, "submit");
 }
 
+/// Rebase is the default pull, so it must run the hook that the merge ran.
+#[test]
+fn a_rebase_pull_runs_post_merge_but_an_unbound_stream_does_not() {
+    let repository = TestRepository::new();
+    let root = repository.path.as_path();
+    write_submit_guard_hook(root, "post-merge", "#!/bin/sh\nexit 0\n".to_owned());
+    let before = read_repository_head(root).required("read base head");
+    let after = repository.commit_current_index("moved").to_string();
+    let dispatch = LifecycleDispatch {
+        dispatch_args: Vec::new(),
+        no_hooks: false,
+        preview: false,
+        before_head: Some(before),
+    };
+    for (data, expected) in [
+        (json!([{"status": "rebased", "mode": "rebase"}]), true),
+        (json!([{"status": "rebased"}]), false),
+    ] {
+        let (_, hook) = attach_lifecycle_hook(
+            "pull",
+            &data,
+            Some(&dispatch),
+            Some(&after),
+            root,
+            None,
+            &mut Vec::new(),
+        )
+        .required("dispatch the pull hook");
+        assert_eq!(hook.is_some_and(|hook| hook.ran), expected, "{data}");
+    }
+}
+
 #[test]
 fn lifecycle_boundaries_dispatch_expected_hooks_once_and_honor_no_hooks() {
     let repository = TestRepository::new();
@@ -1477,7 +1509,7 @@ fn lifecycle_boundaries_dispatch_expected_hooks_once_and_honor_no_hooks() {
 
     let (sync_data, sync_hook) = attach_lifecycle_hook(
         "sync",
-        &json!([{"pullStatus": "merged"}]),
+        &json!([{"pullStatus": "rebased"}]),
         Some(&dispatch),
         Some(&after),
         root,

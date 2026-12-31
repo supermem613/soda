@@ -9,9 +9,9 @@ use git2::MergeFileInput;
 use serde_json::{json, Value};
 
 use crate::chunks::DEFAULT_CL;
-use crate::conflicts::{depot_to_repo_relative, read_carried_conflicts, CarriedConflict};
-use crate::dpk::DpkAction;
-use crate::git_engine::GitRepository;
+use crate::conflicts::{depot_to_repo_relative, read_carried_conflicts, CarriedConflict, SideRef};
+use crate::dpk::{DpkAction, DpkFileType};
+use crate::git_engine::{GitFileMode, GitRepository};
 use crate::shelf::{self, ShelfArchive, ShelfFileRecord};
 use crate::shelf_manifest::{self, ShelfManifest};
 use crate::sidecar::{
@@ -63,10 +63,44 @@ struct PlannedFile {
     snapshot_bytes: Option<Option<Vec<u8>>>,
     outcome: &'static str,
     reason: String,
-    conflict: bool,
-    conflict_base: Option<Vec<u8>>,
-    conflict_ours: Option<Vec<u8>>,
-    conflict_theirs: Option<Vec<u8>>,
+    conflict: Option<ConflictSides>,
+    moved_from: Option<MoveSource>,
+    /// False if the restored content is what HEAD has, so there is nothing to submit.
+    opened: bool,
+    /// The path had this mode in HEAD. A conflict keeps it for each side.
+    mode: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct MoveSource {
+    path: String,
+    snapshot: Option<Vec<u8>>,
+    /// False if the same shelf writes another file to the source path.
+    remove: bool,
+}
+
+/// The sides of a conflict in checkout form. An absent side is a deleted file.
+#[derive(Clone, Debug)]
+struct ConflictSides {
+    base: Option<Vec<u8>>,
+    head: Option<Vec<u8>>,
+    shelved: Option<Vec<u8>>,
+}
+
+/// What HEAD, the shelf, and the commit below the shelf say about one path.
+struct Sides<'a> {
+    /// `None` if the shelf cannot prove what it changed.
+    base: Option<Option<&'a [u8]>>,
+    head: Option<&'a [u8]>,
+    /// The bytes from the worktree at save time.
+    shelved: Option<&'a [u8]>,
+    binary: bool,
+}
+
+struct Combined {
+    content: Option<Vec<u8>>,
+    reason: &'static str,
+    conflict: Option<ConflictSides>,
 }
 
 #[derive(Clone, Debug)]
@@ -75,6 +109,9 @@ struct RestorePlan {
     source_cl: String,
     target_cl: String,
     inferred: bool,
+    head: String,
+    /// The commit below the shelf, or an empty string for a shelf that did not record it.
+    base: String,
     files: Vec<PlannedFile>,
 }
 
@@ -82,12 +119,6 @@ struct RestorePlan {
 struct FileSnapshot {
     path: PathBuf,
     bytes: Option<Vec<u8>>,
-}
-
-#[derive(Debug)]
-struct MergeOutput {
-    bytes: Vec<u8>,
-    conflict: bool,
 }
 
 struct PreflightRequest<'a> {
@@ -370,6 +401,13 @@ fn preflight(request: PreflightRequest<'_>) -> Result<RestorePlan, String> {
             pending_paths.insert(normalized);
         }
     }
+    // The commit can be gone after a cleanup of the repository.
+    let base_tree = archive
+        .metadata
+        .provenance
+        .get(shelf::BASE_COMMIT)
+        .and_then(|commit| commit.parse::<git2::Oid>().ok())
+        .and_then(|commit| context.repository.tree_for_commit(commit).ok());
     let conflict_paths = existing_conflicts
         .iter()
         .map(|entry| entry.path.as_str())
@@ -377,12 +415,19 @@ fn preflight(request: PreflightRequest<'_>) -> Result<RestorePlan, String> {
     let preflight_ctx = PreflightContext {
         context,
         head_tree: &head_tree,
+        base_tree: base_tree.as_ref(),
+        written: archive
+            .files
+            .iter()
+            .filter(|file| file.action != DpkAction::Delete)
+            .map(|file| normalize_workspace_path(&depot_to_repo_relative(&file.depot_path)))
+            .collect(),
         options,
         conflict_paths: &conflict_paths,
         untracked_paths: &untracked_paths,
         pending_paths: &pending_paths,
     };
-    let mut files = archive.files.clone();
+    let mut files = preflight_ctx.separate_blocked_moves(archive)?;
     files.sort_by(|left, right| left.depot_path.cmp(&right.depot_path));
     let mut symlink_guard = crate::workspace_paths::SymlinkAncestorGuard::new(&context.repo_root);
     let mut planned = Vec::with_capacity(files.len());
@@ -401,6 +446,13 @@ fn preflight(request: PreflightRequest<'_>) -> Result<RestorePlan, String> {
         source_cl,
         target_cl,
         inferred,
+        head: head.to_string(),
+        base: archive
+            .metadata
+            .provenance
+            .get(shelf::BASE_COMMIT)
+            .cloned()
+            .unwrap_or_default(),
         files: planned,
     })
 }
@@ -408,10 +460,84 @@ fn preflight(request: PreflightRequest<'_>) -> Result<RestorePlan, String> {
 struct PreflightContext<'a> {
     context: &'a WorkspaceContext,
     head_tree: &'a git2::Tree<'a>,
+    base_tree: Option<&'a git2::Tree<'a>>,
+    /// The folded paths that the shelf adds or changes.
+    written: HashSet<String>,
     options: &'a RestoreOptions,
     conflict_paths: &'a HashSet<&'a str>,
     untracked_paths: &'a HashSet<String>,
     pending_paths: &'a HashSet<String>,
+}
+
+impl PreflightContext<'_> {
+    fn head_blob(&self, path: &str) -> Result<Option<(git2::Oid, Vec<u8>)>, String> {
+        self.context
+            .repository
+            .read_blob_from_tree(self.head_tree, Path::new(path))
+            .map_err(|error| error.to_string())
+    }
+
+    /// Returns the blob below the shelf, or `None` if the shelf does not know its commit.
+    fn base_blob(&self, path: &str) -> Result<Option<Option<Vec<u8>>>, String> {
+        let Some(tree) = self.base_tree else {
+            return Ok(None);
+        };
+        self.context
+            .repository
+            .read_blob_from_tree(tree, Path::new(path))
+            .map(|blob| Some(blob.map(|(_, bytes)| bytes)))
+            .map_err(|error| error.to_string())
+    }
+
+    /// Returns one record for each file to restore.
+    ///
+    /// A rename is one file. If HEAD got its own file at the new path while the old path is still
+    /// there, a rename would hide one of the two, so it becomes an added and a deleted file.
+    fn separate_blocked_moves(
+        &self,
+        archive: &ShelfArchive,
+    ) -> Result<Vec<ShelfFileRecord>, String> {
+        let mut files = archive.opened_files().cloned().collect::<Vec<_>>();
+        if self.options.force {
+            return Ok(files);
+        }
+        for file in &mut files {
+            let Some(source) = file.moved_from.clone() else {
+                continue;
+            };
+            let path = depot_to_repo_relative(&file.depot_path);
+            let Some((_, target)) = self.head_blob(&path)? else {
+                continue;
+            };
+            let blocked = self.head_blob(&depot_to_repo_relative(&source))?.is_some()
+                && self.base_blob(&path)?.flatten().as_deref() != Some(target.as_slice());
+            if blocked {
+                file.moved_from = None;
+            }
+        }
+        let paired = files
+            .iter()
+            .filter_map(|file| file.moved_from.clone())
+            .collect::<HashSet<_>>();
+        let present = files
+            .iter()
+            .map(|file| file.depot_path.clone())
+            .collect::<HashSet<_>>();
+        files.extend(
+            archive
+                .files
+                .iter()
+                .filter(|file| {
+                    !paired.contains(&file.depot_path) && !present.contains(&file.depot_path)
+                })
+                .cloned(),
+        );
+        Ok(files)
+    }
+}
+
+fn case_only_rename(path: &str, source: &str) -> bool {
+    path != source && normalize_workspace_path(path) == normalize_workspace_path(source)
 }
 
 fn preflight_file(
@@ -435,11 +561,17 @@ fn preflight_file(
     }
     let path_ref = Path::new(&path);
     let absolute = context.repo_root.join(path_ref);
-    let current = read_current_file(&absolute)?;
-    let head_blob = context
-        .repository
-        .read_blob_from_tree(preflight_ctx.head_tree, path_ref)
-        .map_err(|error| error.to_string())?;
+    let head_blob = preflight_ctx.head_blob(&path)?;
+    let case_only = file
+        .moved_from
+        .as_deref()
+        .is_some_and(|source| case_only_rename(&path, &depot_to_repo_relative(source)));
+    let current = if case_only && head_blob.is_none() {
+        // Both names can be one file on disk. The check of the rename source covers its bytes.
+        None
+    } else {
+        read_current_file(&absolute)?
+    };
     let have_rev = head_blob
         .as_ref()
         .map_or_else(|| "0".to_owned(), |(oid, _)| oid.to_string());
@@ -460,175 +592,323 @@ fn preflight_file(
             }
             _ => false,
         };
-    let file_type = file.file_type.as_str().to_owned();
-    if matches!(file.action, DpkAction::Add | DpkAction::Edit) && file.changed.is_none() {
+    if !matches!(
+        file.action,
+        DpkAction::Add | DpkAction::Edit | DpkAction::Delete
+    ) {
+        return Err(format!("{} - unsupported shelf action", file.depot_path));
+    }
+    if file.action != DpkAction::Delete && file.changed.is_none() {
         return Err(format!(
             "{} - shelf archive is missing the changed payload",
             file.depot_path
         ));
     }
-
-    let effective_action = match file.action {
-        DpkAction::Add => "add",
-        DpkAction::Edit if head_bytes.is_none() => "add",
-        DpkAction::Edit => "edit",
-        DpkAction::Delete => "delete",
-        _ => return Err(format!("{} - unsupported shelf action", file.depot_path)),
-    };
-
-    if matches!(file.action, DpkAction::Delete) {
-        if current.is_some() && !current_is_head {
-            return Err(local_wip_refusal(&path));
-        }
-        let current_absent = current.is_none();
-        return Ok(PlannedFile {
-            path,
-            depot_path: file.depot_path.clone(),
-            action: effective_action.to_owned(),
-            file_type,
-            have_rev,
-            content: None,
-            snapshot_bytes: Some(current),
-            outcome: "delete",
-            reason: if current_absent {
-                "already absent".to_owned()
-            } else {
-                "clean delete".to_owned()
-            },
-            conflict: false,
-            conflict_base: None,
-            conflict_ours: None,
-            conflict_theirs: None,
-        });
-    }
-
-    let changed_payload = file.changed.as_deref().ok_or_else(|| {
-        format!(
-            "{} - shelf archive is missing the changed payload",
+    if file.action == DpkAction::Edit && file.original.is_none() {
+        return Err(format!(
+            "{} - shelf archive is missing the original payload required for restore",
             file.depot_path
-        )
-    })?;
+        ));
+    }
     // Changed facets contain worktree bytes. Only original facets are canonical.
-    let changed = changed_payload.to_vec();
-    if !current_is_head && current.as_deref() != Some(&changed) {
+    let shelved = file.changed.as_deref();
+    let already_present = shelved.is_some() && current.as_deref() == shelved;
+    if current.is_some() && !current_is_head && !already_present {
         return Err(local_wip_refusal(&path));
     }
-    let original = match file.action {
-        DpkAction::Edit => {
-            let original = file.original.as_deref().ok_or_else(|| {
-                format!(
-                    "{} - shelf archive is missing the original payload required for restore",
-                    file.depot_path
-                )
-            })?;
-            if head_blob.as_ref().map(|(_, bytes)| bytes.as_slice()) == Some(original) {
-                head_bytes.clone()
-            } else {
-                Some(
-                    checkout_session
-                        .worktree_form_from_bytes(path_ref, original)
-                        .map_err(|error| error.to_string())?,
-                )
-            }
-        }
-        DpkAction::Add => None,
-        DpkAction::Delete => None,
-        _ => None,
-    };
 
-    let (content, conflict, reason, conflict_sides) = if options.force {
-        (
-            changed,
-            false,
-            "forced whole-file application".to_owned(),
-            None,
-        )
-    } else if current.as_deref() == Some(&changed) {
-        (
-            changed,
-            false,
-            "shelved payload already present".to_owned(),
-            None,
-        )
-    } else if effective_action == "add" || head_bytes.is_none() {
-        (changed, false, "clean add".to_owned(), None)
-    } else if original.as_deref() == head_bytes.as_deref() {
-        (changed, false, "clean write".to_owned(), None)
+    let source = file.moved_from.as_deref().map(depot_to_repo_relative);
+    let moved_from = match &source {
+        Some(source) => Some(preflight_move_source(
+            preflight_ctx,
+            symlink_guard,
+            checkout_session,
+            clean_session,
+            &path,
+            source,
+        )?),
+        None => None,
+    };
+    let source_head = match &source {
+        Some(source) => preflight_ctx.head_blob(source)?,
+        None => None,
+    };
+    let base_path = source.as_deref().unwrap_or(&path);
+    let base = match &file.original {
+        Some(original) => Some(Some(original.clone())),
+        None => preflight_ctx.base_blob(base_path)?,
+    };
+    // A rename changes the content of its source. If HEAD has no source, HEAD renamed or deleted
+    // the file too, and only the new path can show which.
+    let moves_source = source_head.is_some();
+    let compared = if moves_source {
+        &source_head
     } else {
-        // The other two sides have the checkout form. A shelf keeps the bytes of the worktree, and
-        // a difference in line endings would make each line a conflict.
-        let clean = clean_session
-            .clean_worktree_form(path_ref, &changed)
-            .map_err(|error| error.to_string())?;
-        let changed = checkout_session
-            .worktree_form_from_bytes(path_ref, &clean)
-            .map_err(|error| error.to_string())?;
-        let merged = merge_payload(
-            path_ref,
-            original.as_deref().unwrap_or_default(),
-            &changed,
-            head_bytes.as_deref().unwrap_or_default(),
-        )?;
-        if merged.conflict {
-            (
-                merged.bytes,
-                true,
-                "three-way merge conflict; carried conflict will block submit".to_owned(),
-                Some((original.clone(), Some(changed.clone()), head_bytes.clone())),
-            )
-        } else {
-            (
-                merged.bytes,
-                false,
-                "three-way merge applied".to_owned(),
-                None,
-            )
+        &head_blob
+    };
+    let combined = combine(
+        path_ref,
+        checkout_session,
+        clean_session,
+        &Sides {
+            base: base.as_ref().map(Option::as_deref),
+            head: compared.as_ref().map(|(_, bytes)| bytes.as_slice()),
+            shelved,
+            binary: file.file_type == DpkFileType::Binary,
+        },
+        options.force,
+    )?;
+    let conflicted = combined.conflict.is_some();
+    let content = match combined.content {
+        Some(_) if already_present && !conflicted => current.clone(),
+        content => content,
+    };
+    let action = if moves_source {
+        "move"
+    } else {
+        match (&content, head_blob.is_some()) {
+            (None, _) => "delete",
+            (Some(_), true) => "edit",
+            (Some(_), false) => "add",
         }
+    };
+    let unchanged = match (&content, &head_blob) {
+        (None, None) => true,
+        (Some(content), Some((_, head))) => {
+            clean_session
+                .clean_worktree_form(path_ref, content)
+                .map_err(|error| error.to_string())?
+                == *head
+        }
+        _ => false,
+    };
+    let opened = conflicted || moves_source || !unchanged;
+    let mode_path = if moves_source { base_path } else { &path };
+    let mode = match GitRepository::read_file_mode_from_tree(
+        preflight_ctx.head_tree,
+        Path::new(mode_path),
+    )
+    .map_err(|error| error.to_string())?
+    {
+        GitFileMode::Executable => "100755",
+        _ => "100644",
+    };
+    let reason = match (&content, already_present && !conflicted) {
+        (None, _) if current.is_none() => "already absent",
+        (Some(_), true) => "shelved payload already present",
+        _ => combined.reason,
     };
 
     Ok(PlannedFile {
         path: path.clone(),
         depot_path: file.depot_path.clone(),
-        action: effective_action.to_owned(),
-        file_type,
-        have_rev,
-        content: Some(content),
+        action: action.to_owned(),
+        file_type: file.file_type.as_str().to_owned(),
+        have_rev: if moves_source {
+            source_head.map_or_else(|| "0".to_owned(), |(oid, _)| oid.to_string())
+        } else {
+            have_rev
+        },
+        outcome: match (conflicted, &content) {
+            (true, _) => "conflict",
+            (false, None) => "delete",
+            (false, Some(_)) => "write",
+        },
+        content,
         snapshot_bytes: Some(current),
-        outcome: if conflict { "conflict" } else { "write" },
         reason: if preflight_ctx.conflict_paths.contains(path.as_str()) {
             format!("{reason}; existing carried conflict preserved")
-        } else if preflight_ctx.pending_paths.contains(&path) {
+        } else if file.action != DpkAction::Delete && preflight_ctx.pending_paths.contains(&path) {
             format!("{reason}; existing pending record replaced")
         } else {
-            reason
+            reason.to_owned()
         },
-        conflict,
-        conflict_base: conflict_sides.as_ref().and_then(|sides| sides.0.clone()),
-        conflict_ours: conflict_sides.as_ref().and_then(|sides| sides.1.clone()),
-        conflict_theirs: conflict_sides.as_ref().and_then(|sides| sides.2.clone()),
+        conflict: combined.conflict,
+        moved_from: moved_from.filter(|_| moves_source),
+        opened,
+        mode: Some(mode.to_owned()),
     })
 }
 
-fn merge_payload(
+/// Checks that the restore can remove the old path of a rename.
+fn preflight_move_source(
+    preflight_ctx: &PreflightContext<'_>,
+    symlink_guard: &mut crate::workspace_paths::SymlinkAncestorGuard<'_>,
+    checkout_session: &mut crate::git_engine::CheckoutWorktreeFormSession<'_>,
+    clean_session: &mut crate::git_engine::WorktreeCleanSession<'_>,
+    path: &str,
+    source: &str,
+) -> Result<MoveSource, String> {
+    validate_repo_relative_path(source)?;
+    symlink_guard.check(source)?;
+    let folded = normalize_workspace_path(source);
+    if preflight_ctx.untracked_paths.contains(&folded) {
+        return Err(format!(
+            "{source} - has a pending keep-local removal (untrack); submit or revert it before restoring a shelf"
+        ));
+    }
+    let snapshot = read_current_file(&preflight_ctx.context.repo_root.join(source))?;
+    // Another record of the shelf checks and writes this path.
+    let reused = !case_only_rename(path, source) && preflight_ctx.written.contains(&folded);
+    if let (Some(current), false) = (&snapshot, reused) {
+        let clean = match preflight_ctx.head_blob(source)? {
+            Some((_, head)) => {
+                checkout_session
+                    .worktree_form_from_bytes(Path::new(source), &head)
+                    .map_err(|error| error.to_string())?
+                    == *current
+                    || clean_session
+                        .clean_worktree_form(Path::new(source), current)
+                        .map_err(|error| error.to_string())?
+                        == head
+            }
+            None => false,
+        };
+        // A case-only rename that is already done has the shelved bytes at the same place.
+        if !clean && !case_only_rename(path, source) {
+            return Err(local_wip_refusal(source));
+        }
+    }
+    Ok(MoveSource {
+        path: source.to_owned(),
+        snapshot,
+        remove: !reused,
+    })
+}
+
+/// Joins the shelved change with the change that HEAD got after the shelf was saved.
+///
+/// INVARIANT: If both sides changed the file in different ways and the lines do not merge, the
+/// result is a conflict. No side is dropped without a report.
+fn combine(
     path: &Path,
-    base: &[u8],
-    ours_content: &[u8],
-    theirs_content: &[u8],
-) -> Result<MergeOutput, String> {
+    checkout_session: &mut crate::git_engine::CheckoutWorktreeFormSession<'_>,
+    clean_session: &mut crate::git_engine::WorktreeCleanSession<'_>,
+    sides: &Sides<'_>,
+    force: bool,
+) -> Result<Combined, String> {
+    let settled = |content: Option<&[u8]>, reason| Combined {
+        content: content.map(<[u8]>::to_vec),
+        reason,
+        conflict: None,
+    };
+    if force {
+        return Ok(settled(sides.shelved, "forced whole-file application"));
+    }
+    let clean = sides
+        .shelved
+        .map(|bytes| clean_session.clean_worktree_form(path, bytes))
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    let same_as_head = clean.as_deref() == sides.head;
+    // An old shelf does not say what a deleted binary file or a replaced file contained.
+    let base_is_head = match sides.base {
+        Some(base) => base == sides.head,
+        None => sides.shelved.is_none() || sides.head.is_none(),
+    };
+    if same_as_head || base_is_head {
+        let reason = match (sides.shelved, sides.head) {
+            (None, _) => "clean delete",
+            (Some(_), None) => "clean add",
+            (Some(_), Some(_)) => "clean write",
+        };
+        return Ok(settled(sides.shelved, reason));
+    }
+
+    if clean.is_some() && sides.head.is_some() && sides.base == Some(clean.as_deref()) {
+        let head = sides
+            .head
+            .map(|bytes| checkout_session.worktree_form_from_bytes(path, bytes))
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        return Ok(settled(
+            head.as_deref(),
+            "the shelf did not change the content",
+        ));
+    }
+
+    // All sides get the checkout form. A shelf keeps the bytes of the worktree, and a difference
+    // in line endings would make each line a conflict.
+    let mut form = |bytes: Option<&[u8]>| {
+        bytes
+            .map(|bytes| checkout_session.worktree_form_from_bytes(path, bytes))
+            .transpose()
+            .map_err(|error| error.to_string())
+    };
+    let base = form(sides.base.flatten())?;
+    let head = form(sides.head)?;
+    let shelved = form(clean.as_deref())?;
+    let content = match (&head, &shelved) {
+        // Markers would damage a binary file, so one complete side stays in the worktree.
+        _ if sides.binary
+            || [&base, &head]
+                .into_iter()
+                .flatten()
+                .any(|side| side.contains(&0)) =>
+        {
+            sides
+                .shelved
+                .map(<[u8]>::to_vec)
+                .or_else(|| head.clone())
+                .unwrap_or_default()
+        }
+        (Some(head), Some(shelved)) => {
+            let (bytes, conflict) =
+                merge_payload(base.as_deref().unwrap_or_default(), head, shelved)?;
+            if !conflict {
+                return Ok(Combined {
+                    content: Some(bytes),
+                    reason: "three-way merge applied",
+                    conflict: None,
+                });
+            }
+            bytes
+        }
+        _ => marked_sides(
+            head.as_deref().unwrap_or_default(),
+            shelved.as_deref().unwrap_or_default(),
+        ),
+    };
+    Ok(Combined {
+        content: Some(content),
+        reason: "three-way merge conflict; carried conflict will block submit",
+        conflict: Some(ConflictSides {
+            base,
+            head,
+            shelved,
+        }),
+    })
+}
+
+/// Shows a file that one side deleted. A line merge can hide that the file is absent.
+fn marked_sides(head: &[u8], shelved: &[u8]) -> Vec<u8> {
+    let mut bytes = b"<<<<<<< current\n".to_vec();
+    for (side, fence) in [(head, "=======\n"), (shelved, ">>>>>>> shelf\n")] {
+        bytes.extend_from_slice(side);
+        if !side.is_empty() && !side.ends_with(b"\n") {
+            bytes.push(b'\n');
+        }
+        bytes.extend_from_slice(fence.as_bytes());
+    }
+    bytes
+}
+
+fn merge_payload(base: &[u8], head: &[u8], shelved: &[u8]) -> Result<(Vec<u8>, bool), String> {
     let mut ancestor = MergeFileInput::new();
-    ancestor.content(base).path(path);
+    ancestor.content(base);
     let mut ours = MergeFileInput::new();
-    ours.content(ours_content).path(path);
+    ours.content(head);
     let mut theirs = MergeFileInput::new();
-    theirs.content(theirs_content).path(path);
+    theirs.content(shelved);
     let mut options = git2::MergeFileOptions::new();
-    options.style_diff3(true);
+    options
+        .style_diff3(true)
+        .ancestor_label("base")
+        .our_label("current")
+        .their_label("shelf");
     let result = git2::merge_file(&ancestor, &ours, &theirs, Some(&mut options))
         .map_err(|error| error.to_string())?;
-    Ok(MergeOutput {
-        bytes: result.content().to_vec(),
-        conflict: !result.is_automergeable(),
-    })
+    Ok((result.content().to_vec(), !result.is_automergeable()))
 }
 
 fn apply_plan(request: ApplyRequest<'_>) -> Result<Value, String> {
@@ -655,7 +935,7 @@ where
         description_override,
         created_at,
     } = request;
-    let snapshots = plan
+    let mut snapshots = plan
         .files
         .iter()
         .map(|file| {
@@ -667,6 +947,18 @@ where
             Ok(FileSnapshot { bytes, path })
         })
         .collect::<Result<Vec<_>, String>>()?;
+    snapshots.extend(
+        plan.files
+            .iter()
+            .filter_map(|file| file.moved_from.as_ref())
+            .filter(|source| source.remove)
+            .map(|source| FileSnapshot {
+                path: context.repo_root.join(&source.path),
+                bytes: source.snapshot.clone(),
+            }),
+    );
+    // A rollback removes files first, because a case-only rename has two names for one file.
+    snapshots.sort_by_key(|snapshot| snapshot.bytes.is_some());
     let conflicts_before = read_optional_bytes(conflicts_path)?;
     let pending_path = context.store.pending_path();
     let pending_before_bytes = read_optional_bytes(&pending_path)?;
@@ -681,38 +973,37 @@ where
     let mut conflict_entries =
         read_carried_conflicts(conflicts_path).map_err(|error| error.to_string())?;
     for file in &plan.files {
-        if file.conflict && !conflict_entries.iter().any(|entry| entry.path == file.path) {
-            let base = file
-                .conflict_base
-                .as_deref()
-                .ok_or_else(|| format!("cannot prove the shelf conflict base for {}", file.path))?;
-            let ours = file.conflict_ours.as_deref().ok_or_else(|| {
-                format!(
-                    "cannot prove the shelf conflict ours side for {}",
-                    file.path
-                )
-            })?;
-            let theirs = file.conflict_theirs.as_deref().ok_or_else(|| {
-                format!(
-                    "cannot prove the shelf conflict theirs side for {}",
-                    file.path
-                )
-            })?;
+        let Some(sides) = &file.conflict else {
+            continue;
+        };
+        if !conflict_entries.iter().any(|entry| entry.path == file.path) {
             let materialized = file
                 .content
                 .as_deref()
                 .ok_or_else(|| format!("cannot prove the shelf conflict view for {}", file.path))?;
+            let encode =
+                |side: &Option<Vec<u8>>| side.as_deref().map(crate::conflicts::encode_base64);
+            let mode = |side: &Option<Vec<u8>>| side.as_ref().and(file.mode.clone());
+            let side_ref = |name: &str, kind: &str, current: bool, commit: &str| SideRef {
+                r#ref: name.to_owned(),
+                name: name.to_owned(),
+                kind: kind.to_owned(),
+                location: "local".to_owned(),
+                current,
+                commit: commit.to_owned(),
+                extra: BTreeMap::new(),
+            };
             conflict_entries.push(CarriedConflict {
                 path: file.path.clone(),
-                current_ref: None,
-                other_ref: None,
+                current_ref: Some(side_ref(&plan.head, "commit", true, &plan.head)),
+                other_ref: Some(side_ref(&plan.shelf_id, "shelf", false, &plan.base)),
                 cls: vec![plan.target_cl.clone()],
-                base: Some(crate::conflicts::encode_base64(base)),
-                ours: Some(crate::conflicts::encode_base64(ours)),
-                theirs: Some(crate::conflicts::encode_base64(theirs)),
-                base_mode: None,
-                ours_mode: None,
-                theirs_mode: None,
+                base: encode(&sides.base),
+                ours: encode(&sides.head),
+                theirs: encode(&sides.shelved),
+                base_mode: mode(&sides.base),
+                ours_mode: mode(&sides.head),
+                theirs_mode: mode(&sides.shelved),
                 materialized: Some(crate::conflicts::encode_base64(materialized)),
                 view_flushed: Some(false),
                 created_at: created_at.to_owned(),
@@ -735,12 +1026,12 @@ where
             [rollback_files_error, rollback_conflicts_error],
         ));
     }
-    if plan.files.iter().any(|file| file.conflict) {
+    if plan.files.iter().any(|file| file.conflict.is_some()) {
         for entry in &mut conflict_entries {
             if plan
                 .files
                 .iter()
-                .any(|file| file.conflict && file.path == entry.path)
+                .any(|file| file.conflict.is_some() && file.path == entry.path)
             {
                 entry.view_flushed = Some(true);
             }
@@ -790,7 +1081,11 @@ where
     record.insert("kept".to_owned(), json!(keep));
     record.insert(
         "conflicts".to_owned(),
-        json!(plan.files.iter().filter(|file| file.conflict).count()),
+        json!(plan
+            .files
+            .iter()
+            .filter(|file| file.conflict.is_some())
+            .count()),
     );
     record.insert(
         "files".to_owned(),
@@ -823,16 +1118,18 @@ fn update_pending(
     let restored_paths = plan
         .files
         .iter()
-        .map(|file| normalize_workspace_path(&file.path))
-        .collect::<Vec<_>>();
+        .flat_map(|file| {
+            let source = file.moved_from.as_ref().map(|source| &source.path);
+            std::iter::once(&file.path).chain(source)
+        })
+        .map(|path| normalize_workspace_path(path))
+        .collect::<HashSet<_>>();
     for (name, other) in &mut pending.changelists {
         if name == &plan.target_cl {
             continue;
         }
         other.files.retain(|file| {
-            !restored_paths
-                .iter()
-                .any(|path| normalize_workspace_path(&file.workspace_path) == *path)
+            !restored_paths.contains(&normalize_workspace_path(&file.workspace_path))
         });
     }
     let changelist = pending
@@ -848,12 +1145,10 @@ fn update_pending(
     if description_override.is_some() || changelist.description.trim().is_empty() {
         changelist.description = description;
     }
-    changelist.files.retain(|file| {
-        !restored_paths
-            .iter()
-            .any(|path| normalize_workspace_path(&file.workspace_path) == *path)
-    });
-    for file in &plan.files {
+    changelist
+        .files
+        .retain(|file| !restored_paths.contains(&normalize_workspace_path(&file.workspace_path)));
+    for file in plan.files.iter().filter(|file| file.opened) {
         changelist.files.push(OpenedFile {
             workspace_path: file.path.clone(),
             depot_path: file.depot_path.clone(),
@@ -862,7 +1157,7 @@ fn update_pending(
             have_rev: file.have_rev.clone(),
             opened_at: timestamp.to_owned(),
             auto: None,
-            moved_from: None,
+            moved_from: file.moved_from.as_ref().map(|source| source.path.clone()),
         });
     }
     changelist.updated_at = timestamp.to_owned();
@@ -894,6 +1189,24 @@ fn add_provenance_blocks(
 }
 
 fn apply_worktree_files(context: &WorkspaceContext, files: &[PlannedFile]) -> Result<(), String> {
+    let mut symlink_guard = crate::workspace_paths::SymlinkAncestorGuard::new(&context.repo_root);
+    // The old path of a rename goes first. It can be the same file with another case, or a folder
+    // name that the new path needs.
+    for source in files
+        .iter()
+        .filter_map(|file| file.moved_from.as_ref())
+        .filter(|source| source.remove && source.snapshot.is_some())
+    {
+        symlink_guard.check(&source.path)?;
+        let path = context.repo_root.join(&source.path);
+        fs::remove_file(&path)
+            .map_err(|error| format!("could not remove {}: {error}", path.display()))?;
+        for parent in path.ancestors().skip(1) {
+            if parent == context.repo_root || fs::remove_dir(parent).is_err() {
+                break;
+            }
+        }
+    }
     let mut symlink_guard = crate::workspace_paths::SymlinkAncestorGuard::new(&context.repo_root);
     for file in files {
         validate_repo_relative_path(&file.path)?;
@@ -976,7 +1289,7 @@ fn render_plan(plan: &RestorePlan, options: &RestoreOptions) -> Value {
             .iter()
             .map(|file| render_plan_file(file, &plan.target_cl, explain, options.force))
             .collect::<Vec<_>>(),
-        "conflictCount": plan.files.iter().filter(|file| file.conflict).count(),
+        "conflictCount": plan.files.iter().filter(|file| file.conflict.is_some()).count(),
     });
     if plan.files.is_empty() {
         preview["reason"] = json!("no files would be restored");
@@ -985,7 +1298,7 @@ fn render_plan(plan: &RestorePlan, options: &RestoreOptions) -> Value {
 }
 
 fn render_plan_file(file: &PlannedFile, target_cl: &str, explain: bool, force: bool) -> Value {
-    let outcome = if file.conflict {
+    let outcome = if file.conflict.is_some() {
         "conflict"
     } else if file.action == "delete" {
         "clean-delete"
@@ -997,6 +1310,9 @@ fn render_plan_file(file: &PlannedFile, target_cl: &str, explain: bool, force: b
         "action": file.action,
         "outcome": outcome,
     });
+    if let Some(source) = &file.moved_from {
+        entry["oldPath"] = json!(source.path);
+    }
     if explain {
         entry["reason"] = json!(format!(
             "planned {} {} into {}{}",
@@ -1010,7 +1326,7 @@ fn render_plan_file(file: &PlannedFile, target_cl: &str, explain: bool, force: b
 }
 
 fn render_file(file: &PlannedFile) -> Value {
-    json!({
+    let mut value = json!({
         "path": file.path,
         "depotPath": file.depot_path,
         "action": file.action,
@@ -1018,7 +1334,11 @@ fn render_file(file: &PlannedFile) -> Value {
         "haveRev": file.have_rev,
         "outcome": file.outcome,
         "reason": file.reason,
-    })
+    });
+    if let Some(source) = &file.moved_from {
+        value["oldPath"] = json!(source.path);
+    }
+    value
 }
 
 fn read_current_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
@@ -1270,22 +1590,13 @@ mod tests {
 
     #[test]
     fn merge_payload_reports_conflicting_whole_file_changes() {
-        let repository_root =
-            std::env::temp_dir().join(format!("soda-shelf-merge-{}", uuid::Uuid::new_v4()));
-        Repository::init(&repository_root).required("initialize merge test repository");
-        let merged = super::merge_payload(Path::new("file"), b"base", b"ours", b"theirs")
+        let (bytes, conflict) = super::merge_payload(b"base\n", b"head\n", b"shelved\n")
             .required("merge should complete");
-        assert!(merged.conflict);
-        assert!(merged.bytes.starts_with(b"<<<<<<<"));
-        assert!(merged
-            .bytes
-            .windows(b"ours".len())
-            .any(|window| window == b"ours"));
-        assert!(merged
-            .bytes
-            .windows(b"theirs".len())
-            .any(|window| window == b"theirs"));
-        std::fs::remove_dir_all(repository_root).required("remove merge test repository");
+        assert!(conflict);
+        assert_eq!(
+            String::from_utf8_lossy(&bytes),
+            "<<<<<<< current\nhead\n||||||| base\nbase\n=======\nshelved\n>>>>>>> shelf\n"
+        );
     }
 
     #[test]
@@ -1429,6 +1740,8 @@ mod tests {
             source_cl: "default".to_owned(),
             target_cl: "default".to_owned(),
             inferred: false,
+            head: "a".repeat(40),
+            base: "b".repeat(40),
             files: vec![super::PlannedFile {
                 path: "file.txt".to_owned(),
                 depot_path: "//depot/file.txt".to_owned(),
@@ -1438,11 +1751,15 @@ mod tests {
                 snapshot_bytes: None,
                 outcome: "conflict",
                 reason: "three-way conflict".to_owned(),
-                conflict: true,
+                conflict: Some(super::ConflictSides {
+                    base: Some(b"base\n".to_vec()),
+                    head: Some(b"a\n".to_vec()),
+                    shelved: Some(b"b\n".to_vec()),
+                }),
+                moved_from: None,
+                opened: true,
+                mode: Some("100644".to_owned()),
                 content: Some(b"<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n".to_vec()),
-                conflict_base: Some(b"base\n".to_vec()),
-                conflict_ours: Some(b"a\n".to_vec()),
-                conflict_theirs: Some(b"b\n".to_vec()),
             }],
         };
         let error = super::apply_plan_with_ops(
@@ -1498,6 +1815,8 @@ mod tests {
             source_cl: "default".to_owned(),
             target_cl: "default".to_owned(),
             inferred: false,
+            head: "a".repeat(40),
+            base: "b".repeat(40),
             files: vec![super::PlannedFile {
                 path: "file.txt".to_owned(),
                 depot_path: "//depot/file.txt".to_owned(),
@@ -1507,11 +1826,11 @@ mod tests {
                 snapshot_bytes: None,
                 outcome: "write",
                 reason: "clean apply".to_owned(),
-                conflict: false,
+                conflict: None,
+                moved_from: None,
+                opened: true,
+                mode: Some("100644".to_owned()),
                 content: Some(b"restored-after-commit\n".to_vec()),
-                conflict_base: None,
-                conflict_ours: None,
-                conflict_theirs: None,
             }],
         };
         let receipt = super::apply_plan_with_ops(

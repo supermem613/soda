@@ -61,6 +61,7 @@ fn public_shape_outcome(status: &str, stream: &str) -> Result<Outcome, git2::Err
         }],
         files_changed: 4,
         action: None,
+        integration: None,
     })
 }
 
@@ -285,6 +286,8 @@ fn push_block_fixture(
 fn assert_pull_index_lock_preserves(
     named: bool,
     diverged: bool,
+    pull: &[&str],
+    expected: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     fn saved(path: &Path) -> Result<Option<Vec<u8>>, std::io::Error> {
         match fs::read(path) {
@@ -331,7 +334,7 @@ fn assert_pull_index_lock_preserves(
     let old_conflicts = saved(&conflict_path)?;
     let lock_path = client.path().join("index.lock");
     fs::write(&lock_path, b"another index writer\n")?;
-    let output = crate::render_at(&root, ["pull"]);
+    let output = crate::render_at(&root, pull.iter().copied());
     assert_eq!(
         output.exit_code,
         crate::COMMAND_ERROR_EXIT_CODE,
@@ -351,11 +354,8 @@ fn assert_pull_index_lock_preserves(
         true
     );
     fs::remove_file(&lock_path)?;
-    let outcome = policy_cli(&root, &["pull"])?;
-    assert_eq!(
-        outcome["data"][0]["status"],
-        if diverged { "merged" } else { "fast-forward" }
-    );
+    let outcome = policy_cli(&root, pull)?;
+    assert_eq!(outcome["data"][0]["status"], expected);
     assert_eq!(fs::read(root.join("incoming.txt"))?, b"incoming\n");
     if diverged {
         assert_eq!(fs::read(root.join("local.txt"))?, b"local\n");
@@ -365,22 +365,75 @@ fn assert_pull_index_lock_preserves(
 
 #[test]
 fn pull_index_lock_preserves_default_fast_forward() -> Result<(), Box<dyn std::error::Error>> {
-    assert_pull_index_lock_preserves(false, false)
+    assert_pull_index_lock_preserves(false, false, &["pull"], "fast-forward")
 }
 
 #[test]
 fn pull_index_lock_preserves_default_merge() -> Result<(), Box<dyn std::error::Error>> {
-    assert_pull_index_lock_preserves(false, true)
+    assert_pull_index_lock_preserves(false, true, &["pull", "-M", "merge"], "merged")
+}
+
+#[test]
+fn pull_index_lock_preserves_default_rebase() -> Result<(), Box<dyn std::error::Error>> {
+    assert_pull_index_lock_preserves(false, true, &["pull"], "rebased")
+}
+
+/// The branch update is the last step, so the index and the worktree must go back.
+#[test]
+fn pull_rebase_restores_the_checkout_when_the_branch_update_fails(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (temporary, bare, client, root) = push_block_fixture()?;
+    let local = commit_file(&client, "local.txt", "local\n", "local");
+    let other = Repository::clone(
+        bare.path().to_str().ok_or("remote path")?,
+        temporary.path().join("other"),
+    )?;
+    commit_file(&other, "incoming.txt", "incoming\n", "incoming");
+    push_branch(&other, "main");
+    policy_cli(&root, &["pull", "-e"])?;
+    // The rollback may drop the tree cache of the index, so compare what the index records.
+    let index_entries = || -> Result<Vec<_>, git2::Error> {
+        let mut index = client.index()?;
+        index.read(true)?;
+        Ok(index
+            .iter()
+            .map(|entry| (entry.path, entry.id, entry.mode, entry.flags >> 12))
+            .collect())
+    };
+    let index = index_entries()?;
+
+    let failure = crate::git_engine::TestFailRefCommitGuard::arm();
+    let refused = crate::render_at(&root, ["pull"]);
+    drop(failure);
+    assert_eq!(
+        refused.exit_code,
+        crate::COMMAND_ERROR_EXIT_CODE,
+        "{}",
+        refused.stdout
+    );
+    assert_eq!(policy_tip(&client, "refs/heads/main")?, local);
+    assert_eq!(client.head()?.name()?, "refs/heads/main");
+    assert_eq!(index_entries()?, index);
+    assert_eq!(fs::read_to_string(root.join("local.txt"))?, "local\n");
+    assert!(!root.join("incoming.txt").exists());
+
+    let pulled = policy_cli(&root, &["pull"])?;
+    assert_eq!(pulled["data"][0]["status"], "rebased", "{pulled}");
+    assert_eq!(
+        policy_cli(&root, &["status"])?["data"]["summary"]["clean"],
+        true
+    );
+    Ok(())
 }
 
 #[test]
 fn pull_index_lock_preserves_named_fast_forward() -> Result<(), Box<dyn std::error::Error>> {
-    assert_pull_index_lock_preserves(true, false)
+    assert_pull_index_lock_preserves(true, false, &["pull"], "fast-forward")
 }
 
 #[test]
 fn pull_index_lock_preserves_named_merge() -> Result<(), Box<dyn std::error::Error>> {
-    assert_pull_index_lock_preserves(true, true)
+    assert_pull_index_lock_preserves(true, true, &["pull"], "merged")
 }
 
 #[test]
@@ -486,7 +539,12 @@ fn policy_sidecars(root: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>, Box<dyn st
 #[test]
 fn commit_block_refuses_remote_merge_before_local_mutation(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    for args in [vec!["pull"], vec!["pull", "-k"], vec!["sync", "-f", "-k"]] {
+    for args in [
+        vec!["pull"],
+        vec!["pull", "-M", "merge"],
+        vec!["pull", "-M", "merge", "-k"],
+        vec!["sync", "-f", "-k"],
+    ] {
         let (temporary, bare, client, root) = push_block_fixture()?;
         let other = Repository::clone(
             bare.path().to_str().ok_or("remote merge path")?,
@@ -515,7 +573,7 @@ fn commit_block_refuses_remote_merge_before_local_mutation(
         assert_eq!(policy_sidecars(&root)?, before);
         assert_eq!(policy_tip(&client, "refs/remotes/origin/main")?, incoming);
         policy_cli(&root, &["config", "set", "commit.blocked", "false"])?;
-        let merged = policy_cli(&root, &["pull"])?;
+        let merged = policy_cli(&root, &["pull", "-M", "merge"])?;
         assert_eq!(merged["data"][0]["status"], "merged");
         let commit = client.find_commit(policy_tip(&client, "refs/heads/main")?)?;
         assert_eq!(commit.parent_id(0)?, local);
@@ -540,7 +598,7 @@ fn commit_block_allows_conflict_resolution_and_abort_but_refuses_continuation(
         let incoming = commit_file(&other, "README.md", "incoming\n", "remote conflict");
         push_branch(&other, "main");
         policy_cli(&root, &["config", "set", "commit.blocked", "true"])?;
-        let prepared = policy_cli(&root, &["pull"])?;
+        let prepared = policy_cli(&root, &["pull", "-M", "merge"])?;
         assert_eq!(prepared["data"][0]["status"], "conflicted");
         policy_cli(&root, &["resolve", "README.md", "-i"])?;
         let before = policy_sidecars(&root)?;
@@ -559,7 +617,7 @@ fn commit_block_allows_conflict_resolution_and_abort_but_refuses_continuation(
         policy_cli(&root, &["abort"])?;
         assert_eq!(policy_tip(&client, "refs/heads/main")?, local);
         assert_eq!(fs::read_to_string(root.join("README.md"))?, "local\n");
-        let prepared = policy_cli(&root, &["pull"])?;
+        let prepared = policy_cli(&root, &["pull", "-M", "merge"])?;
         assert_eq!(prepared["data"][0]["status"], "conflicted");
         policy_cli(&root, &["resolve", "README.md", "-i"])?;
         policy_cli(&root, &["config", "set", "commit.blocked", "false"])?;
@@ -808,7 +866,7 @@ fn push_block_allows_pull_resolution_local_commits_and_unblocking(
         "remote conflict",
     );
     push_branch(&other, "main");
-    let pulled = policy_cli(&root, &["pull"])?;
+    let pulled = policy_cli(&root, &["pull", "-M", "merge"])?;
     assert_eq!(pulled["data"][0]["status"], "conflicted");
     policy_cli(&root, &["resolve", "README.md", "-i"])?;
     policy_cli(&root, &["continue"])?;
@@ -2999,7 +3057,7 @@ fn native_sync_uses_https_transport_end_to_end(
             .get("pullStatus")
             .and_then(Value::as_str)
             .classified("HTTPS pull status"),
-        "merged"
+        "rebased"
     );
     assert_eq!(
         result[0]
@@ -3009,7 +3067,7 @@ fn native_sync_uses_https_transport_end_to_end(
         "published"
     );
     assert_eq!(result[0]["pulled"], 1);
-    assert_eq!(result[0]["pushed"], 2);
+    assert_eq!(result[0]["pushed"], 1);
     assert_eq!(
         bare.find_reference("refs/heads/main")
             .classified("read HTTPS remote main")
@@ -3038,6 +3096,11 @@ fn remote_command_parsers_reject_missing_values() {
     assert!(parse_pull(&["-R".to_owned()]).is_err());
     assert!(parse_push(&["-t".to_owned()]).is_err());
     assert!(parse_sync(&["file.txt".to_owned()]).is_err());
+    for mode in [&["-M"][..], &["-M", "squash"], &["-M", "-n"]] {
+        let args = mode.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>();
+        assert!(parse_sync(&args).is_err(), "{args:?}");
+        assert!(parse_pull(&args).is_err(), "{args:?}");
+    }
 }
 
 #[test]
@@ -3244,7 +3307,8 @@ fn native_remote_sync_covers_stream_publish_fast_forward_merge_and_conflict(
         .into_iter()
         .map(|path| fs::read(client_path.join(path)).map(|bytes| (path, bytes)))
         .collect::<Result<Vec<_>, _>>()?;
-    let merged = super::run("pull", &[], &client_path).classified("merge clean divergence");
+    let merge = ["-M", "merge"].map(str::to_owned);
+    let merged = super::run("pull", &merge, &client_path).classified("merge clean divergence");
     assert_eq!(status(&merged), "merged");
     assert_eq!(merged[0]["pulled"], 1);
     let merged_repository = Repository::open(&client_path)?;
@@ -3307,7 +3371,7 @@ fn native_remote_sync_covers_stream_publish_fast_forward_merge_and_conflict(
     let local_tip = commit_file(&client, "conflict.txt", "local\n", "local conflict");
     let remote_tip = commit_file(&other, "conflict.txt", "remote\n", "remote conflict");
     push_branch(&other, "main");
-    let conflicted = super::run("pull", &[], &client_path).classified("record merge conflict");
+    let conflicted = super::run("pull", &merge, &client_path).classified("record merge conflict");
     assert_eq!(status(&conflicted), "conflicted");
     assert_eq!(client.head()?.target(), Some(local_tip));
     let (store, _) =
@@ -3467,7 +3531,7 @@ fn pull_reports_tips_counts_commits_and_files_changed_across_modes(
 
     let remote3 = commit_file(&other, "c.txt", "c1\n", "remote diverged");
     push_branch(&other, "main");
-    let merged = super::run("pull", &[], &client_path)?;
+    let merged = super::run("pull", &["-M", "merge"].map(str::to_owned), &client_path)?;
     let merged_tip = Repository::open(&client_path)?
         .head()?
         .target()
@@ -3722,18 +3786,18 @@ fn sync_reports_pull_and_push_tips_counts_commits_and_files_changed(
     assert_eq!(synced[0]["tip"], merged_tip.to_string());
     assert_eq!(synced[0]["commit"], merged_tip.to_string());
     assert_eq!(synced[0]["remoteTip"], merged_tip.to_string());
-    assert_eq!(synced[0]["pullStatus"], "merged");
+    assert_eq!(synced[0]["pullStatus"], "rebased");
     assert_eq!(synced[0]["pushStatus"], "published");
     assert_eq!(synced[0]["behind"], 1);
     assert_eq!(synced[0]["pulled"], 1);
-    assert_eq!(synced[0]["ahead"], 2);
-    assert_eq!(synced[0]["pushed"], 2);
+    assert_eq!(synced[0]["ahead"], 1);
+    assert_eq!(synced[0]["pushed"], 1);
     assert_eq!(
         synced[0]["pullCommits"],
         serde_json::json!([{ "sha": remote1.to_string(), "subject": "remote one" }])
     );
     assert_eq!(synced[0]["pullFilesChanged"], 1);
-    assert_eq!(synced[0]["pushCommits"].as_array().map(Vec::len), Some(2));
+    assert_eq!(synced[0]["pushCommits"].as_array().map(Vec::len), Some(1));
     assert_eq!(synced[0]["pushFilesChanged"], 1);
 
     let up_to_date = super::run("sync", &[], &client_path)?;

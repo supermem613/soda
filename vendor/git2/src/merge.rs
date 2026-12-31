@@ -378,7 +378,12 @@ impl MergeFileResult {
     }
 
     /// The contents of the merge.
+    ///
+    /// libgit2 returns no content if a side is binary.
     pub fn content(&self) -> &[u8] {
+        if self.raw.ptr.is_null() {
+            return &[];
+        }
         unsafe { std::slice::from_raw_parts(self.raw.ptr as *const u8, self.raw.len as usize) }
     }
 }

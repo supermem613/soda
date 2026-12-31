@@ -60,6 +60,9 @@ fn guarded_merge_context(requested_root: &Path) -> Result<(WorkspaceContext, Str
     Ok((context, timestamp))
 }
 
+/// Tells the caller of `continue` that `sd sync` started the merge and still has to push it.
+pub(crate) const PUBLISH_REMOTE: &str = "publishRemote";
+
 pub fn run(args: &[String], requested_root: &Path) -> Result<Value, MergeError> {
     run_with_repository(args, requested_root, None)
 }
@@ -97,7 +100,16 @@ pub(crate) fn run_with_repository(
         } => run_locked(&context, || {
             ancestry_locked(&context, &source, preview, reason.as_deref(), &timestamp)
         }),
-        MergeMode::Continue => run_locked(&context, || continue_merge_locked(&context, None)),
+        MergeMode::Continue => {
+            let paths = WorkspacePaths::new(context.store.workspace_root());
+            let remote = read_transaction(&paths.merge_transaction_path(&context.worktree))?
+                .and_then(|transaction| transaction.publish_remote);
+            let mut value = run_locked(&context, || continue_merge_locked(&context, None))?;
+            if let Some(remote) = remote {
+                value[0][PUBLISH_REMOTE] = json!(remote);
+            }
+            Ok(value)
+        }
         MergeMode::Abort => run_locked(&context, || abort_merge_locked(&context, None)),
     }
 }
@@ -530,6 +542,7 @@ pub fn record_sidequest_refresh(input: SidequestRefreshInput<'_>) -> Result<(), 
         touched_paths: Vec::new(),
         created_at: timestamp.clone(),
         sidequest_name: Some(name.to_owned()),
+        publish_remote: None,
     };
     sidecar::write_json_atomic(&transaction_path, &transaction)
         .map_err(|error| MergeError::Failed(error.to_string()))?;
@@ -772,6 +785,7 @@ fn start_locked(
         touched_paths: result.touched_paths.clone(),
         created_at: timestamp.clone(),
         sidequest_name: None,
+        publish_remote: None,
         replay: None,
     };
 
@@ -1051,7 +1065,12 @@ fn continue_merge_locked(
         .repository
         .commit_object(tree, &[current, incoming], &message, &signature, &signature)
         .map_err(|error| MergeError::Failed(error.to_string()))?;
-    let stream_merge_update = if transaction.origin == "stream-merge" {
+    // A pull on a named stream moves the same state as a merge of two streams. Without this, HEAD
+    // stays on the old commit and the merged files look like new edits.
+    let stream_merge_update = if transaction.origin == "stream-merge"
+        || (transaction.origin == "remote-pull"
+            && transaction.target_ref.starts_with(STREAM_REF_PREFIX))
+    {
         Some(prepare_stream_merge_state(
             context,
             &transaction.target_ref,

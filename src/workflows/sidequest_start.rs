@@ -108,12 +108,15 @@ pub fn run(
                 .map_err(|error| SidequestStartError::Invalid(error.to_string()))?
                 .ok_or_else(|| SidequestStartError::Invalid(format!("missing {key}")))
         };
-        let integration = crate::config::IntegrationMode::parse(
-            &resolve(ConfigKey::SidequestIntegrationMode)?.value,
-        )
-        .map_err(|message| {
-            SidequestStartError::Invalid(format!("sidequest.integrationMode {message}"))
-        })?;
+        let integration = match options.integration_mode {
+            Some(mode) => mode,
+            None => crate::config::IntegrationMode::parse(
+                &resolve(ConfigKey::SidequestIntegrationMode)?.value,
+            )
+            .map_err(|message| {
+                SidequestStartError::Invalid(format!("sidequest.integrationMode {message}"))
+            })?,
+        };
         let finish = if integration == crate::config::IntegrationMode::Rebase {
             let value = resolve(ConfigKey::SidequestFinishMode)?.value;
             let mode = crate::config::FinishMode::parse(&value).map_err(|message| {
@@ -565,6 +568,7 @@ struct StartOptions {
     sparse_paths: Vec<String>,
     from_stream: Option<String>,
     setup_mode: Option<String>,
+    integration_mode: Option<crate::config::IntegrationMode>,
     owner: Option<String>,
     root: Option<String>,
 }
@@ -580,6 +584,7 @@ fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
     let mut sparse_paths = Vec::new();
     let mut from_stream = None;
     let mut setup_mode = None;
+    let mut integration_mode = None;
     let mut owner = None;
     let mut root = None;
     let mut index = 2;
@@ -635,6 +640,15 @@ fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
                     ));
                 }
             }
+            "-M" => {
+                let mode = crate::config::IntegrationMode::parse(value)
+                    .map_err(|message| SidequestStartError::Invalid(format!("-M {message}")))?;
+                if integration_mode.replace(mode).is_some() {
+                    return Err(SidequestStartError::Invalid(
+                        "-M may be specified only once".to_owned(),
+                    ));
+                }
+            }
             "-e" => {
                 if from_stream.replace(value.to_owned()).is_some() {
                     return Err(SidequestStartError::Invalid(
@@ -650,12 +664,19 @@ fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
         }
         index += 2;
     }
+    if integration_mode.is_some() && from_stream.is_some() {
+        return Err(SidequestStartError::Invalid(
+            "-M cannot be used with -e; a PR-backed sidequest has no local integration mode"
+                .to_owned(),
+        ));
+    }
     Ok(StartOptions {
         name,
         metadata,
         sparse_paths,
         from_stream,
         setup_mode,
+        integration_mode,
         owner,
         root,
     })

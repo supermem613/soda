@@ -1742,6 +1742,8 @@ impl GitRepository {
 mod checkout;
 mod checkout_fast;
 mod helpers;
+#[cfg(test)]
+pub(crate) use helpers::TestFailRefCommitGuard;
 mod history_and_refs;
 mod index_and_commit;
 mod local_receive;

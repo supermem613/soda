@@ -1262,6 +1262,11 @@ fn publication_error(error: crate::remote_sync::RemoteSyncError) -> CliCommandEr
             hint: "Check the publication binding and review the live destination again.",
             detail: json!({"code":code}).to_string(),
         },
+        RemoteSyncError::Rebase(error, detail, hint) => CliCommandError::FailedWithDetail {
+            error,
+            hint,
+            detail: detail.to_string(),
+        },
         other => CliCommandError::Failed(other.to_string()),
     }
 }
@@ -1490,7 +1495,11 @@ fn attach_lifecycle_hook(
 
     let (hook_name, argv): (&str, Vec<String>) = match command {
         "pull" => {
-            if !data_contains_status(data, "fast-forward") && !data_contains_status(data, "merged")
+            // An unbound named stream also reports `rebased`, but it never ran this hook.
+            let rebased = data_contains_status(data, "rebased") && data[0]["mode"] == "rebase";
+            if !rebased
+                && !data_contains_status(data, "fast-forward")
+                && !data_contains_status(data, "merged")
             {
                 return Ok((data.clone(), None));
             }
@@ -1504,7 +1513,7 @@ fn attach_lifecycle_hook(
                 .get("pullStatus")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            if !matches!(pull_status, "fast-forward" | "merged") {
+            if !matches!(pull_status, "fast-forward" | "merged" | "rebased") {
                 return Ok((data.clone(), None));
             }
             ("post-merge", vec!["0".to_owned()])

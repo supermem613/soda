@@ -172,6 +172,18 @@ pub(crate) fn chunks_of(
     options.style_diff3(true).marker_size(marker_size);
     let result = git2::merge_file(&ancestor, &ours_input, &theirs_input, Some(&mut options))
         .map_err(|error| error.to_string())?;
+    if !result.is_automergeable() && result.content().is_empty() {
+        // A binary side has no chunks to compare, so the whole file is the conflict.
+        return Ok(ConflictChunks {
+            chunks: vec![ConflictChunk::Conflict {
+                id: conflict_chunk_id(base, ours, theirs),
+                base: base.map(ToOwned::to_owned),
+                ours: ours.map(ToOwned::to_owned),
+                theirs: theirs.map(ToOwned::to_owned),
+            }],
+            marker_size,
+        });
+    }
 
     parse_diff3(result.content(), marker_size).map(|chunks| ConflictChunks {
         chunks,

@@ -87,15 +87,30 @@ pub(crate) fn sources(
     let mut commits = repo.commit_range(onto, original)?;
     commits.reverse();
     for &id in &commits {
-        let source = repo.replay_source(id)?;
-        let [parent] = source.parent_oids.as_slice() else {
-            return Err(failed(format!("cannot rebase merge or root commit {id}")));
-        };
-        if repo.commit_tree_id(id)? == repo.commit_tree_id(*parent)? {
-            return Err(failed(format!("cannot rebase empty commit {id}")));
-        }
+        check_source(repo, id)?.map_err(|(_, message)| failed(message))?;
     }
     Ok(commits)
+}
+
+/// Checks that a replay can keep everything in this commit. The inner error has a reason code.
+pub(crate) fn check_source(
+    repo: &GitRepository,
+    id: Oid,
+) -> Result<Result<(), (&'static str, String)>, MergeError> {
+    let source = repo.replay_source(id)?;
+    let [parent] = source.parent_oids.as_slice() else {
+        return Ok(Err((
+            "merge-commit",
+            format!("cannot rebase merge or root commit {id}"),
+        )));
+    };
+    if repo.commit_tree_id(id)? == repo.commit_tree_id(*parent)? {
+        return Ok(Err((
+            "empty-commit",
+            format!("cannot rebase empty commit {id}"),
+        )));
+    }
+    Ok(Ok(()))
 }
 
 pub(crate) fn start(
@@ -145,6 +160,7 @@ pub(crate) fn start(
             source_stream: None,
             target_ref: format!("{STREAM_REF_PREFIX}{}", entry.stream),
             sidequest_name: Some(entry.name.clone()),
+            publish_remote: None,
             created_at: timestamp,
             replay: Some(replay),
         };

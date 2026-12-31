@@ -14,7 +14,7 @@ on Windows), and optional PR-target bindings.
 
 | Verb | Purpose |
 | --- | --- |
-| `sd sidequest start <name> [-l <dir>] [-O <id>] [-e <stream>] [-s <mode>] [-w <path>...] [-p <k=v>...]` | Create an isolated sidequest worktree (local or PR-backed with `-e`) |
+| `sd sidequest start <name> [-l <dir>] [-O <id>] [-e <stream>] [-M <rebase\|merge>] [-s <mode>] [-w <path>...] [-p <k=v>...]` | Create an isolated sidequest worktree (local or PR-backed with `-e`) |
 | `sd sidequest list` | List active, published, orphaned, and recorded sidequests |
 | `sd sidequest path <name>` | Print the worktree path for `<name>` |
 | `sd sidequest status <name>` | Show detailed lifecycle, binding, and staleness state for `<name>` |

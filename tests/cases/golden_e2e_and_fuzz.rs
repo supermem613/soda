@@ -592,7 +592,7 @@ fn p4_e2e_conflict_merge_resolution() -> TestResult {
     let mut remote = sibling_repository.find_remote("origin")?;
     remote.push(&["refs/heads/main:refs/heads/main"], None)?;
 
-    fixture.sd_success(&["pull"])?;
+    fixture.sd_success(&["pull", "-M", "merge"])?;
     let conflicts = fixture.sd_success(&["conflicts"])?;
     assert!(
         conflicts.to_string().contains("conflict.txt"),

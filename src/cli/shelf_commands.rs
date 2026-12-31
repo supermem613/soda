@@ -7,7 +7,7 @@ pub(super) fn run_shelf_with_repository(
 ) -> Result<Value, CliCommandError> {
     let Some((subcommand, subcommand_args)) = args.split_first() else {
         return Err(CliCommandError::Invalid(
-            "usage: shelf save [cl] | shelf list | shelf show [id] | shelf restore [id] [-c <target-cl>] [-k] [-n] [-d <text>] [-f] | shelf delete <id>".to_owned(),
+            "usage: shelf save [cl] | shelf list | shelf show [id] | shelf restore [id] [-c <target-cl>] [-p] [-n] [-d <text>] [-f] | shelf delete <id>".to_owned(),
         ));
     };
     match subcommand.as_str() {
@@ -44,7 +44,7 @@ pub(super) fn run_shelf_with_repository(
             true,
         ),
         _ => Err(CliCommandError::Invalid(
-            "usage: shelf save [cl] | shelf list | shelf show [id] | shelf restore [id] [-c <target-cl>] [-k] [-n] [-d <text>] [-f] | shelf delete <id>".to_owned(),
+            "usage: shelf save [cl] | shelf list | shelf show [id] | shelf restore [id] [-c <target-cl>] [-p] [-n] [-d <text>] [-f] | shelf delete <id>".to_owned(),
         )),
     }
 }
@@ -97,13 +97,20 @@ pub(super) fn render_shelf_restore_output(data: &Value) -> Result<Value, CliComm
             let action = file.get("action").and_then(Value::as_str).ok_or_else(|| {
                 CliCommandError::Failed("shelf restore file is missing its action".to_owned())
             })?;
-            files.push(json!({
+            let mut value = json!({
                 "path": path,
                 "action": action,
                 "cl": changelist,
                 "id": id,
                 "inferred": inferred,
-            }));
+            });
+            if let Some(source) = file.get("oldPath") {
+                value["oldPath"] = source.clone();
+            }
+            if file["outcome"] == "conflict" {
+                value["conflict"] = json!(true);
+            }
+            files.push(value);
         }
     }
     Ok(Value::Array(files))
@@ -308,6 +315,103 @@ fn shelf_metadata(
     ))
 }
 
+/// Stores a rename as an added file that names its source, and a deleted source.
+fn shelf_move_records(
+    context: &WorkspaceContext,
+    state: &PendingState,
+    source_cl: &str,
+    file: &crate::sidecar::OpenedFile,
+    relative: &str,
+    head_tree: &git2::Tree<'_>,
+    written: &std::collections::HashSet<String>,
+) -> Result<Vec<ShelfFileRecord>, String> {
+    let refused = |reason: &str| format!("{} - {reason}", file.depot_path);
+    let moved_from = file
+        .moved_from
+        .as_deref()
+        .ok_or_else(|| refused("the renamed file does not name its source"))?;
+    let folded = normalize_workspace_path(&file.depot_path);
+    let shared = state.changelists.iter().any(|(name, changelist)| {
+        name != source_cl
+            && changelist
+                .files
+                .iter()
+                .any(|other| normalize_workspace_path(&other.depot_path) == folded)
+    });
+    let split = state
+        .chunk_ownership
+        .iter()
+        .flatten()
+        .filter(|(path, _)| normalize_workspace_path(path) == folded)
+        .flat_map(|(_, assignments)| assignments)
+        .any(|assignment| assignment.cl != source_cl);
+    if shared || split {
+        return Err(refused(
+            "another changelist owns a part of this renamed file; assign the whole file to one changelist before you shelve it",
+        ));
+    }
+    let source = crate::conflicts::depot_to_repo_relative(&format!(
+        "//depot/{}",
+        moved_from.replace('\\', "/")
+    ));
+    let mode = GitRepository::read_file_mode_from_tree(head_tree, Path::new(&source))
+        .map_err(|error| error.to_string())?;
+    // WHY: A restored file on Unix gets the default mode, so the executable bit would be lost.
+    let supported = mode == crate::git_engine::GitFileMode::Regular
+        || (cfg!(windows) && mode == crate::git_engine::GitFileMode::Executable);
+    if !supported {
+        return Err(refused(&format!(
+            "a shelf cannot hold a renamed file with source mode {mode:?}"
+        )));
+    }
+    let source_depot = format!("//depot/{source}");
+    let source_folded = normalize_workspace_path(&source_depot);
+    // The source path is absent, unless a second rename or a case-only rename uses it again.
+    let reused = written.contains(&source_folded);
+    if !reused && fs::symlink_metadata(context.repo_root.join(&source)).is_ok() {
+        return Err(refused(&format!(
+            "the rename source {source} exists again in the worktree; assign or remove it before you shelve the rename"
+        )));
+    }
+    let (_, original) = context
+        .repository
+        .read_blob_from_tree(head_tree, Path::new(&source))
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| refused(&format!("HEAD does not have the rename source {source}")))?;
+    let (file_type, changed) = read_and_classify_shelf_worktree_file(
+        context,
+        file,
+        relative,
+        &context.repo_root.join(relative),
+    )?;
+    let mut records = vec![ShelfFileRecord::new(
+        ShelfAction::Add,
+        file_type,
+        format!("//depot/{relative}"),
+        Some(changed),
+        None,
+    )
+    .with_moved_from(source_depot.clone())];
+    if !reused {
+        let source_type = match crate::workspace::classify_workspace_bytes(
+            context.repo_root.join(&source),
+            &original,
+        ) {
+            WorkspaceFileType::Text => ShelfFileType::Text,
+            WorkspaceFileType::Binary | WorkspaceFileType::Symlink => ShelfFileType::Binary,
+        };
+        let original = (source_type == ShelfFileType::Text).then_some(original);
+        records.push(ShelfFileRecord::new(
+            ShelfAction::Delete,
+            source_type,
+            source_depot,
+            None,
+            original,
+        ));
+    }
+    Ok(records)
+}
+
 pub(super) fn build_shelf_archive(
     context: &WorkspaceContext,
     state: &PendingState,
@@ -323,7 +427,7 @@ pub(super) fn build_shelf_archive(
     if let Some(file) = files.iter().find(|file| {
         !matches!(
             file.action.as_str(),
-            "add" | "edit" | "delete" | crate::remove_ops::UNTRACK_ACTION
+            "add" | "edit" | "delete" | "move" | crate::remove_ops::UNTRACK_ACTION
         )
     }) {
         return Err(format!(
@@ -351,9 +455,19 @@ pub(super) fn build_shelf_archive(
         }
     }
 
+    if let Some(head) = context
+        .repository
+        .optional_head_commit()
+        .map_err(|error| error.to_string())?
+    {
+        metadata
+            .provenance
+            .insert(shelf::BASE_COMMIT.to_owned(), head.to_string());
+    }
+
     let needs_head_tree = files
         .iter()
-        .any(|file| matches!(file.action.as_str(), "edit" | "delete"));
+        .any(|file| matches!(file.action.as_str(), "edit" | "delete" | "move"));
     let head_commit = if needs_head_tree {
         Some(
             context
@@ -375,6 +489,11 @@ pub(super) fn build_shelf_archive(
         None
     };
     let mut checkout_session = None;
+    let written = files
+        .iter()
+        .filter(|file| file.action != "delete")
+        .map(|file| normalize_workspace_path(&file.depot_path))
+        .collect::<std::collections::HashSet<_>>();
 
     let mut records = Vec::with_capacity(files.len());
     for file in files {
@@ -394,6 +513,15 @@ pub(super) fn build_shelf_archive(
                     }
                 })?;
         let absolute_path = context.repo_root.join(&relative);
+        if file.action == "move" {
+            let tree = head_tree.as_ref().ok_or_else(|| {
+                format!("{} - cannot read HEAD for a renamed file", file.depot_path)
+            })?;
+            records.extend(shelf_move_records(
+                context, state, source_cl, file, &relative, tree, &written,
+            )?);
+            continue;
+        }
         let (file_type, changed, original) = match file.action.as_str() {
             "add" => {
                 let (file_type, changed) = read_and_classify_shelf_worktree_file(
@@ -753,11 +881,12 @@ fn run_shelf_save_with_lock_options_and_repository(
                 "shelf {shelf_id} was published but cleanup failed: {error}"
             ))
         })?;
-    if targets.len() != archive.files.len() {
+    let opened_count = archive.opened_files().count();
+    if targets.len() != opened_count {
         return Err(CliCommandError::Failed(format!(
             "shelf {shelf_id} was published but cleanup reverted {} of {} opened files",
             targets.len(),
-            archive.files.len()
+            opened_count
         )));
     }
     verify_shelf_cleanup(&context, &source_cl, &archive, &targets).map_err(|error| {
@@ -769,7 +898,7 @@ fn run_shelf_save_with_lock_options_and_repository(
         "action": "shelved",
         "id": shelf_id,
         "sourceCl": source_cl,
-        "fileCount": archive.files.len(),
+        "fileCount": opened_count,
         "inferred": inferred,
     }]))
 }
@@ -813,6 +942,12 @@ pub(super) fn verify_shelf_cleanup(
     } else {
         None
     };
+    let sources = archive
+        .files
+        .iter()
+        .filter_map(|file| file.moved_from.as_deref())
+        .map(normalize_workspace_path)
+        .collect::<std::collections::HashSet<_>>();
     let mut reverted_by_path = std::collections::HashMap::with_capacity(reverted.len());
     for result in reverted {
         reverted_by_path.insert(
@@ -838,6 +973,13 @@ pub(super) fn verify_shelf_cleanup(
         let normalized_relative = normalize_workspace_path(&relative);
         let path = Path::new(&relative);
         match file.action {
+            // A second rename or a case-only rename put HEAD content back at this path.
+            DpkAction::Add if sources.contains(&normalize_workspace_path(&file.depot_path)) => {}
+            // The rename replaced a tracked file, and the cleanup brought that file back.
+            DpkAction::Add
+                if reverted_by_path
+                    .get(&normalized_relative)
+                    .is_some_and(|result| result.replacement.is_some()) => {}
             DpkAction::Add => {
                 if !matches!(
                     context
@@ -856,17 +998,24 @@ pub(super) fn verify_shelf_cleanup(
                 let actual = restored?.ok_or_else(|| {
                     format!("tracked file {} is missing after cleanup", file.depot_path)
                 })?;
-                let expected = reverted_by_path
-                    .get(&normalized_relative)
-                    .copied()
-                    .ok_or_else(|| {
-                        format!("no revert result was recorded for {}", file.depot_path)
-                    })?
-                    .replacement
-                    .as_deref()
-                    .ok_or_else(|| {
-                        format!("revert did not restore bytes for {}", file.depot_path)
-                    })?;
+                let source_form;
+                let expected = if sources.contains(&normalize_workspace_path(&file.depot_path)) {
+                    source_form = context
+                        .repository
+                        .read_head_worktree_form(path)
+                        .map_err(|error| error.to_string())?;
+                    source_form.as_deref()
+                } else {
+                    reverted_by_path
+                        .get(&normalized_relative)
+                        .copied()
+                        .ok_or_else(|| {
+                            format!("no revert result was recorded for {}", file.depot_path)
+                        })?
+                        .replacement
+                        .as_deref()
+                }
+                .ok_or_else(|| format!("revert did not restore bytes for {}", file.depot_path))?;
                 if actual != expected {
                     return Err(format!(
                         "tracked file {} does not match restored bytes",
@@ -935,7 +1084,7 @@ fn run_shelf_list_with_repository(
         records.push(json!({
             "id": entry.id,
             "sourceCl": entry.source_cl,
-            "fileCount": archive.files.len(),
+            "fileCount": archive.opened_files().count(),
             "description": archive.metadata.descriptions.join("\n"),
         }));
     }
@@ -966,20 +1115,25 @@ fn run_shelf_show_with_repository(
     };
     let archive = shelf::read_shelf_archive(&paths, &shelf_id)
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    let mut files = archive.files;
+    let mut files = archive.opened_files().collect::<Vec<_>>();
     files.sort_by(|left, right| left.depot_path.cmp(&right.depot_path));
     Ok(Value::Array(
         files
             .into_iter()
             .map(|file| {
-                json!({
+                let mut value = json!({
                     "id": shelf_id,
                     "sourceCl": entry.source_cl,
                     "path": crate::conflicts::depot_to_repo_relative(&file.depot_path),
                     "action": file.action.as_str(),
                     "type": file.file_type.as_str(),
                     "inferred": inferred,
-                })
+                });
+                if let Some(source) = &file.moved_from {
+                    value["action"] = json!("move");
+                    value["oldPath"] = json!(crate::conflicts::depot_to_repo_relative(source));
+                }
+                value
             })
             .collect(),
     ))

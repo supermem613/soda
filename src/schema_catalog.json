@@ -1203,7 +1203,7 @@
         "continue"
       ],
       "summary": "Continue the active conflict transaction after conflicts are resolved.",
-      "effect": "local",
+      "effect": "network",
       "input": {
         "positionals": [],
         "flags": []
@@ -1216,7 +1216,7 @@
         "continue"
       ],
       "aliases": [],
-      "description": "Continue the active conflict transaction after conflicts are resolved.",
+      "description": "Continue the active conflict transaction after conflicts are resolved. If `sd sync` started the merge, the command then publishes the result and reports published and push. If only the push fails, the merge stays complete and the command exits with 1.",
       "labeledExamples": [
         {
           "label": "Run",
@@ -1430,7 +1430,7 @@
         "continue"
       ],
       "summary": "Finalize an in-flight merge once its conflicts are resolved.",
-      "effect": "local",
+      "effect": "network",
       "input": {
         "positionals": [],
         "flags": []
@@ -1443,7 +1443,7 @@
         "merge continue"
       ],
       "aliases": [],
-      "description": "Finalize an in-flight merge once its conflicts are resolved.",
+      "description": "Finalize an in-flight merge once its conflicts are resolved. If `sd sync` started the merge, the command then publishes the result and reports published and push. If only the push fails, the merge stays complete and the command exits with 1.",
       "labeledExamples": [
         {
           "label": "Run",
@@ -2978,6 +2978,12 @@
             "summary": "Update remote-tracking refs only; leave HEAD and the worktree untouched."
           },
           {
+            "name": "-M",
+            "type": "string",
+            "value": "<mode>",
+            "summary": "Join new local and remote commits with rebase or merge (default: pull.integrationMode). Rebase works only on the default stream."
+          },
+          {
             "name": "-k",
             "type": "boolean",
             "summary": "Skip lifecycle hooks for this command."
@@ -2996,9 +3002,10 @@
         "pull -n",
         "pull -e",
         "pull -f",
-        "pull -k"
+        "pull -k",
+        "pull -M merge"
       ],
-      "description": "Pull the current stream inbound without publishing. An argumentless pull on any bound named stream uses only its existing source branch, whether the stream is current in the main worktree or a sidequest. Pulling the recorded PR target is explicit: `sd pull <target>` pulls exactly that target from the bound remote and preserves the stream binding. A fast-forward may report target-contained; a clean divergence finalizes immediately as a local two-parent merge and leaves no transaction-owned files opened. Only conflicts require resolve and continue. Another branch or remote is rejected before any fetch. On the reserved default stream, omit the branch: argumentless `sd pull` uses the soda bind, and `sd pull <branch>` refuses and points at `sd stream bind`. Explicit `sd pull -f` instead replaces the current stream with its existing bound remote tip without merging. It saves local commits, distinct staged and unstaged content, untracked files, and pending metadata before replacement. Backup failure stops replacement. The replaced result includes backup and recoveryCommand. Keep the ZIP and recovery refs in this repository. Recover with `sd recovery import -i <backup>` from the same clean stream. Force pull accepts no branch override. `-n` previews and `-e` remains fetch-only. Normal pull and sync behavior is unchanged.",
+      "description": "Pull the current stream inbound without publishing. An argumentless pull on any bound named stream uses only its existing source branch, whether the stream is current in the main worktree or a sidequest. Pulling the recorded PR target is explicit: `sd pull <target>` pulls exactly that target from the bound remote and preserves the stream binding. A fast-forward may report target-contained; a clean divergence of a bound named stream finalizes immediately as a local two-parent merge and leaves no transaction-owned files opened. Only conflicts require resolve and continue. Another branch or remote is rejected before any fetch. On the reserved default stream, omit the branch: argumentless `sd pull` uses the soda bind, and `sd pull <branch>` refuses and points at `sd stream bind`. If the default stream and its remote both have new commits, `sd pull` replays the local commits on the remote tip and adds no merge commit. `-M merge` or `sd config set pull.integrationMode merge` joins them with a two-parent merge instead. The rebased result has rewrittenCommits, with the old and new ID of each commit, and recoveryRef, which holds the previous tip. The rebase changes nothing and reports detail.code if a local commit is published, is a merge, is empty or signed, conflicts, is already in the remote, or is the start of another stream. `-n` shows the replay list and the reason in blocked. Explicit `sd pull -f` instead replaces the current stream with its existing bound remote tip without merging. It saves local commits, distinct staged and unstaged content, untracked files, and pending metadata before replacement. Backup failure stops replacement. The replaced result includes backup and recoveryCommand. Keep the ZIP and recovery refs in this repository. Recover with `sd recovery import -i <backup>` from the same clean stream. Force pull accepts no branch override. `-n` previews and `-e` remains fetch-only. `sd sync` uses the same modes and the same setting. Bound named streams always merge.",
       "labeledExamples": [
         {
           "label": "Bound branch",
@@ -3012,6 +3019,7 @@
         }
       ],
       "criticalCases": [
+        "Pull on the default stream replays only unpublished local commits. It never falls back to a merge without -M merge or the setting.",
         "Argumentless pull on a bound named stream uses only the existing source branch.",
         "A recorded-target fast-forward reports target-contained; a clean divergence finalizes locally without publishing, and only conflicts leave a transaction for continue.",
         "The stream binding is preserved, and other branches or remotes are rejected before fetch so a named stream cannot be silently retargeted."
@@ -3415,6 +3423,7 @@
         "config list -s",
         "config get user.name",
         "config get sidequest.enabled",
+        "config set pull.integrationMode merge",
         "config set sidequest.integrationMode merge",
         "config set sidequest.finishMode preserve",
         "config set sidequest.enabled false",
@@ -3871,6 +3880,12 @@
             "summary": "Preview."
           },
           {
+            "name": "-M",
+            "type": "string",
+            "value": "<mode>",
+            "summary": "Join new local and remote commits with rebase or merge (default: pull.integrationMode). Rebase works only on the default stream."
+          },
+          {
             "name": "-k",
             "type": "boolean",
             "summary": "Skip lifecycle hooks for this command."
@@ -3884,10 +3899,12 @@
       "examples": [
         "sync",
         "sync -n",
-        "sync -k"
+        "sync -k",
+        "sync -M merge"
       ],
-      "description": "Run the ordinary pull then push workflow. A bound named stream, whether it is current in the main worktree or inside a PR-backed sidequest, pulls and then pushes on its stored branch and remote; after conflicts are resolved, `sd continue` completes the pull and publishes the result on that stored branch and remote. An unbound named stream is refused until it is bound with `sd push <branch>`.",
+      "description": "Run the ordinary pull then push workflow. A bound named stream, whether it is current in the main worktree or inside a PR-backed sidequest, pulls and then pushes on its stored branch and remote; after conflicts are resolved, `sd continue` completes the pull and publishes the result on that stored branch and remote. An unbound named stream is refused until it is bound with `sd push <branch>`. If the default stream and its remote both have new commits, sync replays the local commits on the remote tip and publishes the result. `-M merge` or `sd config set pull.integrationMode merge` joins them with a two-parent merge instead. If the rebase cannot continue, sync changes and publishes nothing and reports detail.code. `-n` shows the replay list and the reason in blocked.",
       "criticalCases": [
+        "Sync on the default stream replays only unpublished local commits. It never falls back to a merge without -M merge or the setting.",
         "Sync performs pull then push for a bound named stream from any worktree, including the main worktree.",
         "If conflicts occur, resolve them and continue; continuation publishes on the stored branch and remote.",
         "Bound named-stream sync keeps the stored binding for both pull and push."
@@ -3907,6 +3924,11 @@
         {
           "label": "Example 3",
           "command": "sync -k",
+          "explanation": "Reconcile inbound and publish the current stream (pull then push); a bound named stream syncs the same way from any worktree, using its stored branch and remote, and conflict continuation publishes there."
+        },
+        {
+          "label": "Example 4",
+          "command": "sync -M merge",
           "explanation": "Reconcile inbound and publish the current stream (pull then push); a bound named stream syncs the same way from any worktree, using its stored branch and remote, and conflict continuation publishes there."
         }
       ],
@@ -5001,7 +5023,7 @@
         }
       ],
       "aliases": [],
-      "description": "Save the opened files in a pending CL as a shelf, consuming the CL and minting a shelf id. Omitted cl uses the non-empty default CL, else the sole non-empty pending CL.",
+      "description": "Save the opened files in a pending CL as a shelf, consuming the CL and minting a shelf id. Omitted cl uses the non-empty default CL, else the sole non-empty pending CL. A rename stays one rename. Save refuses if a file exists again at the old path.",
       "labeledExamples": [
         {
           "label": "Run",
@@ -5110,7 +5132,7 @@
       },
       "output": {
         "documented": true,
-        "schema": "[{ id, sourceCl, path, action, type, inferred }]"
+        "schema": "[{ id, sourceCl, path, action, oldPath?, type, inferred }]"
       },
       "examples": [
         "shelf show",
@@ -5123,7 +5145,7 @@
         }
       ],
       "aliases": [],
-      "description": "Show the files captured by a shelf. Omitted id uses the sole shelf when exactly one exists.",
+      "description": "Show the files captured by a shelf. Omitted id uses the sole shelf when exactly one exists. A rename has action move and oldPath.",
       "labeledExamples": [
         {
           "label": "Run",
@@ -5205,7 +5227,7 @@
       },
       "output": {
         "documented": true,
-        "schema": "[{ path, action, cl, id, inferred }] | [{ dryRun, plan, conflictCount, inferred, ... }]"
+        "schema": "[{ path, action, oldPath?, conflict?, cl, id, inferred }] | [{ dryRun, plan, conflictCount, inferred, ... }]"
       },
       "examples": [
         "shelf restore",
@@ -5222,7 +5244,7 @@
         }
       ],
       "aliases": [],
-      "description": "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -p is passed. Omitted id uses the sole shelf when exactly one exists.",
+      "description": "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -p is passed. Omitted id uses the sole shelf when exactly one exists. Restore records a conflict if HEAD and the shelf changed the same lines, if one side deleted a file that the other changed, or if both changed a binary file. Use `sd resolve <path> -u` for HEAD or `-i` for the shelf.",
       "labeledExamples": [
         {
           "label": "Run",
@@ -5256,7 +5278,8 @@
         }
       ],
       "criticalCases": [
-        "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -p is passed. Omitted id uses the sole shelf when exactly one exists."
+        "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -p is passed. Omitted id uses the sole shelf when exactly one exists.",
+        "A conflict never removes a change of either side: use sd conflicts, then sd resolve."
       ],
       "pitfalls": [
         "Use `sd help` for command-specific guidance."
@@ -6240,6 +6263,12 @@
             "summary": "List: show all sidequests in every repo, from any directory. Finish: fold all sidequests in this repo in one batch."
           },
           {
+            "name": "-M",
+            "type": "string",
+            "value": "<mode>",
+            "summary": "Start: integrate a local sidequest with rebase or merge; default from config sidequest.integrationMode. Not valid with -e."
+          },
+          {
             "name": "-F",
             "type": "string",
             "value": "<mode>",
@@ -6270,6 +6299,7 @@
       "examples": [
         "sidequest start feature-x",
         "sidequest start feature-x -p run.host=claude -p run.sessionRef=abc",
+        "sidequest start feature-x -M merge",
         "sidequest start pr-review -e review",
         "sidequest start feature-x -w src/cli -w docs",
         "sidequest metadata feature-x -p run.sessionRef=xyz -i run.sessionRef=abc",
@@ -6333,7 +6363,7 @@
         }
       ],
       "criticalCases": [
-        "Start stores sidequest.integrationMode for local work. New starts default to rebase. Entries with no stored mode use merge. Check the mode with `sd sidequest status` or `sd sidequest finish -n`.",
+        "Start stores sidequest.integrationMode for local work. New starts default to rebase. Use -M rebase or -M merge for one start. Entries with no stored mode use merge. Check the mode with `sd sidequest status` or `sd sidequest finish -n`.",
         "Rebase refresh requires a clean child. It replays linear, unpublished commits onto the immediate local origin. Resolve conflicts with `sd resolve` and `sd continue`, or restore the child with `sd abort`.",
         "New local rebase starts save sidequest.finishMode (default squash). Older rebase entries without it preserve commits. Use -F squash or -F preserve for one finish. Refresh stale children first. Only merge accepts -t. With -f, only the configured finish check is bypassed.",
         "Retry interrupted cleanup from the origin. Review a landed rebase with `sd diff -r <before> -t <after>` using the receipt.",

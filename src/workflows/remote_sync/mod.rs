@@ -6,6 +6,7 @@ use git2::{MergeFileInput, Oid, Reference};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::config::IntegrationMode;
 use crate::conflicts::{self, SideRef};
 use crate::git_engine::{
     ChangeKind, GitFileMode, GitRepository, GitRepositoryError, PublicationEndpoint,
@@ -26,15 +27,18 @@ pub enum RemoteSyncError {
     Invalid(String),
     Failed(String),
     Publication(&'static str, String),
+    /// A rebase pull that would lose or rewrite something. The value explains the reason.
+    Rebase(String, Value, &'static str),
     SidequestsDisabled,
 }
 
 impl fmt::Display for RemoteSyncError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Invalid(message) | Self::Failed(message) | Self::Publication(_, message) => {
-                formatter.write_str(message)
-            }
+            Self::Invalid(message)
+            | Self::Failed(message)
+            | Self::Publication(_, message)
+            | Self::Rebase(message, ..) => formatter.write_str(message),
             Self::SidequestsDisabled => {
                 formatter.write_str(crate::config::SIDEQUEST_DISABLED_MESSAGE)
             }
@@ -64,6 +68,10 @@ struct PullOptions {
     force: bool,
     fetch_only: bool,
     branch: Option<String>,
+    /// `-M`. Without it, the default stream reads `pull.integrationMode`.
+    mode: Option<IntegrationMode>,
+    /// True if `sd sync` runs this pull. The user then repeats `sd sync` after a refusal.
+    sync: bool,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -99,6 +107,7 @@ struct SyncOptions {
     remote: Option<String>,
     preview: bool,
     force: bool,
+    mode: Option<IntegrationMode>,
 }
 
 #[derive(Debug, Clone)]
@@ -220,6 +229,8 @@ struct Outcome {
     commits: Vec<PulledCommit>,
     files_changed: usize,
     action: Option<String>,
+    /// How a pull joins two histories that both have new commits.
+    integration: Option<Integration>,
 }
 
 fn commits_value(commits: &[PulledCommit]) -> Value {
@@ -321,6 +332,9 @@ impl Outcome {
         value[0]["pulled"] = json!(self.pulled);
         value[0]["commits"] = commits_value(&self.commits);
         value[0]["filesChanged"] = json!(self.files_changed);
+        if let Some(integration) = &self.integration {
+            integration.add_result(&mut value[0]);
+        }
         value
     }
 
@@ -337,6 +351,9 @@ impl Outcome {
         });
         if let Some(theirs) = self.theirs {
             value["remoteTip"] = json!(theirs.to_string());
+        }
+        if let Some(integration) = &self.integration {
+            integration.add_preview(&mut value);
         }
         Value::Array(vec![value])
     }
@@ -509,6 +526,7 @@ fn run_pull(
     options: PullOptions,
 ) -> Result<Value, RemoteSyncError> {
     let _sample = crate::perf::sample("sync:pull");
+    rebase::check_requested_mode(context, timestamp, &options)?;
     if options.force && !options.fetch_only {
         return force_pull(context, timestamp, &options);
     }
@@ -763,7 +781,10 @@ fn run_sync(
         force: options.force,
         fetch_only: false,
         branch: None,
+        mode: options.mode,
+        sync: true,
     };
+    rebase::check_requested_mode(context, timestamp, &pull_options)?;
     let (pulled, prefetched_remote) = pull_core(context, timestamp, &pull_options)?;
     if pulled.status == "conflicted" {
         return Ok(pulled.pull_value(false));
@@ -779,7 +800,18 @@ fn run_sync(
         &push_options,
         prefetched_remote.as_ref(),
         hook_journal,
-    )?;
+    )
+    .map_err(|error| match error {
+        // The pull part is already installed, so the user must know that only the push is missing.
+        RemoteSyncError::Failed(message)
+            if !options.preview && pulled.ours != pulled.previous_tip =>
+        {
+            RemoteSyncError::Failed(format!(
+                "the pull is complete, but the push failed: {message}; run sd sync again"
+            ))
+        }
+        error => error,
+    })?;
     let status = if options.preview { "preview" } else { "synced" };
     if options.preview {
         let mut value = json!({
@@ -797,9 +829,12 @@ fn run_sync(
         if let Some(remote_tip) = pulled.theirs.or(pushed.theirs) {
             value["remoteTip"] = json!(remote_tip.to_string());
         }
+        if let Some(integration) = &pulled.integration {
+            integration.add_preview(&mut value);
+        }
         return Ok(Value::Array(vec![value]));
     }
-    Ok(json!([{
+    let mut value = json!([{
         "status": status,
         "stream": pushed.stream,
         "remote": pushed.remote,
@@ -820,7 +855,12 @@ fn run_sync(
         "pushCommits": commits_value(&pushed.commits),
         "pullFilesChanged": pulled.files_changed,
         "pushFilesChanged": pushed.files_changed,
-    }]))
+    }]);
+    if let Some(integration) = &pulled.integration {
+        integration.add_result(&mut value[0]);
+        value[0]["published"] = json!(true);
+    }
+    Ok(value)
 }
 
 fn pull_core(
@@ -871,6 +911,7 @@ fn pull_core(
                 commits: Vec::new(),
                 files_changed: 0,
                 action: Some("no-remote".to_owned()),
+                integration: None,
             },
             None,
         ));
@@ -914,6 +955,7 @@ fn pull_core(
             commits: Vec::new(),
             files_changed: 0,
             action: Some("missing".to_owned()),
+            integration: None,
         };
         if options.fetch_only || options.preview {
             return Ok((outcome, prefetched));
@@ -955,6 +997,7 @@ fn pull_core(
                 commits,
                 files_changed,
                 action: Some("fetch".to_owned()),
+                integration: None,
             },
             prefetched,
         ));
@@ -977,6 +1020,11 @@ fn pull_core(
             Vec::new()
         };
         let files_changed = incoming_files_changed(repository, target.ours, theirs)?;
+        let integration = if status == "diverged" {
+            Some(rebase::preview(context, &target, theirs, options)?)
+        } else {
+            None
+        };
         return Ok((
             Outcome {
                 status: "preview".to_owned(),
@@ -995,6 +1043,7 @@ fn pull_core(
                 commits,
                 files_changed,
                 action: Some(status.to_owned()),
+                integration,
             },
             prefetched,
         ));
@@ -1018,6 +1067,7 @@ fn pull_core(
             commits: Vec::new(),
             files_changed: 0,
             action: None,
+            integration: None,
         },
         "ahead" => Outcome {
             status: "ahead".to_owned(),
@@ -1036,6 +1086,7 @@ fn pull_core(
             commits: Vec::new(),
             files_changed: 0,
             action: None,
+            integration: None,
         },
         "fast-forward" => {
             let commits = incoming_commits(repository, target.ours, theirs)?;
@@ -1061,9 +1112,27 @@ fn pull_core(
                 commits,
                 files_changed,
                 action: None,
+                integration: None,
             }
         }
-        "diverged" => merge_remote(context, timestamp, &target, theirs, ahead, behind)?,
+        "diverged" => match rebase::integration_mode(context, &target, options.mode)? {
+            IntegrationMode::Rebase => rebase::rebase_remote(
+                context,
+                timestamp,
+                &target,
+                theirs,
+                (ahead, behind),
+                options,
+            )?,
+            IntegrationMode::Merge => merge_remote(
+                context,
+                timestamp,
+                &target,
+                theirs,
+                (ahead, behind),
+                options,
+            )?,
+        },
         _ => unreachable!(),
     };
 
@@ -1326,9 +1395,12 @@ fn unbound_stream_outcome(
         commits: comparison.commits,
         files_changed: comparison.files_changed,
         action: comparison.action.map(str::to_owned),
+        integration: None,
     })
 }
 
+mod rebase;
+use rebase::Integration;
 mod transport;
 pub(crate) use transport::fetch_branch;
 use transport::*;
