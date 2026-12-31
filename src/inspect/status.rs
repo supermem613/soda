@@ -165,11 +165,14 @@ pub(crate) fn read_opened_status_scoped(
     let (native_files, _phantom_candidates, has_staged_or_conflicted) =
         read_native_files(discovered, &repo_root, pathspecs, &mut native_diagnostics)?;
     diagnostics.extend(native_diagnostics);
+    let chunk_sample = crate::perf::sample("status:edited-chunks");
     diagnostics.extend(
         crate::workspace_ops::edited_chunk_warnings(pending, discovered)
             .map_err(|error| StatusError::Failed(error.to_string()))?,
     );
+    drop(chunk_sample);
     let files = project_files(pending, &native_files, &repo_root);
+    let _sample = crate::perf::sample("status:read-conflicts");
     let carried = crate::conflicts::read_carried_conflicts(&workspace.conflicts_path(worktree))
         .map_err(|error| StatusError::Failed(error.to_string()))?;
     let conflicts = project_conflicts(&native_files, &carried, pending);

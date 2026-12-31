@@ -733,6 +733,8 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
                                 staging_message =
                                     staged_index_warning_for_repository(&result.repository);
                             }
+                            let _sample = crate::perf::sample("git:close");
+                            drop(result.repository);
                             Ok(result.value)
                         }
                         Err(error) => {

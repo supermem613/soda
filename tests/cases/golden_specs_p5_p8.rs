@@ -4369,6 +4369,10 @@ mod p8 {
             (&["status"], "status:scan-worktree"),
             (&["status"], "runtime:check-format"),
             (&["opened"], "git:status"),
+            (&["opened"], "git:read-head"),
+            (&["opened"], "opened:match-changelists"),
+            (&["opened"], "opened:classify-files"),
+            (&["opened"], "git:close"),
             (&["diff"], "git:diff-worktree"),
             (&["diff"], "diff:read-files"),
             (&["tdiff"], "review:render"),
@@ -4425,6 +4429,50 @@ mod p8 {
                 assert!(!fixture.root.join(".sd").exists());
             }
         }
+        Ok(())
+    }
+
+    /// Worker threads read the file types, so each type must stay with its own file.
+    #[test]
+    fn p8_opened_gives_each_of_many_files_its_own_type() -> TestResult {
+        let fixture = OracleFixture::new("p8-opened-types")?;
+        let mut expected = std::collections::BTreeMap::new();
+        for index in 0..40 {
+            let path = format!("file{index:02}.dat");
+            let (bytes, file_type) = if index % 3 == 0 {
+                (&b"a\0b"[..], "binary")
+            } else {
+                (&b"text\n"[..], "text")
+            };
+            fs::write(fixture.root.join(&path), bytes)?;
+            expected.insert(path, ("add".to_owned(), file_type.to_owned()));
+        }
+        let (code, stdout, stderr) =
+            fixture.raw(&["assign", "-c", "work", "file00.dat", "file01.dat"]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        fs::remove_file(fixture.root.join("tracked.txt"))?;
+
+        let (code, stdout, stderr) = fixture.raw(&["opened"]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        let envelope: Value = serde_json::from_str(&stdout)?;
+        let mut actual = std::collections::BTreeMap::new();
+        let mut deleted = 0;
+        for changelist in envelope["data"]["changelists"]
+            .as_array()
+            .ok_or("changelists")?
+        {
+            for file in changelist["files"].as_array().ok_or("files")? {
+                let text = |key: &str| file[key].as_str().unwrap_or_default().to_owned();
+                if text("action") == "delete" {
+                    assert_eq!(text("path"), "tracked.txt", "{file}");
+                    deleted += 1;
+                } else {
+                    actual.insert(text("path"), (text("action"), text("type")));
+                }
+            }
+        }
+        assert_eq!(actual, expected);
+        assert_eq!(deleted, 1, "{envelope}");
         Ok(())
     }
 
