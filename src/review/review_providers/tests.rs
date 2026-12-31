@@ -342,11 +342,11 @@ fn commit_stream_and_dpk_sources_are_read_only() -> TestResult {
             "cls": ["default"],
             "createdAt": "2026-09-29T00:00:00.000Z",
             "origin": "carry",
-            "currentRef": {"ref": "refs/heads/main", "name": "main", "kind": "branch", "location": "local", "current": true, "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-            "otherRef": {"ref": "refs/heads/topic", "name": "topic", "kind": "branch", "location": "local", "current": false, "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+            "mineRef": {"ref": "refs/heads/main", "name": "main", "kind": "branch", "location": "local", "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+            "otherRef": {"ref": "refs/heads/topic", "name": "topic", "kind": "branch", "location": "local", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
             "base": "b25lCg==",
-            "ours": "dHdvCg==",
-            "theirs": "dGhyZWUK"
+            "mine": "dHdvCg==",
+            "other": "dGhyZWUK"
         }]
     });
     fs::write(
@@ -432,11 +432,11 @@ fn blame_merge_preview_and_history_alias_behavior_match_provider_contract() -> T
             "cls": ["default"],
             "createdAt": "2026-09-29T00:00:00.000Z",
             "origin": "carry",
-            "currentRef": {"ref": "refs/heads/main", "name": "main", "kind": "branch", "location": "local", "current": true, "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-            "otherRef": {"ref": "refs/heads/topic", "name": "topic", "kind": "branch", "location": "local", "current": false, "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+            "mineRef": {"ref": "refs/heads/main", "name": "main", "kind": "branch", "location": "local", "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+            "otherRef": {"ref": "refs/heads/topic", "name": "topic", "kind": "branch", "location": "local", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
             "base": "b25lCg==",
-            "ours": "dHdvCg==",
-            "theirs": "dGhyZWUK",
+            "mine": "dHdvCg==",
+            "other": "dGhyZWUK",
         }]
     });
     fs::write(paths.conflicts_path("main"), serde_json::to_vec(&conflict)?)?;
@@ -498,12 +498,12 @@ fn merge_records_project_each_conflict_and_its_decision() -> TestResult {
             "cls": ["default"],
             "createdAt": "2026-09-29T00:00:00.000Z",
             "origin": "carry",
-            "currentRef": {"ref": "refs/heads/main", "name": "main", "kind": "branch", "location": "local", "current": true, "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-            "otherRef": {"ref": "refs/heads/topic", "name": "topic", "kind": "branch", "location": "local", "current": false, "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+            "mineRef": {"ref": "refs/heads/main", "name": "main", "kind": "branch", "location": "local", "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+            "otherRef": {"ref": "refs/heads/topic", "name": "topic", "kind": "branch", "location": "local", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
             "base": "dG9wCk9SSUcKbWlkCk9SSUcyCmJvdAo=",
-            "ours": "dG9wCkFBQQptaWQKWFhYCmJvdAo=",
-            "theirs": "dG9wCkJCQgptaWQKWVlZCmJvdAo=",
-            "decisions": {first_id: {"kind": "take-ref", "ref": "ours"}}
+            "mine": "dG9wCkFBQQptaWQKWFhYCmJvdAo=",
+            "other": "dG9wCkJCQgptaWQKWVlZCmJvdAo=",
+            "decisions": {first_id: {"kind": "take-ref", "ref": "mine"}}
         }]
     });
     fs::create_dir_all(
@@ -532,10 +532,10 @@ fn merge_records_project_each_conflict_and_its_decision() -> TestResult {
     assert_eq!(chunks[0].get("chunk"), Some(&json!(first_id)));
     assert_eq!(chunks[0].get("ordinal"), Some(&json!(0)));
     assert_eq!(chunks[0].get("base"), Some(&json!("ORIG\n")));
-    assert_eq!(chunks[0].get("current"), Some(&json!("AAA\n")));
+    assert_eq!(chunks[0].get("mine"), Some(&json!("AAA\n")));
     assert_eq!(chunks[0].get("other"), Some(&json!("BBB\n")));
     assert_eq!(chunks[0].get("status"), Some(&json!("resolved")));
-    assert_eq!(chunks[0].get("accepted"), Some(&json!("refs/heads/main")));
+    assert_eq!(chunks[0].get("accepted"), Some(&json!("mine")));
     assert_eq!(chunks[1].get("chunk"), Some(&json!(second_id)));
     assert_eq!(chunks[1].get("ordinal"), Some(&json!(1)));
     assert_eq!(chunks[1].get("status"), Some(&json!("unresolved")));
@@ -549,8 +549,8 @@ fn merge_records_project_each_conflict_and_its_decision() -> TestResult {
             "createdAt": "2026-09-29T00:00:00.000Z",
             "origin": "carry",
             "base": "dG9wCk9SSUcKbWlkCk9SSUcyCmJvdAo=",
-            "ours": "dG9wCkFBQQptaWQKWFhYCmJvdAo=",
-            "theirs": "dG9wCkJCQgptaWQKWVlZCmJvdAo=",
+            "mine": "dG9wCkFBQQptaWQKWFhYCmJvdAo=",
+            "other": "dG9wCkJCQgptaWQKWVlZCmJvdAo=",
             "decisions": {first_id: {"kind": "take-ref", "ref": "missing"}}
         }]
     });

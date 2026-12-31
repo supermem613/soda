@@ -92,14 +92,14 @@ sidequest's audience:
 ```bash
 # Sidequest: revise
 sd conflicts -l
-sd resolve audience.txt -i
+sd resolve audience.txt -r mine
 sd continue
 sd status
 ```
 
-On a **rebase**, `-i` takes the incoming sidequest commit (`Sales leads`).
-`-u` takes the current replay result (`All managers` here). These roles
-differ from a merge refresh. Check the sides before choosing.
+`mine` is always your work, here the sidequest commit (`Sales leads`).
+`other` is what it is combined with, here the origin (`All managers`).
+A merge refresh uses the same names.
 
 ## 4. Check the result before finishing
 

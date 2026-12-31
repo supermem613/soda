@@ -1060,7 +1060,7 @@
       },
       "output": {
         "documented": true,
-        "schema": "{ path, cls, currentRef, otherRef, base, ours, theirs }[] (with -l adds chunk, ordinal, current, incoming, advice, status, accepted?)"
+        "schema": "{ path, cls, mineRef, otherRef, base, mine, other }[] (with -l adds chunk, ordinal, advice, status, accepted?). mine is your work, and other is what it is combined with."
       },
       "examples": [
         "conflicts",
@@ -1121,23 +1121,13 @@
             "name": "-r",
             "type": "string",
             "value": "<rev>",
-            "summary": "Accept one side of the conflict by revision: a stream, origin/<branch>, or base for the common ancestor."
+            "summary": "Accept one side: mine (your work), other (what it is combined with), base (the common ancestor), or the revision of a side."
           },
           {
             "name": "-l",
             "type": "string",
             "value": "<id>",
-            "summary": "Accept just one conflict chunk by id (from 'sd conflicts -l'); requires -u, -i, or -r."
-          },
-          {
-            "name": "-u",
-            "type": "boolean",
-            "summary": "Accept the current side of the conflict."
-          },
-          {
-            "name": "-i",
-            "type": "boolean",
-            "summary": "Accept the incoming side of the conflict."
+            "summary": "Accept just one conflict chunk by id (from 'sd conflicts -l'); requires -r."
           }
         ]
       },
@@ -1147,8 +1137,8 @@
       },
       "examples": [
         "resolve src/main.ts",
-        "resolve src/main.ts -u",
-        "resolve src/main.ts -l <id> -i"
+        "resolve src/main.ts -r mine",
+        "resolve src/main.ts -l <id> -r other"
       ],
       "arguments": [
         {
@@ -1166,12 +1156,12 @@
         },
         {
           "label": "Example 2",
-          "command": "resolve src/main.ts -u",
+          "command": "resolve src/main.ts -r mine",
           "explanation": "Clear a carried conflict after reconciling the file."
         },
         {
           "label": "Example 3",
-          "command": "resolve src/main.ts -l <id> -i",
+          "command": "resolve src/main.ts -l <id> -r other",
           "explanation": "Clear a carried conflict after reconciling the file."
         }
       ],
@@ -1216,7 +1206,7 @@
         "continue"
       ],
       "aliases": [],
-      "description": "Continue the active conflict transaction after conflicts are resolved. If `sd sync` started the merge, the command then publishes the result and reports published and push. If only the push fails, the merge stays complete and the command exits with 1.",
+      "description": "Continue the active conflict transaction after conflicts are resolved. The command never pushes. If `sd sync` started the merge, the result has published false and names the next command, normally sd push.",
       "labeledExamples": [
         {
           "label": "Run",
@@ -1443,7 +1433,7 @@
         "merge continue"
       ],
       "aliases": [],
-      "description": "Finalize an in-flight merge once its conflicts are resolved. If `sd sync` started the merge, the command then publishes the result and reports published and push. If only the push fails, the merge stays complete and the command exits with 1.",
+      "description": "Finalize an in-flight merge once its conflicts are resolved. The command never pushes. If `sd sync` started the merge, the result has published false and names the next command, normally sd push.",
       "labeledExamples": [
         {
           "label": "Run",
@@ -1536,7 +1526,7 @@
         "Execution retains the current tree exactly."
       ],
       "pitfalls": [
-        "This records ancestry. It does not merge incoming content."
+        "This records ancestry. It does not merge content."
       ],
       "seeAlso": [
         {
@@ -2581,7 +2571,7 @@
       },
       "output": {
         "documented": true,
-        "schema": "{ submittedChange, commit, subject, parents, committedPaths, caseOnlyMoves?: [{ before: string, after: string }], remainingOpened, push? }[] | { head: oid|null, headState: 'unborn'|'present', sourceRef: string|null, tree: oid|null, remote, remoteBranch, destinationExists, remoteTip: oid|null, pushEndpoint, pushEndpointId, ahead, behind, files: [{ path, status: 'included'|'unchanged'|'ignored'|'refused'|'alreadyAbsent', action?, source?, destination?, owners, reason?, code?: 'incompleteMoveOrAlias'|'namedOwnership'|'pendingOwnership'|'notSubmitFile', mode?, worktreeExists?: boolean, worktreeSha256?: hex, sha256? }], approvalToken: string|null }"
+        "schema": "{ submittedChange, commit, subject, parents, committedPaths, caseOnlyMoves?: [{ before: string, after: string }], remainingOpened, push? }[] | { commit, parents, status, stream, published?: false, next?: string, push? }[] | { head: oid|null, headState: 'unborn'|'present', sourceRef: string|null, tree: oid|null, remote, remoteBranch, destinationExists, remoteTip: oid|null, pushEndpoint, pushEndpointId, ahead, behind, files: [{ path, status: 'included'|'unchanged'|'ignored'|'refused'|'alreadyAbsent', action?, source?, destination?, owners, reason?, code?: 'incompleteMoveOrAlias'|'namedOwnership'|'pendingOwnership'|'notSubmitFile', mode?, worktreeExists?: boolean, worktreeSha256?: hex, sha256? }], approvalToken: string|null }"
       },
       "examples": [
         "submit -d 'fix'"
@@ -3858,7 +3848,7 @@
       "path": [
         "sync"
       ],
-      "summary": "Reconcile inbound and publish the current stream (pull then push); a bound named stream syncs the same way from any worktree, using its stored branch and remote, and conflict continuation publishes there.",
+      "summary": "Reconcile inbound and publish the current stream (pull then push); a bound named stream syncs the same way from any worktree, using its stored branch and remote, and conflict continuation never publishes.",
       "effect": "network",
       "input": {
         "positionals": [],
@@ -3902,11 +3892,11 @@
         "sync -k",
         "sync -M merge"
       ],
-      "description": "Run the ordinary pull then push workflow. A bound named stream, whether it is current in the main worktree or inside a PR-backed sidequest, pulls and then pushes on its stored branch and remote; after conflicts are resolved, `sd continue` completes the pull and publishes the result on that stored branch and remote. An unbound named stream is refused until it is bound with `sd push <branch>`. If the default stream and its remote both have new commits, sync replays the local commits on the remote tip and publishes the result. `-M merge` or `sd config set pull.integrationMode merge` joins them with a two-parent merge instead. If the rebase cannot continue, sync changes and publishes nothing and reports detail.code. `-n` shows the replay list and the reason in blocked.",
+      "description": "Run the ordinary pull then push workflow. A bound named stream, whether it is current in the main worktree or inside a PR-backed sidequest, pulls and then pushes on its stored branch and remote; after conflicts are resolved, `sd continue` completes the merge without publishing it, and `sd push` then publishes on that stored branch and remote. An unbound named stream is refused until it is bound with `sd push <branch>`. If the default stream and its remote both have new commits, sync replays the local commits on the remote tip and publishes the result. `-M merge` or `sd config set pull.integrationMode merge` joins them with a two-parent merge instead. If the rebase cannot continue, sync changes and publishes nothing and reports detail.code. `-n` shows the replay list and the reason in blocked.",
       "criticalCases": [
         "Sync on the default stream replays only unpublished local commits. It never falls back to a merge without -M merge or the setting.",
         "Sync performs pull then push for a bound named stream from any worktree, including the main worktree.",
-        "If conflicts occur, resolve them and continue; continuation publishes on the stored branch and remote.",
+        "If conflicts occur, resolve them and continue. Continuation never publishes. Check the result, then run sd push.",
         "Bound named-stream sync keeps the stored binding for both pull and push."
       ],
       "aliases": [],
@@ -3914,22 +3904,22 @@
         {
           "label": "Run",
           "command": "sync",
-          "explanation": "Reconcile inbound and publish the current stream (pull then push); a bound named stream syncs the same way from any worktree, using its stored branch and remote, and conflict continuation publishes there."
+          "explanation": "Reconcile inbound and publish the current stream (pull then push); a bound named stream syncs the same way from any worktree, using its stored branch and remote, and conflict continuation never publishes."
         },
         {
           "label": "Example 2",
           "command": "sync -n",
-          "explanation": "Reconcile inbound and publish the current stream (pull then push); a bound named stream syncs the same way from any worktree, using its stored branch and remote, and conflict continuation publishes there."
+          "explanation": "Reconcile inbound and publish the current stream (pull then push); a bound named stream syncs the same way from any worktree, using its stored branch and remote, and conflict continuation never publishes."
         },
         {
           "label": "Example 3",
           "command": "sync -k",
-          "explanation": "Reconcile inbound and publish the current stream (pull then push); a bound named stream syncs the same way from any worktree, using its stored branch and remote, and conflict continuation publishes there."
+          "explanation": "Reconcile inbound and publish the current stream (pull then push); a bound named stream syncs the same way from any worktree, using its stored branch and remote, and conflict continuation never publishes."
         },
         {
           "label": "Example 4",
           "command": "sync -M merge",
-          "explanation": "Reconcile inbound and publish the current stream (pull then push); a bound named stream syncs the same way from any worktree, using its stored branch and remote, and conflict continuation publishes there."
+          "explanation": "Reconcile inbound and publish the current stream (pull then push); a bound named stream syncs the same way from any worktree, using its stored branch and remote, and conflict continuation never publishes."
         }
       ],
       "pitfalls": [
@@ -5244,7 +5234,7 @@
         }
       ],
       "aliases": [],
-      "description": "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -p is passed. Omitted id uses the sole shelf when exactly one exists. Restore records a conflict if HEAD and the shelf changed the same lines, if one side deleted a file that the other changed, or if both changed a binary file. Use `sd resolve <path> -u` for HEAD or `-i` for the shelf.",
+      "description": "Restore a shelf into a pending CL by 3-way merging shelved WIP onto current HEAD, consuming the shelf unless -p is passed. Omitted id uses the sole shelf when exactly one exists. Restore records a conflict if HEAD and the shelf changed the same lines, if one side deleted a file that the other changed, or if both changed a binary file. Use `sd resolve <path> -r mine` for the shelf or `-r other` for HEAD.",
       "labeledExamples": [
         {
           "label": "Run",
@@ -6334,7 +6324,7 @@
         "sidequest reclaim",
         "sidequest reclaim <name>"
       ],
-      "description": "Manage sidequests: disposable local worktrees bound one-to-one to a stream. Remote work uses ordinary `sd pull`, `sd push`, and `sd sync`: argumentless `sd pull` uses only the existing bound branch; explicit `sd pull <target>` pulls exactly the recorded PR target from the bound remote; `sd push <branch>` explicitly establishes or changes the stream binding; and argumentless `sd push` publishes and transitions the sidequest to published using the stored binding. `sd sync` performs the bound pull then push on the stored branch and remote, and conflict continuation publishes on that binding. The pull safeguard rejects other branches or remotes before fetch; push branch and remote arguments follow push binding/publication rules instead. Finish is local integration of an unpublished sidequest, while close retires a published sidequest after review. Doctor remains the broader repo-scoped unregistered stray audit.",
+      "description": "Manage sidequests: disposable local worktrees bound one-to-one to a stream. Remote work uses ordinary `sd pull`, `sd push`, and `sd sync`: argumentless `sd pull` uses only the existing bound branch; explicit `sd pull <target>` pulls exactly the recorded PR target from the bound remote; `sd push <branch>` explicitly establishes or changes the stream binding; and argumentless `sd push` publishes and transitions the sidequest to published using the stored binding. `sd sync` performs the bound pull then push on the stored branch and remote, and conflict continuation never publishes: check the result, then run `sd push`. The pull safeguard rejects other branches or remotes before fetch; push branch and remote arguments follow push binding/publication rules instead. Finish is local integration of an unpublished sidequest, while close retires a published sidequest after review. Doctor remains the broader repo-scoped unregistered stray audit.",
       "arguments": [
         {
           "name": "op",
@@ -6377,7 +6367,7 @@
       "pitfalls": [
         "Run sidequest finish with -n before changing local-only sidequest state.",
         "Use ordinary 'sd pull', 'sd push', or 'sd sync' for remote work: argumentless pull stays on the existing bound branch, explicit pull names the recorded PR target, and argumentless push publishes from the stored binding.",
-        "Use 'sd sync' for the bound pull-then-push workflow; after conflicts, continue so publication resumes on the stored branch and remote.",
+        "Use 'sd sync' for the bound pull-then-push workflow; after conflicts, continue, check the result, then push.",
         "Sidequest names are globally unique and shared across the local registry."
       ],
       "seeAlso": [

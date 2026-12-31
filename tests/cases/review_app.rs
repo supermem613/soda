@@ -330,17 +330,16 @@ fn review_accepts_a_stored_conflict_side_by_ref_identity() {
                 "createdAt": "2026-09-30T00:00:00.000Z",
                 "origin": "branch-divergence",
                 "base": "YmVmb3JlCg==",
-                "ours": "cmVzb2x2ZWQK",
-                "theirs": "aW5jb21pbmcK",
+                "mine": "cmVzb2x2ZWQK",
+                "other": "aW5jb21pbmcK",
                 "baseMode": "100644",
-                "oursMode": "100644",
-                "theirsMode": "100644",
-                "currentRef": {
+                "mineMode": "100644",
+                "otherMode": "100644",
+                "mineRef": {
                     "ref": "refs/heads/main",
                     "name": "main",
                     "kind": "stream",
                     "location": "local",
-                    "current": true,
                     "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 },
                 "otherRef": {
@@ -348,7 +347,6 @@ fn review_accepts_a_stored_conflict_side_by_ref_identity() {
                     "name": "topic",
                     "kind": "stream",
                     "location": "local",
-                    "current": false,
                     "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
                 }
             }]
@@ -389,17 +387,16 @@ fn review_resolves_a_canonical_chunk_by_content_identity() {
                 "createdAt": "2026-09-30T00:00:00.000Z",
                 "origin": "branch-divergence",
                 "base": "YmVmb3JlCg==",
-                "ours": "cmVzb2x2ZWQK",
-                "theirs": "aW5jb21pbmcK",
+                "mine": "cmVzb2x2ZWQK",
+                "other": "aW5jb21pbmcK",
                 "baseMode": "100644",
-                "oursMode": "100644",
-                "theirsMode": "100644",
-                "currentRef": {
+                "mineMode": "100644",
+                "otherMode": "100644",
+                "mineRef": {
                     "ref": "refs/heads/main",
                     "name": "main",
                     "kind": "stream",
                     "location": "local",
-                    "current": true,
                     "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 },
                 "otherRef": {
@@ -407,7 +404,6 @@ fn review_resolves_a_canonical_chunk_by_content_identity() {
                     "name": "topic",
                     "kind": "stream",
                     "location": "local",
-                    "current": false,
                     "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
                 }
             }]

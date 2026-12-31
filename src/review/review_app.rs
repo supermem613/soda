@@ -153,16 +153,7 @@ impl ReviewApp {
         if let Some(chunk) = chunk {
             command.extend(["-l".to_owned(), chunk.to_owned()]);
         }
-        let flag = match reference {
-            "current" => Some("-u"),
-            "incoming" => Some("-i"),
-            _ => None,
-        };
-        if let Some(flag) = flag {
-            command.push(flag.to_owned());
-        } else {
-            command.extend(["-r".to_owned(), reference.to_owned()]);
-        }
+        command.extend(["-r".to_owned(), reference.to_owned()]);
         self.run_native(command)?;
         Ok(())
     }

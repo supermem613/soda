@@ -80,11 +80,11 @@ fn join_both_text(first: Option<&str>, second: Option<&str>, crlf: bool) -> Stri
 
 fn pick_label(pick: NativeStagedPick) -> &'static str {
     match pick {
-        NativeStagedPick::Ours => "Ours",
-        NativeStagedPick::Theirs => "Theirs",
+        NativeStagedPick::Mine => "Mine",
+        NativeStagedPick::Other => "Other",
         NativeStagedPick::Base => "Base",
-        NativeStagedPick::BothOursFirst => "Both (Ours then Theirs)",
-        NativeStagedPick::BothTheirsFirst => "Both (Theirs then Ours)",
+        NativeStagedPick::BothMineFirst => "Both (Mine then Other)",
+        NativeStagedPick::BothOtherFirst => "Both (Other then Mine)",
     }
 }
 
@@ -228,10 +228,10 @@ impl ConflictDraft {
             manual.clone()
         } else if self.is_complete() {
             self.resolve_bytes_and_provenance()?.0.unwrap_or_default()
-        } else if let Some(ours) = &self.staged.whole_file_ours {
-            ours.clone()
-        } else if let Some(theirs) = &self.staged.whole_file_theirs {
-            theirs.clone()
+        } else if let Some(mine) = &self.staged.whole_file_mine {
+            mine.clone()
+        } else if let Some(other) = &self.staged.whole_file_other {
+            other.clone()
         } else {
             self.staged.whole_file_base.clone().unwrap_or_default()
         };
@@ -300,7 +300,7 @@ impl ConflictDraft {
     pub fn stage_whole_file(&mut self, pick: NativeStagedPick) -> Result<String, String> {
         if matches!(
             pick,
-            NativeStagedPick::BothOursFirst | NativeStagedPick::BothTheirsFirst
+            NativeStagedPick::BothMineFirst | NativeStagedPick::BothOtherFirst
         ) && !self.staged.editable_utf8
         {
             return Err(self
@@ -421,26 +421,26 @@ impl ConflictDraft {
         let crlf = self.staged.line_ending == "CRLF";
         if let Some(pick) = self.whole_file_pick {
             let bytes = match pick {
-                NativeStagedPick::Ours => self.staged.whole_file_ours.clone(),
-                NativeStagedPick::Theirs => self.staged.whole_file_theirs.clone(),
+                NativeStagedPick::Mine => self.staged.whole_file_mine.clone(),
+                NativeStagedPick::Other => self.staged.whole_file_other.clone(),
                 NativeStagedPick::Base => self.staged.whole_file_base.clone(),
-                NativeStagedPick::BothOursFirst => join_both_bytes(
-                    self.staged.whole_file_ours.as_deref(),
-                    self.staged.whole_file_theirs.as_deref(),
+                NativeStagedPick::BothMineFirst => join_both_bytes(
+                    self.staged.whole_file_mine.as_deref(),
+                    self.staged.whole_file_other.as_deref(),
                     crlf,
                 ),
-                NativeStagedPick::BothTheirsFirst => join_both_bytes(
-                    self.staged.whole_file_theirs.as_deref(),
-                    self.staged.whole_file_ours.as_deref(),
+                NativeStagedPick::BothOtherFirst => join_both_bytes(
+                    self.staged.whole_file_other.as_deref(),
+                    self.staged.whole_file_mine.as_deref(),
                     crlf,
                 ),
             };
             let provenance = match pick {
-                NativeStagedPick::Ours => "staged-whole-ours",
-                NativeStagedPick::Theirs => "staged-whole-theirs",
+                NativeStagedPick::Mine => "staged-whole-mine",
+                NativeStagedPick::Other => "staged-whole-other",
                 NativeStagedPick::Base => "staged-whole-base",
-                NativeStagedPick::BothOursFirst => "staged-whole-both-ours-first",
-                NativeStagedPick::BothTheirsFirst => "staged-whole-both-theirs-first",
+                NativeStagedPick::BothMineFirst => "staged-whole-both-mine-first",
+                NativeStagedPick::BothOtherFirst => "staged-whole-both-other-first",
             };
             return Ok((bytes, provenance.to_owned()));
         }
@@ -472,8 +472,8 @@ impl ConflictDraft {
                 NativeConflictSegment::Conflict {
                     id,
                     base,
-                    ours,
-                    theirs,
+                    mine,
+                    other,
                     decided,
                     ..
                 } => {
@@ -488,12 +488,12 @@ impl ConflictDraft {
                         ));
                     };
                     match pick {
-                        NativeStagedPick::Ours => match ours {
+                        NativeStagedPick::Mine => match mine {
                             Some(text) => out.push_str(text),
                             None if single_conflict_segment => deleted_file = true,
                             None => {}
                         },
-                        NativeStagedPick::Theirs => match theirs {
+                        NativeStagedPick::Other => match other {
                             Some(text) => out.push_str(text),
                             None if single_conflict_segment => deleted_file = true,
                             None => {}
@@ -503,11 +503,11 @@ impl ConflictDraft {
                             None if single_conflict_segment => deleted_file = true,
                             None => {}
                         },
-                        NativeStagedPick::BothOursFirst => {
-                            out.push_str(&join_both_text(ours.as_deref(), theirs.as_deref(), crlf));
+                        NativeStagedPick::BothMineFirst => {
+                            out.push_str(&join_both_text(mine.as_deref(), other.as_deref(), crlf));
                         }
-                        NativeStagedPick::BothTheirsFirst => {
-                            out.push_str(&join_both_text(theirs.as_deref(), ours.as_deref(), crlf));
+                        NativeStagedPick::BothOtherFirst => {
+                            out.push_str(&join_both_text(other.as_deref(), mine.as_deref(), crlf));
                         }
                     }
                 }
@@ -553,17 +553,17 @@ impl ConflictDraft {
         if let Some(pick) = self.whole_file_pick {
             let crlf = self.staged.line_ending == "CRLF";
             let bytes = match pick {
-                NativeStagedPick::Ours => self.staged.whole_file_ours.clone(),
-                NativeStagedPick::Theirs => self.staged.whole_file_theirs.clone(),
+                NativeStagedPick::Mine => self.staged.whole_file_mine.clone(),
+                NativeStagedPick::Other => self.staged.whole_file_other.clone(),
                 NativeStagedPick::Base => self.staged.whole_file_base.clone(),
-                NativeStagedPick::BothOursFirst => join_both_bytes(
-                    self.staged.whole_file_ours.as_deref(),
-                    self.staged.whole_file_theirs.as_deref(),
+                NativeStagedPick::BothMineFirst => join_both_bytes(
+                    self.staged.whole_file_mine.as_deref(),
+                    self.staged.whole_file_other.as_deref(),
                     crlf,
                 ),
-                NativeStagedPick::BothTheirsFirst => join_both_bytes(
-                    self.staged.whole_file_theirs.as_deref(),
-                    self.staged.whole_file_ours.as_deref(),
+                NativeStagedPick::BothOtherFirst => join_both_bytes(
+                    self.staged.whole_file_other.as_deref(),
+                    self.staged.whole_file_mine.as_deref(),
                     crlf,
                 ),
             };
@@ -585,8 +585,8 @@ impl ConflictDraft {
                 NativeConflictSegment::Conflict {
                     id,
                     base,
-                    ours,
-                    theirs,
+                    mine,
+                    other,
                     decided,
                     ..
                 } => {
@@ -594,13 +594,13 @@ impl ConflictDraft {
                         body.push_str(text);
                     } else if let Some(&pick) = self.chunk_picks.get(id.as_str()) {
                         match pick {
-                            NativeStagedPick::Ours => {
-                                if let Some(text) = ours {
+                            NativeStagedPick::Mine => {
+                                if let Some(text) = mine {
                                     body.push_str(text);
                                 }
                             }
-                            NativeStagedPick::Theirs => {
-                                if let Some(text) = theirs {
+                            NativeStagedPick::Other => {
+                                if let Some(text) = other {
                                     body.push_str(text);
                                 }
                             }
@@ -609,17 +609,17 @@ impl ConflictDraft {
                                     body.push_str(text);
                                 }
                             }
-                            NativeStagedPick::BothOursFirst => {
+                            NativeStagedPick::BothMineFirst => {
                                 body.push_str(&join_both_text(
-                                    ours.as_deref(),
-                                    theirs.as_deref(),
+                                    mine.as_deref(),
+                                    other.as_deref(),
                                     crlf,
                                 ));
                             }
-                            NativeStagedPick::BothTheirsFirst => {
+                            NativeStagedPick::BothOtherFirst => {
                                 body.push_str(&join_both_text(
-                                    theirs.as_deref(),
-                                    ours.as_deref(),
+                                    other.as_deref(),
+                                    mine.as_deref(),
                                     crlf,
                                 ));
                             }
@@ -691,8 +691,8 @@ mod tests {
                     id: "chunk-a".to_owned(),
                     ordinal: 0,
                     base: Some("base-a\n".to_owned()),
-                    ours: Some("ours-a\n".to_owned()),
-                    theirs: Some("theirs-a\n".to_owned()),
+                    mine: Some("mine-a\n".to_owned()),
+                    other: Some("other-a\n".to_owned()),
                     decided: None,
                 },
                 NativeConflictSegment::Stable {
@@ -702,13 +702,13 @@ mod tests {
                     id: "chunk-b".to_owned(),
                     ordinal: 1,
                     base: Some("base-b\n".to_owned()),
-                    ours: Some("ours-b\n".to_owned()),
-                    theirs: Some("theirs-b\n".to_owned()),
+                    mine: Some("mine-b\n".to_owned()),
+                    other: Some("other-b\n".to_owned()),
                     decided: None,
                 },
             ],
-            whole_file_ours: Some(b"header\nours-a\nmiddle\nours-b\n".to_vec()),
-            whole_file_theirs: Some(b"header\ntheirs-a\nmiddle\ntheirs-b\n".to_vec()),
+            whole_file_mine: Some(b"header\nmine-a\nmiddle\nmine-b\n".to_vec()),
+            whole_file_other: Some(b"header\nother-a\nmiddle\nother-b\n".to_vec()),
             whole_file_base: Some(b"header\nbase-a\nmiddle\nbase-b\n".to_vec()),
             editable_utf8: true,
             has_utf8_bom: false,
@@ -731,7 +731,7 @@ mod tests {
         assert!(draft.dirty_close_warning().is_none());
 
         draft
-            .stage_chunk("chunk-a", NativeStagedPick::BothOursFirst)
+            .stage_chunk("chunk-a", NativeStagedPick::BothMineFirst)
             .expect("stage chunk-a");
         assert!(draft.is_dirty());
         assert!(draft.dirty_close_warning().is_some());
@@ -742,7 +742,7 @@ mod tests {
         assert!(incomplete.contains("chunk-b"));
 
         draft
-            .stage_chunk("chunk-b", NativeStagedPick::BothTheirsFirst)
+            .stage_chunk("chunk-b", NativeStagedPick::BothOtherFirst)
             .expect("stage chunk-b");
         assert!(draft.is_complete());
         let action = draft
@@ -753,7 +753,7 @@ mod tests {
             NativeFileAction::ApplyStagedResolution {
                 guard: guard.clone(),
                 resolved_bytes: Some(
-                    b"header\nours-a\ntheirs-a\nmiddle\ntheirs-b\nours-b\n".to_vec()
+                    b"header\nmine-a\nother-a\nmiddle\nother-b\nmine-b\n".to_vec()
                 ),
                 resolved_chunks: vec!["chunk-a".to_owned(), "chunk-b".to_owned()],
                 provenance: "staged-chunks".to_owned(),
@@ -782,7 +782,7 @@ mod tests {
             staged.clone(),
         );
         draft
-            .stage_whole_file(NativeStagedPick::Ours)
+            .stage_whole_file(NativeStagedPick::Mine)
             .expect("stage whole file");
 
         assert!(draft.is_stale("rev-2", Some(&staged.guard)));
@@ -800,7 +800,7 @@ mod tests {
     #[test]
     fn whole_file_absent_side_and_conflict_marker_rejection() {
         let mut staged = sample_staged();
-        staged.whole_file_theirs = None;
+        staged.whole_file_other = None;
         let guard = staged.guard.clone();
         let mut draft = ConflictDraft::new(
             "src/lib.rs".to_owned(),
@@ -809,7 +809,7 @@ mod tests {
             staged,
         );
         draft
-            .stage_whole_file(NativeStagedPick::Theirs)
+            .stage_whole_file(NativeStagedPick::Other)
             .expect("stage delete");
         let action = draft
             .build_apply_action("rev-1", Some(&guard))
@@ -823,8 +823,8 @@ mod tests {
         ));
 
         let mut marker_staged = sample_staged();
-        marker_staged.whole_file_ours =
-            Some(b"<<<<<<< ours\nbad\n=======\n>>>>>>> theirs\n".to_vec());
+        marker_staged.whole_file_mine =
+            Some(b"<<<<<<< mine\nbad\n=======\n>>>>>>> other\n".to_vec());
         let marker_guard = marker_staged.guard.clone();
         let mut marker_draft = ConflictDraft::new(
             "src/lib.rs".to_owned(),
@@ -833,7 +833,7 @@ mod tests {
             marker_staged,
         );
         marker_draft
-            .stage_whole_file(NativeStagedPick::Ours)
+            .stage_whole_file(NativeStagedPick::Mine)
             .expect("stage");
         assert!(marker_draft
             .build_apply_action("rev-1", Some(&marker_guard))
@@ -847,7 +847,7 @@ mod tests {
         let mut lf_bom_staged = sample_staged();
         lf_bom_staged.has_utf8_bom = true;
         lf_bom_staged.line_ending = "LF".to_owned();
-        lf_bom_staged.whole_file_ours = Some(b"\xEF\xBB\xBFhello\nworld \xE2\x9C\x93\n".to_vec());
+        lf_bom_staged.whole_file_mine = Some(b"\xEF\xBB\xBFhello\nworld \xE2\x9C\x93\n".to_vec());
         let guard = lf_bom_staged.guard.clone();
         let mut draft = ConflictDraft::new(
             "src/bom.rs".to_owned(),
@@ -919,22 +919,22 @@ mod tests {
             .expect_err("mixed EOL manual edit must refuse")
             .contains("Mixed CRLF/LF"));
 
-        // Even if line_ending metadata claims LF, staging a mixed-EOL Theirs side
+        // Even if line_ending metadata claims LF, staging a mixed-EOL Other side
         // must still be refused by begin_manual_edit before Win32 normalization.
-        let mut mixed_theirs_staged = sample_staged();
-        mixed_theirs_staged.line_ending = "LF".to_owned();
-        mixed_theirs_staged.whole_file_ours = Some(b"lf-only\nline2\n".to_vec());
-        mixed_theirs_staged.whole_file_theirs = Some(b"crlf\r\nlf\n".to_vec());
-        let mut mixed_theirs_draft = ConflictDraft::new(
-            "mixed-theirs.txt".to_owned(),
+        let mut mixed_other_staged = sample_staged();
+        mixed_other_staged.line_ending = "LF".to_owned();
+        mixed_other_staged.whole_file_mine = Some(b"lf-only\nline2\n".to_vec());
+        mixed_other_staged.whole_file_other = Some(b"crlf\r\nlf\n".to_vec());
+        let mut mixed_other_draft = ConflictDraft::new(
+            "mixed-other.txt".to_owned(),
             "default".to_owned(),
             "rev-1".to_owned(),
-            mixed_theirs_staged,
+            mixed_other_staged,
         );
-        mixed_theirs_draft
-            .stage_whole_file(NativeStagedPick::Theirs)
-            .expect("stage theirs");
-        assert!(mixed_theirs_draft
+        mixed_other_draft
+            .stage_whole_file(NativeStagedPick::Other)
+            .expect("stage other");
+        assert!(mixed_other_draft
             .begin_manual_edit()
             .expect_err("staged mixed-EOL content must refuse manual edit")
             .contains("Mixed CRLF/LF"));

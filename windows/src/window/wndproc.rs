@@ -1285,20 +1285,20 @@ pub(super) unsafe extern "system" fn procedure(
                     WM_COMMAND if wparam.0 & 0xffff == ABORT_MERGE_COMMAND => {
                         state.run_merge_transaction_command(false)
                     }
-                    WM_COMMAND if wparam.0 & 0xffff == STAGE_OURS_COMMAND => {
-                        state.stage_merge_pick(soda_ui_contract::NativeStagedPick::Ours)
+                    WM_COMMAND if wparam.0 & 0xffff == STAGE_MINE_COMMAND => {
+                        state.stage_merge_pick(soda_ui_contract::NativeStagedPick::Mine)
                     }
-                    WM_COMMAND if wparam.0 & 0xffff == STAGE_THEIRS_COMMAND => {
-                        state.stage_merge_pick(soda_ui_contract::NativeStagedPick::Theirs)
+                    WM_COMMAND if wparam.0 & 0xffff == STAGE_OTHER_COMMAND => {
+                        state.stage_merge_pick(soda_ui_contract::NativeStagedPick::Other)
                     }
                     WM_COMMAND if wparam.0 & 0xffff == STAGE_BASE_COMMAND => {
                         state.stage_merge_pick(soda_ui_contract::NativeStagedPick::Base)
                     }
-                    WM_COMMAND if wparam.0 & 0xffff == STAGE_BOTH_OURS_FIRST_COMMAND => {
-                        state.stage_merge_pick(soda_ui_contract::NativeStagedPick::BothOursFirst)
+                    WM_COMMAND if wparam.0 & 0xffff == STAGE_BOTH_MINE_FIRST_COMMAND => {
+                        state.stage_merge_pick(soda_ui_contract::NativeStagedPick::BothMineFirst)
                     }
-                    WM_COMMAND if wparam.0 & 0xffff == STAGE_BOTH_THEIRS_FIRST_COMMAND => {
-                        state.stage_merge_pick(soda_ui_contract::NativeStagedPick::BothTheirsFirst)
+                    WM_COMMAND if wparam.0 & 0xffff == STAGE_BOTH_OTHER_FIRST_COMMAND => {
+                        state.stage_merge_pick(soda_ui_contract::NativeStagedPick::BothOtherFirst)
                     }
                     WM_COMMAND if wparam.0 & 0xffff == EDIT_RESULT_COMMAND => {
                         state.toggle_manual_merge_edit()

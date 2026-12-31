@@ -26,7 +26,7 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
             .map_err(|error| RepairError::Failed(error.to_string()))?;
     }
     let branch = current_branch(&repository);
-    let ours = match repository.info().head.as_deref() {
+    let mine = match repository.info().head.as_deref() {
         Some(head) => Oid::from_str(head).map_err(|error| {
             RepairError::Failed(format!("invalid repository HEAD {head}: {error}"))
         })?,
@@ -60,7 +60,7 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
             upstream: &upstream,
             reason: "branch-safety",
             current: &branch,
-            incoming: None,
+            other: None,
             ahead: 0,
             behind: 0,
             publish_plan: branch_safety_plan(&branch, &expected_branch, repository.info().detached),
@@ -88,8 +88,8 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
                 pushed: false,
                 detail: &RepairDetail {
                     reason: "default-stream-divergence".to_owned(),
-                    current: Some(ours.to_string()),
-                    incoming: None,
+                    mine: Some(mine.to_string()),
+                    other: None,
                     merge_base: None,
                     ahead,
                     behind: 0,
@@ -102,8 +102,8 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
                 },
             })));
         };
-        let detail = inspect_detail(&preview.repository, ours, preview.theirs)?;
-        let action = repair_action(&preview.repository, ours, preview.theirs)?;
+        let detail = inspect_detail(&preview.repository, mine, preview.other)?;
+        let action = repair_action(&preview.repository, mine, preview.other)?;
         return Ok(data(record_with_details(RepairRecordInput {
             status: "preview",
             branch: &branch,
@@ -123,8 +123,8 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
         })));
     }
 
-    let theirs = fetch_target(&repository, &remote, &target)?;
-    let Some(theirs) = theirs else {
+    let other = fetch_target(&repository, &remote, &target)?;
+    let Some(other) = other else {
         let ahead = repository
             .count_commits(None)
             .map_err(|error| RepairError::Failed(error.to_string()))?;
@@ -140,8 +140,8 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
             pushed: false,
             detail: &RepairDetail {
                 reason: "default-stream-divergence".to_owned(),
-                current: Some(ours.to_string()),
-                incoming: None,
+                mine: Some(mine.to_string()),
+                other: None,
                 merge_base: None,
                 ahead,
                 behind: 0,
@@ -155,8 +155,8 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
         })));
     };
 
-    let detail = inspect_detail(&repository, ours, theirs)?;
-    let action = repair_action(&repository, ours, theirs)?;
+    let detail = inspect_detail(&repository, mine, other)?;
+    let action = repair_action(&repository, mine, other)?;
 
     if worktree_is_dirty(&repository)? {
         return Ok(data(refused_record(RefusedRecordInput {
@@ -165,8 +165,8 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
             target: &target,
             upstream: &upstream,
             reason: "default-stream-divergence",
-            current: &ours.to_string(),
-            incoming: Some(theirs),
+            current: &mine.to_string(),
+            other: Some(other),
             ahead: detail.ahead,
             behind: detail.behind,
             publish_plan: publish_plan(options.publish, RepairAction::Refuse, &branch, &upstream),
@@ -186,8 +186,8 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
             target: &target,
             upstream: &upstream,
             reason: "default-stream-divergence",
-            current: &ours.to_string(),
-            incoming: Some(theirs),
+            current: &mine.to_string(),
+            other: Some(other),
             ahead: detail.ahead,
             behind: detail.behind,
             publish_plan: publish_plan(options.publish, action, &branch, &upstream),
@@ -207,7 +207,7 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
         let target_ref = format!("refs/heads/{target}");
         let refspec = format!("refs/heads/{branch}:{target_ref}");
         repository
-            .push_remote_pinned(&remote, &[refspec.as_str()], &target_ref, ours, None)
+            .push_remote_pinned(&remote, &[refspec.as_str()], &target_ref, mine, None)
             .map_err(|error| {
                 RepairError::Failed(format!("git push {remote} {target} failed: {error}"))
             })?;
@@ -216,15 +216,15 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
     let tip = if action == RepairAction::FastForward {
         let reference = format!("refs/heads/{branch}");
         repository
-            .checkout_reference_cas(&reference, ours, theirs, true)
+            .checkout_reference_cas(&reference, mine, other, true)
             .map_err(|error| {
                 RepairError::Failed(format!(
                     "cannot fast-forward {branch} to {upstream}: {error}"
                 ))
             })?;
-        theirs
+        other
     } else {
-        ours
+        mine
     };
 
     update_streams(
@@ -283,8 +283,8 @@ struct RepairOptions {
 #[derive(Clone, Debug)]
 struct RepairDetail {
     reason: String,
-    current: Option<String>,
-    incoming: Option<String>,
+    mine: Option<String>,
+    other: Option<String>,
     merge_base: Option<String>,
     ahead: usize,
     behind: usize,
@@ -387,7 +387,7 @@ impl Drop for TempDirGuard {
 
 struct IsolatedPreviewFetch {
     repository: GitRepository,
-    theirs: Oid,
+    other: Oid,
     _guard: TempDirGuard,
 }
 
@@ -465,13 +465,13 @@ fn fetch_target_isolated(
             "git fetch {remote} {branch} failed: {error}"
         )));
     }
-    let Some(theirs) = optional_reference(&isolated, &format!("refs/remotes/{remote}/{branch}"))?
+    let Some(other) = optional_reference(&isolated, &format!("refs/remotes/{remote}/{branch}"))?
     else {
         return Ok(None);
     };
     Ok(Some(IsolatedPreviewFetch {
         repository: isolated,
-        theirs,
+        other,
         _guard: guard,
     }))
 }
@@ -510,20 +510,20 @@ fn is_missing_reference(error: &GitRepositoryError) -> bool {
 
 fn repair_action(
     repository: &GitRepository,
-    ours: Oid,
-    theirs: Oid,
+    mine: Oid,
+    other: Oid,
 ) -> Result<RepairAction, RepairError> {
-    if theirs == ours {
+    if other == mine {
         return Ok(RepairAction::UpToDate);
     }
     if repository
-        .is_ancestor(theirs, ours)
+        .is_ancestor(other, mine)
         .map_err(|error| RepairError::Failed(error.to_string()))?
     {
         return Ok(RepairAction::Ahead);
     }
     if repository
-        .is_ancestor(ours, theirs)
+        .is_ancestor(mine, other)
         .map_err(|error| RepairError::Failed(error.to_string()))?
     {
         return Ok(RepairAction::FastForward);
@@ -533,24 +533,24 @@ fn repair_action(
 
 fn inspect_detail(
     repository: &GitRepository,
-    ours: Oid,
-    theirs: Oid,
+    mine: Oid,
+    other: Oid,
 ) -> Result<RepairDetail, RepairError> {
-    let merge_base = repository.merge_base(ours, theirs).ok();
+    let merge_base = repository.merge_base(mine, other).ok();
     let ahead = repository
-        .rev_list_count(theirs, ours)
+        .rev_list_count(other, mine)
         .map_err(|error| RepairError::Failed(error.to_string()))?;
     let behind = repository
-        .rev_list_count(ours, theirs)
+        .rev_list_count(mine, other)
         .map_err(|error| RepairError::Failed(error.to_string()))?;
     let (unioned_paths, integrated_paths, conflict_paths) = match merge_base {
-        Some(base) => classify_paths(repository, base, ours, theirs)?,
+        Some(base) => classify_paths(repository, base, mine, other)?,
         None => (Vec::new(), Vec::new(), Vec::new()),
     };
     Ok(RepairDetail {
         reason: "default-stream-divergence".to_owned(),
-        current: Some(ours.to_string()),
-        incoming: Some(theirs.to_string()),
+        mine: Some(mine.to_string()),
+        other: Some(other.to_string()),
         merge_base: merge_base.map(|value| value.to_string()),
         ahead,
         behind,
@@ -568,26 +568,26 @@ type PathClassification = (Vec<String>, Vec<String>, Vec<String>);
 fn classify_paths(
     repository: &GitRepository,
     base: Oid,
-    ours: Oid,
-    theirs: Oid,
+    mine: Oid,
+    other: Oid,
 ) -> Result<PathClassification, RepairError> {
     let base_map = tree_map(
         repository
             .list_tree(base)
             .map_err(|error| RepairError::Failed(error.to_string()))?,
     );
-    let ours_map = tree_map(
+    let mine_map = tree_map(
         repository
-            .list_tree(ours)
+            .list_tree(mine)
             .map_err(|error| RepairError::Failed(error.to_string()))?,
     );
-    let theirs_map = tree_map(
+    let other_map = tree_map(
         repository
-            .list_tree(theirs)
+            .list_tree(other)
             .map_err(|error| RepairError::Failed(error.to_string()))?,
     );
     let conflicts = repository
-        .merge_commits(base, ours, theirs)
+        .merge_commits(base, mine, other)
         .map_err(|error| RepairError::Failed(error.to_string()))?
         .conflicts
         .into_iter()
@@ -595,23 +595,23 @@ fn classify_paths(
         .collect::<BTreeSet<_>>();
     let mut all_paths = BTreeSet::new();
     all_paths.extend(base_map.keys().cloned());
-    all_paths.extend(ours_map.keys().cloned());
-    all_paths.extend(theirs_map.keys().cloned());
+    all_paths.extend(mine_map.keys().cloned());
+    all_paths.extend(other_map.keys().cloned());
 
     let mut unioned = Vec::new();
     let mut integrated = Vec::new();
     let mut conflict_paths = Vec::new();
     for path in all_paths {
         let base_oid = base_map.get(&path).copied();
-        let ours_oid = ours_map.get(&path).copied();
-        let theirs_oid = theirs_map.get(&path).copied();
-        let changed_ours = ours_oid != base_oid;
-        let changed_theirs = theirs_oid != base_oid;
-        if !changed_ours {
-            if changed_theirs {
+        let mine_oid = mine_map.get(&path).copied();
+        let other_oid = other_map.get(&path).copied();
+        let changed_mine = mine_oid != base_oid;
+        let changed_other = other_oid != base_oid;
+        if !changed_mine {
+            if changed_other {
                 integrated.push(path);
             }
-        } else if changed_theirs && ours_oid != theirs_oid {
+        } else if changed_other && mine_oid != other_oid {
             if conflicts.contains(&path) {
                 conflict_paths.push(path);
             } else {
@@ -657,7 +657,7 @@ fn publish_plan(publish: bool, action: RepairAction, branch: &str, upstream: &st
         }
         RepairAction::FastForward => {
             if publish {
-                format!("Would fast-forward {branch} to {upstream}; publish is a no-op because the remote already has the incoming tip.")
+                format!("Would fast-forward {branch} to {upstream}; publish is a no-op because the remote already has the other tip.")
             } else {
                 format!("Would fast-forward {branch} to {upstream} locally.")
             }
@@ -687,7 +687,7 @@ struct RefusedRecordInput<'a> {
     upstream: &'a str,
     reason: &'a str,
     current: &'a str,
-    incoming: Option<Oid>,
+    other: Option<Oid>,
     ahead: usize,
     behind: usize,
     publish_plan: String,
@@ -704,7 +704,7 @@ fn refused_record(input: RefusedRecordInput<'_>) -> RepairRecord {
         upstream,
         reason,
         current,
-        incoming,
+        other,
         ahead,
         behind,
         publish_plan,
@@ -724,8 +724,8 @@ fn refused_record(input: RefusedRecordInput<'_>) -> RepairRecord {
         pushed: false,
         detail: &RepairDetail {
             reason: reason.to_owned(),
-            current: Some(current.to_owned()),
-            incoming: incoming.map(|value| value.to_string()),
+            mine: Some(current.to_owned()),
+            other: other.map(|value| value.to_string()),
             merge_base: merge_base.map(|value| value.to_string()),
             ahead,
             behind,
@@ -826,8 +826,8 @@ fn record_with_details(input: RepairRecordInput<'_>) -> RepairRecord {
     add_field(&mut record, "published", published);
     add_field(&mut record, "pushed", pushed);
     add_field(&mut record, "reason", detail.reason.as_str());
-    add_field(&mut record, "current", detail.current.clone());
-    add_field(&mut record, "incoming", detail.incoming.clone());
+    add_field(&mut record, "mine", detail.mine.clone());
+    add_field(&mut record, "other", detail.other.clone());
     add_field(&mut record, "mergeBase", detail.merge_base.clone());
     add_field(&mut record, "ahead", detail.ahead);
     add_field(&mut record, "behind", detail.behind);
@@ -1066,7 +1066,7 @@ mod tests {
         assert_eq!(records[0]["status"], Value::String("preview".to_owned()));
         assert_eq!(records[0]["branch"], Value::String("main".to_owned()));
         assert_eq!(records[0]["remote"], Value::String("origin".to_owned()));
-        assert_eq!(records[0]["current"], Value::String(commit.to_string()));
+        assert_eq!(records[0]["mine"], Value::String(commit.to_string()));
         cleanup(&root)?;
         Ok(())
     }
@@ -1130,7 +1130,7 @@ mod tests {
             .ok_or_else(|| "remote path is not valid UTF-8".to_owned())?;
 
         // Build base -> local_a -> prev_remote_b on `main`, push `prev_remote_b` to origin/main,
-        // then move local `main` back to `local_a` so `ours` is an ancestor of `previous_remote_tip`.
+        // then move local `main` back to `local_a` so `mine` is an ancestor of `previous_remote_tip`.
         let repository = Repository::open(&root).map_err(|error| error.to_string())?;
         repository
             .remote("origin", remote_path)
@@ -1269,7 +1269,7 @@ mod tests {
             .ok_or_else(|| "repair data was not an array".to_owned())?;
         assert_eq!(records.len(), 1);
         assert_eq!(
-            records[0]["incoming"],
+            records[0]["other"],
             Value::String(rewritten_c.to_string()),
             "repair must see rewritten remote tip: {records:?}"
         );
@@ -1358,7 +1358,7 @@ mod tests {
             .map_err(|e| e.to_string())?;
 
         // Push a newer commit to origin without updating local `refs/remotes/origin/main`.
-        fs::write(root.join("remote_new.txt"), b"incoming\n").map_err(|e| e.to_string())?;
+        fs::write(root.join("remote_new.txt"), b"other\n").map_err(|e| e.to_string())?;
         index
             .add_path(Path::new("remote_new.txt"))
             .map_err(|e| e.to_string())?;
@@ -1371,7 +1371,7 @@ mod tests {
                 Some("refs/heads/push-tmp"),
                 &signature,
                 &signature,
-                "incoming",
+                "other",
                 &incoming_tree,
                 &[&base_commit],
             )
@@ -1427,7 +1427,7 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0]["status"], Value::String("preview".to_owned()));
         assert_eq!(
-            records[0]["incoming"],
+            records[0]["other"],
             Value::String(incoming_oid.to_string()),
             "repair -n must inspect remote tip without mutating live tracking ref"
         );

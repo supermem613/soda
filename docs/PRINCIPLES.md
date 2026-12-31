@@ -26,6 +26,8 @@ This document is the contributor-facing engineering charter that applies to
 
 3. **The worktree stays a valid git repo.** git sees consistent bytes at all times. soda adds one ignored `.sd/` directory and manages local hooks that direct raw commits and pushes to the corresponding `sd` commands. Run other git workflows against the repo normally.
 
+   **Publish only on request.** soda pushes only when the command that the user typed asks for a push: `sd push`, `sd sync`, `sd submit -p`, and `sd repair -p`. No command pushes as a side effect of finishing other work. In particular, finishing a conflict never pushes, because nobody has checked that result yet. The result says that it is not published and names the next command.
+
 ## Architecture
 
 4. **One engine, one funnel per concern.** Each mutation has a single writer and every surface routes through it. For example, conflict resolution funnels through one shared writer that clears carried conflicts and records the resolution cache across CLI, visual diff, and agent surfaces. No second writer for the same concern.

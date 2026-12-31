@@ -521,19 +521,19 @@ pub(super) fn run_inner(
             )
         };
         let merge_stage_buttons = [
-            create_stage_button(w!("Stage Ours"), STAGE_OURS_COMMAND)?,
-            create_stage_button(w!("Stage Theirs"), STAGE_THEIRS_COMMAND)?,
+            create_stage_button(w!("Stage Mine"), STAGE_MINE_COMMAND)?,
+            create_stage_button(w!("Stage Other"), STAGE_OTHER_COMMAND)?,
             create_stage_button(w!("Stage Base"), STAGE_BASE_COMMAND)?,
-            create_stage_button(w!("Both: Ours+Theirs"), STAGE_BOTH_OURS_FIRST_COMMAND)?,
-            create_stage_button(w!("Both: Theirs+Ours"), STAGE_BOTH_THEIRS_FIRST_COMMAND)?,
+            create_stage_button(w!("Both: Mine+Other"), STAGE_BOTH_MINE_FIRST_COMMAND)?,
+            create_stage_button(w!("Both: Other+Mine"), STAGE_BOTH_OTHER_FIRST_COMMAND)?,
             create_stage_button(w!("Edit Result"), EDIT_RESULT_COMMAND)?,
             create_stage_button(w!("Undo Draft"), UNDO_STAGED_COMMAND)?,
             create_stage_button(w!("Discard Draft"), DISCARD_STAGED_COMMAND)?,
         ];
         let merge_panes = [
-            create_merge_readonly_edit(MERGE_PANE_OURS_CONTROL)?,
+            create_merge_readonly_edit(MERGE_PANE_MINE_CONTROL)?,
             create_merge_readonly_edit(MERGE_PANE_BASE_CONTROL)?,
-            create_merge_readonly_edit(MERGE_PANE_THEIRS_CONTROL)?,
+            create_merge_readonly_edit(MERGE_PANE_OTHER_CONTROL)?,
         ];
         let merge_preview = create_merge_readonly_edit(MERGE_PREVIEW_CONTROL)?;
         let action_apply = CreateWindowExW(

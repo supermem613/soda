@@ -347,9 +347,18 @@ pub struct GitMergeSide {
 pub struct GitMergeConflict {
     pub path: String,
     pub base: GitMergeSide,
-    pub ours: GitMergeSide,
-    pub theirs: GitMergeSide,
+    pub mine: GitMergeSide,
+    pub other: GitMergeSide,
     pub marker_bytes: Vec<u8>,
+}
+
+impl GitMergeConflict {
+    /// A replay puts your commit on top of the other work, so Git gives your commit second.
+    pub(crate) fn swap_sides(&mut self) {
+        std::mem::swap(&mut self.mine, &mut self.other);
+        self.marker_bytes =
+            helpers::merge_marker_bytes(self.mine.bytes.as_deref(), self.other.bytes.as_deref());
+    }
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]

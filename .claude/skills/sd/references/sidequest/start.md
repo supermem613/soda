@@ -110,8 +110,8 @@ is bound or published and its PR target must be reconciled, stop and follow
 [Sidequest target-pull workflow](target-pull.md), preserving the existing review
 binding. For ordinary bound-source reconciliation, `sd sync` is allowed: it pulls and
 pushes only the bound source branch, not the PR integration target. If it
-conflicts, resolve it with `sd resolve`; `sd continue` finalizes and publishes
-the bound source branch, so do not run `sd sync` again.
+conflicts, resolve it with `sd resolve`; `sd continue` finalizes the
+merge without publishing it. Check the result, then run `sd push`.
 
 After publication, a published sidequest is not a local finish candidate. Use
 `sd sidequest close <name>` or `sd sidequest abandon <name>` for its remote

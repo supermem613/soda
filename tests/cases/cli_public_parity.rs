@@ -386,8 +386,8 @@ fn merge_ancestry_records_remote_parent_without_changing_the_tree() {
     require_ok(&preview, "preview ancestry merge");
     let preview_data = parse_json(&preview, "preview ancestry merge")["data"].clone();
     assert_eq!(preview_data["status"], "preview");
-    assert_eq!(preview_data["current"], current_id.to_string());
-    assert_eq!(preview_data["incoming"], incoming.to_string());
+    assert_eq!(preview_data["mine"], current_id.to_string());
+    assert_eq!(preview_data["other"], incoming.to_string());
     assert_eq!(preview_data["tree"], current_tree.to_string());
     assert_eq!(
         preview_data["parents"],
@@ -416,8 +416,8 @@ fn merge_ancestry_records_remote_parent_without_changing_the_tree() {
     require_ok(&result, "execute ancestry merge");
     let data = parse_json(&result, "execute ancestry merge")["data"].clone();
     assert_eq!(data["status"], "completed");
-    assert_eq!(data["current"], current_id.to_string());
-    assert_eq!(data["incoming"], incoming.to_string());
+    assert_eq!(data["mine"], current_id.to_string());
+    assert_eq!(data["other"], incoming.to_string());
     assert_eq!(data["tree"], current_tree.to_string());
 
     let repository = Repository::open(&repo.cwd).expect("reopen ancestry-merge repository");

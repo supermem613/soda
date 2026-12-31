@@ -719,19 +719,19 @@ fn p2_p3_p4_performance_capture_names_undo_diff_and_merge_steps() -> TestResult 
         }
         Ok(())
     };
-    fixture.sd_json(&["stream", "create", "theirs"])?;
-    fixture.sd_json(&["stream", "create", "ours"])?;
-    fixture.sd_json(&["stream", "switch", "theirs"])?;
-    fs::write(fixture.root.join("shared.txt"), "theirs\n")?;
-    fixture.sd_json(&["submit", "-d", "theirs"])?;
-    fixture.sd_json(&["stream", "switch", "ours"])?;
-    fs::write(fixture.root.join("shared.txt"), "ours\n")?;
+    fixture.sd_json(&["stream", "create", "other"])?;
+    fixture.sd_json(&["stream", "create", "mine"])?;
+    fixture.sd_json(&["stream", "switch", "other"])?;
+    fs::write(fixture.root.join("shared.txt"), "other\n")?;
+    fixture.sd_json(&["submit", "-d", "other"])?;
+    fixture.sd_json(&["stream", "switch", "mine"])?;
+    fs::write(fixture.root.join("shared.txt"), "mine\n")?;
     captured(&["diff"], &["diff:render-file"])?;
-    fixture.sd_json(&["submit", "-d", "ours"])?;
+    fixture.sd_json(&["submit", "-d", "mine"])?;
 
-    captured(&["merge", "theirs"], &["merge:start"])?;
+    captured(&["merge", "other"], &["merge:start"])?;
     captured(&["merge", "abort"], &["merge:abort"])?;
-    fixture.sd_raw(&["merge", "theirs"]);
+    fixture.sd_raw(&["merge", "other"]);
     fs::write(fixture.root.join("shared.txt"), "both\n")?;
     captured(&["resolve", "shared.txt"], &["resolve:apply"])?;
     captured(&["continue"], &["merge:continue", "merge:advance-head"])?;
@@ -2682,7 +2682,7 @@ fn p4_sidequest_oracle_interrupted_conflict_presentation_is_recoverable() -> Tes
     let marker = paths.merge_transaction_path(wt);
     let mut tx: Value = serde_json::from_slice(&fs::read(&marker)?)?;
     assert_eq!(tx["replay"]["onto"], upstream);
-    assert_eq!(tx["currentCommit"], original);
+    assert_eq!(tx["mineCommit"], original);
     // Simulate process exit between checkpointing the step and writing its conflicts.
     tx["replay"]["phase"] = "presenting".into();
     fs::write(&marker, serde_json::to_vec(&tx)?)?;
@@ -2727,15 +2727,15 @@ impl P4OracleDriver {
     fn new() -> TestResult<Self> {
         let fixture = GoldenFixture::new(&[("conflict.txt", "base\n")])?;
         fixture.sd_json(&["init"])?;
-        fixture.sd_json(&["stream", "create", "ours"])?;
-        fixture.sd_json(&["stream", "create", "theirs"])?;
-        fixture.sd_json(&["stream", "switch", "ours"])?;
-        fixture.write("conflict.txt", "ours\n")?;
-        fixture.sd_json(&["submit", "-d", "ours stream"])?;
-        fixture.sd_json(&["stream", "switch", "theirs"])?;
-        fixture.write("conflict.txt", "theirs\n")?;
-        fixture.sd_json(&["submit", "-d", "theirs stream"])?;
-        fixture.sd_json(&["stream", "switch", "ours"])?;
+        fixture.sd_json(&["stream", "create", "mine"])?;
+        fixture.sd_json(&["stream", "create", "other"])?;
+        fixture.sd_json(&["stream", "switch", "mine"])?;
+        fixture.write("conflict.txt", "mine\n")?;
+        fixture.sd_json(&["submit", "-d", "mine stream"])?;
+        fixture.sd_json(&["stream", "switch", "other"])?;
+        fixture.write("conflict.txt", "other\n")?;
+        fixture.sd_json(&["submit", "-d", "other stream"])?;
+        fixture.sd_json(&["stream", "switch", "mine"])?;
         Ok(Self {
             initial_head: fixture.head_id()?,
             fixture,
@@ -2752,8 +2752,8 @@ fn p4_source_guard_refuses_to_finalize_a_resolved_merge() -> TestResult {
     let remote = Repository::init_bare(&destination)?;
     Repository::open(&fixture.root)?
         .remote("origin", destination.to_str().ok_or("remote path")?)?;
-    fixture.sd_json(&["stream", "bind", "origin/ours"])?;
-    fixture.sd_raw(&["merge", "theirs", "-f"]);
+    fixture.sd_json(&["stream", "bind", "origin/mine"])?;
+    fixture.sd_raw(&["merge", "other", "-f"]);
     fixture.write(P4_CONFLICT, "resolved\n")?;
     fixture.sd_json(&["resolve", P4_CONFLICT])?;
     let (code, out, _) = fixture.sd_raw(&["submit", "-p", "-s", &driver.initial_head]);
@@ -2781,12 +2781,12 @@ impl OracleDriver for P4OracleDriver {
         let before_sd = self.fixture.snapshot_sd().expect("P4 .sd snapshot");
         let (code, stdout, stderr) = match action {
             P4Action::Merge | P4Action::MergeAgain => {
-                self.fixture.sd_raw(&["merge", "theirs", "-f"])
+                self.fixture.sd_raw(&["merge", "other", "-f"])
             }
             P4Action::Conflicts => self.fixture.sd_raw(&["conflicts"]),
             P4Action::Resolve | P4Action::ResolveAgain => {
                 let content = if *action == P4Action::Resolve {
-                    "resolved ours\n"
+                    "resolved mine\n"
                 } else {
                     "resolved final\n"
                 };
@@ -2820,7 +2820,7 @@ impl OracleDriver for P4OracleDriver {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(error) => panic!("P4 reading conflict state: {error}"),
         };
-        let stream_tip = self.fixture.streams_json().expect("P4 streams JSON")["streams"]["ours"]
+        let stream_tip = self.fixture.streams_json().expect("P4 streams JSON")["streams"]["mine"]
             ["tip"]
             .as_str()
             .map(str::to_owned);
@@ -2901,7 +2901,7 @@ impl OracleDriver for P4OracleDriver {
                 let expected = if model.retried {
                     "resolved final\n"
                 } else {
-                    "resolved ours\n"
+                    "resolved mine\n"
                 };
                 work_modified
                     && observed.conflict_content == expected
@@ -2918,12 +2918,12 @@ impl OracleDriver for P4OracleDriver {
                     )
                 });
                 if action == P4Action::Abort {
-                    removed_tx && work_modified && observed.conflict_content == "ours\n"
+                    removed_tx && work_modified && observed.conflict_content == "mine\n"
                 } else {
                     let expected = if model.retried {
                         "resolved final\n"
                     } else {
-                        "resolved ours\n"
+                        "resolved mine\n"
                     };
                     removed_tx
                         && observed.conflict_content == expected
@@ -4017,6 +4017,51 @@ fn p2_undo_of_a_submit_refuses_published_commits() -> TestResult {
     repository.find_reference(remote)?.delete()?;
     fixture.sd_json(&["undo", &one])?;
     assert_ne!(fixture.head_id()?.to_string(), published);
+    Ok(())
+}
+
+/// A finished stream merge stays local until a command asks for a push. Before, `submit -p` ended
+/// the merge and ignored `-p` without a message.
+#[test]
+fn p4_a_finished_stream_merge_is_published_only_by_a_push_request() -> TestResult {
+    for (finish, publishes) in [
+        (&["continue"][..], false),
+        (&["merge", "continue"][..], false),
+        (&["submit", "-d", "done"][..], false),
+        (&["submit", "-p", "-d", "done"][..], true),
+    ] {
+        let fixture = GoldenFixture::new(&[("a.txt", "0\n")])?;
+        let origin = fixture.root.with_extension("origin.git");
+        let remote = Repository::init_bare(&origin)?;
+        Repository::open(&fixture.root)?.remote("origin", origin.to_str().ok_or("origin path")?)?;
+        fixture.sd_json(&["init"])?;
+        fixture.sd_json(&["push"])?;
+        fixture.sd_json(&["stream", "create", "feature"])?;
+        fixture.sd_json(&["stream", "create", "topic"])?;
+        fixture.sd_json(&["stream", "switch", "topic"])?;
+        fixture.write("a.txt", "topic\n")?;
+        fixture.sd_json(&["submit", "-d", "topic"])?;
+        fixture.sd_json(&["stream", "switch", "feature"])?;
+        fixture.write("a.txt", "feature\n")?;
+        fixture.sd_json(&["submit", "-d", "feature"])?;
+        fixture.sd_json(&["push", "feature"])?;
+        let published = fixture.head_id()?;
+        let (_, stopped, _) = fixture.sd_raw(&["merge", "topic"]);
+        assert!(stopped.contains("conflict"), "{stopped}");
+        fixture.write("a.txt", "both\n")?;
+        fixture.sd_json(&["resolve", "a.txt"])?;
+
+        let done = fixture.sd_json(finish)?;
+        let head = fixture.head_id()?;
+        let repository = Repository::open(&fixture.root)?;
+        let commit = repository.head()?.peel_to_commit()?;
+        assert_eq!(commit.parent_count(), 2, "{done}");
+        let expected = if publishes { head } else { published };
+        let tip = remote.refname_to_id("refs/heads/feature")?;
+        assert_eq!(tip.to_string(), expected, "{done}");
+        drop(remote);
+        fs::remove_dir_all(&origin)?;
+    }
     Ok(())
 }
 

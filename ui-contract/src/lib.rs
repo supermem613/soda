@@ -160,11 +160,11 @@ pub struct NativeAgentRequest {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativeStagedPick {
-    Ours,
-    Theirs,
+    Mine,
+    Other,
     Base,
-    BothOursFirst,
-    BothTheirsFirst,
+    BothMineFirst,
+    BothOtherFirst,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -176,8 +176,8 @@ pub enum NativeConflictSegment {
         id: String,
         ordinal: u64,
         base: Option<String>,
-        ours: Option<String>,
-        theirs: Option<String>,
+        mine: Option<String>,
+        other: Option<String>,
         decided: Option<String>,
     },
 }
@@ -194,8 +194,8 @@ pub struct NativeStagedConflictGuard {
 pub struct NativeStagedConflict {
     pub guard: NativeStagedConflictGuard,
     pub segments: Vec<NativeConflictSegment>,
-    pub whole_file_ours: Option<Vec<u8>>,
-    pub whole_file_theirs: Option<Vec<u8>>,
+    pub whole_file_mine: Option<Vec<u8>>,
+    pub whole_file_other: Option<Vec<u8>>,
     pub whole_file_base: Option<Vec<u8>>,
     pub editable_utf8: bool,
     pub has_utf8_bom: bool,

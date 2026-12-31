@@ -79,11 +79,11 @@ fn conflict_source_fingerprint(conflict: &CarriedConflict) -> String {
     let mut digest = Sha256::new();
     for field in [
         conflict.base.as_deref(),
-        conflict.ours.as_deref(),
-        conflict.theirs.as_deref(),
+        conflict.mine.as_deref(),
+        conflict.other.as_deref(),
         conflict.base_mode.as_deref(),
-        conflict.ours_mode.as_deref(),
-        conflict.theirs_mode.as_deref(),
+        conflict.mine_mode.as_deref(),
+        conflict.other_mode.as_deref(),
     ] {
         match field {
             Some(value) => {
@@ -129,9 +129,9 @@ pub fn capture_staged_conflict_guard(
     worktree_bytes: Option<&[u8]>,
 ) -> Result<StagedConflictGuard, ResolveError> {
     let base = decode_carried_side(conflict.base.as_deref())?;
-    let ours = decode_carried_side(conflict.ours.as_deref())?;
-    let theirs = decode_carried_side(conflict.theirs.as_deref())?;
-    let parsed = chunks_of(base.as_deref(), ours.as_deref(), theirs.as_deref())
+    let mine = decode_carried_side(conflict.mine.as_deref())?;
+    let other = decode_carried_side(conflict.other.as_deref())?;
+    let parsed = chunks_of(base.as_deref(), mine.as_deref(), other.as_deref())
         .map_err(ResolveError::Failed)?;
     let expected_unresolved_chunks = parsed
         .chunks
@@ -202,13 +202,13 @@ pub fn inspect_staged_conflict(
     let snapshot = capture_worktree_snapshot(&repository, repo_root, relative)?;
     let guard = capture_staged_conflict_guard(record, snapshot.bytes.as_deref())?;
     let base = decode_carried_side(record.base.as_deref())?;
-    let ours = decode_carried_side(record.ours.as_deref())?;
-    let theirs = decode_carried_side(record.theirs.as_deref())?;
+    let mine = decode_carried_side(record.mine.as_deref())?;
+    let other = decode_carried_side(record.other.as_deref())?;
 
     let has_symlink_mode = snapshot.mode == Some(0o120000)
         || [
-            record.ours_mode.as_deref(),
-            record.theirs_mode.as_deref(),
+            record.mine_mode.as_deref(),
+            record.other_mode.as_deref(),
             record.base_mode.as_deref(),
         ]
         .into_iter()
@@ -219,8 +219,8 @@ pub fn inspect_staged_conflict(
         Some("Symlink conflict cannot be edited as text.".to_owned())
     } else if [
         base.as_deref(),
-        ours.as_deref(),
-        theirs.as_deref(),
+        mine.as_deref(),
+        other.as_deref(),
         snapshot.bytes.as_deref(),
     ]
     .into_iter()
@@ -233,9 +233,9 @@ pub fn inspect_staged_conflict(
     };
     let editable_utf8 = non_utf8_reason.is_none();
     let has_utf8_bom = [
-        ours.as_deref(),
+        mine.as_deref(),
         base.as_deref(),
-        theirs.as_deref(),
+        other.as_deref(),
         snapshot.bytes.as_deref(),
     ]
     .into_iter()
@@ -246,9 +246,9 @@ pub fn inspect_staged_conflict(
     let line_ending = if editable_utf8 {
         detect_line_endings_across(
             [
-                ours.as_deref(),
+                mine.as_deref(),
                 base.as_deref(),
-                theirs.as_deref(),
+                other.as_deref(),
                 snapshot.bytes.as_deref(),
             ]
             .into_iter()
@@ -261,7 +261,7 @@ pub fn inspect_staged_conflict(
 
     let mut segments = Vec::new();
     if editable_utf8 {
-        let parsed = chunks_of(base.as_deref(), ours.as_deref(), theirs.as_deref())
+        let parsed = chunks_of(base.as_deref(), mine.as_deref(), other.as_deref())
             .map_err(ResolveError::Failed)?;
         let mut unresolved_ordinal = 0u64;
         for chunk in parsed.chunks {
@@ -277,23 +277,23 @@ pub fn inspect_staged_conflict(
                 ConflictChunk::Conflict {
                     id,
                     base: chunk_base,
-                    ours: chunk_ours,
-                    theirs: chunk_theirs,
+                    mine: chunk_mine,
+                    other: chunk_other,
                 } => {
                     let base_text =
                         chunk_base.map(String::from_utf8).transpose().map_err(|_| {
                             ResolveError::Failed("unexpected non-UTF-8 base chunk".to_owned())
                         })?;
-                    let ours_text =
-                        chunk_ours.map(String::from_utf8).transpose().map_err(|_| {
-                            ResolveError::Failed("unexpected non-UTF-8 ours chunk".to_owned())
+                    let mine_text =
+                        chunk_mine.map(String::from_utf8).transpose().map_err(|_| {
+                            ResolveError::Failed("unexpected non-UTF-8 mine chunk".to_owned())
                         })?;
-                    let theirs_text =
-                        chunk_theirs
+                    let other_text =
+                        chunk_other
                             .map(String::from_utf8)
                             .transpose()
                             .map_err(|_| {
-                                ResolveError::Failed("unexpected non-UTF-8 theirs chunk".to_owned())
+                                ResolveError::Failed("unexpected non-UTF-8 other chunk".to_owned())
                             })?;
                     let decided = record
                         .decisions
@@ -301,8 +301,8 @@ pub fn inspect_staged_conflict(
                         .and_then(|decisions| decisions.get(&id))
                         .map(|decision| match decision.r#ref.as_str() {
                             "base" => base_text.clone().unwrap_or_default(),
-                            "ours" => ours_text.clone().unwrap_or_default(),
-                            "theirs" => theirs_text.clone().unwrap_or_default(),
+                            "mine" => mine_text.clone().unwrap_or_default(),
+                            "other" => other_text.clone().unwrap_or_default(),
                             _ => String::new(),
                         });
                     let ordinal = if decided.is_none() {
@@ -316,8 +316,8 @@ pub fn inspect_staged_conflict(
                         id,
                         ordinal,
                         base: base_text,
-                        ours: ours_text,
-                        theirs: theirs_text,
+                        mine: mine_text,
+                        other: other_text,
                         decided,
                     });
                 }
@@ -333,8 +333,8 @@ pub fn inspect_staged_conflict(
             expected_unresolved_chunks: guard.expected_unresolved_chunks,
         },
         segments,
-        whole_file_ours: ours,
-        whole_file_theirs: theirs,
+        whole_file_mine: mine,
+        whole_file_other: other,
         whole_file_base: base,
         editable_utf8,
         has_utf8_bom,
@@ -505,9 +505,9 @@ where
     let mode = if input.resolved_bytes.is_some() {
         let fallback_mode = conflicts::mode_to_git(
             record
-                .ours_mode
+                .mine_mode
                 .as_deref()
-                .or(record.theirs_mode.as_deref())
+                .or(record.other_mode.as_deref())
                 .or(record.base_mode.as_deref()),
         )
         .map_err(ResolveError::Failed)?;
@@ -732,9 +732,9 @@ fn resolve_carried_chunk_locked(
     };
     let conflict = &store.conflicts[index];
     let base = decode_carried_side(conflict.base.as_deref())?;
-    let ours = decode_carried_side(conflict.ours.as_deref())?;
-    let theirs = decode_carried_side(conflict.theirs.as_deref())?;
-    let chunks = chunks_of(base.as_deref(), ours.as_deref(), theirs.as_deref())
+    let mine = decode_carried_side(conflict.mine.as_deref())?;
+    let other = decode_carried_side(conflict.other.as_deref())?;
+    let chunks = chunks_of(base.as_deref(), mine.as_deref(), other.as_deref())
         .map_err(ResolveError::Failed)?;
     if !chunks
         .chunks
@@ -747,27 +747,15 @@ fn resolve_carried_chunk_locked(
     }
     let positional = match reference {
         "base" => "base",
-        "current" => {
-            if conflict.current_ref.is_some() {
-                "ours"
-            } else {
-                ""
-            }
-        }
-        "incoming" => {
-            if conflict.other_ref.is_some() {
-                "theirs"
-            } else {
-                ""
-            }
-        }
+        "mine" => "mine",
+        "other" => "other",
         value
             if conflict
-                .current_ref
+                .mine_ref
                 .as_ref()
                 .is_some_and(|side| side.r#ref == value) =>
         {
-            "ours"
+            "mine"
         }
         value
             if conflict
@@ -775,7 +763,7 @@ fn resolve_carried_chunk_locked(
                 .as_ref()
                 .is_some_and(|side| side.r#ref == value) =>
         {
-            "theirs"
+            "other"
         }
         _ => "",
     };
@@ -792,21 +780,12 @@ fn resolve_carried_chunk_locked(
             r#ref: positional.to_owned(),
         },
     );
-    let projection = chunks
-        .project(
-            &decisions,
-            conflict
-                .current_ref
-                .as_ref()
-                .map(|side| side.r#ref.as_str()),
-            conflict.other_ref.as_ref().map(|side| side.r#ref.as_str()),
-        )
-        .map_err(ResolveError::Invalid)?;
+    let projection = chunks.project(&decisions).map_err(ResolveError::Invalid)?;
     let mode = conflicts::mode_to_git(
         conflict
-            .ours_mode
+            .mine_mode
             .as_deref()
-            .or(conflict.theirs_mode.as_deref()),
+            .or(conflict.other_mode.as_deref()),
     )
     .map_err(ResolveError::Failed)?;
     match projection {
@@ -828,8 +807,8 @@ fn resolve_carried_chunk_locked(
                 if let ConflictChunk::Conflict {
                     id,
                     base: Some(_),
-                    ours: Some(_),
-                    theirs: Some(_),
+                    mine: Some(_),
+                    other: Some(_),
                 } = chunk
                 {
                     let decision = decisions.get(id).ok_or_else(|| {
@@ -878,7 +857,7 @@ fn resolve_carried_chunk_locked(
             })?;
         }
     }
-    Ok(json!([{"status": "resolved", "path": relative, "chunk": chunk_id, "accepted": reference}]))
+    Ok(json!([{"status": "resolved", "path": relative, "chunk": chunk_id, "accepted": positional}]))
 }
 
 fn assert_no_carry_journal(paths: &WorkspacePaths, worktree: &str) -> Result<(), ResolveError> {
@@ -1202,7 +1181,7 @@ fn resolve_locked(
                 .map_err(|error| ResolveError::Failed(error.to_string()))?;
             ("worktree".to_owned(), Some(bytes), Some(mode))
         }
-        Choice::Current | Choice::Incoming | Choice::Base | Choice::Reference(_) => {
+        Choice::Mine | Choice::Other | Choice::Base | Choice::Reference(_) => {
             let stage = selected_stage(&request.choice, record.as_ref());
             if stage == 0 {
                 return Err(ResolveError::Invalid(format!(
@@ -1327,54 +1306,15 @@ fn resolve_carried_whole_locked(
         ));
     };
     assert_no_carry_journal(paths, worktree)?;
-    let selected = match &request.choice {
+    let selected = match named_side(&request.choice, Some(record)) {
         Choice::Worktree => None,
-        Choice::Current => record.current_ref.as_ref().map(|side| {
-            (
-                side.r#ref.as_str(),
-                record.ours.as_deref(),
-                record.ours_mode.as_deref(),
-            )
-        }),
-        Choice::Incoming => record.other_ref.as_ref().map(|side| {
-            (
-                side.r#ref.as_str(),
-                record.theirs.as_deref(),
-                record.theirs_mode.as_deref(),
-            )
-        }),
+        Choice::Mine => Some(("mine", record.mine.as_deref(), record.mine_mode.as_deref())),
+        Choice::Other => Some((
+            "other",
+            record.other.as_deref(),
+            record.other_mode.as_deref(),
+        )),
         Choice::Base => Some(("base", record.base.as_deref(), record.base_mode.as_deref())),
-        Choice::Reference(reference) if reference == "base" => {
-            Some(("base", record.base.as_deref(), record.base_mode.as_deref()))
-        }
-        Choice::Reference(reference)
-            if record
-                .current_ref
-                .as_ref()
-                .is_some_and(|side| side.r#ref == *reference) =>
-        {
-            record.current_ref.as_ref().map(|side| {
-                (
-                    side.r#ref.as_str(),
-                    record.ours.as_deref(),
-                    record.ours_mode.as_deref(),
-                )
-            })
-        }
-        Choice::Reference(reference)
-            if record
-                .other_ref
-                .as_ref()
-                .is_some_and(|side| side.r#ref == *reference) =>
-        {
-            record.other_ref.as_ref().map(|side| {
-                (
-                    side.r#ref.as_str(),
-                    record.theirs.as_deref(),
-                    record.theirs_mode.as_deref(),
-                )
-            })
-        }
         Choice::Reference(reference) => {
             return Err(ResolveError::Invalid(format!(
                 "{reference:?} is not a side of the conflict in {relative}"
@@ -1409,10 +1349,7 @@ fn resolve_carried_whole_locked(
                 relative,
                 Some(&markers),
                 conflicts::mode_to_git(
-                    record
-                        .ours_mode
-                        .as_deref()
-                        .or(record.theirs_mode.as_deref()),
+                    record.mine_mode.as_deref().or(record.other_mode.as_deref()),
                 )
                 .map_err(ResolveError::Failed)?,
             )
@@ -1422,10 +1359,7 @@ fn resolve_carried_whole_locked(
                 relative,
                 Some(&markers),
                 conflicts::mode_to_git(
-                    record
-                        .ours_mode
-                        .as_deref()
-                        .or(record.theirs_mode.as_deref()),
+                    record.mine_mode.as_deref().or(record.other_mode.as_deref()),
                 )
                 .map_err(ResolveError::Failed)?,
             )
@@ -1490,11 +1424,11 @@ struct ResolveRequest {
     choice: Choice,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Choice {
     Worktree,
-    Current,
-    Incoming,
+    Mine,
+    Other,
     Base,
     Reference(String),
     Chunk { id: String, reference: String },
@@ -1502,7 +1436,9 @@ enum Choice {
 
 fn parse_request(args: &[String]) -> Result<ResolveRequest, ResolveError> {
     let usage = || {
-        ResolveError::Invalid("usage: resolve <file> [-u|-i|-r <rev>|-r base] [-l <id>]".to_owned())
+        ResolveError::Invalid(
+            "usage: resolve <file> [-r mine|other|base|<ref>] [-l <id>]".to_owned(),
+        )
     };
     let (file, options) = args.split_first().ok_or_else(usage)?;
     let mut side = None;
@@ -1510,8 +1446,6 @@ fn parse_request(args: &[String]) -> Result<ResolveRequest, ResolveError> {
     let mut options = options.iter();
     while let Some(option) = options.next() {
         let (slot, value) = match option.as_str() {
-            "-u" => (&mut side, "current"),
-            "-i" => (&mut side, "incoming"),
             "-r" => (&mut side, options.next().ok_or_else(usage)?.as_str()),
             "-l" => (&mut chunk, options.next().ok_or_else(usage)?.as_str()),
             _ => return Err(usage()),
@@ -1525,8 +1459,8 @@ fn parse_request(args: &[String]) -> Result<ResolveRequest, ResolveError> {
         (Some(_), None) => return Err(usage()),
         (None, None) => Choice::Worktree,
         (None, Some(side)) => match side.as_str() {
-            "current" if args.iter().any(|arg| arg == "-u") => Choice::Current,
-            "incoming" if args.iter().any(|arg| arg == "-i") => Choice::Incoming,
+            "mine" => Choice::Mine,
+            "other" => Choice::Other,
             "base" => Choice::Base,
             _ => Choice::Reference(side),
         },
@@ -1537,49 +1471,39 @@ fn parse_request(args: &[String]) -> Result<ResolveRequest, ResolveError> {
     })
 }
 
+/// Turns a revision that names a side into that side.
+fn named_side(choice: &Choice, record: Option<&CarriedConflict>) -> Choice {
+    let Choice::Reference(reference) = choice else {
+        return choice.clone();
+    };
+    let names =
+        |side: Option<&conflicts::SideRef>| side.is_some_and(|side| side.r#ref == *reference);
+    if names(record.and_then(|value| value.mine_ref.as_ref())) {
+        Choice::Mine
+    } else if names(record.and_then(|value| value.other_ref.as_ref())) {
+        Choice::Other
+    } else {
+        choice.clone()
+    }
+}
+
 fn choice_name(choice: &Choice, record: Option<&CarriedConflict>) -> String {
-    match choice {
-        Choice::Current => "current".to_owned(),
-        Choice::Incoming => "incoming".to_owned(),
+    match named_side(choice, record) {
+        Choice::Mine => "mine".to_owned(),
+        Choice::Other => "other".to_owned(),
         Choice::Base => "base".to_owned(),
-        Choice::Reference(reference) => record
-            .and_then(|value| value.current_ref.as_ref())
-            .filter(|side| side.r#ref == reference.as_str())
-            .map(|side| side.r#ref.clone())
-            .or_else(|| {
-                record
-                    .and_then(|value| value.other_ref.as_ref())
-                    .filter(|side| side.r#ref == reference.as_str())
-                    .map(|side| side.r#ref.clone())
-            })
-            .unwrap_or_else(|| reference.clone()),
+        Choice::Reference(reference) => reference,
         Choice::Worktree => "worktree".to_owned(),
         Choice::Chunk { .. } => "chunk".to_owned(),
     }
 }
 
 fn selected_stage(choice: &Choice, record: Option<&CarriedConflict>) -> i32 {
-    match choice {
-        Choice::Current => 2,
-        Choice::Incoming => 3,
+    match named_side(choice, record) {
         Choice::Base => 1,
-        Choice::Reference(reference) => {
-            if record
-                .and_then(|value| value.current_ref.as_ref())
-                .is_some_and(|side| side.r#ref == reference.as_str())
-            {
-                2
-            } else if record
-                .and_then(|value| value.other_ref.as_ref())
-                .is_some_and(|side| side.r#ref == reference.as_str())
-            {
-                3
-            } else {
-                0
-            }
-        }
-        Choice::Worktree => 0,
-        Choice::Chunk { .. } => 0,
+        Choice::Mine => 2,
+        Choice::Other => 3,
+        Choice::Reference(_) | Choice::Worktree | Choice::Chunk { .. } => 0,
     }
 }
 

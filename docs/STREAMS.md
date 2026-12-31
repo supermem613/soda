@@ -136,7 +136,7 @@ refresh-first:
 sd pull                                     # argumentless bound-branch pull
 sd pull main                                # exact recorded PR target from the bound remote
 sd conflicts -l                       # if branch divergence is reported
-sd resolve <path> -u                 # or -i / -r base
+sd resolve <path> -r mine            # or -r other / -r base
 sd continue                                 # only after resolving reported conflicts
 sd push                                     # argumentless push to the preserved review binding
 ```
@@ -548,7 +548,7 @@ uncommitted work.
 
 ### First publish
 
-`ours` is the stream tip (`refs/sd/streams/<name>` = the detached HEAD).
+Push sends the stream tip (`refs/sd/streams/<name>` = the detached HEAD).
 **Push never reconciles** — it only creates a branch or fast-forwards. Adopting
 or integrating an existing branch's history is `sd pull`'s job, never a silent
 side effect of push.
@@ -628,9 +628,9 @@ same reasons:
   continue, sync changes nothing and publishes nothing.
 - **Merge.** A clean merge is committed and published in one step. A merge with
   conflicts stays open and publishes nothing. Resolve the conflicts and run
-  `sd continue`, which completes the merge and publishes it. Its result has
-  `published: true` and the push result in `push`. `sd submit` also completes the
-  merge, but does not publish it.
+  `sd continue`, which completes the merge but does not publish it. Its result has
+  `published: false` and the next command in `next`. Check the result, then run
+  `sd push`. `sd submit -p` completes the merge and publishes it in one step.
 
 If another writer publishes first, the remote keeps the other commit and sync
 reports that the pull is complete but the push failed. Run `sd sync` again.
@@ -771,7 +771,7 @@ cd "$(sd sidequest path pr-review | jq -r .data[0].path)"
 sd sync                                     # bound-source pull + bound-review push
 sd pull main                                # separate explicit recorded-target pull
 sd conflicts -l
-sd resolve <path> -u
+sd resolve <path> -r mine
 sd continue
 sd push                                     # argumentless push to the bound review branch
 sd sidequest status pr-review
@@ -786,7 +786,7 @@ Key rules:
 - An explicit `sd pull <target>` is separate and is allowed only for the exact recorded PR target from the bound remote; other pull branches or remotes are rejected before fetch. The target pull preserves the review binding.
 - `sd push <branch> -t <target>` publishes with explicit target metadata. Supplying `-t` records explicit target provenance; omitting it uses the repository default target and records repo-default provenance. Argumentless `sd push` publishes the stored binding.
 - A successful push transitions an active sidequest to `published`; `sd sidequest finish` refuses a published sidequest. The terminal choices are `sd sidequest close <name>` after review or `sd sidequest abandon <name>` to discard it.
-- `target-contained` is an allowed fast-forward outcome of an explicit recorded-target pull; its following argumentless `sd push` may empty the review. If a bound `sd sync` conflicts, resolve it and run `sd continue`; that finalizes and publishes the bound review branch, so do not run `sd sync` again.
+- `target-contained` is an allowed fast-forward outcome of an explicit recorded-target pull; its following argumentless `sd push` may empty the review. If a bound `sd sync` conflicts, resolve it and run `sd continue`; that finalizes the merge but does not publish it. Check the result, then run `sd push`.
 - `sd sidequest status` reports the local review tip, remote review tip, drift, and the bound PR anchors.
 - `sd sidequest close` retires the published sidequest after the review is complete.
 

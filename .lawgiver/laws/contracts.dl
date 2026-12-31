@@ -277,3 +277,74 @@ violation(File, Line, Col, Text) :-
     reads_switches(File),
     production_literal(File, Line, Col, Text),
     matches(Text, "^(--[A-Za-z_]|-[A-Za-z][A-Za-z0-9])[A-Za-z0-9_=-]*$").
+
+@law soda/conflict-side-names
+@severity error
+@locked true
+@message "The sides of a conflict are mine (the user's work), other (what it is combined with), and base. Fix: use these names in output, markers, labels, and help."
+side_text_file(File) :-
+    file(File, "rust"),
+    matches(File, "^(src|ui-contract/src|windows/src)/"),
+    not contains(File, "/tests/"),
+    not ends_with(File, "/tests.rs"),
+    not ends_with(File, "_tests.rs").
+in_side_test_module(File, Line) :-
+    string_lit(File, Line, _, _),
+    rust_mod(File, ModLine, _, _, true, true),
+    ModLine < Line.
+violation(File, Line, Col, Text) :-
+    side_text_file(File),
+    string_lit(File, Line, Col, Text),
+    not in_side_test_module(File, Line),
+    matches(Text, "(^|[^A-Za-z0-9_:{-])([Oo]urs|[Tt]heirs|[Ii]ncoming)($|[^A-Za-z0-9_=-])").
+// A marker line names mine or other. The line starts of Git markers without a name are allowed.
+violation(File, Line, Col, Text) :-
+    side_text_file(File),
+    string_lit(File, Line, Col, Text),
+    not in_side_test_module(File, Line),
+    matches(Text, "(<<<<<<< |>>>>>>> )[A-Za-z]"),
+    not matches(Text, "^[^<>]*(<<<<<<< mine|>>>>>>> other)[^<>]*$").
+violation(File, Line, 1, Text) :-
+    data_scalar(File, Line, _, Text, "string"),
+    matches(File, "^src/[a-z_]+\\.json$"),
+    matches(Text, "(^|[^A-Za-z0-9_-])([Oo]urs|[Tt]heirs|[Ii]ncoming)($|[^A-Za-z0-9_-])").
+
+@law soda/push-only-on-request
+@severity error
+@lang rust
+@locked true
+@message "Only a command that asks for a push may publish: sd push, sd sync, sd submit -p, and sd repair -p. Finishing a merge never pushes. Fix: report published false and the next command, and let the user push."
+non_test_src(File) :-
+    file(File, "rust"),
+    starts_with(File, "src/"),
+    not contains(File, "/tests/"),
+    not ends_with(File, "/tests.rs"),
+    not ends_with(File, "_tests.rs").
+// Each entry names one push function and the only files that may call it.
+push_caller("push_remote", "^src/git/git_engine/").
+push_caller("push_remote_authenticated", "^src/git/git_engine/").
+push_caller("push_remote_with_lease", "^src/git/git_engine/").
+push_caller("push_remote_at", "^src/(git/git_engine/|workflows/remote_sync/transport\\.rs$)").
+push_caller("push_remote_pinned", "^src/(git/git_engine/|maintenance/repair\\.rs$)").
+push_caller("push_core", "^src/workflows/remote_sync/mod\\.rs$").
+push_caller("run_push", "^src/workflows/remote_sync/(mod|transport)\\.rs$").
+push_caller("run_push_with_context", "^src/cli/submit\\.rs$").
+violation(File, Line, Col, Callee) :-
+    non_test_src(File),
+    call(File, Line, Col, Callee, false),
+    push_caller(Name, Owner),
+    matches(Callee, "(^|::)(push_remote(_authenticated|_with_lease|_at|_pinned)?|push_core|run_push(_with_context)?)$"),
+    ends_with(Callee, Name),
+    not matches(File, Owner).
+violation(File, Line, Col, Method) :-
+    non_test_src(File),
+    method_call(File, Line, Col, Method, _, false),
+    push_caller(Method, Owner),
+    not matches(File, Owner).
+// The remote command runner takes its command from the user. A fixed "push" or "sync" is a push
+// that nobody typed.
+violation(File, Line, Col, Callee) :-
+    non_test_src(File),
+    rust_call_arg(File, Line, Col, Callee, 0, _, ArgText, false),
+    matches(Callee, "(^|::)remote_sync::run[a-z_]*$"),
+    matches(ArgText, "^\"?(push|sync)\"?(\\.|$)").

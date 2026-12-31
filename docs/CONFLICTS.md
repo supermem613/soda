@@ -12,14 +12,28 @@ the repo in an untrackable half-state.
 
 A conflict has three durable sides:
 
-| Role | Meaning |
+| Side | Meaning |
 | --- | --- |
+| `mine` | Your work: your commits, pending edits, shelf, or sidequest commits |
+| `other` | What your work is combined with |
 | `base` | The common ancestor of the two sides |
-| `current` | The side the active worktree was on when the transaction started |
-| `incoming` | The side being brought in |
 
-`sd conflicts -l` reports those same sides per conflict chunk. Only
-`base`, `current`, and `incoming` are accepted by `sd resolve` role flags.
+These names do not depend on the direction in which Git combines the sides. A
+rebase replays your commit on top of the other work, but your commit is still
+`mine`. Conflict markers, `sd conflicts`, `sd resolve -r`, and the viewers all use
+these names, and `mine` always comes first.
+
+| Operation | `mine` | `other` |
+| --- | --- | --- |
+| `sd pull` and `sd sync` | Your commits | Commits from the remote |
+| `sd pull` with pending edits | Your pending edits | The pulled commit |
+| `sd merge <stream>` | The stream you are on | The stream you name |
+| `sd sidequest refresh` (merge or rebase) | The sidequest | The origin |
+| `sd shelf restore` | The shelf | The commit in the worktree |
+
+The names do not say where a side is stored. `sd conflicts -l` names the source of
+each side in `advice`. Soda uses `local` and `remote` only for a branch on this
+device and its copy on a server.
 
 ## Unified conflict transaction contract
 
@@ -31,12 +45,11 @@ always resolve through `sd conflicts`, `sd resolve`, `sd continue`, and
 
 The transaction record must carry:
 
-- `origin`: a typed union of `"pull"`, `"sync-step"`, `"stream-merge"`,
-  `"branch-divergence"`, `"sidequest-refresh"`, `"sidequest-finish"`, and
-  `"carry"`.
+- `origin`: one of `"remote-pull"`, `"stream-merge"`, `"sidequest-refresh"`, and
+  `"sidequest-rebase"`.
 - `finalizer`: one typed finalizer selected when the transaction is created.
   The finalizer owns the exact `sd continue` behavior for the origin.
-- `sideRefs`: stable `base`, `current`, and `incoming` refs with names, kinds,
+- `sideRefs`: stable `base`, `mine`, and `other` refs with names, kinds,
   locations, and commits. Role names stay stable even when the operation type
   changes.
 - `targetRefs`: every ref the finalizer may advance, publish, bind, or refresh.
@@ -65,16 +78,34 @@ transaction.
 
 The command/state matrix is:
 
-| Operation | Origin | Current side | Incoming side | Finalizer | Continue result | Abort result | Blocked while active |
+| Operation | Origin | `mine` | `other` | Finalizer | Continue result | Abort result | Blocked while active |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `sd pull -M merge` on the default branch | `"pull"` | Local branch tip | Remote branch tip | `"pull"` | Finalizes the recorded pull merge and advances only declared targetRefs | Restores restoreData for refs, index, worktree, conflict records, and state | Second pull, sync, merge, sidequest finish, submit |
-| `sd sync -M merge` pull step on the default branch | `"sync-step"` | Local branch tip | Remote branch tip | `"sync-step"` | Finalizes the merge, then publishes it to the remote of the sync | Restores restoreData without publishing | Pull, second sync, merge, sidequest finish, submit |
+| `sd pull -M merge` on the default branch | `"remote-pull"` | Local branch tip | Remote branch tip | `"pull"` | Finalizes the recorded pull merge and advances only declared targetRefs | Restores restoreData for refs, index, worktree, conflict records, and state | Second pull, sync, merge, sidequest finish, submit |
+| `sd sync -M merge` pull step on the default branch | `"remote-pull"` | Local branch tip | Remote branch tip | `"sync-step"` | Finalizes the merge without publishing it, and reports `published: false` and `next` | Restores restoreData without publishing | Pull, second sync, merge, sidequest finish, submit |
 | `sd merge <stream>` | `"stream-merge"` | Current stream | Source stream | `"stream-merge"` | Finalizes the two-parent stream merge | Restores current stream worktree and clears transaction state | Pull, sync, second merge, sidequest finish, submit |
-| `sd pull` on a bound stream | `"branch-divergence"` | Current stream | Bound remote branch | `"branch-divergence"` | Finalizes the divergence merge and preserves stream binding ownership | Restores the stream worktree without changing the remote binding lease | Pull, sync, merge, sidequest finish, submit |
-| `sd sidequest refresh <name>` (rebase) | `"sidequest-rebase"` | Replay tip | Child commit being replayed | `"sidequest-refresh"` | Resumes replay; another commit can conflict | Restores the original child before the new tip is published | Pull, sync, merge, finish, submit |
+| `sd pull` on a bound stream | `"remote-pull"` | Current stream | Bound remote branch | `"branch-divergence"` | Finalizes the divergence merge and preserves stream binding ownership | Restores the stream worktree without changing the remote binding lease | Pull, sync, merge, sidequest finish, submit |
+| `sd sidequest refresh <name>` (rebase) | `"sidequest-rebase"` | Sidequest commit being replayed | Replay tip: the origin plus the commits already replayed | `"sidequest-refresh"` | Resumes replay; another commit can conflict | Restores the original child before the new tip is published | Pull, sync, merge, finish, submit |
 | `sd sidequest refresh <name>` (merge) | `"sidequest-refresh"` | Sidequest stream | Origin line | `"sidequest-refresh"` | Updates the sidequest base and leaves the sidequest active | Restores the sidequest worktree and leaves origin untouched | Pull, sync, merge, finish, submit |
-| `sd sidequest finish <name>` (merge) | `"sidequest-finish"` | Origin line | Sidequest stream | `"sidequest-finish"` | Finalizes the finish merge and prunes only the leased sidequest | Restores origin and reactivates only that sidequest | Pull, sync, merge, refresh, submit |
-| Pending-work carry during rebase or refresh | `"carry"` | Rebasing or refreshed worktree | Pending edits being carried | `"carry"` | Keeps carried conflicts in the same resolve loop until resolved, then resumes the originating finalizer | Restores restoreData and does not drop pending edits silently | Pull, sync, merge, sidequest finish, submit |
+| Pending edits that a pull keeps | `"stream-rebase"` | Pending edits | Pulled commit | None | Not needed. The pull is complete, and each resolved file stays a pending edit | Not available | Submit |
+| `sd shelf restore` | `"carry"` | Shelf | Commit in the worktree | `"carry"` | Keeps carried conflicts in the same resolve loop until resolved, then resumes the originating finalizer | Restores restoreData and does not drop pending edits silently | Pull, sync, merge, sidequest finish, submit |
+
+### Publication after a conflict
+
+Only a command that asks for a push publishes: `sd push`, `sd sync` without a
+conflict, `sd submit -p`, and `sd repair -p`. To finish a merge is never a push,
+because nobody has checked the resolved result yet. The command that started the
+merge does not change this.
+
+| Finish the merge with | Publishes |
+| --- | --- |
+| `sd continue` or `sd merge continue` | No |
+| `sd submit` | No |
+| Continue in the viewer | No |
+| `sd submit -p` | Yes |
+
+After a conflicted `sd sync`, the first three report that the result is not
+published and name the next command, which is normally `sd push`. The law
+`soda/push-only-on-request` keeps push calls out of all other code.
 
 ### PR-target branch-divergence transactions
 
@@ -86,7 +117,7 @@ The `branch-divergence` finalizer owns this pending pull transaction.
 sd pull                                     # argumentless bound-branch pull
 sd pull main                                # exact recorded PR target from the bound remote
 sd conflicts -l
-sd resolve <path> -u                 # or -i / -r base
+sd resolve <path> -r mine            # or -r other / -r base
 sd continue                                 # only after resolving reported conflicts
 sd push                                     # argumentless push to the preserved review binding
 ```
@@ -101,8 +132,8 @@ When the target pull is clean, `sd pull` finalizes the local two-parent merge
 itself and leaves no pending transaction or opened merge files. For a conflicted
 target pull, `sd continue` finalizes the recorded branch-divergence transaction
 before that following push. For a conflicted ordinary bound
-`sd sync`, resolve every conflict and run `sd continue`; it finalizes and
-publishes the bound review branch, so do not run `sd sync` again.
+`sd sync`, resolve every conflict and run `sd continue`; it finalizes the merge
+without publishing it. Check the result, then run `sd push`.
 
 Use the executable command `sd push <branch> -t <target>` when explicit
 target metadata is needed. Supplying `-t` records explicit target
@@ -133,7 +164,7 @@ conflict records.
 ```text
 <operation>
 sd conflicts -l
-sd resolve <file> [-l <id>] -u|-i|-r base
+sd resolve <file> [-l <id>] -r mine|other|base
 sd continue
 ```
 
@@ -146,8 +177,8 @@ manually and do not use `sd abort` to reverse the completed commit. Never remove
 another process's lock. After the owning Git writer releases `index.lock`
 naturally, run `sd continue` again. Recovery is only for remote-pull/local-branch
 state with no carried conflict records and no unresolved index stages, and only
-when `HEAD == target`, the two parents are exactly the ordered recorded current
-and incoming commits, and the existing commit tree equals the recorded partial
+when `HEAD == target`, the two parents are exactly the ordered recorded commits
+of `mine` and `other`, and the existing commit tree equals the recorded partial
 tree with the accepted resolution paths from the retained index. Unrelated staged
 entries are excluded from this proof and remain pending. Index evidence is required; do not stage, reset, or use
 `sd doctor fix` to force acceptance.
@@ -171,13 +202,12 @@ transaction.
 
 ## Operations that can create conflict transactions
 
-| Operation | What is current | What is incoming | Continue result |
+| Operation | `mine` | `other` | Continue result |
 | --- | --- | --- | --- |
 | `sd merge <stream>` | The current stream | The source stream | Finalizes a 2-parent stream merge |
 | `sd pull` on a bound stream | The current stream | The remote branch | Finalizes the recorded merge |
-| `sd sidequest refresh <name>` (rebase) | The replay tip | The next sidequest commit | Replays the remaining commits |
+| `sd sidequest refresh <name>` (rebase) | The next sidequest commit | The replay tip | Replays the remaining commits |
 | `sd sidequest refresh <name>` (merge) | The sidequest | The origin line | Updates the sidequest base and leaves it active |
-| `sd sidequest finish <name>` (merge) | The origin line | The sidequest | Finalizes finish and prunes the sidequest |
 
 The normal sidequest path is refresh-first, so user-facing content conflicts
 should be absorbed inside `sd sidequest refresh`, not during finish.
@@ -207,22 +237,23 @@ inventory.
 content-addressed `chunk` id. Use this when resolving part of a file without
 taking a whole side.
 
-The record includes the side refs. Those refs are identities, not positions.
-Prefer role flags in automation because they stay stable across operation types:
+The record includes `mineRef` and `otherRef`, which name the source of each side.
+Prefer `mine`, `other`, and `base` in automation because they mean the same in every
+operation:
 
 ```text
-sd resolve src/file.ts -u
-sd resolve src/file.ts -i
+sd resolve src/file.ts -r mine
+sd resolve src/file.ts -r other
 sd resolve src/file.ts -r base
 ```
 
 ## Resolving a whole file
 
-Use a role flag when one side is correct:
+Name the side when one side is correct:
 
 ```text
-sd resolve src/file.ts -u
-sd resolve src/file.ts -i
+sd resolve src/file.ts -r mine
+sd resolve src/file.ts -r other
 sd resolve src/file.ts -r base
 ```
 
@@ -256,8 +287,8 @@ modes, links and directories are rejected without accepting or deleting them.
 
 ```text
 sd conflicts -l
-sd resolve src/file.ts -l <chunk-id> -u
-sd resolve src/file.ts -l <chunk-id> -i
+sd resolve src/file.ts -l <chunk-id> -r mine
+sd resolve src/file.ts -l <chunk-id> -r other
 sd resolve src/file.ts -l <chunk-id> -r base
 ```
 
@@ -284,8 +315,7 @@ sidequest active. Return to the origin worktree and run:
 sd sidequest finish <name>
 ```
 
-For merge-mode sidequest finish, continue finalizes the merge and then runs the sidequest
-prune path, including the source lease.
+Finish refuses a stale sidequest, so finish itself never stops at a conflict.
 
 ## Abort
 
@@ -294,13 +324,10 @@ sd abort
 ```
 
 Abort restores every path touched by the transaction to the pre-transaction
-current side, clears conflict records, and removes the merge transaction.
+state, clears conflict records, and removes the merge transaction.
 
 For sidequest refresh, run abort from the sidequest worktree. The origin remains
 untouched and the sidequest stays active.
-
-For merge-mode sidequest finish, abort restores the origin and reactivates only the
-sidequest tied to that finish transaction.
 
 ## Rerere cache
 
@@ -323,11 +350,10 @@ sd conflicts -l
 
 Resolve every reported path or chunk, then retry `sd continue`.
 
-### `sd resolve` says a role is not a side
+### `sd resolve` says that a value is not a side
 
-Use `sd conflicts -l` and inspect the role data. `-u`,
-`-i`, and `-r base` are the role flags. `candidate` and `union` are
-inspection fields, not accepted resolve flags.
+`-r` accepts `mine`, `other`, `base`, and the exact `mineRef` or `otherRef` that
+`sd conflicts -l` shows.
 
 ### A file still shows markers after resolving one chunk
 
@@ -342,8 +368,7 @@ Start with:
 sd conflicts -l
 ```
 
-Compare `base`, `current`, and `incoming`. Use `candidate` and `union` as
-additional context only. If neither side is correct, edit the file manually and
+Compare `mine`, `other`, and `base`. If neither side is correct, edit the file manually and
 run bare `sd resolve <file>`.
 
 ### You started the wrong transaction
@@ -365,8 +390,8 @@ sidequest lifecycle cleanup.
 
 ## Shelf restore
 
-`sd shelf restore` compares three versions of each path: the commit below the
-shelf (base), current `HEAD` (current, `-u`), and the shelf (incoming, `-i`). If
+`sd shelf restore` compares three versions of each path: the shelf (`mine`),
+`HEAD` (`other`), and the commit below the shelf (`base`). If
 only one side changed the path, restore takes that side. If both changed it and
 the text cannot be merged, restore records a conflict:
 
@@ -377,6 +402,6 @@ the text cannot be merged, restore records a conflict:
 | One side deleted the path and the other changed it | The changed version, without markers |
 | Both sides changed a binary file | The shelved bytes, without markers |
 
-Use `sd resolve <path> -u`, `-i`, or `-r base`, or edit the file and run
+Use `sd resolve <path> -r mine`, `-r other`, or `-r base`, or edit the file and run
 `sd resolve <path>`. A shelf that an older `sd` saved does not record its base
 commit. For such a shelf, restore uses the original bytes in the archive.

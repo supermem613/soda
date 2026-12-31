@@ -143,6 +143,7 @@ pub(crate) fn start(
             original_base: entry.base_sha.clone(),
             onto: onto.to_string(),
             tip: onto.to_string(),
+            commit: None,
             completed: 0,
             phase: ReplayPhase::Applying,
         };
@@ -150,8 +151,8 @@ pub(crate) fn start(
             version: MERGE_TRANSACTION_VERSION,
             id: Uuid::new_v4().to_string(),
             origin: "sidequest-rebase".to_owned(),
-            current_commit: original.to_string(),
-            incoming_commit: onto.to_string(),
+            mine_commit: original.to_string(),
+            other_commit: onto.to_string(),
             base: entry.base_sha.clone(),
             partial_tree: repo.commit_tree_id(onto)?.to_string(),
             conflict_paths: Vec::new(),
@@ -227,7 +228,7 @@ impl<'a> Replay<'a> {
         {
             return Err(failed("sidequest changed during replay"));
         }
-        let original = parse_oid(&tx.current_commit, "original child")?;
+        let original = parse_oid(&tx.mine_commit, "original child")?;
         let onto = parse_oid(&state.onto, "pinned origin")?;
         let tip = parse_oid(&state.tip, "replayed tip")?;
         let head = context.repository.head_commit()?;
@@ -333,7 +334,7 @@ impl<'a> Replay<'a> {
             };
             let merge = repo.merge_commits(*parent, self.tip, id)?;
             let tree = if self.state.phase == ReplayPhase::Resolving {
-                if self.tx.incoming_commit != id.to_string()
+                if self.state.commit != Some(id.to_string())
                     || self.tx.partial_tree != merge.partial_tree.to_string()
                 {
                     return Err(failed("replay input changed while resolving conflicts"));
@@ -380,7 +381,7 @@ impl<'a> Replay<'a> {
         let repo = &self.context.repository;
         repo.ensure_clean_worktree_for_checkout(id)?;
         // Status omits ignored files. A delete/modify marker can occupy a path
-        // absent from both the incoming commit and the original child tip.
+        // absent from both the replayed commit and the original child tip.
         for conflict in &merge.conflicts {
             let path = &conflict.path;
             if repo.tree_path(self.original, path)?.is_some() {
@@ -399,7 +400,12 @@ impl<'a> Replay<'a> {
         Ok(())
     }
 
-    fn pause(&mut self, id: Oid, parent: Oid, merge: GitMergeResult) -> Result<Value, MergeError> {
+    fn pause(
+        &mut self,
+        id: Oid,
+        parent: Oid,
+        mut merge: GitMergeResult,
+    ) -> Result<Value, MergeError> {
         // Check before recording paths that replay (and abort) can replace.
         if self.state.phase == ReplayPhase::Applying {
             self.check_conflict_paths(id, &merge).map_err(|error| {
@@ -408,12 +414,16 @@ impl<'a> Replay<'a> {
                 ))
             })?;
         }
-        let side = |oid: Oid, current| SideRef {
+        // Your commit is always mine, although a replay puts it on top of the origin.
+        merge
+            .conflicts
+            .iter_mut()
+            .for_each(GitMergeConflict::swap_sides);
+        let side = |oid: Oid, name: &str| SideRef {
             r#ref: oid.to_string(),
-            name: oid.to_string(),
+            name: name.to_owned(),
             kind: "commit".to_owned(),
             location: "local".to_owned(),
-            current,
             commit: oid.to_string(),
             extra: BTreeMap::new(),
         };
@@ -423,8 +433,8 @@ impl<'a> Replay<'a> {
             .map(|conflict| {
                 conflict_record(
                     conflict,
-                    side(self.tip, true),
-                    side(id, false),
+                    side(id, &self.entry.name),
+                    side(self.tip, "origin"),
                     String::new(),
                     "sidequest-refresh",
                     &self.tx.created_at,
@@ -432,7 +442,7 @@ impl<'a> Replay<'a> {
             })
             .collect::<Result<Vec<_>, _>>()?;
         self.tx.base = parent.to_string();
-        self.tx.incoming_commit = id.to_string();
+        self.state.commit = Some(id.to_string());
         self.tx.partial_tree = merge.partial_tree.to_string();
         self.tx.conflict_paths = records.iter().map(|row| row.path.clone()).collect();
         self.tx.touched_paths = merge.touched_paths;
@@ -442,7 +452,7 @@ impl<'a> Replay<'a> {
                 &self.context.repo_root,
                 &conflict.path,
                 Some(&conflict.marker_bytes),
-                conflict.ours.mode.or(conflict.theirs.mode),
+                conflict.mine.mode.or(conflict.other.mode),
             )?;
             record.view_flushed = Some(true);
         }

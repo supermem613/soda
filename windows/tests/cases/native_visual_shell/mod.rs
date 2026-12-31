@@ -292,16 +292,19 @@ pub(super) fn native_shell_command_dispatch_obeys_loading_and_restores_source_ac
                     ready.adopt.generation = 2;
                     ready.binding_revision = 2;
                     ready.inventory_revision = 2;
-                    pending.lock().unwrap().push_back(ready);
-                    soda_windows::wake_ui_thread(ui_thread).unwrap();
-                    let deadline = Instant::now() + Duration::from_secs(10);
-                    while !probe_pane_text(frame, 4).starts_with(&second[..8]) {
-                        assert!(
-                            Instant::now() < deadline,
-                            "accepted history did not converge"
-                        );
-                        std::thread::yield_now();
+                    // The pane shows the selected source before its data arrives, so its text does
+                    // not prove the adoption. The commands go off and on only when data is adopted.
+                    for loading in [true, false] {
+                        ready.adopt.loading = loading;
+                        pending.lock().unwrap().push_back(ready.clone());
+                        soda_windows::wake_ui_thread(ui_thread).unwrap();
+                        wait(!loading);
                     }
+                    let current_source = probe_pane_text(frame, 4);
+                    assert!(
+                        current_source.starts_with(&second[..8]),
+                        "the accepted history is selected, got {current_source:?}"
+                    );
                     SendMessageW(frame, WM_COMMAND, Some(WPARAM(71)), None);
                     assert!(matches!(received.try_recv().unwrap(),
                         SourceLiveCommand::RequestHistory { oid, generation: 3,

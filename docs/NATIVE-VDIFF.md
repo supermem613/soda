@@ -340,8 +340,8 @@ mutation. A changed membership requires a new confirmation. Other changelists
 retain their files and working content.
 
 For a live pending file with a carried conflict, **Resolve file** and
-**Resolve chunk** replace the ordinary file actions. Choose a stored current,
-incoming or base reference in the native selector. Chunk resolution also
+**Resolve chunk** replace the ordinary file actions. Choose mine, other
+or base in the native selector. Chunk resolution also
 requires an explicit canonical chunk choice. No reference or chunk is chosen
 by default. The read-only, scrollable preview shows that exact side and names
 the reference and canonical chunk. The normal diff pane retains the current

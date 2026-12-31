@@ -111,7 +111,8 @@ reason that pull/merge fails.**
 On the default stream, `sd pull` and `sd sync` replay the local commits on the
 remote tip, and `sd sync` also publishes them. A conflict changes nothing. With
 `-M merge`, a conflict opens a pending merge for `sd resolve` and `sd continue`.
-For `sd sync`, `sd continue` also publishes the result.
+`sd continue` never publishes. After a conflicted `sd sync`, check the result and run
+`sd push`.
 
 ---
 
@@ -189,7 +190,7 @@ sd pull                   # ✅ on a stream: fetch + advance the default, rebase
                           #    CLs onto it, and represent any overlap as a
                           #    first-class worktree conflict — pull never aborts
 sd status                 # ✅ shows opened files and flags carried conflicts
-sd conflicts              # ✅ list the carried conflicts as base/ours/theirs
+sd conflicts              # ✅ list the carried conflicts as base/mine/other
 sd resolve auth.ts -r origin/main   # ✅ clear one by ref, or edit the markers away
 sd submit -d "..."        # ✅ land your work once reconciled
 ```

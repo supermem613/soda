@@ -165,7 +165,7 @@ sd pull                                     # bound source/review branch
 sd sync                                     # ordinary bound pull + push
 sd pull main                                # separate exact recorded PR target
 sd conflicts -l                       # if branch divergence is reported
-sd resolve <path> -u                 # or -i / -r base
+sd resolve <path> -r mine            # or -r other / -r base
 sd continue                                 # only after resolving reported conflicts
 sd push                                     # argumentless push to the bound review binding
 ```
@@ -184,8 +184,8 @@ refuses a published sidequest, so it cannot finish locally. The coordinator's
 terminal choices are `sd sidequest close <name>` or `sd sidequest abandon <name>`.
 `target-contained` is an allowed fast-forward result whose following argumentless
 `sd push` may empty the review. If a bound `sd sync` conflicts, resolve it and run
-`sd continue`; that finalizes and publishes the bound review branch, so do not run
-`sd sync` again.
+`sd continue`; that finalizes the merge but does not publish it. Check the result,
+then run `sd push`.
 
 ---
 

@@ -276,9 +276,9 @@ impl TdiffApp {
         let preview = build_three_pane_preview(&context, None, chunk_id).unwrap_or_else(|msg| {
             ThreePanePreview {
                 heading: context.file.clone(),
-                ours: msg.clone(),
+                mine: msg.clone(),
                 base: String::new(),
-                theirs: String::new(),
+                other: String::new(),
                 selected: msg,
             }
         });
@@ -972,11 +972,11 @@ impl TdiffApp {
                 }
                 KeyCode::Char('1'..='5') => {
                     let pick = match key.code {
-                        KeyCode::Char('1') => NativeStagedPick::Ours,
-                        KeyCode::Char('2') => NativeStagedPick::Theirs,
+                        KeyCode::Char('1') => NativeStagedPick::Mine,
+                        KeyCode::Char('2') => NativeStagedPick::Other,
                         KeyCode::Char('3') => NativeStagedPick::Base,
-                        KeyCode::Char('4') => NativeStagedPick::BothOursFirst,
-                        _ => NativeStagedPick::BothTheirsFirst,
+                        KeyCode::Char('4') => NativeStagedPick::BothMineFirst,
+                        _ => NativeStagedPick::BothOtherFirst,
                     };
                     let staged = if let Some(chunk_id) = chunk_index
                         .and_then(|idx| context.merge_chunks.get(idx))

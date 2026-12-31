@@ -1393,9 +1393,9 @@ fn render_modal(frame: &mut Frame<'_>, area: Rect, modal: &TdiffModal, palette: 
                 .split(rows[0]);
 
             for (pane_rect, pane_title, body) in [
-                (panes[0], " [1] Ours (Current) ", &preview.ours),
+                (panes[0], " [1] Mine ", &preview.mine),
                 (panes[1], " [3] Base ", &preview.base),
-                (panes[2], " [2] Theirs (Incoming) ", &preview.theirs),
+                (panes[2], " [2] Other ", &preview.other),
             ] {
                 let pane_block = Block::default()
                     .borders(Borders::ALL)
@@ -1433,7 +1433,7 @@ fn render_modal(frame: &mut Frame<'_>, area: Rect, modal: &TdiffModal, palette: 
             );
 
             let help = Paragraph::new(
-                "1 Ours · 2 Theirs · 3 Base · 4 Both(O+T) · 5 Both(T+O) · Tab next chunk · 0 whole file · u undo · D discard · Enter/A Apply · Esc close",
+                "1 Mine · 2 Other · 3 Base · 4 Both(M+O) · 5 Both(O+M) · Tab next chunk · 0 whole file · u undo · D discard · Enter/A Apply · Esc close",
             )
             .style(Style::default().fg(palette.active_border));
             frame.render_widget(help, rows[2]);

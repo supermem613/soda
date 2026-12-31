@@ -48,8 +48,8 @@ fn public_shape_outcome(status: &str, stream: &str) -> Result<Outcome, git2::Err
         branch: "topic".to_owned(),
         target_ref: "refs/heads/topic".to_owned(),
         previous_tip: Oid::from_str("0000000000000000000000000000000000000001")?,
-        ours: Oid::from_str("1111111111111111111111111111111111111111")?,
-        theirs: Some(Oid::from_str("2222222222222222222222222222222222222222")?),
+        mine: Oid::from_str("1111111111111111111111111111111111111111")?,
+        other: Some(Oid::from_str("2222222222222222222222222222222222222222")?),
         ahead: 2,
         behind: 3,
         pulled: 3,
@@ -84,7 +84,7 @@ fn fetch_only_public_shape_preserves_tip_and_missing_remote_variants() -> Result
     assert_eq!(outcome.pull_value(true), expected);
 
     outcome.status = "no-remote".to_owned();
-    outcome.theirs = None;
+    outcome.other = None;
     outcome.ahead = 0;
     outcome.behind = 0;
     outcome.commits.clear();
@@ -600,7 +600,7 @@ fn commit_block_allows_conflict_resolution_and_abort_but_refuses_continuation(
         policy_cli(&root, &["config", "set", "commit.blocked", "true"])?;
         let prepared = policy_cli(&root, &["pull", "-M", "merge"])?;
         assert_eq!(prepared["data"][0]["status"], "conflicted");
-        policy_cli(&root, &["resolve", "README.md", "-i"])?;
+        policy_cli(&root, &["resolve", "README.md", "-r", "other"])?;
         let before = policy_sidecars(&root)?;
         let index = fs::read(client.path().join("index"))?;
         let refusal = crate::render_at(&root, args.iter().copied());
@@ -619,7 +619,7 @@ fn commit_block_allows_conflict_resolution_and_abort_but_refuses_continuation(
         assert_eq!(fs::read_to_string(root.join("README.md"))?, "local\n");
         let prepared = policy_cli(&root, &["pull", "-M", "merge"])?;
         assert_eq!(prepared["data"][0]["status"], "conflicted");
-        policy_cli(&root, &["resolve", "README.md", "-i"])?;
+        policy_cli(&root, &["resolve", "README.md", "-r", "other"])?;
         policy_cli(&root, &["config", "set", "commit.blocked", "false"])?;
         policy_cli(&root, &args)?;
         let merged = client.find_commit(policy_tip(&client, "refs/heads/main")?)?;
@@ -868,7 +868,7 @@ fn push_block_allows_pull_resolution_local_commits_and_unblocking(
     push_branch(&other, "main");
     let pulled = policy_cli(&root, &["pull", "-M", "merge"])?;
     assert_eq!(pulled["data"][0]["status"], "conflicted");
-    policy_cli(&root, &["resolve", "README.md", "-i"])?;
+    policy_cli(&root, &["resolve", "README.md", "-r", "other"])?;
     policy_cli(&root, &["continue"])?;
     let merged = client.find_commit(policy_tip(&client, "refs/heads/main")?)?;
     assert_eq!(merged.parent_count(), 2);
@@ -934,7 +934,7 @@ fn push_block_transport_refuses_force_after_policy_changes(
         branch: "main".to_owned(),
         target_ref: "refs/heads/main".to_owned(),
         source_ref: "refs/heads/main".to_owned(),
-        ours: local,
+        mine: local,
         last_pushed_tip: Some(remote),
         lease_allowed: true,
     };
@@ -969,7 +969,7 @@ fn push_ref_does_not_publish_unapproved_commit_added_after_target_capture(
         branch: "main".to_owned(),
         target_ref: "refs/heads/main".to_owned(),
         source_ref: "refs/heads/main".to_owned(),
-        ours: approved,
+        mine: approved,
         last_pushed_tip: Some(remote),
         lease_allowed: true,
     };
@@ -978,7 +978,7 @@ fn push_ref_does_not_publish_unapproved_commit_added_after_target_capture(
     let bare_tip = policy_tip(&bare, "refs/heads/main")?;
     assert_ne!(
         bare_tip, unapproved,
-        "push must never publish an unapproved commit past target.ours"
+        "push must never publish an unapproved commit past target.mine"
     );
     match result {
         Ok(()) => assert_eq!(
@@ -3380,24 +3380,24 @@ fn native_remote_sync_covers_stream_publish_fast_forward_merge_and_conflict(
     let conflict = &store.conflicts[0];
     assert_eq!(conflict.path, "conflict.txt");
     assert_eq!(
-        conflict.ours,
+        conflict.mine,
         Some(crate::conflicts::encode_base64(b"local\n"))
     );
     assert_eq!(
-        conflict.theirs,
+        conflict.other,
         Some(crate::conflicts::encode_base64(b"remote\n"))
     );
     assert_eq!(conflict.view_flushed, Some(true));
     assert_eq!(
         fs::read(client_path.join("conflict.txt"))?,
-        b"<<<<<<< current\nlocal\n=======\nremote\n>>>>>>> incoming\n"
+        b"<<<<<<< mine\nlocal\n=======\nremote\n>>>>>>> other\n"
     );
     let transaction: crate::merge::MergeTransaction =
         serde_json::from_slice(&fs::read(paths.merge_transaction_path(&context.worktree))?)?;
     assert_eq!(transaction.origin, "remote-pull");
     assert_eq!(transaction.target_ref, "refs/heads/main");
-    assert_eq!(transaction.current_commit, local_tip.to_string());
-    assert_eq!(transaction.incoming_commit, remote_tip.to_string());
+    assert_eq!(transaction.mine_commit, local_tip.to_string());
+    assert_eq!(transaction.other_commit, remote_tip.to_string());
     assert_eq!(transaction.conflict_paths, ["conflict.txt"]);
     Ok(())
 }

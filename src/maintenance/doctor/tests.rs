@@ -431,7 +431,7 @@ fn audit_orphan_repair_reports_and_preserves_conflict_data() {
     for (label, contents) in [
         (
             "pending",
-            r#"{"version":3,"conflicts":[{"path":"file.txt","cls":["default"],"base":"1111111111111111111111111111111111111111","ours":"2222222222222222222222222222222222222222","theirs":"3333333333333333333333333333333333333333","createdAt":"2026-11-10T00:00:00Z"}]}"#,
+            r#"{"version":3,"conflicts":[{"path":"file.txt","cls":["default"],"base":"1111111111111111111111111111111111111111","mine":"2222222222222222222222222222222222222222","other":"3333333333333333333333333333333333333333","createdAt":"2026-11-10T00:00:00Z"}]}"#,
         ),
         (
             "extra",
@@ -1035,77 +1035,30 @@ fn workspace_fs_parity_fix_preserves_non_utf8_exclude_bytes_and_surfaces_io_erro
 }
 
 #[test]
-fn doctor_migrates_legacy_conflicts_and_resolution_cache() {
-    let (root, _) = initialized_worktree_ledger_test("legacy-conflicts-cache");
+fn doctor_reports_an_old_conflict_and_accepts_an_old_resolution_cache() {
+    let (root, _) = initialized_worktree_ledger_test("old-conflict-and-cache");
     let paths = WorkspacePaths::from_repo_root(&root);
+    fs::write(
+        paths.resolution_cache_path(),
+        r#"{"version":2,"entries":{}}"#,
+    )
+    .required("write old cache");
+    assert!(persistent_state_schema_check(&root, false).ok);
+
     let conflict_path = paths.conflicts_path("main");
-    fs::write(
-        &conflict_path,
-        serde_json::to_vec(&serde_json::json!({
-            "version": 3,
-            "conflicts": [{
-                "path": "tracked.txt",
-                "currentRef": "refs/heads/main",
-                "otherRef": "refs/heads/topic",
-                "base": "YmFzZQo=",
-                "ours": "b3Vycwo=",
-                "theirs": "dGhlaXJzCg==",
-                "baseMode": 33188,
-                "oursMode": 33188,
-                "theirsMode": 33188
-            }]
-        }))
-        .required("serialize legacy conflict fixture"),
-    )
-    .required("write legacy conflict fixture");
-    let cache_path = paths.resolution_cache_path();
-    fs::write(
-        &cache_path,
-        serde_json::to_vec(&serde_json::json!({
-            "version": 1,
-            "entries": {
-                "barehash": {
-                    "resolution": "b3Vycwo=",
-                    "mode": "100644",
-                    "provenance": "test",
-                    "recordedAt": "2026-01-01T00:00:00.000Z"
-                }
-            }
-        }))
-        .required("serialize legacy cache fixture"),
-    )
-    .required("write legacy cache fixture");
-
-    let report = persistent_state_schema_check(&root, false);
-    assert!(!report.ok);
-    assert!(report
-        .records
-        .iter()
-        .any(|item| item["issueKind"] == "conflict-store"));
-    assert!(report
-        .records
-        .iter()
-        .any(|item| item["issueKind"] == "resolution-cache"));
-
-    let fixed = persistent_state_schema_check(&root, true);
-    assert!(fixed.ok, "{}", fixed.detail);
-
-    let (store, existed) = crate::conflicts::read_conflict_store(&conflict_path)
-        .required("canonical conflict read after doctor fix");
-    assert!(existed);
-    assert_eq!(store.conflicts.len(), 1);
-    assert_eq!(store.conflicts[0].path, "tracked.txt");
-
-    let cache = crate::resolution_cache::read_workspace_resolution_cache(&paths)
-        .required("canonical resolution cache read after doctor fix");
-    assert_eq!(
-        cache.version,
-        crate::resolution_cache::RESOLUTION_CACHE_VERSION
-    );
-    assert!(cache.entries.contains_key("file:barehash"));
-    assert!(!cache.entries.contains_key("barehash"));
-
-    fs::remove_dir_all(root).required("remove legacy-conflicts-cache fixture");
+    let old = r#"{"version":3,"conflicts":[{"path":"a.txt","cls":["default"],"createdAt":"t"}]}"#;
+    fs::write(&conflict_path, old).required("write old conflict");
+    for fix in [false, true] {
+        let report = persistent_state_schema_check(&root, fix);
+        assert!(!report.ok);
+        assert!(report
+            .records
+            .iter()
+            .any(|item| item["issueKind"] == "conflict-store"));
+    }
+    let kept = fs::read_to_string(&conflict_path).required("read old conflict");
+    assert_eq!(kept, old);
+    fs::remove_dir_all(root).required("remove old-conflict-and-cache fixture");
 }
 
 #[test]

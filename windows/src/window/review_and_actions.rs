@@ -1423,9 +1423,9 @@ impl State {
             Err(message) => return self.set_action_status(&message),
         };
         for (control, text) in [
-            (self.merge_panes[0], preview.ours.as_str()),
+            (self.merge_panes[0], preview.mine.as_str()),
             (self.merge_panes[1], preview.base.as_str()),
-            (self.merge_panes[2], preview.theirs.as_str()),
+            (self.merge_panes[2], preview.other.as_str()),
         ] {
             let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
             // SAFETY: This STA owns these read-only EDIT controls, which copy the text.

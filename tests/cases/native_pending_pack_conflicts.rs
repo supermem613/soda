@@ -114,7 +114,7 @@ fn run_carried_conflict_pack_case(resolved: bool) {
         "stream create",
         &["stream", "create", "pending-control"],
     ));
-    fs::write(fixture.cwd.join("tracked.txt"), b"ours\n").expect("owned dirty edit");
+    fs::write(fixture.cwd.join("tracked.txt"), b"mine\n").expect("owned dirty edit");
     fs::write(fixture.cwd.join("safe.txt"), b"safe\n").expect("owned safe CL file");
     cli_data(&public(
         &fixture,
@@ -138,7 +138,7 @@ fn run_carried_conflict_pack_case(resolved: bool) {
         builder
             .insert(
                 "tracked.txt",
-                remote.blob(b"theirs\n").expect("owned incoming blob"),
+                remote.blob(b"other\n").expect("owned incoming blob"),
                 0o100644,
             )
             .expect("incoming tracked edit");
@@ -194,8 +194,8 @@ fn run_carried_conflict_pack_case(resolved: bool) {
     assert_eq!(conflict["path"], "tracked.txt");
     assert_eq!(conflict["cls"], json!(["default"]));
     assert_eq!(conflict["base"], "c2Vjb25kCg==");
-    assert_eq!(conflict["ours"], "b3Vycwo=");
-    assert_eq!(conflict["theirs"], "dGhlaXJzCg==");
+    assert_eq!(conflict["mine"], "bWluZQo=");
+    assert_eq!(conflict["other"], "b3RoZXIK");
     assert_eq!(
         conflict["materialized"],
         base64(
@@ -276,7 +276,7 @@ fn run_carried_conflict_pack_case(resolved: bool) {
         assert!(exact_archive(
             &target_output,
             "tracked.txt",
-            Some(b"theirs\n"),
+            Some(b"other\n"),
             b"resolved\n",
         ));
     } else {

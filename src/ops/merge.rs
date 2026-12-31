@@ -60,9 +60,6 @@ fn guarded_merge_context(requested_root: &Path) -> Result<(WorkspaceContext, Str
     Ok((context, timestamp))
 }
 
-/// Tells the caller of `continue` that `sd sync` started the merge and still has to push it.
-pub(crate) const PUBLISH_REMOTE: &str = "publishRemote";
-
 pub fn run(args: &[String], requested_root: &Path) -> Result<Value, MergeError> {
     run_with_repository(args, requested_root, None)
 }
@@ -100,16 +97,7 @@ pub(crate) fn run_with_repository(
         } => run_locked(&context, || {
             ancestry_locked(&context, &source, preview, reason.as_deref(), &timestamp)
         }),
-        MergeMode::Continue => {
-            let paths = WorkspacePaths::new(context.store.workspace_root());
-            let remote = read_transaction(&paths.merge_transaction_path(&context.worktree))?
-                .and_then(|transaction| transaction.publish_remote);
-            let mut value = run_locked(&context, || continue_merge_locked(&context, None))?;
-            if let Some(remote) = remote {
-                value[0][PUBLISH_REMOTE] = json!(remote);
-            }
-            Ok(value)
-        }
+        MergeMode::Continue => run_locked(&context, || finish_merge_locked(&context, None)),
         MergeMode::Abort => run_locked(&context, || abort_merge_locked(&context, None)),
     }
 }
@@ -120,7 +108,7 @@ pub fn run_continue_guarded(
 ) -> Result<Value, MergeError> {
     let (context, _) = guarded_merge_context(requested_root)?;
     run_locked(&context, || {
-        continue_merge_locked(&context, Some(expected_transaction_id))
+        finish_merge_locked(&context, Some(expected_transaction_id))
     })
 }
 
@@ -205,7 +193,7 @@ fn ancestry_locked(
         .repository
         .head_commit()
         .map_err(|error| MergeError::Failed(error.to_string()))?;
-    let incoming = context
+    let other = context
         .repository
         .fetch_branch_tracking(remote, branch)
         .map_err(|error| MergeError::Failed(error.to_string()))?
@@ -216,7 +204,7 @@ fn ancestry_locked(
         .map_err(|error| MergeError::Failed(error.to_string()))?;
     let already_integrated = context
         .repository
-        .is_ancestor(incoming, current)
+        .is_ancestor(other, current)
         .map_err(|error| MergeError::Failed(error.to_string()))?;
     let stream_name = target.named_stream.as_deref().unwrap_or(DEFAULT_STREAM);
     let mut output = json!({
@@ -228,10 +216,10 @@ fn ancestry_locked(
         "remote": remote,
         "branch": branch,
         "targetRef": target.reference,
-        "current": current.to_string(),
-        "incoming": incoming.to_string(),
+        "mine": current.to_string(),
+        "other": other.to_string(),
         "tree": tree.to_string(),
-        "parents": [current.to_string(), incoming.to_string()],
+        "parents": [current.to_string(), other.to_string()],
         "alreadyIntegrated": already_integrated,
         "commit": Value::Null,
         "recoveryRef": Value::Null,
@@ -252,7 +240,7 @@ fn ancestry_locked(
         .repository
         .commit_object(
             tree,
-            &[current, incoming],
+            &[current, other],
             &format!("sd merge ancestry {source}: {reason}"),
             &signature,
             &signature,
@@ -362,8 +350,8 @@ pub(crate) fn accept_dependent_resolution(
         transaction.touched_paths = union_changed_paths(
             repository,
             parse_oid(&transaction.base, "merge base")?,
-            parse_oid(&transaction.current_commit, "merge current commit")?,
-            parse_oid(&transaction.incoming_commit, "merge incoming commit")?,
+            parse_oid(&transaction.mine_commit, "merge commit of mine")?,
+            parse_oid(&transaction.other_commit, "merge commit of other")?,
         )?;
     }
     if !transaction
@@ -457,7 +445,7 @@ pub fn assert_no_active_merge(context: &WorkspaceContext) -> Result<(), MergeErr
 }
 
 pub fn continue_from_submit(context: &WorkspaceContext) -> Result<Value, MergeError> {
-    run_locked(context, || continue_merge_locked(context, None))
+    run_locked(context, || finish_merge_locked(context, None))
 }
 
 pub struct SidequestRefreshInput<'a> {
@@ -465,7 +453,7 @@ pub struct SidequestRefreshInput<'a> {
     pub name: &'a str,
     pub stream_ref: &'a str,
     pub current: Oid,
-    pub incoming: Oid,
+    pub other: Oid,
     pub base: Oid,
     pub partial_tree: Oid,
     pub conflict_list: &'a [GitMergeConflict],
@@ -477,7 +465,7 @@ pub fn record_sidequest_refresh(input: SidequestRefreshInput<'_>) -> Result<(), 
         name,
         stream_ref,
         current,
-        incoming,
+        other,
         base,
         partial_tree,
         conflict_list,
@@ -499,20 +487,18 @@ pub fn record_sidequest_refresh(input: SidequestRefreshInput<'_>) -> Result<(), 
                 conflict,
                 SideRef {
                     r#ref: current.to_string(),
-                    name: current.to_string(),
+                    name: name.to_owned(),
                     kind: "commit".to_owned(),
                     location: "local".to_owned(),
-                    current: true,
                     commit: current.to_string(),
                     extra: BTreeMap::new(),
                 },
                 SideRef {
-                    r#ref: incoming.to_string(),
-                    name: incoming.to_string(),
+                    r#ref: other.to_string(),
+                    name: "origin".to_owned(),
                     kind: "commit".to_owned(),
                     location: "local".to_owned(),
-                    current: false,
-                    commit: incoming.to_string(),
+                    commit: other.to_string(),
                     extra: BTreeMap::new(),
                 },
                 String::new(),
@@ -528,8 +514,8 @@ pub fn record_sidequest_refresh(input: SidequestRefreshInput<'_>) -> Result<(), 
         version: MERGE_TRANSACTION_VERSION,
         id: Uuid::new_v4().to_string(),
         origin: "sidequest-refresh".to_owned(),
-        current_commit: current.to_string(),
-        incoming_commit: incoming.to_string(),
+        mine_commit: current.to_string(),
+        other_commit: other.to_string(),
         base: base.to_string(),
         partial_tree: partial_tree.to_string(),
         conflict_paths: conflict_list
@@ -551,7 +537,7 @@ pub fn record_sidequest_refresh(input: SidequestRefreshInput<'_>) -> Result<(), 
             &context.repo_root,
             &conflict.path,
             Some(&conflict.marker_bytes),
-            conflict.ours.mode.or(conflict.theirs.mode),
+            conflict.mine.mode.or(conflict.other.mode),
         )?;
     }
     let conflict_path = paths.conflicts_path(&context.worktree);
@@ -622,12 +608,12 @@ where
 
 fn refuse_worktree_changes(
     context: &WorkspaceContext,
-    incoming: Option<Oid>,
+    other: Option<Oid>,
     operation: &str,
 ) -> Result<(), MergeError> {
     let changes = context
         .repository
-        .changes_blocking_update(incoming)
+        .changes_blocking_update(other)
         .map_err(|error| MergeError::Failed(error.to_string()))?;
     if changes.is_empty() {
         return Ok(());
@@ -716,7 +702,7 @@ fn start_locked(
         )));
     }
 
-    let current_ref = format!("{STREAM_REF_PREFIX}{current}");
+    let mine_ref = format!("{STREAM_REF_PREFIX}{current}");
     let source_ref = if source == DEFAULT_STREAM {
         let branch = streams.default_branch.as_deref().ok_or_else(|| {
             MergeError::Failed("the default stream has no recorded local branch".to_owned())
@@ -725,7 +711,7 @@ fn start_locked(
     } else {
         format!("{STREAM_REF_PREFIX}{source}")
     };
-    let current_target = direct_reference_target(&context.repository, &current_ref, current)?;
+    let current_target = direct_reference_target(&context.repository, &mine_ref, current)?;
     let source_target = direct_reference_target(&context.repository, &source_ref, source)?;
     let head = context
         .repository
@@ -764,8 +750,8 @@ fn start_locked(
         version: MERGE_TRANSACTION_VERSION,
         id: Uuid::new_v4().to_string(),
         origin: "stream-merge".to_owned(),
-        current_commit: current_target.to_string(),
-        incoming_commit: source_target.to_string(),
+        mine_commit: current_target.to_string(),
+        other_commit: source_target.to_string(),
         base: base.to_string(),
         partial_tree: result.partial_tree.to_string(),
         conflict_paths: result
@@ -774,7 +760,7 @@ fn start_locked(
             .map(|conflict| conflict.path.clone())
             .collect(),
         resolution_paths: Vec::new(),
-        target_ref: current_ref,
+        target_ref: mine_ref,
         // WHY: Recovery reads a value that starts with `refs/` as a full reference. The default
         // stream is a branch and has no stream reference.
         source_stream: Some(if source == DEFAULT_STREAM {
@@ -795,11 +781,11 @@ fn start_locked(
     for conflict in &result.conflicts {
         let triple_hash = resolution_cache::triple_hash(
             conflict.base.bytes.as_deref(),
-            conflict.ours.bytes.as_deref(),
-            conflict.theirs.bytes.as_deref(),
+            conflict.mine.bytes.as_deref(),
+            conflict.other.bytes.as_deref(),
             conflict.base.mode,
-            conflict.ours.mode,
-            conflict.theirs.mode,
+            conflict.mine.mode,
+            conflict.other.mode,
         );
         if let Some(entry) = resolution_cache::lookup_in_cache(&cache, Some(&triple_hash)) {
             apply_cached_resolution(context, conflict, entry, &triple_hash)?;
@@ -811,7 +797,6 @@ fn start_locked(
                     name: current.to_owned(),
                     kind: "stream".to_owned(),
                     location: "local".to_owned(),
-                    current: true,
                     commit: current_target.to_string(),
                     extra: BTreeMap::new(),
                 },
@@ -820,7 +805,6 @@ fn start_locked(
                     name: source.to_owned(),
                     kind: "stream".to_owned(),
                     location: "local".to_owned(),
-                    current: false,
                     commit: source_target.to_string(),
                     extra: BTreeMap::new(),
                 },
@@ -856,7 +840,7 @@ fn start_locked(
             &context.repo_root,
             &conflict.path,
             Some(&conflict.marker_bytes),
-            conflict.ours.mode.or(conflict.theirs.mode),
+            conflict.mine.mode.or(conflict.other.mode),
         )?;
     }
     if unresolved_count != 0 {
@@ -885,8 +869,8 @@ fn start_locked(
             status_name,
             current,
             source,
-            &transaction.current_commit,
-            &transaction.incoming_commit,
+            &transaction.mine_commit,
+            &transaction.other_commit,
             unresolved_count,
             result
                 .conflicts
@@ -895,6 +879,38 @@ fn start_locked(
                 .map(|conflict| &conflict.path),
         ))
     }
+}
+
+/// Completes the merge and never pushes. Only a command that asks for a push publishes, because
+/// nobody has checked the result of a conflict yet. A merge that `sd sync` started names the push
+/// that is still missing.
+fn finish_merge_locked(
+    context: &WorkspaceContext,
+    expected_transaction_id: Option<&str>,
+) -> Result<Value, MergeError> {
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    // Read this first, so that no error can follow a merge that is already complete.
+    let next = read_transaction(&paths.merge_transaction_path(&context.worktree))?
+        .and_then(|transaction| transaction.publish_remote)
+        .map(|remote| push_command(context, &remote))
+        .transpose()?;
+    let mut value = continue_merge_locked(context, expected_transaction_id)?;
+    if let Some(next) = next {
+        value[0]["published"] = json!(false);
+        value[0]["next"] = json!(next);
+    }
+    Ok(value)
+}
+
+/// Names the remote only if a plain `sd push` goes to a different one.
+fn push_command(context: &WorkspaceContext, remote: &str) -> Result<String, MergeError> {
+    let binding = stream::read_binding(context, &timestamp_now()?, false)
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    Ok(if binding.remote.as_deref().unwrap_or("origin") == remote {
+        "sd push".to_owned()
+    } else {
+        format!("sd push -R {remote}")
+    })
 }
 
 fn continue_merge_locked(
@@ -976,8 +992,8 @@ fn continue_merge_locked(
         .repository
         .require_commit_allowed()
         .map_err(|error| MergeError::Failed(error.to_string()))?;
-    let current = parse_oid(&transaction.current_commit, "current merge commit")?;
-    let incoming = parse_oid(&transaction.incoming_commit, "incoming merge commit")?;
+    let current = parse_oid(&transaction.mine_commit, "merge commit of mine")?;
+    let other = parse_oid(&transaction.other_commit, "merge commit of other")?;
     let partial_tree = parse_oid(&transaction.partial_tree, "merge partial tree")?;
     let current_tree = context
         .repository
@@ -1063,7 +1079,7 @@ fn continue_merge_locked(
     };
     let commit = context
         .repository
-        .commit_object(tree, &[current, incoming], &message, &signature, &signature)
+        .commit_object(tree, &[current, other], &message, &signature, &signature)
         .map_err(|error| MergeError::Failed(error.to_string()))?;
     // A pull on a named stream moves the same state as a merge of two streams. Without this, HEAD
     // stays on the old commit and the merged files look like new edits.
@@ -1118,14 +1134,14 @@ fn continue_merge_locked(
         if let Some(name) = transaction.sidequest_name.as_deref() {
             let home = crate::config::platform_home_dir()
                 .map_err(|error| MergeError::Failed(error.to_string()))?;
-            complete_sidequest_refresh_after_merge(&home, name, &transaction.incoming_commit)?;
+            complete_sidequest_refresh_after_merge(&home, name, &transaction.other_commit)?;
         }
     }
     clear_state(&paths, &context.worktree, &transaction_path)?;
     Ok(json!([{
         "status": "completed",
         "commit": commit.to_string(),
-        "parents": [current.to_string(), incoming.to_string()],
+        "parents": [current.to_string(), other.to_string()],
         "stream": transaction.target_ref.trim_start_matches(STREAM_REF_PREFIX),
     }]))
 }
@@ -1162,11 +1178,11 @@ fn abort_merge_locked(
     }
     validate_transaction_state(&context.repository, &transaction, &store)?;
 
-    let current = parse_oid(&transaction.current_commit, "current merge commit")?;
-    let incoming = parse_oid(&transaction.incoming_commit, "incoming merge commit")?;
+    let current = parse_oid(&transaction.mine_commit, "merge commit of mine")?;
+    let other = parse_oid(&transaction.other_commit, "merge commit of other")?;
     let base = parse_oid(&transaction.base, "merge base")?;
     let touched = if transaction.touched_paths.is_empty() {
-        union_changed_paths(&context.repository, base, current, incoming)?
+        union_changed_paths(&context.repository, base, current, other)?
     } else {
         transaction.touched_paths.clone()
     };
@@ -1231,7 +1247,7 @@ fn validate_transaction_state(
 ) -> Result<(), MergeError> {
     let _sample = crate::perf::sample("merge:validate");
     validate_transaction_graph(repository, transaction)?;
-    let current = parse_oid(&transaction.current_commit, "merge current commit")?;
+    let current = parse_oid(&transaction.mine_commit, "merge commit of mine")?;
     let reference = repository
         .resolve_reference(&transaction.target_ref)
         .map_err(|error| MergeError::Failed(error.to_string()))?;
@@ -1261,8 +1277,8 @@ fn recover_completed_remote_pull(
     else {
         return Ok(None);
     };
-    let current = parse_oid(&transaction.current_commit, "merge current commit")?;
-    let incoming = parse_oid(&transaction.incoming_commit, "merge incoming commit")?;
+    let current = parse_oid(&transaction.mine_commit, "merge commit of mine")?;
+    let other = parse_oid(&transaction.other_commit, "merge commit of other")?;
     let reference = match context
         .repository
         .resolve_reference(&transaction.target_ref)
@@ -1291,7 +1307,7 @@ fn recover_completed_remote_pull(
         Ok(parents) => parents,
         Err(_) => return Ok(None),
     };
-    if parents.as_slice() != [current, incoming] {
+    if parents.as_slice() != [current, other] {
         return Ok(None);
     }
     let candidate_tree = match context.repository.commit_tree_id(candidate) {
@@ -1313,7 +1329,7 @@ fn recover_completed_remote_pull(
     Ok(Some(json!([{
         "status": "completed",
         "commit": candidate.to_string(),
-        "parents": [current.to_string(), incoming.to_string()],
+        "parents": [current.to_string(), other.to_string()],
         "stream": transaction.target_ref.trim_start_matches(STREAM_REF_PREFIX),
     }])))
 }
@@ -1375,13 +1391,13 @@ fn replay_clean_transaction(
     if !transaction.conflict_paths.is_empty() {
         return Ok(());
     }
-    let current = parse_oid(&transaction.current_commit, "merge current commit")?;
-    let incoming = parse_oid(&transaction.incoming_commit, "merge incoming commit")?;
+    let current = parse_oid(&transaction.mine_commit, "merge commit of mine")?;
+    let other = parse_oid(&transaction.other_commit, "merge commit of other")?;
     let base = parse_oid(&transaction.base, "merge base")?;
     let expected_partial = parse_oid(&transaction.partial_tree, "merge partial tree")?;
     let result: GitMergeResult = context
         .repository
-        .merge_commits(base, current, incoming)
+        .merge_commits(base, current, other)
         .map_err(|error| MergeError::Failed(error.to_string()))?;
     if result.partial_tree != expected_partial
         || !result.conflicts.is_empty()
@@ -1503,25 +1519,25 @@ pub(crate) fn conflict_record(
     let base_mode = conflicts::mode_from_git(conflict.base.mode).map_err(|error| {
         MergeError::Failed(format!("cannot serialize base conflict file mode: {error}"))
     })?;
-    let ours_mode = conflicts::mode_from_git(conflict.ours.mode).map_err(|error| {
-        MergeError::Failed(format!("cannot serialize ours conflict file mode: {error}"))
+    let mine_mode = conflicts::mode_from_git(conflict.mine.mode).map_err(|error| {
+        MergeError::Failed(format!("cannot serialize mine conflict file mode: {error}"))
     })?;
-    let theirs_mode = conflicts::mode_from_git(conflict.theirs.mode).map_err(|error| {
+    let other_mode = conflicts::mode_from_git(conflict.other.mode).map_err(|error| {
         MergeError::Failed(format!(
-            "cannot serialize theirs conflict file mode: {error}"
+            "cannot serialize other conflict file mode: {error}"
         ))
     })?;
     Ok(CarriedConflict {
         path: conflict.path.clone(),
-        current_ref: Some(current),
+        mine_ref: Some(current),
         other_ref: Some(source),
         cls: vec![DEFAULT_CHANGELIST.to_owned()],
         base: encode_optional(conflict.base.bytes.as_deref()),
-        ours: encode_optional(conflict.ours.bytes.as_deref()),
-        theirs: encode_optional(conflict.theirs.bytes.as_deref()),
+        mine: encode_optional(conflict.mine.bytes.as_deref()),
+        other: encode_optional(conflict.other.bytes.as_deref()),
         base_mode,
-        ours_mode,
-        theirs_mode,
+        mine_mode,
+        other_mode,
         materialized: Some(encode_base64(&conflict.marker_bytes)),
         view_flushed: Some(false),
         created_at: created_at.to_owned(),
@@ -1691,8 +1707,8 @@ fn remove_worktree_path(path: &Path) -> Result<(), MergeError> {
 fn union_changed_paths(
     repository: &GitRepository,
     base: Oid,
-    ours: Oid,
-    theirs: Oid,
+    mine: Oid,
+    other: Oid,
 ) -> Result<Vec<String>, MergeError> {
     let base_map = repository
         .list_tree(base)
@@ -1700,26 +1716,26 @@ fn union_changed_paths(
         .into_iter()
         .map(|entry| (entry.path, (entry.oid, entry.mode)))
         .collect::<BTreeMap<_, _>>();
-    let ours_map = repository
-        .list_tree(ours)
+    let mine_map = repository
+        .list_tree(mine)
         .map_err(|error| MergeError::Failed(error.to_string()))?
         .into_iter()
         .map(|entry| (entry.path, (entry.oid, entry.mode)))
         .collect::<BTreeMap<_, _>>();
-    let theirs_map = repository
-        .list_tree(theirs)
+    let other_map = repository
+        .list_tree(other)
         .map_err(|error| MergeError::Failed(error.to_string()))?
         .into_iter()
         .map(|entry| (entry.path, (entry.oid, entry.mode)))
         .collect::<BTreeMap<_, _>>();
     let mut all = BTreeSet::new();
     all.extend(base_map.keys().cloned());
-    all.extend(ours_map.keys().cloned());
-    all.extend(theirs_map.keys().cloned());
+    all.extend(mine_map.keys().cloned());
+    all.extend(other_map.keys().cloned());
     Ok(all
         .into_iter()
         .filter(|path| {
-            base_map.get(path) != ours_map.get(path) || base_map.get(path) != theirs_map.get(path)
+            base_map.get(path) != mine_map.get(path) || base_map.get(path) != other_map.get(path)
         })
         .collect())
 }
@@ -1778,7 +1794,7 @@ fn conflicted_status<'a, I>(
     stream: &str,
     source: &str,
     current: &str,
-    incoming: &str,
+    other: &str,
     conflicts: usize,
     unresolved_paths: I,
 ) -> Value
@@ -1789,8 +1805,8 @@ where
         "status": status,
         "stream": stream,
         "source": source,
-        "current": current,
-        "incoming": incoming,
+        "mine": current,
+        "other": other,
         "conflicts": conflicts,
     })];
     data.extend(unresolved_paths.into_iter().map(|path| {

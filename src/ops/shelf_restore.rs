@@ -882,8 +882,8 @@ fn combine(
 
 /// Shows a file that one side deleted. A line merge can hide that the file is absent.
 fn marked_sides(head: &[u8], shelved: &[u8]) -> Vec<u8> {
-    let mut bytes = b"<<<<<<< current\n".to_vec();
-    for (side, fence) in [(head, "=======\n"), (shelved, ">>>>>>> shelf\n")] {
+    let mut bytes = b"<<<<<<< mine\n".to_vec();
+    for (side, fence) in [(shelved, "=======\n"), (head, ">>>>>>> other\n")] {
         bytes.extend_from_slice(side);
         if !side.is_empty() && !side.ends_with(b"\n") {
             bytes.push(b'\n');
@@ -896,17 +896,17 @@ fn marked_sides(head: &[u8], shelved: &[u8]) -> Vec<u8> {
 fn merge_payload(base: &[u8], head: &[u8], shelved: &[u8]) -> Result<(Vec<u8>, bool), String> {
     let mut ancestor = MergeFileInput::new();
     ancestor.content(base);
-    let mut ours = MergeFileInput::new();
-    ours.content(head);
-    let mut theirs = MergeFileInput::new();
-    theirs.content(shelved);
+    let mut mine = MergeFileInput::new();
+    mine.content(shelved);
+    let mut other = MergeFileInput::new();
+    other.content(head);
     let mut options = git2::MergeFileOptions::new();
     options
         .style_diff3(true)
         .ancestor_label("base")
-        .our_label("current")
-        .their_label("shelf");
-    let result = git2::merge_file(&ancestor, &ours, &theirs, Some(&mut options))
+        .our_label("mine")
+        .their_label("other");
+    let result = git2::merge_file(&ancestor, &mine, &other, Some(&mut options))
         .map_err(|error| error.to_string())?;
     Ok((result.content().to_vec(), !result.is_automergeable()))
 }
@@ -984,26 +984,25 @@ where
             let encode =
                 |side: &Option<Vec<u8>>| side.as_deref().map(crate::conflicts::encode_base64);
             let mode = |side: &Option<Vec<u8>>| side.as_ref().and(file.mode.clone());
-            let side_ref = |name: &str, kind: &str, current: bool, commit: &str| SideRef {
+            let side_ref = |name: &str, kind: &str, commit: &str| SideRef {
                 r#ref: name.to_owned(),
                 name: name.to_owned(),
                 kind: kind.to_owned(),
                 location: "local".to_owned(),
-                current,
                 commit: commit.to_owned(),
                 extra: BTreeMap::new(),
             };
             conflict_entries.push(CarriedConflict {
                 path: file.path.clone(),
-                current_ref: Some(side_ref(&plan.head, "commit", true, &plan.head)),
-                other_ref: Some(side_ref(&plan.shelf_id, "shelf", false, &plan.base)),
+                mine_ref: Some(side_ref(&plan.shelf_id, "shelf", &plan.base)),
+                other_ref: Some(side_ref(&plan.head, "commit", &plan.head)),
                 cls: vec![plan.target_cl.clone()],
                 base: encode(&sides.base),
-                ours: encode(&sides.head),
-                theirs: encode(&sides.shelved),
+                mine: encode(&sides.shelved),
+                other: encode(&sides.head),
                 base_mode: mode(&sides.base),
-                ours_mode: mode(&sides.head),
-                theirs_mode: mode(&sides.shelved),
+                mine_mode: mode(&sides.shelved),
+                other_mode: mode(&sides.head),
                 materialized: Some(crate::conflicts::encode_base64(materialized)),
                 view_flushed: Some(false),
                 created_at: created_at.to_owned(),
@@ -1595,7 +1594,7 @@ mod tests {
         assert!(conflict);
         assert_eq!(
             String::from_utf8_lossy(&bytes),
-            "<<<<<<< current\nhead\n||||||| base\nbase\n=======\nshelved\n>>>>>>> shelf\n"
+            "<<<<<<< mine\nshelved\n||||||| base\nbase\n=======\nhead\n>>>>>>> other\n"
         );
     }
 
@@ -1759,7 +1758,7 @@ mod tests {
                 moved_from: None,
                 opened: true,
                 mode: Some("100644".to_owned()),
-                content: Some(b"<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n".to_vec()),
+                content: Some(b"<<<<<<< mine\na\n=======\nb\n>>>>>>> other\n".to_vec()),
             }],
         };
         let error = super::apply_plan_with_ops(

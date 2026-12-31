@@ -65,7 +65,7 @@ original command result and exit status.
 
 `sd journal <event-id>` derives event detail from the command's JSON output
 preview. If a command refuses to act, the command record should emit structured
-cause fields such as a stable `reason`, current and incoming commit IDs, and the
+cause fields such as a stable `reason`, the commit IDs in `mine` and `other`, and the
 comparison inputs that drove the refusal. Add those fields at the command output
 site so the journal captures the same forensic evidence automatically.
 

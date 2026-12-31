@@ -230,7 +230,7 @@ sd pull                                     # bound source/review branch
 sd sync                                     # ordinary bound pull + push
 sd pull main                                # separate exact recorded PR target
 sd conflicts -l                       # if branch divergence is reported
-sd resolve <path> -u                 # or -i / -r base
+sd resolve <path> -r mine            # or -r other / -r base
 sd continue                                 # only after resolving reported conflicts
 sd push                                     # argumentless push to the bound review binding
 ```
@@ -252,8 +252,8 @@ published sidequests cannot finish locally. Use `sd sidequest close <name>` afte
 review or `sd sidequest abandon <name>` to discard it. An explicit recorded-target
 pull may report `target-contained` as an allowed fast-forward; its following
 argumentless `sd push` may make the review empty. If a bound `sd sync` conflicts,
-resolve it and run `sd continue`; that finalizes and publishes the bound review
-branch, so do not run `sd sync` again.
+resolve it and run `sd continue`; that finalizes the merge but does not publish it.
+Check the result, then run `sd push`.
 
 ## Resolve conflicts
 
@@ -267,14 +267,14 @@ content conflict produces.) You resolve, then continue; nothing lands half-merge
 ```bash
 # After the operation reports a conflicted status:
 sd conflicts -l                       # one record per conflict region
-sd resolve <path> -u                 # or -i | -r base
-sd resolve <path> -l <id> -i   # take just one region
+sd resolve <path> -r mine            # or -r other | -r base
+sd resolve <path> -l <id> -r other    # take just one region
 sd continue                                 # finalizes once everything is resolved
 ```
 
-- Sides use stable role names: `current` (the side you are on), `incoming` (the
-  side being folded in), and `base` (the common ancestor). Prefer the role flags
-  in automation; they stay stable across operation types.
+- The sides have the same names in every operation: `mine` (your work), `other`
+  (what it is combined with), and `base` (the common ancestor). See
+  [the names of the sides](CONFLICTS.md#mental-model).
 - `sd continue` refuses while any file or chunk is still unresolved — there is no
   partial finalize.
 - `sd abort` discards the operation and restores the pre-transaction worktree, so
@@ -417,7 +417,7 @@ Repair is preview-first: use `sd repair -n` to inspect the plan, then run `sd re
 | Publish the current branch | `sd push` |
 | Undo a submitted step | `sd revert <change>` |
 | Isolate a contained task in its own worktree | `sd sidequest start <name>` … `sd sidequest finish <name>` |
-| Resolve a conflict (any operation) | `sd conflicts -l`, `sd resolve <path> -u/-i/-r base`, `sd continue` |
+| Resolve a conflict (any operation) | `sd conflicts -l`, `sd resolve <path> -r mine/other/base`, `sd continue` |
 | Discard a conflicting operation | `sd abort` |
 | Land the finished work | `sd submit -d "<summary>"` |
 

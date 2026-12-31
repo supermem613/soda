@@ -118,7 +118,7 @@ sd config unset sidequest.finishCheck
 sd sidequest finish <name> -n
 sd sidequest refresh <name>
 sd conflicts -l
-sd resolve <path> [-l <id>] -u|-i|-r base
+sd resolve <path> [-l <id>] -r mine|other|base
 sd continue
 sd sidequest finish <name>
 ```
@@ -189,24 +189,19 @@ Run conflict commands from the sidequest worktree when refresh conflicts.
 
 ```text
 sd conflicts -l
-sd resolve <path> -u
-sd resolve <path> -l <id> -i
+sd resolve <path> -r mine
+sd resolve <path> -l <id> -r other
 sd continue
 ```
 
-For **rebase**, current is the replay tip, incoming is the child commit being
-replayed, and base is its parent. `sd continue` can stop at another conflict.
+`mine` is always the sidequest side, and `other` is the origin side. For **rebase**,
+`base` is the parent of the replayed commit, and `sd continue` can stop at another
+conflict.
 If local edits block the next step, save them outside the worktree and restore
 the listed paths. Move any ignored file that blocks a conflict marker outside
 the worktree. Retry `sd continue`, or use `sd abort` to cancel instead.
 
-For **merge**, use these roles:
-
-| Role | Meaning |
-| --- | --- |
-| `current` | The sidequest side |
-| `incoming` | The origin side being refreshed in |
-| `base` | The common ancestor |
+For **merge**, `base` is the common ancestor.
 
 After `sd continue`, the sidequest remains active with an updated base. Return to the origin worktree and run:
 

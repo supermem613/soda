@@ -141,43 +141,41 @@ impl GitRepository {
     pub fn merge_commits(
         &self,
         base: Oid,
-        ours: Oid,
-        theirs: Oid,
+        mine: Oid,
+        other: Oid,
     ) -> Result<GitMergeResult, GitRepositoryError> {
         let base_tree = self
             .commit_start(base)?
             .tree()
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        let ours_tree = self
-            .commit_start(ours)?
+        let mine_tree = self
+            .commit_start(mine)?
             .tree()
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        let theirs_tree = self
-            .commit_start(theirs)?
+        let other_tree = self
+            .commit_start(other)?
             .tree()
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
 
         // WHY: diff_tree_to_tree skips unchanged subtrees in O(changed paths), avoiding
         // three full list_tree walks and (for disjoint edits) full 3-way merge_trees + write_tree_to.
-        let (ours_changes, ours_simple) =
-            collect_tree_merge_changes(&self._repository, &base_tree, &ours_tree)?;
-        let (theirs_changes, theirs_simple) =
-            collect_tree_merge_changes(&self._repository, &base_tree, &theirs_tree)?;
+        let (mine_changes, mine_simple) =
+            collect_tree_merge_changes(&self._repository, &base_tree, &mine_tree)?;
+        let (other_changes, other_simple) =
+            collect_tree_merge_changes(&self._repository, &base_tree, &other_tree)?;
         let mut touched_paths = BTreeSet::new();
-        touched_paths.extend(ours_changes.keys().cloned());
-        touched_paths.extend(theirs_changes.keys().cloned());
+        touched_paths.extend(mine_changes.keys().cloned());
+        touched_paths.extend(other_changes.keys().cloned());
 
-        if ours_simple
-            && theirs_simple
-            && merge_changes_are_disjoint(&ours_changes, &theirs_changes)
+        if mine_simple && other_simple && merge_changes_are_disjoint(&mine_changes, &other_changes)
         {
-            let partial_tree = if theirs_changes.is_empty() {
-                ours_tree.id()
-            } else if ours_changes.is_empty() {
-                theirs_tree.id()
+            let partial_tree = if other_changes.is_empty() {
+                mine_tree.id()
+            } else if mine_changes.is_empty() {
+                other_tree.id()
             } else {
                 let mut builder = git2::build::TreeUpdateBuilder::new();
-                for (path, change) in &theirs_changes {
+                for (path, change) in &other_changes {
                     match change {
                         Some((oid, mode)) => {
                             builder.upsert(path, *oid, *mode);
@@ -188,14 +186,14 @@ impl GitRepository {
                     }
                 }
                 builder
-                    .create_updated(&self._repository, &ours_tree)
+                    .create_updated(&self._repository, &mine_tree)
                     .map_err(|error| GitRepositoryError::Index(error_details(error)))?
             };
             let mut writes = Vec::with_capacity(touched_paths.len());
             for path in &touched_paths {
-                let change = ours_changes
+                let change = mine_changes
                     .get(path)
-                    .or_else(|| theirs_changes.get(path))
+                    .or_else(|| other_changes.get(path))
                     .copied()
                     .flatten();
                 match change {
@@ -224,7 +222,7 @@ impl GitRepository {
         let options = MergeOptions::new();
         let mut merge_index = self
             ._repository
-            .merge_trees(&base_tree, &ours_tree, &theirs_tree, Some(&options))
+            .merge_trees(&base_tree, &mine_tree, &other_tree, Some(&options))
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
 
         let conflict_specs = merge_index
@@ -260,17 +258,17 @@ impl GitRepository {
         let mut conflicts = Vec::new();
         for (path, ancestor, our, their) in &conflict_specs {
             let base_side = merge_index_side(self, ancestor.as_ref())?;
-            let ours_side = merge_index_side(self, our.as_ref())?;
-            let theirs_side = merge_index_side(self, their.as_ref())?;
+            let mine_side = merge_index_side(self, our.as_ref())?;
+            let other_side = merge_index_side(self, their.as_ref())?;
             conflicts.push(GitMergeConflict {
                 path: path.clone(),
                 marker_bytes: merge_marker_bytes(
-                    ours_side.bytes.as_deref(),
-                    theirs_side.bytes.as_deref(),
+                    mine_side.bytes.as_deref(),
+                    other_side.bytes.as_deref(),
                 ),
                 base: base_side,
-                ours: ours_side,
-                theirs: theirs_side,
+                mine: mine_side,
+                other: other_side,
             });
         }
 
@@ -300,7 +298,7 @@ impl GitRepository {
             let mut partial_index = git2::Index::new()
                 .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
             partial_index
-                .read_tree(&ours_tree)
+                .read_tree(&mine_tree)
                 .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
             for entry in merge_index.iter() {
                 let stage = ((entry.flags >> 12) & 0x3) as i32;
@@ -321,7 +319,7 @@ impl GitRepository {
                 }
             }
             for conflict in &conflicts {
-                if conflict.theirs.oid.is_none() {
+                if conflict.other.oid.is_none() {
                     partial_index
                         .remove_path(Path::new(&conflict.path))
                         .map_err(|error| GitRepositoryError::Index(error_details(error)))?;

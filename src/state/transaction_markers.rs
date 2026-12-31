@@ -38,6 +38,8 @@ pub struct SidequestReplay {
     pub original_base: String,
     pub onto: String,
     pub tip: String,
+    /// Your commit that stopped on a conflict.
+    pub commit: Option<String>,
     pub completed: usize,
     pub phase: ReplayPhase,
 }
@@ -49,10 +51,10 @@ pub struct MergeTransaction {
     pub version: u32,
     pub id: String,
     pub origin: String,
-    #[serde(rename = "currentCommit")]
-    pub current_commit: String,
-    #[serde(rename = "incomingCommit")]
-    pub incoming_commit: String,
+    #[serde(rename = "mineCommit")]
+    pub mine_commit: String,
+    #[serde(rename = "otherCommit")]
+    pub other_commit: String,
     pub base: String,
     #[serde(rename = "partialTree")]
     pub partial_tree: String,
@@ -78,7 +80,8 @@ pub struct MergeTransaction {
         skip_serializing_if = "Option::is_none"
     )]
     pub sidequest_name: Option<String>,
-    /// The remote to push to when the merge is complete. Only `sd sync` sets it.
+    /// The remote that still needs a push when the merge is complete. Only `sd sync` sets it, and
+    /// no command pushes because of it.
     #[serde(
         rename = "publishRemote",
         default,
@@ -103,8 +106,8 @@ pub(crate) fn read_merge_transaction(path: &Path) -> Result<Option<MergeTransact
         version: MERGE_TRANSACTION_VERSION,
         id: String::new(),
         origin: String::new(),
-        current_commit: String::new(),
-        incoming_commit: String::new(),
+        mine_commit: String::new(),
+        other_commit: String::new(),
         base: String::new(),
         partial_tree: String::new(),
         conflict_paths: Vec::new(),
@@ -117,7 +120,14 @@ pub(crate) fn read_merge_transaction(path: &Path) -> Result<Option<MergeTransact
         publish_remote: None,
     };
     let (transaction, existed) =
-        sidecar::read_json_strict(path, fallback).map_err(|error| error.to_string())?;
+        sidecar::read_json_strict(path, fallback).map_err(|error| {
+            let error = error.to_string();
+            if error.contains("missing field `mineCommit`") {
+                format!("{error}. An older sd version wrote it. Use that version to finish or abort the merge")
+            } else {
+                error
+            }
+        })?;
     if !existed {
         return Ok(None);
     }
@@ -139,8 +149,8 @@ pub(crate) fn read_merge_transaction(path: &Path) -> Result<Option<MergeTransact
             "stream-merge" | "sidequest-refresh" | "sidequest-rebase" | "remote-pull"
         )
         || (transaction.origin == "sidequest-rebase") != transaction.replay.is_some()
-        || transaction.current_commit.trim().is_empty()
-        || transaction.incoming_commit.trim().is_empty()
+        || transaction.mine_commit.trim().is_empty()
+        || transaction.other_commit.trim().is_empty()
         || transaction.base.trim().is_empty()
         || transaction.partial_tree.trim().is_empty()
         || transaction.target_ref.trim().is_empty()
@@ -153,8 +163,8 @@ pub(crate) fn read_merge_transaction(path: &Path) -> Result<Option<MergeTransact
     }
     Uuid::parse_str(&transaction.id)
         .map_err(|error| format!("invalid merge transaction id: {error}"))?;
-    let _ = parse_merge_oid(&transaction.current_commit, "merge current commit")?;
-    let _ = parse_merge_oid(&transaction.incoming_commit, "merge incoming commit")?;
+    let _ = parse_merge_oid(&transaction.mine_commit, "merge commit of mine")?;
+    let _ = parse_merge_oid(&transaction.other_commit, "merge commit of other")?;
     let _ = parse_merge_oid(&transaction.base, "merge base")?;
     let _ = parse_merge_oid(&transaction.partial_tree, "merge partial tree")?;
     if !valid_merge_transaction_target(&transaction)
@@ -183,8 +193,8 @@ pub(crate) fn validate_merge_transaction_graph(
     repository: &GitRepository,
     transaction: &MergeTransaction,
 ) -> Result<(), String> {
-    let current = parse_merge_oid(&transaction.current_commit, "merge current commit")?;
-    let incoming = parse_merge_oid(&transaction.incoming_commit, "merge incoming commit")?;
+    let current = parse_merge_oid(&transaction.mine_commit, "merge commit of mine")?;
+    let other = parse_merge_oid(&transaction.other_commit, "merge commit of other")?;
     let base = parse_merge_oid(&transaction.base, "merge base")?;
     let _partial_tree = parse_merge_oid(&transaction.partial_tree, "merge partial tree")?;
     if let Some(replay) = &transaction.replay {
@@ -209,7 +219,7 @@ pub(crate) fn validate_merge_transaction_graph(
         return Ok(());
     }
     let actual_base = repository
-        .merge_base(current, incoming)
+        .merge_base(current, other)
         .map_err(|error| error.to_string())?;
     if actual_base != base {
         return Err("merge transaction base no longer matches its two input commits".to_owned());
@@ -226,7 +236,7 @@ pub(crate) fn validate_merge_transaction_graph(
         let source_target = reference.target.ok_or_else(|| {
             format!("stream {source} reference does not point directly to a commit")
         })?;
-        if source_target != incoming {
+        if source_target != other {
             return Err(format!(
                 "merge source stream {source} changed while the merge was in progress"
             ));
