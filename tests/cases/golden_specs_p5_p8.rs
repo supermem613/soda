@@ -2487,6 +2487,41 @@ mod p6 {
         Ok(())
     }
 
+    /// A checkout writes CRLF for this file, so its bytes differ from its staged content without an
+    /// edit. Only a real edit makes the staged and the worktree content different.
+    #[test]
+    fn p6_staged_file_in_checkout_form_has_no_worktree_edit() -> TestResult {
+        let fixture = OracleFixture::new("p6-staged-form")?;
+        let repository = Repository::open(&fixture.root)?;
+        fs::write(
+            fixture.root.join(".gitattributes"),
+            b"tracked.txt text eol=crlf\n",
+        )?;
+        let mut index = repository.index()?;
+        let mut entry = index.get_path(Path::new("tracked.txt"), 0).ok_or("entry")?;
+        entry.id = repository.blob(b"staged\n")?;
+        entry.file_size = 7;
+        entry.mtime = git2::IndexTime::new(1, 0);
+        index.add(&entry)?;
+        index.write()?;
+        for (content, expected) in [
+            (&b"staged\r\n"[..], "staged"),
+            (&b"edited\r\n"[..], "staged-and-worktree"),
+        ] {
+            fs::write(fixture.root.join("tracked.txt"), content)?;
+            let (_, stdout, stderr) = fixture.raw(&["doctor"]);
+            let envelope: Value = serde_json::from_str(&stdout)?;
+            let issue = envelope["data"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|record| record["name"] == "git-index-staged")
+                .ok_or_else(|| format!("{stdout}{stderr}"))?;
+            assert_eq!(issue["issueKind"], expected, "{issue}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn p6_oracle_write_trace() -> TestResult {
         let fixture = OracleFixture::new("p6")?;

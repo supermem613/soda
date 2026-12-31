@@ -546,7 +546,7 @@ fn run_remaining_consumer_case(case: &str) -> Result<(), Box<dyn Error>> {
     let process = case.starts_with("process");
     let preview = case.ends_with("preview");
     let assign = case.ends_with("assign");
-    let clean = case.ends_with("clean") || assign;
+    let clean = case.ends_with("clean");
     let failure = case == "oneshot-required-clean";
     let (old_work, new_work, filter) = setup_filter_repo(&fixture, encoded, process, false)?;
     if assign {
@@ -564,6 +564,17 @@ fn run_remaining_consumer_case(case: &str) -> Result<(), Box<dyn Error>> {
             fs::read(fixture.cwd.join("tracked.txt"))?,
             old_work,
             "{case}: assign setup must restore checkout form"
+        );
+        // The restored file equals its commit, so there is no change to assign.
+        let unchanged = run_native(
+            &fixture,
+            "assign unchanged",
+            &["assign", "-c", "owned", "tracked.txt"],
+        );
+        assert!(!unchanged.success, "{case}: {unchanged:?}");
+        assert!(
+            unchanged.stdout.contains("file is not opened: tracked.txt"),
+            "{case}: {unchanged:?}"
         );
     }
     if !clean {

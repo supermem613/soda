@@ -1022,6 +1022,29 @@ fn uninspectable_path_error(
     })
 }
 
+/// Reads the status of one file with the same comparison as `sd status`.
+///
+/// libgit2 does not know Soda's content filters and encodings. It reports an unchanged file as
+/// modified when the index has an old time for it.
+fn assign_file_status(
+    context: &WorkspaceContext,
+    requested_path: &str,
+) -> Result<Status, CliCommandError> {
+    let path = Path::new(requested_path);
+    let status = context
+        .repository
+        .native_repository()
+        .status_file(path)
+        .map_err(|error| uninspectable_path_error(context, requested_path, &error))?;
+    let failed = |error: crate::git_engine::GitRepositoryError| {
+        CliCommandError::Failed(format!("could not inspect {requested_path}: {error}"))
+    };
+    let mut normalizer = context.repository.worktree_status_normalizer();
+    let status = normalizer.normalize(path, status).map_err(failed)?;
+    normalizer.finish().map_err(failed)?;
+    Ok(status)
+}
+
 fn prepare_auto_open_for_assign<'repo>(
     context: &'repo WorkspaceContext,
     snapshot: &mut Option<AssignStatusSnapshot>,
@@ -1043,11 +1066,7 @@ fn prepare_auto_open_for_assign<'repo>(
             } else {
                 #[cfg(test)]
                 record_test_assign_status_file();
-                let status_file_status = context
-                    .repository
-                    .native_repository()
-                    .status_file(Path::new(requested_path))
-                    .map_err(|error| uninspectable_path_error(context, requested_path, &error))?;
+                let status_file_status = assign_file_status(context, requested_path)?;
                 if status_file_status.is_empty() {
                     return Ok((None, None));
                 }
@@ -1082,11 +1101,7 @@ fn prepare_auto_open_for_assign<'repo>(
         } else {
             #[cfg(test)]
             record_test_assign_status_file();
-            let status_file_status = context
-                .repository
-                .native_repository()
-                .status_file(Path::new(requested_path))
-                .map_err(|error| uninspectable_path_error(context, requested_path, &error))?;
+            let status_file_status = assign_file_status(context, requested_path)?;
             if status_file_status.is_empty() {
                 return Ok((None, None));
             }

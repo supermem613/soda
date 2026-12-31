@@ -1469,13 +1469,20 @@ impl GitRepository {
             .statuses(None)
             .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
         let mut issues = Vec::new();
+        let mut normalizer = self.worktree_status_normalizer();
         for entry in statuses.iter() {
-            if let Some(issue) = staged_index_issue(entry.status()) {
-                let path = std::str::from_utf8(entry.path_bytes())
-                    .map_err(|_| GitRepositoryError::NonUtf8Path)?;
+            if staged_index_issue(entry.status()).is_none() {
+                continue;
+            }
+            let path = std::str::from_utf8(entry.path_bytes())
+                .map_err(|_| GitRepositoryError::NonUtf8Path)?;
+            // Conversion can make a file differ from its staged content without an edit.
+            let status = normalizer.normalize(Path::new(path), entry.status())?;
+            if let Some(issue) = staged_index_issue(status) {
                 issues.push((path.to_owned(), issue));
             }
         }
+        normalizer.finish()?;
         issues.sort_by(|left, right| left.0.cmp(&right.0));
         Ok(issues)
     }
