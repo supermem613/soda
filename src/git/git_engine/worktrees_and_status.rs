@@ -55,7 +55,8 @@ fn is_fast_clean_candidate_mismatched(
 }
 
 /// Index stat data for files that a restore writes. Line-ending conversion lets a file that equals
-/// its blob have another size, and Git then reports it as modified.
+/// its blob have another size, and Git then reports it as modified. A file with the same size and
+/// a new time is read again by every status.
 pub(crate) struct RewrittenIndexStats<'a> {
     repo: &'a GitRepository,
     index: git2::Index,
@@ -69,7 +70,8 @@ impl RewrittenIndexStats<'_> {
         let Some(mut entry) = self.index.get_path(Path::new(path), 0) else {
             return;
         };
-        if entry.file_size == bytes.len() as u32 || metadata.len() != bytes.len() as u64 {
+        let size = bytes.len() as u64;
+        if metadata.len() != size || index_stat_matches_metadata(&entry, metadata, size) {
             return;
         }
         let unchanged = self
@@ -503,9 +505,12 @@ impl GitRepository {
             options.no_refresh(true);
         }
         let status_repo = fast_repo.as_ref().unwrap_or(&self._repository);
+        let scan = crate::perf::sample("git:scan-worktree");
         let statuses = status_repo
             .statuses(Some(&mut options))
             .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
+        drop(scan);
+        crate::perf::event("git:changed-files", statuses.len());
         let mut raw_entries = Vec::with_capacity(statuses.len());
         for status_entry in statuses.iter() {
             let path = std::str::from_utf8(status_entry.path_bytes())
@@ -738,6 +743,31 @@ impl GitRepository {
         }
     }
 
+    /// Counts the unchanged-size files that libgit2 reads in every scan, because the size and time in
+    /// the index are not from the file on disk. It runs only to explain a slow scan in a report.
+    pub(super) fn count_unsure_files(&self) -> Result<(), GitRepositoryError> {
+        let Some(worktree) = self.info.worktree.as_deref() else {
+            return Ok(());
+        };
+        let filemode_enabled = self.core_filemode_enabled()?;
+        let index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let entries = index.iter().collect::<Vec<_>>();
+        let sizes = crate::parallel::map_ordered(&entries, |entry| {
+            is_fast_clean_candidate_mismatched(entry, worktree, filemode_enabled)
+                .filter(|size| entry.file_size == 0 || u64::from(entry.file_size) == *size)
+        });
+        let sizes = sizes.into_iter().flatten();
+        crate::perf::event("status:files-read-again", sizes.clone().count());
+        crate::perf::event(
+            "status:bytes-read-again",
+            usize::try_from(sizes.sum::<u64>()).unwrap_or(usize::MAX),
+        );
+        Ok(())
+    }
+
     /// Returns a fresh read-only `git2::Repository` whose in-memory index marks
     /// provably unchanged tracked files `VALID` (assume-unchanged) without
     /// writing `.git/index`. Callers must set `StatusOptions::no_refresh(true)`
@@ -788,6 +818,7 @@ impl GitRepository {
                 }
                 idx += step;
             }
+            crate::perf::event("status:sampled-files-changed", probe_hits);
             if probe_hits < FAST_CLEAN_INDEX_PROBE_MIN_HITS {
                 return Ok(None);
             }
@@ -1438,13 +1469,20 @@ impl GitRepository {
             .statuses(None)
             .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
         let mut issues = Vec::new();
+        let mut normalizer = self.worktree_status_normalizer();
         for entry in statuses.iter() {
-            if let Some(issue) = staged_index_issue(entry.status()) {
-                let path = std::str::from_utf8(entry.path_bytes())
-                    .map_err(|_| GitRepositoryError::NonUtf8Path)?;
+            if staged_index_issue(entry.status()).is_none() {
+                continue;
+            }
+            let path = std::str::from_utf8(entry.path_bytes())
+                .map_err(|_| GitRepositoryError::NonUtf8Path)?;
+            // Conversion can make a file differ from its staged content without an edit.
+            let status = normalizer.normalize(Path::new(path), entry.status())?;
+            if let Some(issue) = staged_index_issue(status) {
                 issues.push((path.to_owned(), issue));
             }
         }
+        normalizer.finish()?;
         issues.sort_by(|left, right| left.0.cmp(&right.0));
         Ok(issues)
     }

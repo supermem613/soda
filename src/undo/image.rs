@@ -48,6 +48,10 @@ pub(crate) struct ImageEntry<'a> {
 }
 
 impl<'a> ImageEntry<'a> {
+    pub(crate) fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
     pub(crate) fn new(rel: String, bytes: Cow<'a, [u8]>) -> Result<Self, UndoError> {
         validate_archive_path(&rel)?;
         let id = blob_id(&bytes).map_err(|error| damaged(Path::new(&rel), error.message()))?;

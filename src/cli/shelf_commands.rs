@@ -313,13 +313,25 @@ pub(super) fn build_shelf_archive(
     state: &PendingState,
     source_cl: &str,
 ) -> Result<ShelfArchive, String> {
-    let _sample = crate::perf::sample("shelf:collect-files");
     let changelist = state
         .changelists
         .get(source_cl)
         .ok_or_else(|| format!("changelist '{source_cl}' does not exist"))?;
     let mut files = changelist.files.iter().collect::<Vec<_>>();
     files.sort_by(|left, right| left.depot_path.cmp(&right.depot_path));
+    // Refuse before the files are read, because a large changelist takes many seconds to read.
+    if let Some(file) = files.iter().find(|file| {
+        !matches!(
+            file.action.as_str(),
+            "add" | "edit" | "delete" | crate::remove_ops::UNTRACK_ACTION
+        )
+    }) {
+        return Err(format!(
+            "{} - shelf save does not support action '{}'",
+            file.depot_path, file.action
+        ));
+    }
+    let _sample = crate::perf::sample("shelf:collect-files");
 
     let mut metadata = shelf_metadata(context, changelist.description.clone())?;
     if let Some(block) = changelist
@@ -523,6 +535,13 @@ pub(super) fn build_shelf_archive(
         ));
     }
 
+    crate::perf::event("shelf:files", records.len());
+    let size = |bytes: &Option<Vec<u8>>| bytes.as_ref().map_or(0, Vec::len);
+    let bytes = records
+        .iter()
+        .map(|file| size(&file.changed) + size(&file.original))
+        .sum();
+    crate::perf::event("shelf:bytes", bytes);
     Ok(ShelfArchive::new(metadata, records))
 }
 
@@ -762,6 +781,7 @@ pub(super) fn verify_shelf_cleanup(
     reverted: &[workspace_ops::RevertResult],
 ) -> Result<(), String> {
     let _sample = crate::perf::sample("shelf:verify");
+    let context_root = &context.repo_root;
     let state = context
         .store
         .read("shelf-cleanup-verification")
@@ -800,7 +820,20 @@ pub(super) fn verify_shelf_cleanup(
             result,
         );
     }
-    for file in &archive.files {
+    // WHY: The first read of a file that was just written can wait 9 ms for a virus scanner. One
+    // thread took 27 s for 3,000 files.
+    let restored = crate::parallel::map_ordered(&archive.files, |file| {
+        if matches!(file.action, DpkAction::Add) {
+            return Ok(None);
+        }
+        let relative = crate::conflicts::depot_to_repo_relative(&file.depot_path);
+        match std::fs::read(context_root.join(relative)) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("could not read {}: {error}", file.depot_path)),
+        }
+    });
+    for (file, restored) in archive.files.iter().zip(restored) {
         let relative = crate::conflicts::depot_to_repo_relative(&file.depot_path);
         let normalized_relative = normalize_workspace_path(&relative);
         let path = Path::new(&relative);
@@ -820,13 +853,9 @@ pub(super) fn verify_shelf_cleanup(
                 }
             }
             DpkAction::Edit | DpkAction::Delete => {
-                let actual = context
-                    .repository
-                    .read_worktree_bytes(path)
-                    .map_err(|error| error.to_string())?
-                    .ok_or_else(|| {
-                        format!("tracked file {} is missing after cleanup", file.depot_path)
-                    })?;
+                let actual = restored?.ok_or_else(|| {
+                    format!("tracked file {} is missing after cleanup", file.depot_path)
+                })?;
                 let expected = reverted_by_path
                     .get(&normalized_relative)
                     .copied()

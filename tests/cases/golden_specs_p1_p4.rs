@@ -2922,6 +2922,27 @@ fn p3_history_auto_requires_live_outgoing_only() -> TestResult {
     Ok(())
 }
 
+/// A report must show the size of the work, because time alone does not explain a slow diff.
+#[test]
+fn p3_diff_report_counts_the_files_and_bytes_that_it_reads() -> TestResult {
+    let fixture = GoldenFixture::new(&[("a.txt", "0\n"), ("b.txt", "0\n")])?;
+    fixture.sd_json(&["init"])?;
+    fixture.write("a.txt", "123\n")?;
+    fixture.write("b.txt", "12345\n")?;
+    let (_, stdout, _) = fixture.sd_raw(&["diff", "-v", "stat", "-z"]);
+    let envelope: Value = serde_json::from_str(&stdout)?;
+    let report = &envelope["performance"];
+    let count = |name: &str| {
+        let mut events = report["events"].as_array().into_iter().flatten();
+        events
+            .find(|event| event["name"] == name)
+            .map(|event| event["value"].clone())
+    };
+    assert_eq!(count("diff:files"), Some(2.into()), "{report}");
+    assert_eq!(count("diff:bytes-read"), Some(14.into()), "{report}");
+    Ok(())
+}
+
 #[test]
 fn p3_history_outgoing_full_history_includes_file_hashes() -> TestResult {
     let fixture = GoldenFixture::new(&[("tracked.txt", "seed\n")])?;
@@ -3751,6 +3772,82 @@ fn p2_restored_lf_file_is_unchanged_when_git_converts_line_endings() -> TestResu
         let status = fixture.sd_json(&["status"])?;
         assert_eq!(status["files"], serde_json::json!([]), "{status}");
         assert_eq!(status["diagnostics"], serde_json::json!([]), "{status}");
+    }
+    Ok(())
+}
+
+/// Status trusts the size and time in the index. When they are old, every status reads the file.
+#[test]
+fn p2_restored_files_have_their_size_and_time_in_the_index() -> TestResult {
+    for setting in ["false", "true"] {
+        let fixture = GoldenFixture::new(&[("a.txt", "0\n"), ("b.txt", "0\n")])?;
+        Repository::open(&fixture.root)?
+            .config()?
+            .set_str("core.autocrlf", setting)?;
+        fixture.sd_json(&["init"])?;
+        let is_current = |path: &str| -> TestResult<bool> {
+            let index = Repository::open(&fixture.root)?.index()?;
+            let entry = index.get_path(Path::new(path), 0).ok_or("index entry")?;
+            let metadata = fs::metadata(fixture.root.join(path))?;
+            let time = metadata.modified()?.duration_since(std::time::UNIX_EPOCH)?;
+            Ok(u64::from(entry.file_size) == metadata.len()
+                && u64::try_from(entry.mtime.seconds())? == time.as_secs()
+                && entry.mtime.nanoseconds() == time.subsec_nanos())
+        };
+        fixture.write("a.txt", "a longer edit\n")?;
+        fs::remove_file(fixture.root.join("b.txt"))?;
+        fixture.sd_json(&["revert", "-a"])?;
+        assert!(is_current("a.txt")? && is_current("b.txt")?, "{setting}");
+        assert_eq!(
+            fixture.sd_json(&["status"])?["files"],
+            serde_json::json!([])
+        );
+
+        // Undo of a submit writes a file with the same size as its commit.
+        fixture.write("a.txt", "1\n")?;
+        fixture.sd_json(&["submit", "-d", "one"])?;
+        let event = top_event(&fixture, "undo")?;
+        fixture.sd_json(&["undo", &event])?;
+        fixture.sd_json(&["redo", &event])?;
+        assert!(is_current("a.txt")?, "{setting}");
+    }
+    Ok(())
+}
+
+/// A new time on a file is not an edit, also when its checkout form differs from its commit.
+#[test]
+fn p2_assign_refuses_a_file_that_has_only_a_new_time() -> TestResult {
+    let utf16 =
+        |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let fixture = GoldenFixture::new(&[
+        (
+            ".gitattributes",
+            "a.txt text working-tree-encoding=UTF-16LE eol=lf\n",
+        ),
+        ("a.txt", "old\n"),
+    ])?;
+    fixture.sd_json(&["init"])?;
+    let path = fixture.root.join("a.txt");
+    for (args, error) in [
+        (
+            &["assign", "-c", "work", "a.txt"][..],
+            "file is not opened: a.txt",
+        ),
+        (&["assign", "-c", "work", "*.txt"][..], "*.txt"),
+    ] {
+        fs::write(&path, utf16("old\n"))?;
+        assert_eq!(
+            fixture.sd_json(&["status"])?["files"],
+            serde_json::json!([])
+        );
+        let (code, stdout, _) = fixture.sd_raw(args);
+        assert!(code != 0 && stdout.contains(error), "{args:?}: {stdout}");
+
+        fs::write(&path, utf16("new\n"))?;
+        let assigned = fixture.sd_json(args)?;
+        assert_eq!(assigned[0]["path"], "a.txt", "{assigned}");
+        assert_eq!(assigned[0]["cl"], "work", "{assigned}");
+        fixture.sd_json(&["revert", "-a"])?;
     }
     Ok(())
 }

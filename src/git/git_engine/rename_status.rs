@@ -5,22 +5,17 @@
 //! equal content are paired here by hash. Moved and edited files are paired here by similarity.
 //! libgit2 compares only staged files and files whose type changed.
 
+mod pairing;
 mod similarity;
+mod tree_moves;
 
-use self::similarity::{sizes_are_near, Signature};
+use self::pairing::{total_bytes, Added, Deleted};
+use self::similarity::Signature;
 use super::*;
 use git2::{Status, StatusOptions};
-use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
 
-/// The lowest similarity of a move, as in Git.
-const MIN_SCORE: u8 = 50;
-/// The lowest similarity for a pair with the same unique file name. Git also uses 75.
-const MIN_SAME_NAME_SCORE: u8 = 75;
-/// The number of deleted files that are compared with every new file, as in Git and libgit2.
-/// Measured in a release build with 792 new files: 0.1 s for small notes, and 0.27 s for deleted
-/// files with an average size of 54 KB. Most of that time reads the deleted files.
-const MAX_COMPARED_SOURCES: usize = 1_000;
+pub(crate) use self::tree_moves::TreeDelta;
 
 pub(crate) struct RenameStatusEntry {
     /// The current path, which is the destination of a move. An error describes a path that is
@@ -50,11 +45,8 @@ struct NewFile {
     signature: Signature,
 }
 
-struct Content {
-    path: String,
-    exact: Option<Oid>,
-    unix_lines: Option<Oid>,
-}
+/// A scan of 7,000 files took 60 ms, and of 21,000 files 100 ms. A slower scan reads files again.
+const SLOW_SCAN: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Measured on Windows: a worker needs about 10 ms to open the repository, and one file needs
 /// 0.1 ms to 1 ms.
@@ -66,7 +58,7 @@ impl GitRepository {
     /// Applies `work` to parts of the list and returns the results in input order.
     ///
     /// WHY: A libgit2 repository cannot be shared between threads, so each worker opens its own.
-    pub(super) fn map_in_workers<T: Sync, R: Send>(
+    pub(crate) fn map_in_workers<T: Sync, R: Send>(
         &self,
         items: &[T],
         work: impl Fn(&GitRepository, &[T]) -> Result<Vec<R>, GitRepositoryError> + Sync,
@@ -115,15 +107,25 @@ impl GitRepository {
             }
             options
         };
+        let mut phases = crate::perf::Steps::start("status:compare-index");
         let mut plain = options();
+        // WHY: One scan for both comparisons hides which one is slow.
+        if pathspecs.is_none() && index_equals_head(repository, fast_repo.is_none())? {
+            plain.show(git2::StatusShow::Workdir);
+        }
         if let Some(specs) = pathspecs {
             plain.disable_pathspec_match(true);
             for spec in specs {
                 plain.pathspec(spec);
             }
         }
-        let mut phases = crate::perf::Steps::start("status:scan-worktree");
+        phases.next("status:scan-worktree");
+        let started = std::time::Instant::now();
         let mut scanned = scan(repository, &mut plain)?;
+        if crate::perf::is_recording() && started.elapsed() > SLOW_SCAN {
+            phases.next("status:explain-slow-scan");
+            self.count_unsure_files()?;
+        }
         let count = |status: Status| {
             scanned
                 .iter()
@@ -363,7 +365,7 @@ impl GitRepository {
         &self,
         scanned: &mut [ScannedEntry],
         sources: &mut HashSet<usize>,
-        mut new_files: Vec<NewFile>,
+        new_files: Vec<NewFile>,
     ) -> Result<bool, GitRepositoryError> {
         let worktree = Status::WT_NEW | Status::WT_DELETED | Status::WT_TYPECHANGE;
         let mut deleted = Vec::new();
@@ -382,144 +384,66 @@ impl GitRepository {
             return Ok(true);
         }
 
-        let mut steps = crate::perf::Steps::start("status:compare-same-names");
-        let mut by_name = HashMap::<&[u8], Option<usize>>::new();
-        for index in &deleted {
-            by_name
-                .entry(file_name(&scanned[*index].raw_path))
-                .and_modify(|source| *source = None)
-                .or_insert(Some(*index));
-        }
-        let mut new_names = HashMap::<&str, usize>::new();
-        for file in &new_files {
-            *new_names.entry(file.name()).or_default() += 1;
-        }
-        let same_names = new_files
+        let sources_to_compare = deleted
             .iter()
-            .filter(|file| new_names[file.name()] == 1)
-            .filter_map(|file| Some((by_name.get(file.name().as_bytes()).copied()??, file)))
-            .collect::<Vec<_>>();
-        let sizes = same_names
-            .iter()
-            .map(|(source, file)| (scanned[*source].deleted_blob, vec![file.size]))
-            .collect::<Vec<_>>();
-        let mut pairs = Vec::new();
-        for ((source, file), read) in same_names.iter().zip(self.read_deleted_files(&sizes)?) {
-            if read
-                .is_some_and(|(_, deleted)| deleted.score(&file.signature) >= MIN_SAME_NAME_SCORE)
-            {
-                sources.insert(*source);
-                pairs.push((*source, file.index, file.content()));
-            }
-        }
-        let paired = pairs.iter().map(|pair| pair.1).collect::<HashSet<_>>();
-        new_files.retain(|file| !paired.contains(&file.index));
-
-        if !new_files.is_empty() {
-            steps.next("status:read-deleted-files");
-            let mut sizes = new_files.iter().map(|file| file.size).collect::<Vec<_>>();
-            sizes.sort_unstable();
-            sizes.dedup();
-            let compared = deleted
-                .iter()
-                .copied()
-                .filter(|index| !sources.contains(index))
-                .take(MAX_COMPARED_SOURCES)
-                .collect::<Vec<_>>();
-            let wanted = compared
-                .iter()
-                .map(|index| (scanned[*index].deleted_blob, sizes.as_slice()))
-                .collect::<Vec<_>>();
-            let candidates = compared
-                .iter()
-                .zip(self.read_deleted_files(&wanted)?)
-                .filter_map(|(index, read)| read.map(|(size, signature)| (*index, size, signature)))
-                .collect::<Vec<_>>();
-            steps.next("status:score-pairs");
-            let positions = (0..new_files.len()).collect::<Vec<_>>();
-            let mut scores = crate::parallel::map_ordered(&positions, |position| {
-                let file = &new_files[*position];
-                candidates
-                    .iter()
-                    .filter(|(_, size, _)| sizes_are_near(file.size, *size))
-                    .map(|(source, _, other)| {
-                        (Reverse(other.score(&file.signature)), *position, *source)
-                    })
-                    .filter(|(Reverse(score), ..)| *score >= MIN_SCORE)
-                    .collect::<Vec<_>>()
+            .map(|index| Deleted {
+                path: &scanned[*index].raw_path,
+                blob: scanned[*index].deleted_blob,
+                is_link: false,
             })
-            .concat();
-            // The best pair is first. Equal scores keep path order, so the result is repeatable.
-            scores.sort_unstable();
-            let mut done = HashSet::new();
-            for (_, position, source) in scores {
-                if !done.contains(&position) && sources.insert(source) {
-                    done.insert(position);
-                    let file = &new_files[position];
-                    pairs.push((source, file.index, file.content()));
-                }
-            }
-        }
+            .collect::<Vec<_>>();
+        let targets = new_files
+            .iter()
+            .map(|file| Added {
+                path: file.path.as_bytes(),
+                size: file.size,
+                is_link: false,
+                signature: &file.signature,
+            })
+            .collect::<Vec<_>>();
+        let pairs = self.pair_similar_files(&sources_to_compare, &targets)?;
 
         crate::perf::event("status:edited-moves", pairs.len());
-        steps.next("status:check-moved-edits");
+        let _step = crate::perf::span("status:check-moved-edits");
         let checks = pairs
             .iter()
-            .map(|(source, _, content)| (content, scanned[*source].deleted_blob))
+            .map(|(source, target)| (&new_files[*target], scanned[deleted[*source]].deleted_blob))
             .collect::<Vec<_>>();
         let unedited = self.map_in_workers(&checks, are_unedited)?;
-        for ((source, target, _), unedited) in pairs.into_iter().zip(unedited) {
+        for ((source, target), unedited) in pairs.into_iter().zip(unedited) {
+            let source = deleted[source];
+            sources.insert(source);
             let status = if unedited {
                 Status::WT_RENAMED
             } else {
                 Status::WT_RENAMED | Status::WT_MODIFIED
             };
-            mark_moved(scanned, source, target, status);
+            mark_moved(scanned, source, new_files[target].index, status);
         }
         Ok(true)
     }
-
-    /// Reads each blob that has a size near one of its listed sizes.
-    fn read_deleted_files<S: AsRef<[u64]> + Sync>(
-        &self,
-        files: &[(Oid, S)],
-    ) -> Result<Vec<Option<(u64, Signature)>>, GitRepositoryError> {
-        let read = self.map_in_workers(files, |repository, files| {
-            let odb = repository
-                ._repository
-                .odb()
-                .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
-            Ok(files
-                .iter()
-                .map(|(id, sizes)| {
-                    let (size, kind) = odb.read_header(*id).ok()?;
-                    let size = size as u64;
-                    let near = sizes
-                        .as_ref()
-                        .iter()
-                        .any(|other| sizes_are_near(size, *other));
-                    if kind != git2::ObjectType::Blob || !near {
-                        return None;
-                    }
-                    Some((size, Signature::new(odb.read(*id).ok()?.data())))
-                })
-                .collect())
-        })?;
-        let sizes = read.iter().flatten().map(|(size, _)| *size);
-        crate::perf::event("status:deleted-files-read", sizes.clone().count());
-        crate::perf::event("status:deleted-bytes-read", total_bytes(sizes));
-        Ok(read)
-    }
 }
 
-fn total_bytes(sizes: impl Iterator<Item = u64>) -> usize {
-    usize::try_from(sizes.sum::<u64>()).unwrap_or(usize::MAX)
+fn index_equals_head(
+    repository: &git2::Repository,
+    reload: bool,
+) -> Result<bool, GitRepositoryError> {
+    let index_error = |error| GitRepositoryError::Index(error_details(error));
+    let mut index = repository.index().map_err(index_error)?;
+    if reload {
+        index.read(false).map_err(index_error)?;
+    }
+    crate::perf::event("status:tracked-files", index.len());
+    let Ok(head) = repository.head().and_then(|head| head.peel_to_tree()) else {
+        return Ok(false);
+    };
+    trees_and_blobs::index_matches_tree_exact(repository, &head, &index)
 }
 
 /// WHY: A filter can change the content, so a file with different bytes can be an unedited move.
 fn are_unedited(
     repository: &GitRepository,
-    files: &[(&Content, Oid)],
+    files: &[(&NewFile, Oid)],
 ) -> Result<Vec<bool>, GitRepositoryError> {
     let Some(root) = repository.info.worktree.as_deref() else {
         return Ok(vec![false; files.len()]);
@@ -527,9 +451,9 @@ fn are_unedited(
     let mut clean = trees_and_blobs::WorktreeCleanSession::new_read_only(repository);
     let unedited = files
         .iter()
-        .map(|(content, id)| {
-            let path = &content.path;
-            let is_equal = content.exact == Some(*id) || content.unix_lines == Some(*id);
+        .map(|(file, id)| {
+            let path = &file.path;
+            let is_equal = file.exact == Some(*id) || file.unix_lines == Some(*id);
             if !is_equal && clean.only_line_endings(Path::new(path)).unwrap_or(false) {
                 return false;
             }
@@ -542,10 +466,6 @@ fn are_unedited(
         .collect();
     clean.finish()?;
     Ok(unedited)
-}
-
-fn file_name(path: &[u8]) -> &[u8] {
-    path.rsplit(|byte| *byte == b'/').next().unwrap_or(path)
 }
 
 /// The data that a rename keeps.
@@ -614,18 +534,6 @@ impl NewFile {
                 .flatten(),
             signature: Signature::new(&bytes),
         })
-    }
-
-    fn content(&self) -> Content {
-        Content {
-            path: self.path.clone(),
-            exact: self.exact,
-            unix_lines: self.unix_lines,
-        }
-    }
-
-    fn name(&self) -> &str {
-        self.path.rsplit('/').next().unwrap_or(&self.path)
     }
 }
 
@@ -915,6 +823,159 @@ mod tests {
         }
         // libgit2 is not the reference here. It pairs some of these files with a wrong source.
         assert_eq!(status.len(), 201);
+    }
+
+    impl Fixture {
+        fn commit(&self) -> Oid {
+            let repository = Repository::open(&self.0).required("open repository");
+            let mut index = repository.index().required("open index");
+            index
+                .add_all(["*"], git2::IndexAddOption::DEFAULT, None)
+                .and_then(|()| index.update_all(["*"], None))
+                .and_then(|()| index.write())
+                .required("stage files");
+            let tree = index.write_tree().required("write tree");
+            let tree = repository.find_tree(tree).required("find tree");
+            let author = git2::Signature::now("Test", "test@example.invalid").required("author");
+            let parent = repository
+                .head()
+                .and_then(|head| head.peel_to_commit())
+                .required("parent");
+            repository
+                .commit(Some("HEAD"), &author, &author, "next", &tree, &[&parent])
+                .required("commit files")
+        }
+
+        fn name_status(&self, commit: Oid) -> String {
+            let repository = GitRepository::discover(&self.0).required("open repository");
+            let text = repository.commit_name_status(commit).required("compare");
+            String::from_utf8(text).required("text")
+        }
+
+        fn native_name_status(&self, commit: Oid) -> String {
+            let repository = Repository::open(&self.0).required("open repository");
+            let commit = repository.find_commit(commit).required("commit");
+            let old = commit
+                .parent(0)
+                .and_then(|parent| parent.tree())
+                .required("old tree");
+            let new = commit.tree().required("new tree");
+            let mut diff = repository
+                .diff_tree_to_tree(Some(&old), Some(&new), None)
+                .required("compare");
+            diff.find_similar(None).required("find moves");
+            let mut text = Vec::new();
+            diff.print(git2::DiffFormat::NameStatus, |_, _, line| {
+                text.extend_from_slice(line.content());
+                true
+            })
+            .required("print");
+            String::from_utf8(text).required("text")
+        }
+    }
+
+    #[test]
+    fn a_small_commit_has_the_same_name_status_as_libgit2() {
+        let mut files = (0..8)
+            .map(|index| (format!("old/f{index}.txt"), body(index)))
+            .collect::<Vec<_>>();
+        files.push(("old/same-a.txt".to_owned(), body(50)));
+        files.push(("old/same-b.txt".to_owned(), body(50)));
+        files.push(("old/empty.txt".to_owned(), String::new()));
+        files.push(("edited.txt".to_owned(), body(60)));
+        files.push(("gone.txt".to_owned(), body(61)));
+        let fixture = Fixture::new(&files, false);
+        fixture.rename("old", "new/deep");
+        fixture.write("new/deep/f0.txt", &format!("{}one more line\n", body(0)));
+        fixture.write("new/deep/f2.txt", "nothing in common\n");
+        fixture.write("edited.txt", &format!("{}edit\n", body(60)));
+        fs::remove_file(fixture.0.join("gone.txt")).required("delete file");
+        let moved = fixture.commit();
+        let text = fixture.name_status(moved);
+        assert_eq!(text, fixture.native_name_status(moved));
+        assert!(text.contains("R\told/f0.txt  new/deep/f0.txt \n"), "{text}");
+
+        // Only new files, and a change of the file mode.
+        fixture.write("later.txt", &body(70));
+        let repository = Repository::open(&fixture.0).required("open repository");
+        let mut index = repository.index().required("open index");
+        let mut entry = index
+            .get_path(Path::new("edited.txt"), 0)
+            .required("index entry");
+        entry.mode = 0o100_755;
+        index
+            .add(&entry)
+            .and_then(|()| index.write())
+            .required("set mode");
+        let tree = index.write_tree().required("write tree");
+        let tree = repository.find_tree(tree).required("find tree");
+        let author = git2::Signature::now("Test", "test@example.invalid").required("author");
+        let parent = repository.find_commit(moved).required("parent");
+        let mode = repository
+            .commit(Some("HEAD"), &author, &author, "mode", &tree, &[&parent])
+            .required("commit mode");
+        let added = fixture.commit();
+        for commit in [mode, added] {
+            assert_eq!(
+                fixture.name_status(commit),
+                fixture.native_name_status(commit)
+            );
+        }
+        assert!(!fixture.name_status(mode).is_empty());
+
+        for rule in ["false", "copies"] {
+            repository
+                .config()
+                .and_then(|mut config| config.set_str("diff.renames", rule))
+                .required("set rule");
+            assert_eq!(
+                fixture.name_status(moved),
+                fixture.native_name_status(moved),
+                "{rule}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_commit_that_moves_many_similar_files_pairs_each_one() {
+        // libgit2 compares at most 1,000 deleted files, so this count must be larger.
+        let note = |index: usize| "shared heading\n".repeat(3) + &body(index);
+        let files = (0..1_100)
+            .map(|index| (format!("old/f{index:04}.txt"), note(index)))
+            .collect::<Vec<_>>();
+        let fixture = Fixture::new(&files, false);
+        fixture.rename("old", "new");
+        for index in 1_050..1_100 {
+            fixture.write(
+                &format!("new/f{index:04}.txt"),
+                &format!("{}edit\n", note(index)),
+            );
+        }
+        let commit = fixture.commit();
+        let expected = (0..1_100)
+            .map(|index| format!("R\told/f{index:04}.txt  new/f{index:04}.txt \n"))
+            .collect::<String>();
+        assert_eq!(fixture.name_status(commit), expected);
+
+        let repository = GitRepository::discover(&fixture.0).required("open repository");
+        let base = repository.commit_parents(commit).required("parents")[0];
+        let outgoing = repository
+            .list_outgoing_commits_full_history(Some(base), commit)
+            .required("outgoing");
+        assert_eq!(outgoing[0].files.len(), 1_100);
+        assert!(outgoing[0]
+            .files
+            .iter()
+            .all(|file| file.old_path == Some(file.path.replacen("new/", "old/", 1))));
+        // The history of a moved file continues at its old path.
+        let path = "new/f1099.txt".to_owned();
+        for range in [None, Some(1..3)] {
+            let history = repository
+                .file_history(&path, 10, None, range.clone())
+                .required("history");
+            let expected = if range.is_some() { 1 } else { 2 };
+            assert_eq!(history.len(), expected, "{range:?}");
+        }
     }
 
     #[test]

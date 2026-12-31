@@ -600,6 +600,7 @@ pub(super) fn run_assign_with_repository(
         })?;
     }
 
+    let mut phases = crate::perf::Steps::start("assign:select-files");
     let mut state = context
         .store
         .read(timestamp_now()?)
@@ -697,6 +698,7 @@ pub(super) fn run_assign_with_repository(
         }
     }
 
+    phases.next("assign:check-tracked");
     let mut opened_index = OpenedIndex::new(&state, &context.repo_root);
     let mut candidate_paths = Vec::new();
     let mut seen_candidates = HashSet::new();
@@ -751,6 +753,7 @@ pub(super) fn run_assign_with_repository(
         }
     }
 
+    phases.next("assign:match-files");
     let mut stored_paths = Vec::new();
     let mut seen_stored_paths = HashSet::new();
     let mut files_to_open = Vec::new();
@@ -957,9 +960,11 @@ pub(super) fn run_assign_with_repository(
         }
         records.push(Value::Object(record));
     }
+    crate::perf::event("assign:files", stored_paths.len());
     if files_to_open.is_empty() && stored_paths.is_empty() {
         return Ok(Value::Array(records));
     }
+    phases.next("assign:save");
     context
         .store
         .open_and_assign_files_with_description_with_repository(
@@ -1017,6 +1022,29 @@ fn uninspectable_path_error(
     })
 }
 
+/// Reads the status of one file with the same comparison as `sd status`.
+///
+/// libgit2 does not know Soda's content filters and encodings. It reports an unchanged file as
+/// modified when the index has an old time for it.
+fn assign_file_status(
+    context: &WorkspaceContext,
+    requested_path: &str,
+) -> Result<Status, CliCommandError> {
+    let path = Path::new(requested_path);
+    let status = context
+        .repository
+        .native_repository()
+        .status_file(path)
+        .map_err(|error| uninspectable_path_error(context, requested_path, &error))?;
+    let failed = |error: crate::git_engine::GitRepositoryError| {
+        CliCommandError::Failed(format!("could not inspect {requested_path}: {error}"))
+    };
+    let mut normalizer = context.repository.worktree_status_normalizer();
+    let status = normalizer.normalize(path, status).map_err(failed)?;
+    normalizer.finish().map_err(failed)?;
+    Ok(status)
+}
+
 fn prepare_auto_open_for_assign<'repo>(
     context: &'repo WorkspaceContext,
     snapshot: &mut Option<AssignStatusSnapshot>,
@@ -1038,11 +1066,7 @@ fn prepare_auto_open_for_assign<'repo>(
             } else {
                 #[cfg(test)]
                 record_test_assign_status_file();
-                let status_file_status = context
-                    .repository
-                    .native_repository()
-                    .status_file(Path::new(requested_path))
-                    .map_err(|error| uninspectable_path_error(context, requested_path, &error))?;
+                let status_file_status = assign_file_status(context, requested_path)?;
                 if status_file_status.is_empty() {
                     return Ok((None, None));
                 }
@@ -1077,11 +1101,7 @@ fn prepare_auto_open_for_assign<'repo>(
         } else {
             #[cfg(test)]
             record_test_assign_status_file();
-            let status_file_status = context
-                .repository
-                .native_repository()
-                .status_file(Path::new(requested_path))
-                .map_err(|error| uninspectable_path_error(context, requested_path, &error))?;
+            let status_file_status = assign_file_status(context, requested_path)?;
             if status_file_status.is_empty() {
                 return Ok((None, None));
             }

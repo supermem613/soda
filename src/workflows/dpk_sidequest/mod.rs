@@ -879,7 +879,15 @@ fn capture_with_verify_state(
             absent.remove(path);
         }
         if matches!(source, Source::Branch { .. }) {
-            let flags = status.status();
+            let mut flags = status.status();
+            if crate::git_engine::staged_index_issue(flags).is_some() {
+                // Conversion can make a file differ from its staged content without an edit.
+                let mut normalizer = context.repository.worktree_status_normalizer();
+                flags = normalizer
+                    .normalize(Path::new(path), flags)
+                    .map_err(failed)?;
+                normalizer.finish().map_err(failed)?;
+            }
             let staged_delete = flags.contains(Status::INDEX_DELETED)
                 && context.repo_root.join(path).try_exists().map_err(failed)?;
             if staged_delete

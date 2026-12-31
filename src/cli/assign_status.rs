@@ -76,6 +76,19 @@ impl AssignStatusSnapshot {
             .map_err(|error| {
                 CliCommandError::Failed(format!("could not read worktree status: {error}"))
             })?;
+        let failed = |error: crate::git_engine::GitRepositoryError| {
+            CliCommandError::Failed(format!("could not compare worktree files: {error}"))
+        };
+        // libgit2 reports an unchanged file as edited when its checkout form differs from its
+        // commit and the index has an old time for it.
+        let edited = statuses
+            .iter()
+            .filter(|entry| entry.status == Status::WT_MODIFIED)
+            .filter_map(|entry| entry.path.as_ref().ok())
+            .map(|path| normalize_workspace_path_preserving_case(path))
+            .collect::<Vec<_>>();
+        let mut normalizer = context.repository.worktree_status_normalizer();
+        normalizer.prepare_edited(&edited).map_err(failed)?;
         let mut entries = HashMap::new();
         let mut native_moves = HashMap::new();
         let mut needs_unscoped_rename_check = false;
@@ -109,11 +122,17 @@ impl AssignStatusSnapshot {
                 .moved_from
                 .as_deref()
                 .map(normalize_workspace_path_preserving_case);
+            let status = normalizer
+                .normalize(Path::new(&canonical_path), raw_status)
+                .map_err(failed)?;
+            if status.is_empty() {
+                continue;
+            }
             let normalized = normalize_workspace_path(&canonical_path);
             entries
                 .entry(normalized.clone())
                 .or_insert(AssignStatusEntry {
-                    status: raw_status,
+                    status,
                     canonical_path,
                     moved_from: moved_from.clone(),
                 });
@@ -121,6 +140,7 @@ impl AssignStatusSnapshot {
                 native_moves.entry(normalized).or_insert(old_path);
             }
         }
+        normalizer.finish().map_err(failed)?;
         if needs_unscoped_rename_check {
             return Self::capture_scoped(context, None);
         }

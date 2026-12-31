@@ -26,6 +26,9 @@ struct Phase {
     self_ms: f64,
     depth: usize,
     count: u64,
+    /// The slowest item of a phase that sums many. A phase with one item has no value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_ms: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -142,6 +145,7 @@ fn open(name: &'static str, aggregate: bool) -> Span {
             self_ms: 0.0,
             depth,
             count: 1,
+            max_ms: None,
         });
         Some(recorder.phases.len() - 1)
     });
@@ -161,6 +165,11 @@ impl Drop for Span {
             if let Some(recorder) = recorder.as_mut() {
                 recorder.depth = recorder.depth.saturating_sub(1);
                 if let Some(phase) = recorder.phases.get_mut(index) {
+                    // The first item is the whole duration until a second one starts.
+                    if phase.count > 1 {
+                        let longest = phase.max_ms.unwrap_or(phase.duration_ms);
+                        phase.max_ms = Some(longest.max(elapsed));
+                    }
                     phase.duration_ms += elapsed;
                 }
             }
@@ -195,6 +204,23 @@ pub(crate) fn event(name: &'static str, value: usize) {
             });
         }
     });
+}
+
+/// Adds to a workload size, for work that a command can repeat.
+pub(crate) fn add(name: &'static str, value: usize) {
+    let is_new = RECORDER.with_borrow_mut(|recorder| {
+        let events = &mut recorder.as_mut()?.events;
+        let event = events.iter_mut().rev().find(|event| event.name == name);
+        Some(event.map(|event| event.value += value as u64).is_none())
+    });
+    if is_new == Some(true) {
+        event(name, value);
+    }
+}
+
+/// Reports whether this command records a report. Use it only to skip the cost of a count.
+pub(crate) fn is_recording() -> bool {
+    RECORDER.with_borrow(Option::is_some)
 }
 
 /// INVARIANT: No command can give these flags another meaning.
@@ -302,6 +328,7 @@ impl Capture {
             self_ms: 0.0,
             depth: 0,
             count: 1,
+            max_ms: None,
         });
         Some(Self {
             started,
@@ -486,6 +513,7 @@ mod tests {
                 self_ms: 0.0,
                 depth,
                 count: 1,
+                max_ms: None,
             });
         }
         recorder.assign_self_times();
@@ -504,6 +532,36 @@ mod tests {
                 ("other", 2.0)
             ]
         );
+    }
+
+    #[test]
+    fn a_repeated_phase_reports_its_slowest_item_and_a_repeated_count_is_one_event() {
+        let outer = RECORDER.replace(Some(Recorder::new(Instant::now())));
+        for age in [30, 1, 1] {
+            let mut file = sample("file");
+            // An earlier start gives a known duration without a wait.
+            let age = std::time::Duration::from_millis(age);
+            file.started = file.started.checked_sub(age).unwrap_or(file.started);
+            super::add("bytes", 5);
+        }
+        drop(sample("once"));
+        let recorder = RECORDER
+            .replace(outer)
+            .unwrap_or_else(|| Recorder::new(Instant::now()));
+        let (repeated, once) = (&recorder.phases[0], &recorder.phases[1]);
+        // The first item is the slowest one, so its time must survive the later items.
+        let slowest = repeated.max_ms.unwrap_or_default();
+        assert!(
+            slowest >= 30.0 && slowest < repeated.duration_ms,
+            "{slowest}"
+        );
+        let once = serde_json::to_value(once).unwrap_or_default();
+        assert!(once["count"] == 1 && once.get("maxMs").is_none(), "{once}");
+        let events = recorder
+            .events
+            .iter()
+            .map(|event| (event.name, event.value));
+        assert_eq!(events.collect::<Vec<_>>(), vec![("bytes", 15)]);
     }
 
     #[test]

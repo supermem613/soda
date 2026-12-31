@@ -530,42 +530,6 @@ fn render_worktree_diff(
             .as_deref()
             .is_some_and(crate::git_engine::is_nested_repository_entry)
     });
-    let patches = if selected_cl.is_some() || entries.is_empty() {
-        BTreeMap::new()
-    } else {
-        let repository = discovered.native_repository();
-        let tree = head
-            .map(|head| {
-                repository
-                    .find_commit(head)
-                    .and_then(|commit| commit.tree())
-            })
-            .transpose()
-            .map_err(|error| DiffError::Failed(format!("could not read HEAD tree: {error}")))?;
-        let patch_pathspecs: Option<Vec<&str>> = (!path_filters.is_empty()).then(|| {
-            entries
-                .iter()
-                .filter(|entry| !is_workspace_path(entry))
-                .filter_map(|entry| {
-                    let path = entry_key(entry);
-                    if suppressed_native_exact.contains(&path)
-                        || suppressed_native_folded.contains(&path.to_lowercase())
-                        || !path_matches_filter(&path, &path_filters)
-                    {
-                        None
-                    } else {
-                        entry.new_path.as_deref().or(entry.old_path.as_deref())
-                    }
-                })
-                .collect()
-        });
-        match patch_pathspecs.as_deref() {
-            Some([]) => BTreeMap::new(),
-            Some(specs) => native_patch_bodies(repository, tree.as_ref(), Some(specs))?,
-            None => native_patch_bodies(repository, tree.as_ref(), None)?,
-        }
-    };
-
     let mut records = vec![json!({
         "kind": "meta",
         "head": head.map(|head| head.to_string()),
@@ -627,6 +591,7 @@ fn render_worktree_diff(
         next_record_index += 1;
     }
 
+    let mut jobs = Vec::with_capacity(entries.len());
     for entry in &entries {
         if is_workspace_path(entry) {
             continue;
@@ -663,18 +628,97 @@ fn render_worktree_diff(
             }
             continue;
         }
-        records.push(render_file(
+        jobs.push(RenderJob {
             entry,
             record_index,
-            &repo_root,
-            &discovered,
-            patches.get(&path),
-            owner,
-            projection,
-        )?);
+            path,
+            changelist: owner,
+        });
         next_record_index += 1;
     }
+    records.extend(render_files(
+        &jobs,
+        &repo_root,
+        &discovered,
+        head,
+        projection,
+    )?);
     Ok(Value::Array(records))
+}
+
+struct RenderJob<'a> {
+    entry: &'a GitDiffEntry,
+    record_index: usize,
+    path: String,
+    changelist: &'a str,
+}
+
+/// Renders the files in worker threads.
+///
+/// WHY: An edited text file gets its patch from its own bytes. To print the native patch of each
+/// such file too, and then drop it, took 4.6 s of 8.5 s for 3,000 files.
+fn render_files(
+    jobs: &[RenderJob<'_>],
+    repo_root: &Path,
+    repository: &GitRepository,
+    head: Option<Oid>,
+    projection: DiffProjection,
+) -> Result<Vec<Value>, DiffError> {
+    let _sample = crate::perf::sample("diff:render-files");
+    let failed =
+        |error: crate::git_engine::GitRepositoryError| DiffError::Failed(error.to_string());
+    let render = |jobs: &[&RenderJob<'_>], patches: Option<&BTreeMap<String, RenderedPatch>>| {
+        repository
+            .map_in_workers(jobs, |repository, jobs| {
+                Ok(jobs
+                    .iter()
+                    .map(|job| render_file(job, repo_root, repository, patches, projection))
+                    .collect())
+            })
+            .map_err(failed)?
+            .into_iter()
+            .collect::<Result<Vec<_>, DiffError>>()
+    };
+    let mut rendered = render(&jobs.iter().collect::<Vec<_>>(), None)?;
+    crate::perf::add("diff:files", jobs.len());
+    crate::perf::add(
+        "diff:bytes-read",
+        rendered.iter().map(|file| file.bytes_read).sum(),
+    );
+
+    let missing = (0..jobs.len())
+        .filter(|index| rendered[*index].record.is_none())
+        .collect::<Vec<_>>();
+    if !missing.is_empty() {
+        let native = repository.native_repository();
+        let tree = head
+            .map(|head| native.find_commit(head).and_then(|commit| commit.tree()))
+            .transpose()
+            .map_err(|error| DiffError::Failed(format!("could not read HEAD tree: {error}")))?;
+        let missing_jobs = missing
+            .iter()
+            .map(|index| &jobs[*index])
+            .collect::<Vec<_>>();
+        let pathspecs = missing_jobs
+            .iter()
+            .filter_map(|job| {
+                let entry = job.entry;
+                entry.new_path.as_deref().or(entry.old_path.as_deref())
+            })
+            .collect::<Vec<_>>();
+        crate::perf::add("diff:native-patches", pathspecs.len());
+        let patches = native_patch_bodies(native, tree.as_ref(), Some(&pathspecs))?;
+        for (index, file) in missing
+            .into_iter()
+            .zip(render(&missing_jobs, Some(&patches))?)
+        {
+            rendered[index] = file;
+        }
+    }
+    Ok(rendered
+        .into_iter()
+        .filter_map(|file| file.record)
+        .collect())
 }
 
 fn render_committed_diff(
@@ -980,6 +1024,7 @@ fn render_selected_pending_file(
     {
         return Ok(None);
     }
+    let read = crate::perf::sample("diff:read-files");
     let old_bytes = entry
         .old_path
         .as_ref()
@@ -994,6 +1039,8 @@ fn render_selected_pending_file(
         .transpose()
         .map_err(|error| DiffError::Failed(error.to_string()))?
         .flatten();
+    count_file(old_bytes.as_deref(), new_bytes.as_deref());
+    drop(read);
     let mut selected_chunks = Vec::new();
     if let (git2::Delta::Modified | git2::Delta::Renamed, Some(head), Some(work)) =
         (entry.status, old_bytes.as_deref(), new_bytes.as_deref())
@@ -1035,11 +1082,18 @@ fn render_selected_pending_file(
     Ok(Some(records))
 }
 
+fn count_file(old: Option<&[u8]>, new: Option<&[u8]>) {
+    let size = |bytes: Option<&[u8]>| bytes.map_or(0, <[u8]>::len);
+    crate::perf::add("diff:files", 1);
+    crate::perf::add("diff:bytes-read", size(old) + size(new));
+}
+
 fn buffer_patch(
     entry: &GitDiffEntry,
     old_bytes: Option<&[u8]>,
     new_bytes: Option<&[u8]>,
 ) -> Result<RenderedPatch, DiffError> {
+    let _sample = crate::perf::sample("diff:compare-lines");
     let mut patch = git2::Patch::from_buffers(
         old_bytes.unwrap_or_default(),
         entry.old_path.as_deref().map(Path::new),
@@ -1172,32 +1226,17 @@ fn render_pending_path_diff(
         })
         .ok_or_else(|| DiffError::Invalid(format!("no worktree changes for {path}")))?;
 
-    let repository = discovered.native_repository();
-    let tree = head_oid
-        .map(|head| {
-            repository
-                .find_commit(head)
-                .and_then(|commit| commit.tree())
-        })
-        .transpose()
-        .map_err(|error| DiffError::Failed(format!("could not read HEAD tree: {error}")))?;
-    let patch_path = entry
-        .new_path
-        .as_deref()
-        .or(entry.old_path.as_deref())
-        .unwrap_or(path.as_str());
-    let patches = native_patch_bodies(repository, tree.as_ref(), Some(&[patch_path]))?;
     let fallback_owner = opened.map_or(DEFAULT_CHANGELIST, |(owner, _)| owner);
     let file_cl = compact_pending_cl(&state, repo_root, &path, fallback_owner, projection);
-    let mut file_record = render_file(
+    let job = RenderJob {
         entry,
         record_index,
-        repo_root,
-        &discovered,
-        patches.get(&entry_key(entry)),
-        file_cl,
-        projection,
-    )?;
+        path: entry_key(entry),
+        changelist: file_cl,
+    };
+    let mut file_record = render_files(&[job], repo_root, &discovered, head_oid, projection)?
+        .pop()
+        .ok_or_else(|| DiffError::Failed(format!("could not render {path}")))?;
     if projection == DiffProjection::Full {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1531,18 +1570,24 @@ fn append_diff_line(rendered: &mut RenderedPatch, line: &git2::DiffLine<'_>) {
     }
 }
 
+struct RenderedFile {
+    /// Empty when the file needs its native patch and the caller did not supply one.
+    record: Option<Value>,
+    bytes_read: usize,
+}
+
 fn render_file(
-    entry: &GitDiffEntry,
-    record_index: usize,
+    job: &RenderJob<'_>,
     repo_root: &Path,
     repository: &GitRepository,
-    raw_patch: Option<&RenderedPatch>,
-    changelist: &str,
+    native_patches: Option<&BTreeMap<String, RenderedPatch>>,
     projection: DiffProjection,
-) -> Result<Value, DiffError> {
+) -> Result<RenderedFile, DiffError> {
+    let entry = job.entry;
     let _sample = crate::perf::sample("diff:render-file");
     let old_path = entry.old_path.as_deref().map(normalize_path);
     let new_path = entry.new_path.as_deref().map(normalize_path);
+    let read = crate::perf::sample("diff:read-files");
     let old_bytes = match old_path.as_deref() {
         Some(path) => repository
             .read_head_worktree_form(path)
@@ -1553,6 +1598,12 @@ fn render_file(
         Some(path) => read_worktree_file(repo_root, path)?,
         None => None,
     };
+    let bytes_read = [&old_bytes, &new_bytes]
+        .into_iter()
+        .flatten()
+        .map(Vec::len)
+        .sum();
+    drop(read);
     let canonical_patch = if entry.status == git2::Delta::Modified
         && old_bytes.as_deref().is_some_and(|bytes| !is_binary(bytes))
         && new_bytes.as_deref().is_some_and(|bytes| !is_binary(bytes))
@@ -1579,15 +1630,26 @@ fn render_file(
     } else {
         None
     };
-    render_file_contents(
+    if canonical_patch.is_none() && native_patches.is_none() {
+        return Ok(RenderedFile {
+            record: None,
+            bytes_read,
+        });
+    }
+    let native_patch = native_patches.and_then(|patches| patches.get(&job.path));
+    let record = render_file_contents(
         entry,
-        record_index,
-        canonical_patch.as_ref().or(raw_patch),
-        changelist,
+        job.record_index,
+        canonical_patch.as_ref().or(native_patch),
+        job.changelist,
         old_bytes,
         new_bytes,
         projection,
-    )
+    )?;
+    Ok(RenderedFile {
+        record: Some(record),
+        bytes_read,
+    })
 }
 
 fn render_file_contents(
@@ -1599,6 +1661,7 @@ fn render_file_contents(
     new_bytes: Option<Vec<u8>>,
     projection: DiffProjection,
 ) -> Result<Value, DiffError> {
+    let _sample = crate::perf::sample("diff:build-record");
     let path = entry_key(entry);
     let old_path = entry.old_path.as_deref().map(normalize_path);
     let new_path = entry.new_path.as_deref().map(normalize_path);
@@ -1733,9 +1796,11 @@ fn native_patch_bodies(
             options.pathspec(spec);
         }
     }
+    let mut phases = crate::perf::Steps::start("git:scan-worktree");
     let diff = repository
         .diff_tree_to_workdir_with_index(tree, Some(&mut options))
         .map_err(|error| DiffError::Failed(format!("could not render worktree diff: {error}")))?;
+    phases.next("diff:print-patches");
     let mut patches = BTreeMap::new();
     diff.print(DiffFormat::Patch, |delta, _, line| {
         let Some(path) = delta

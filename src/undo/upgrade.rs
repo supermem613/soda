@@ -428,6 +428,12 @@ fn check_reference(root: &Path, reference: &UndoSnapshotRef) -> Result<(), Strin
     if !path.is_file() {
         return Err(format!("{} is missing", path.display()));
     }
+    let _sample = crate::perf::sample("undo:check-snapshot");
+    let size = fs::metadata(&path).map_or(0, |metadata| metadata.len());
+    crate::perf::add(
+        "undo:snapshot-bytes",
+        usize::try_from(size).unwrap_or(usize::MAX),
+    );
     RecoveryPayload::open(&path)
         .map_err(text)?
         .check()
@@ -453,6 +459,7 @@ pub(crate) fn scan_undo_storage(paths: &WorkspacePaths) -> Result<UndoStorageSca
     let root = paths.journal_undo_snapshots_root();
     let mut history = read_history(paths.journal_undo_history_path()).map_err(text)?;
     let unreadable = drop_unreadable(&mut history, |saved| check_saved(&root, &saved));
+    let _step = crate::perf::sample("undo:check-refs");
     let repository = git2::Repository::discover(paths.root()).map_err(text)?;
     let (missing_refs, unused_refs) = pins::inspect_pins(
         &repository,

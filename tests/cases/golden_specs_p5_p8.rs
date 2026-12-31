@@ -2430,6 +2430,36 @@ mod p6 {
         Ok(())
     }
 
+    /// The refusal of a move must not depend on the files that come before it.
+    #[test]
+    fn p6_shelf_save_refuses_a_move_before_it_reads_files() -> TestResult {
+        let fixture = OracleFixture::new("p6-shelf-move")?;
+        fs::write(fixture.root.join("a.txt"), b"new\n")?;
+        let (code, stdout, stderr) = fixture.raw(&["assign", "-c", "work", "a.txt"]);
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        let (code, stdout, stderr) = fixture.raw(&["move", "-c", "work", "tracked.txt", "z.txt"]);
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        let (code, stdout, stderr) = fixture.raw(&["shelf", "save", "work", "-z"]);
+        assert_ne!(code, 0, "{stdout}{stderr}");
+        let envelope: Value = serde_json::from_str(&stdout)?;
+        assert!(
+            envelope["error"].as_str().is_some_and(
+                |error| error.contains("z.txt - shelf save does not support action 'move'")
+            ),
+            "{envelope}"
+        );
+        let phases = envelope["performance"]["phases"]
+            .as_array()
+            .ok_or("phases")?;
+        assert!(
+            phases
+                .iter()
+                .all(|phase| phase["name"] != "shelf:collect-files"),
+            "{envelope}"
+        );
+        Ok(())
+    }
+
     #[test]
     fn p6_branch_pack_refuses_to_drop_staged_only_bytes() -> TestResult {
         let fixture = OracleFixture::new("p6-staged")?;
@@ -2454,6 +2484,41 @@ mod p6 {
         assert!(out.contains("staged-and-worktree"), "{out}");
         assert_eq!(fs::read(repository.path().join("index"))?, before);
         assert!(!output.exists());
+        Ok(())
+    }
+
+    /// A checkout writes CRLF for this file, so its bytes differ from its staged content without an
+    /// edit. Only a real edit makes the staged and the worktree content different.
+    #[test]
+    fn p6_staged_file_in_checkout_form_has_no_worktree_edit() -> TestResult {
+        let fixture = OracleFixture::new("p6-staged-form")?;
+        let repository = Repository::open(&fixture.root)?;
+        fs::write(
+            fixture.root.join(".gitattributes"),
+            b"tracked.txt text eol=crlf\n",
+        )?;
+        let mut index = repository.index()?;
+        let mut entry = index.get_path(Path::new("tracked.txt"), 0).ok_or("entry")?;
+        entry.id = repository.blob(b"staged\n")?;
+        entry.file_size = 7;
+        entry.mtime = git2::IndexTime::new(1, 0);
+        index.add(&entry)?;
+        index.write()?;
+        for (content, expected) in [
+            (&b"staged\r\n"[..], "staged"),
+            (&b"edited\r\n"[..], "staged-and-worktree"),
+        ] {
+            fs::write(fixture.root.join("tracked.txt"), content)?;
+            let (_, stdout, stderr) = fixture.raw(&["doctor"]);
+            let envelope: Value = serde_json::from_str(&stdout)?;
+            let issue = envelope["data"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|record| record["name"] == "git-index-staged")
+                .ok_or_else(|| format!("{stdout}{stderr}"))?;
+            assert_eq!(issue["issueKind"], expected, "{issue}");
+        }
         Ok(())
     }
 
@@ -3634,6 +3699,7 @@ mod p8 {
             (&["status"], "status:scan-worktree"),
             (&["opened"], "git:status"),
             (&["diff"], "git:diff-worktree"),
+            (&["diff"], "diff:read-files"),
             (&["tdiff"], "review:render"),
             (&["history"], "git:walk-history"),
             (&["annotate", "tracked.txt"], "git:blame"),
@@ -3645,8 +3711,16 @@ mod p8 {
             (&["hooks", "status"], "hook:inspect-interlock"),
             (&["sidequest", "list"], "sidequest:load-registry"),
             (&["pack", "-o", &archive], "archive:write"),
-            (&["shelf", "save"], "shelf:verify"),
-            (&["stream", "create", "topic"], "stream:create"),
+            (
+                &["assign", "-c", "work", "tracked.txt"],
+                "assign:match-files",
+            ),
+            (&["shelf", "save", "work"], "shelf:verify"),
+            (&["shelf", "restore"], "shelf:restore-files"),
+            (&["revert", "-a"], "revert:write-files"),
+            (&["describe", "HEAD"], "git:compare-trees"),
+            (&["doctor"], "undo:check-snapshot"),
+            (&["stream", "create", "topic"], "stream:checkout"),
             (&["uninit"], "file:remove-tree"),
         ] {
             let mut captured = args.to_vec();
@@ -3661,7 +3735,8 @@ mod p8 {
                 "{args:?} is missing {expected}: {report}"
             );
             assert!(
-                phases.iter().all(|phase| phase["selfMs"].is_number()),
+                phases.iter().all(|phase| phase["selfMs"].is_number()
+                    && phase["maxMs"].is_number() == (phase["count"] != 1)),
                 "{args:?}: {report}"
             );
             if args == ["uninit"] {

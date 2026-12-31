@@ -153,7 +153,9 @@ pub(crate) fn reconcile_pending(
     pending: &mut PendingState,
     timestamp: &str,
 ) -> Result<(MissingWorkspaceOpenedRepairResult, Vec<String>), ReconcileError> {
+    let mut phases = crate::perf::Steps::start("reconcile:find-missing-files");
     let (missing, _) = workspace_repair::reconcile_state(pending, repository, timestamp)?;
+    phases.next("reconcile:find-submitted-files");
     let consumed = retire_consumed_opened(
         pending,
         repository,

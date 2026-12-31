@@ -275,6 +275,8 @@ fn restore_locked(
     let conflicts_path = paths.conflicts_path(&context.worktree);
     let existing_conflicts =
         read_carried_conflicts(&conflicts_path).map_err(|error| error.to_string())?;
+    let mut phases = crate::perf::Steps::start("shelf:check-files");
+    crate::perf::event("shelf:files", archive.files.len());
     let plan = preflight(PreflightRequest {
         context,
         archive: &archive,
@@ -291,6 +293,7 @@ fn restore_locked(
         return Ok(json!([render_plan(&plan, &options)]));
     }
 
+    phases.next("shelf:restore-files");
     apply_plan(ApplyRequest {
         context,
         paths,

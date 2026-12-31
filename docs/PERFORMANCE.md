@@ -21,17 +21,22 @@ Sticky capture leaves the result unchanged. It writes each report under `<repo>/
 
 ### Read a report
 
-Each entry in `phases` has `name`, `startMs`, `durationMs`, `selfMs`, `depth`, and `count`. Children follow their parent with a larger `depth`.
+Each entry in `phases` has `name`, `startMs`, `durationMs`, `selfMs`, `depth`, and `count`. A phase that ran more than once also has `maxMs`, the time of its slowest run. Children follow their parent with a larger `depth`.
+
+Each entry in `events` has a `name` and a `value`. Events give the size of the work, such as files and bytes. They never contain file paths.
 
 1. Sort by `selfMs`. It excludes child phases, so the largest value is the best place to look first.
 2. A large `selfMs` on a phase that has children is time without a name. Add a probe there.
-3. A `count` above 1 means repeated work, such as many `git:open` or `state:write` calls.
+3. A `count` above 1 means repeated work, such as many `git:open` or `state:write` calls. A `maxMs` near `durationMs` means that one item is slow. A small `maxMs` means that there are many items.
+4. Compare the time with the events. A long phase with few files or bytes waits for something else, such as a virus scanner or a lock.
+5. When the status scan takes more than 500 ms, `status:files-read-again` and `status:bytes-read-again` count the tracked files that have an old size or time in the Git index. Git must read these files on every status.
 
 | Prefix | Work |
 | --- | --- |
 | `runtime:` | Argument parsing, staged-index check, command body, and output |
 | `context:` | Workspace load and recovery before the command body |
 | `git:` | Repository open, status, diff, history, checkout, index, commit, fetch, and push |
+| `status:`, `moves:`, `diff:`, `checkout:`, `reconcile:` | Shared steps that many commands use: file scan, move detection, file comparison, file writes, and opened-file updates |
 | `state:`, `lock:`, `journal:` | Soda metadata reads and flushed writes, locks, and the command journal |
 | `hook:`, `process:` | Hook lookup and execution, and child processes |
 | `archive:`, `snapshot:`, `undo:` | DPK, shelf, report, and undo payloads |
