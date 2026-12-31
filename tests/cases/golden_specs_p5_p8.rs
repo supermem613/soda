@@ -3664,6 +3664,7 @@ mod p8 {
             (&["status"], "status:scan-worktree"),
             (&["opened"], "git:status"),
             (&["diff"], "git:diff-worktree"),
+            (&["diff"], "diff:read-files"),
             (&["tdiff"], "review:render"),
             (&["history"], "git:walk-history"),
             (&["annotate", "tracked.txt"], "git:blame"),

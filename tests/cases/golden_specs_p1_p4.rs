@@ -2922,6 +2922,27 @@ fn p3_history_auto_requires_live_outgoing_only() -> TestResult {
     Ok(())
 }
 
+/// A report must show the size of the work, because time alone does not explain a slow diff.
+#[test]
+fn p3_diff_report_counts_the_files_and_bytes_that_it_reads() -> TestResult {
+    let fixture = GoldenFixture::new(&[("a.txt", "0\n"), ("b.txt", "0\n")])?;
+    fixture.sd_json(&["init"])?;
+    fixture.write("a.txt", "123\n")?;
+    fixture.write("b.txt", "12345\n")?;
+    let (_, stdout, _) = fixture.sd_raw(&["diff", "-v", "stat", "-z"]);
+    let envelope: Value = serde_json::from_str(&stdout)?;
+    let report = &envelope["performance"];
+    let count = |name: &str| {
+        let mut events = report["events"].as_array().into_iter().flatten();
+        events
+            .find(|event| event["name"] == name)
+            .map(|event| event["value"].clone())
+    };
+    assert_eq!(count("diff:files"), Some(2.into()), "{report}");
+    assert_eq!(count("diff:bytes-read"), Some(14.into()), "{report}");
+    Ok(())
+}
+
 #[test]
 fn p3_history_outgoing_full_history_includes_file_hashes() -> TestResult {
     let fixture = GoldenFixture::new(&[("tracked.txt", "seed\n")])?;
