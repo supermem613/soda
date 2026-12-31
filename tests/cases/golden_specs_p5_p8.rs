@@ -1369,6 +1369,71 @@ mod p5 {
         Ok(())
     }
 
+    /// A sidequest replay writes only its conflicts to the worktree, and kept pending edits have no
+    /// merge record. In both cases `abort` must not touch the user's other files.
+    #[test]
+    fn p5_abort_with_damaged_records_keeps_the_users_files() -> TestResult {
+        for case in ["merge", "rebase", "pending"] {
+            let fixture = OracleFixture::new("p5-damaged")?;
+            run_ok(&fixture, &["pull"])?;
+            submit_file(&fixture, "a.txt", "base\n")?;
+            submit_file(&fixture, "own.txt", "base\n")?;
+            run_ok(&fixture, &["push"])?;
+            let mut root = fixture.root.clone();
+            if case == "pending" {
+                publish_remote_text(&fixture, "a.txt", "other\n")?;
+                run_ok(&fixture, &["stream", "create", "topic"])?;
+                fs::write(root.join("a.txt"), "mine\n")?;
+                run_ok(&fixture, &["pull"])?;
+            } else {
+                let start = ["sidequest", "start", "child", "-s", "off", "-M", case];
+                let started = run_ok(&fixture, &start)?;
+                root = PathBuf::from(started["data"][0]["path"].as_str().ok_or("child path")?);
+                fs::write(root.join("a.txt"), "mine\n")?;
+                run_in(&fixture, &root, &["submit", "-d", "mine"])?;
+                submit_file(&fixture, "a.txt", "other\n")?;
+                run_ok(&fixture, &["sidequest", "refresh", "child"])?;
+            }
+            fs::write(root.join("own.txt"), "my edit\n")?;
+            let before = fs::read_to_string(root.join("a.txt"))?;
+            assert!(before.contains("<<<<<<< mine"), "{case}: {before}");
+
+            let state = run_in(&fixture, &root, &["status"])?;
+            let main = state["data"]["summary"]["repoRoot"]
+                .as_str()
+                .ok_or("root")?;
+            assert!(!main.is_empty());
+            let mut lists = Vec::new();
+            for entry in fs::read_dir(fixture.root.join(".sd/worktrees"))? {
+                let list = entry?.path().join("conflicts.json");
+                if list.is_file() && fs::read_to_string(&list)?.contains("a.txt") {
+                    lists.push(list);
+                }
+            }
+            let [list] = lists.as_slice() else {
+                return Err(format!("{case}: {lists:?}").into());
+            };
+            fs::write(list, "{")?;
+
+            let aborted = run_in(&fixture, &root, &["abort"])?;
+            let receipt = &aborted["data"][0];
+            let own = fs::read_to_string(root.join("own.txt"))?;
+            assert_eq!(own, "my edit\n", "{case}: {aborted}");
+            let after = fs::read_to_string(root.join("a.txt"))?;
+            if case == "pending" {
+                assert_eq!(after, before, "{aborted}");
+                assert_eq!(receipt["check"], json!(["a.txt", "own.txt"]), "{aborted}");
+            } else {
+                assert_eq!(after, "mine\n", "{case}: {aborted}");
+                assert_eq!(receipt["restored"], json!(["a.txt"]), "{case}: {aborted}");
+                fs::write(root.join("own.txt"), "base\n")?;
+                run_ok(&fixture, &["sidequest", "refresh", "child"])?;
+            }
+            run_in(&fixture, &root, &["status"])?;
+        }
+        Ok(())
+    }
+
     fn run_in(fixture: &OracleFixture, root: &Path, args: &[&str]) -> TestResult<Value> {
         let (code, stdout, stderr) = run_in_process_cli(root, &fixture.home, args.iter().copied());
         assert_eq!(code, 0, "{args:?}: {stdout}{stderr}");

@@ -329,6 +329,23 @@ state, clears conflict records, and removes the merge transaction.
 For sidequest refresh, run abort from the sidequest worktree. The origin remains
 untouched and the sidequest stays active.
 
+### Abort with unreadable records
+
+`sd abort` also works if no command can read the conflict records, because an older
+`sd` wrote them or because they are damaged. `sd doctor` reports such a record and
+names `sd abort`. `sd doctor fix` does not abort, because an abort removes your
+resolutions.
+
+Abort first saves a backup in `.sd/aborted-conflicts/<id>`: the records, and each
+file that it is about to change. Then it does one of two things:
+
+| The merge record | Files | Result |
+| --- | --- | --- |
+| Names the files, and `HEAD` has not moved | Restores the files that the merge wrote to `HEAD` | `restored` lists them |
+| Is missing or damaged, or `HEAD` has moved | Changes no file | `check` lists the changed files to look at |
+
+Your edits in other files stay in both cases. Soda does not delete the backups.
+
 ## Rerere cache
 
 When a conflict is resolved, soda records the resolution in a content-addressed

@@ -390,6 +390,11 @@ impl WorkspacePaths {
         self.worktree_dir(worktree).join("conflicts.json")
     }
 
+    /// Backups that `sd abort` makes before it clears unreadable conflict records.
+    pub fn aborted_conflicts_root(&self) -> PathBuf {
+        self.root().join("aborted-conflicts")
+    }
+
     pub fn merge_transaction_path(&self, worktree: impl AsRef<Path>) -> PathBuf {
         self.worktree_dir(worktree).join("merge-transaction.json")
     }

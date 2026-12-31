@@ -1249,13 +1249,13 @@
       },
       "output": {
         "documented": true,
-        "schema": "AbortResult"
+        "schema": "[{ status, target, restored }] | [{ status, reason, backup, restored, check }] if the conflict records cannot be read"
       },
       "examples": [
         "abort"
       ],
       "aliases": [],
-      "description": "Abort the active conflict transaction and restore the pre-transaction worktree.",
+      "description": "Abort the active conflict transaction and restore the pre-transaction worktree. If the records cannot be read, abort saves them and the files that it changes in backup, then clears them. check lists changed files that abort left alone.",
       "labeledExamples": [
         {
           "label": "Run",

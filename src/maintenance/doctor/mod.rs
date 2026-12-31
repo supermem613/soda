@@ -988,6 +988,7 @@ fn known_workspace_entries() -> BTreeSet<&'static str> {
         "cl-counter",
         "streams.json",
         "worktrees",
+        "aborted-conflicts",
         "shelves",
         "locks",
         "journal",

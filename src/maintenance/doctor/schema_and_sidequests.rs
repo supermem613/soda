@@ -44,6 +44,10 @@ pub(super) fn persistent_state_schema_check(repo_root: &Path, fix: bool) -> Chec
             if let Err(error) = crate::conflicts::read_conflict_store(&conflicts) {
                 problems.push(("conflict-store".to_owned(), conflicts, error.to_string()));
             }
+            let merge = path.join("merge-transaction.json");
+            if let Err(error) = crate::transaction_markers::read_merge_transaction(&merge) {
+                problems.push(("merge-transaction".to_owned(), merge, error));
+            }
             inspect_version_file(
                 &path.join("state.json"),
                 u64::from(sidecar::STATE_VERSION),
@@ -84,13 +88,17 @@ pub(super) fn persistent_state_schema_check(repo_root: &Path, fix: bool) -> Chec
         problems
             .into_iter()
             .map(|(kind, path, detail)| {
+                let action = match kind.as_str() {
+                    "conflict-store" | "merge-transaction" => "run sd abort in this worktree",
+                    _ => "inspect and repair manually",
+                };
                 record(
                     "issue",
                     "persistent-state-schema",
                     false,
                     Some(&kind),
                     &detail,
-                    "inspect and repair manually",
+                    action,
                     Some(&path),
                 )
             })

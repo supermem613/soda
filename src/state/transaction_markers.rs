@@ -123,7 +123,7 @@ pub(crate) fn read_merge_transaction(path: &Path) -> Result<Option<MergeTransact
         sidecar::read_json_strict(path, fallback).map_err(|error| {
             let error = error.to_string();
             if error.contains("missing field `mineCommit`") {
-                format!("{error}. An older sd version wrote it. Use that version to finish or abort the merge")
+                format!("{error}. An older sd version wrote it. Run `sd abort` to back it up and clear it, or finish the merge with that version")
             } else {
                 error
             }
@@ -803,7 +803,7 @@ fn normalize_unsubmit_transaction(transaction: &mut UnsubmitTransaction) {
     }
 }
 
-fn valid_relative_path(path: &str) -> bool {
+pub(crate) fn valid_relative_path(path: &str) -> bool {
     let candidate = Path::new(path);
     !path.trim().is_empty()
         && !candidate.is_absolute()

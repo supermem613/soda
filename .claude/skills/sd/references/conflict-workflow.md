@@ -21,6 +21,10 @@ and pending state while keeping the source of work alive:
 sd abort
 ```
 
+`sd abort` also clears records that no command can read (older `sd` or damaged). It
+saves them in the `backup` folder that the result names. If `check` lists files,
+abort did not change them: look at each one before you submit.
+
 Do not hand-edit conflict markers and run `git add` or `git commit`; resolve
 through `sd resolve` and finalize through `sd continue` so soda's rerere cache
 and transaction ledger stay consistent.
