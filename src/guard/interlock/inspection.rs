@@ -318,10 +318,8 @@ pub(super) fn shared_baseline_protection(
     let Some(owner_path) = managed_hooks_owner(&configured) else {
         return Ok(false);
     };
-    let worktrees = repository.list_worktrees()?;
-    let Some(owner) = worktrees
-        .iter()
-        .find(|worktree| paths_equal(&normalize_path(&worktree.path), &owner_path))
+    let Some(owner) =
+        repository.find_worktree_at(|path| paths_equal(&normalize_path(path), &owner_path))?
     else {
         return Ok(false);
     };
@@ -339,8 +337,16 @@ pub(super) fn shared_baseline_protection(
             "shared managed hooks do not have matching authenticated fresh baselines".to_owned(),
         ));
     }
-    let own_prior = resolve_prior_hooks_policy(root, &own.prior_hooks_path, true)?.0;
-    let owner_prior = resolve_prior_hooks_policy(&owner.path, &slash_path(&configured), true)?.0;
+    let own_prior =
+        resolve_prior_hooks_policy_with_repository(repository, root, &own.prior_hooks_path, true)?
+            .0;
+    let owner_prior = resolve_prior_hooks_policy_with_repository(
+        repository,
+        &owner.path,
+        &slash_path(&configured),
+        true,
+    )?
+    .0;
     for (metadata, metadata_root) in [(&own, root), (&owner_metadata, owner.path.as_path())] {
         let pointer = metadata.resolved_managed_path.join("prior.path");
         if metadata.prior_hooks_path.is_empty() {
@@ -449,11 +455,35 @@ pub(crate) fn resolve_prior_hooks_policy(
     configured: &str,
     verify_dispatchers: bool,
 ) -> Result<(PathBuf, Option<PathBuf>), GitInterlockError> {
+    if !configured.is_empty() {
+        // A user-owned path needs no repository.
+        let prior = normalize_path(&super::raw_configured_path(
+            repository_root,
+            Path::new(configured),
+        )?);
+        if managed_hooks_owner(&prior).is_none() {
+            return Ok((prior, None));
+        }
+    }
+    resolve_prior_hooks_policy_with_repository(
+        &GitRepository::discover(repository_root)?,
+        repository_root,
+        configured,
+        verify_dispatchers,
+    )
+}
+
+/// `repository` can be any worktree of the repository that holds `repository_root`, because only
+/// shared Git data is read from it.
+fn resolve_prior_hooks_policy_with_repository(
+    repository: &GitRepository,
+    repository_root: &Path,
+    configured: &str,
+    verify_dispatchers: bool,
+) -> Result<(PathBuf, Option<PathBuf>), GitInterlockError> {
+    let default_hooks = repository.info().common_git_dir.join("hooks");
     let mut prior = if configured.is_empty() {
-        GitRepository::discover(repository_root)?
-            .info()
-            .common_git_dir
-            .join("hooks")
+        default_hooks.clone()
     } else {
         normalize_path(&super::raw_configured_path(
             repository_root,
@@ -467,17 +497,14 @@ pub(crate) fn resolve_prior_hooks_policy(
         let Some(owner_root) = managed_hooks_owner(&prior) else {
             return Ok((prior, adoption_override));
         };
-        let repository = GitRepository::discover(repository_root)?;
-        let worktrees = repository.list_worktrees()?;
         if !visited.insert(path_key(&prior)) {
             return Err(GitInterlockError::Invalid(
                 "managed-hook cycle: cyclic Git interlock prior hooks path".to_owned(),
             ));
         }
         let owner_workspace = WorkspacePaths::from_repo_root(&owner_root);
-        let Some(owner) = worktrees
-            .iter()
-            .find(|worktree| paths_equal(&normalize_path(&worktree.path), &owner_root))
+        let Some(owner) =
+            repository.find_worktree_at(|path| paths_equal(&normalize_path(path), &owner_root))?
         else {
             return Err(GitInterlockError::Invalid(format!(
                     "managed prior hooks belong to another Git workspace at {}; select a user-hook baseline with `sd doctor fix -p <directory> -o <new-external-backup>`",
@@ -569,10 +596,7 @@ pub(crate) fn resolve_prior_hooks_policy(
         }
         let pointer_path = active_dir.join("prior.path");
         let resolved = if metadata.prior_hooks_path.is_empty() {
-            GitRepository::discover(&owner_root)?
-                .info()
-                .common_git_dir
-                .join("hooks")
+            default_hooks.clone()
         } else {
             provenance_prior_path(&metadata, &owner_root)
         };

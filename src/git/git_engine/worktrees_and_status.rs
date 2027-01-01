@@ -1658,6 +1658,47 @@ impl GitRepository {
         Ok(entries)
     }
 
+    /// Finds one worktree by its path and opens only that one.
+    ///
+    /// WHY: `list_worktrees` opens every worktree, and hook inspection runs in most commands.
+    pub(crate) fn find_worktree_at(
+        &self,
+        matches: impl Fn(&Path) -> bool,
+    ) -> Result<Option<GitWorktreeInfo>, GitRepositoryError> {
+        let reference_error = |error| GitRepositoryError::Reference(error_details(error));
+        let mut found = self
+            ._repository
+            .commondir()
+            .parent()
+            .filter(|main| matches(main))
+            .map(Path::to_path_buf);
+        if found.is_none() {
+            let names = self._repository.worktrees().map_err(reference_error)?;
+            for name in &names {
+                let Some(name) = name.map_err(reference_error)? else {
+                    continue;
+                };
+                let worktree = match self._repository.find_worktree(name) {
+                    Ok(worktree) => worktree,
+                    Err(error) if error.code() == ErrorCode::NotFound => continue,
+                    Err(error) => return Err(reference_error(error)),
+                };
+                if matches(worktree.path()) {
+                    found = Some(worktree.path().to_path_buf());
+                    break;
+                }
+            }
+        }
+        let Some(path) = found else {
+            return Ok(None);
+        };
+        match open_native_repository(&path) {
+            Ok(repository) => read_worktree_info(&repository, path).map(Some),
+            Err(error) if error.code() == ErrorCode::NotFound => Ok(None),
+            Err(error) => Err(reference_error(error)),
+        }
+    }
+
     pub fn worktree_add_detached<P: AsRef<Path>>(
         &self,
         path: P,

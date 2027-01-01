@@ -65,6 +65,66 @@ fn list_worktrees_skips_missing_linked_worktree_checkout() {
 }
 
 #[test]
+fn find_worktree_at_opens_only_the_worktree_that_matches() {
+    let (test_repository, repository) = committed_test_repository("find-worktree-at");
+    commit_file(&repository, "tracked.txt", "tracked");
+    let target = repository
+        .head()
+        .required("read the find-worktree-at HEAD")
+        .target()
+        .required("the find-worktree-at HEAD has a target");
+    let discovered = GitRepository::discover(test_repository.path()).required("discover");
+    let name = test_repository
+        .path()
+        .file_name()
+        .required("test repository has a directory name")
+        .to_string_lossy();
+    let linked = |suffix: &str| {
+        let path = test_repository
+            .path()
+            .with_file_name(format!("{name}-{suffix}"));
+        discovered
+            .worktree_add_detached(&path, target)
+            .required("create a linked worktree");
+        path
+    };
+    let wanted = linked("wanted");
+    let damaged = linked("damaged");
+    let damaged_name = damaged
+        .file_name()
+        .required("the damaged worktree has a directory name");
+    fs::write(
+        test_repository
+            .path()
+            .join(".git/worktrees")
+            .join(damaged_name)
+            .join("HEAD"),
+        "junk",
+    )
+    .required("damage an unrelated worktree");
+    let find = |path: &Path| {
+        discovered.find_worktree_at(|entry| crate::workspace_paths::paths_equal(entry, path))
+    };
+
+    // Opening every worktree reads the damaged one, so these results prove that only one is opened.
+    assert!(discovered.list_worktrees().is_err());
+    let found = find(&wanted).required("ignore the damaged worktree");
+    let found = found.required("find the linked worktree");
+    assert!(found.detached);
+    assert_eq!(found.head, Some(target));
+    let main = find(test_repository.path()).required("find the main worktree");
+    assert!(!main.required("the main worktree exists").detached);
+    assert!(find(&damaged).is_err());
+    assert!(find(&test_repository.path().join("absent"))
+        .required("search for an absent worktree")
+        .is_none());
+
+    for path in [wanted, damaged] {
+        fs::remove_dir_all(path).required("remove a linked worktree");
+    }
+}
+
+#[test]
 fn worktree_add_detached_rejects_invalid_targets_paths_and_destinations_without_mutation() {
     let (test_repository, repository) = committed_test_repository("worktree-add-detached-invalid");
     commit_file(&repository, "tracked.txt", "committed");
