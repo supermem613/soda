@@ -233,25 +233,6 @@ jobs:
             if ($mpScript -and (Test-Path $mpScript)) { Remove-Item $mpScript -Force -ErrorAction SilentlyContinue }
           }
           Write-Output ("Configure elapsed: {0:N1}s" -f $cfgTimer.Elapsed.TotalSeconds)
-      - name: Check golden paths on Windows
-        shell: pwsh
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
-          PUSH_BEFORE: ${{ github.event.before }}
-        run: |
-          $csv = "${{ steps.env.outputs.changed-files }}"
-          if (-not [string]::IsNullOrWhiteSpace($csv)) {
-            cargo xtask check-golden-paths --protect-guards --files $csv
-          } elseif ($env:EVENT_NAME -eq "pull_request" -and $env:BASE_REF) {
-            git fetch --no-tags --depth=1 origin $env:BASE_REF
-            cargo xtask check-golden-paths --protect-guards --base "origin/$($env:BASE_REF)"
-          } elseif ($env:EVENT_NAME -eq "push" -and $env:PUSH_BEFORE -and $env:PUSH_BEFORE -notmatch '^0+$') {
-            git fetch --no-tags --depth=1 origin $env:PUSH_BEFORE
-            cargo xtask check-golden-paths --protect-guards --base $env:PUSH_BEFORE
-          } else {
-            cargo xtask check-golden-paths --protect-guards --files ""
-          }
       - name: Restore Cargo registry cache
         id: cargo-reg-cache
         if: steps.env.outputs.cold-run != 'true'
@@ -344,6 +325,32 @@ jobs:
           }
           $useCachedXtask = (-not $xtaskCleaned) -and (Test-Path "target\debug\xtask.exe")
           "use-cached-xtask=$($useCachedXtask.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+      - name: Check golden paths on Windows
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          USE_CACHED_XTASK: ${{ steps.prep-cache.outputs.use-cached-xtask }}
+        run: |
+          # Measured on run 53062058549: before the cache restore, this step compiled xtask for 29.5s.
+          if ($env:USE_CACHED_XTASK -ne "true") {
+            cargo build -p xtask
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $xtask = ".\target\debug\xtask.exe"
+          $csv = "${{ steps.env.outputs.changed-files }}"
+          if (-not [string]::IsNullOrWhiteSpace($csv)) {
+            & $xtask check-golden-paths --protect-guards --files $csv
+          } elseif ($env:EVENT_NAME -eq "pull_request" -and $env:BASE_REF) {
+            git fetch --no-tags --depth=1 origin $env:BASE_REF
+            & $xtask check-golden-paths --protect-guards --base "origin/$($env:BASE_REF)"
+          } elseif ($env:EVENT_NAME -eq "push" -and $env:PUSH_BEFORE -and $env:PUSH_BEFORE -notmatch '^0+$') {
+            git fetch --no-tags --depth=1 origin $env:PUSH_BEFORE
+            & $xtask check-golden-paths --protect-guards --base $env:PUSH_BEFORE
+          } else {
+            & $xtask check-golden-paths --protect-guards --files ""
+          }
       - name: Restore soda-rs incremental cache
         id: rust-incr-cache
         if: steps.rust-cache.outputs.cache-matched-key != ''
