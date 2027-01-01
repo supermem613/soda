@@ -40,10 +40,19 @@ pub(crate) fn undecided_hunks(
     assignments: &[ChunkAssignment],
     default_cl: &str,
 ) -> Vec<UndecidedHunk> {
+    edited_hunks_and_claims(segments, assignments, default_cl).0
+}
+
+pub(crate) fn edited_hunks_and_claims(
+    segments: &[DiffSegment],
+    assignments: &[ChunkAssignment],
+    default_cl: &str,
+) -> (Vec<UndecidedHunk>, Vec<ChunkAssignment>) {
     let (owners, unmatched) = match_assignments_to_segments(segments, assignments);
     if unmatched.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
+    let mut stale = vec![false; unmatched.len()];
     let mut owners = owners.iter();
     let mut undecided = Vec::new();
     for segment in segments {
@@ -61,11 +70,16 @@ pub(crate) fn undecided_hunks(
         }
         let claims = unmatched
             .iter()
-            .filter(|assignment| {
-                assignment.cl != default_cl
-                    && touches_anchor(assignment, *head_start, head_lines.len())
+            .zip(&mut stale)
+            .filter_map(|(assignment, stale)| {
+                if assignment.cl == default_cl
+                    || !touches_anchor(assignment, *head_start, head_lines.len())
+                {
+                    return None;
+                }
+                *stale = true;
+                Some(assignment.cl.clone())
             })
-            .map(|assignment| assignment.cl.clone())
             .collect::<BTreeSet<_>>();
         if !claims.is_empty() {
             undecided.push(UndecidedHunk {
@@ -75,7 +89,12 @@ pub(crate) fn undecided_hunks(
             });
         }
     }
-    undecided
+    let claims = unmatched
+        .into_iter()
+        .zip(stale)
+        .filter_map(|(assignment, stale)| stale.then_some(assignment))
+        .collect();
+    (undecided, claims)
 }
 
 /// Reports whether an assignment's HEAD range overlaps or borders a hunk's HEAD range.

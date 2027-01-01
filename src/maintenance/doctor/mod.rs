@@ -219,7 +219,8 @@ fn run_checks(fix: bool, repo_root: &Path) -> Result<DoctorResult, DoctorError> 
     } else {
         Check::ok("index-stat-cache", "deferred until the index is repaired")
     };
-    let inspect_contents = git_index.ok && stat_cache.ok;
+    let inspect_chunks = git_index.ok;
+    let inspect_phantom_edits = git_index.ok && stat_cache.ok;
     let mut checks = damaged.into_iter().collect::<Vec<_>>();
     if !locks_first {
         locks = git_reference_locks_check(repo_root, fix);
@@ -238,7 +239,10 @@ fn run_checks(fix: bool, repo_root: &Path) -> Result<DoctorResult, DoctorError> 
     checks.push(record_step(sidecar_opened_check(repo_root, fix)));
     checks.push(record_step(missing_workspace_opened_check(repo_root, fix)));
     checks.push(record_step(ownership_transition_check(repo_root, fix)));
-    if inspect_contents {
+    if inspect_chunks {
+        checks.push(record_step(stale_chunk_assignments_check(repo_root, fix)));
+    }
+    if inspect_phantom_edits {
         checks.push(record_step(phantom_dirty_check(repo_root, fix)));
     }
     checks.push(record_step(case_collision_check(repo_root, fix)));

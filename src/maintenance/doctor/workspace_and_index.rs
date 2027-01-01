@@ -635,6 +635,82 @@ pub(super) fn missing_workspace_opened_check(repo_root: &Path, fix: bool) -> Che
     }
 }
 
+pub(super) fn stale_chunk_assignments_check(repo_root: &Path, fix: bool) -> Check {
+    const NAME: &str = "stale-chunk-assignment";
+    let context = match repo_context(repo_root) {
+        Ok(context) if workspace_present(&context) => context,
+        Ok(_) => return Check::ok(NAME, "not a soda workspace; skipped"),
+        Err(_) => return Check::ok(NAME, "not in a repo; skipped"),
+    };
+    for marker in [
+        context.workspace.merge_transaction_path(&context.worktree),
+        context.workspace.carry_journal_path(&context.worktree),
+    ] {
+        match marker.try_exists() {
+            Ok(true) => return Check::ok(NAME, "deferred until the active transaction ends"),
+            Ok(false) => {}
+            Err(error) => return error_check(NAME, error),
+        }
+    }
+    let (store, state) = match pending_state(&context) {
+        Ok(value) => value,
+        Err(error) => return error_check(NAME, error),
+    };
+    let mut issues =
+        match workspace_repair::audit_stale_chunk_assignments(&state, &context.repository) {
+            Ok(issues) => issues,
+            Err(error) => return error_check(NAME, error),
+        };
+    if fix && !issues.is_empty() {
+        issues = match store.repair_stale_chunk_assignments(&context.repository, &timestamp()) {
+            Ok(issues) => issues,
+            Err(error) => return error_check(NAME, error),
+        };
+    }
+    if issues.is_empty() {
+        return Check::ok(NAME, "no stale chunk assignments");
+    }
+    let records = issues
+        .iter()
+        .map(|issue| {
+            let ranges = issue
+                .hunks
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            let detail = format!("lines edited after assignment: {}", ranges.join("; "));
+            let path = Some(Path::new(&issue.path));
+            if fix {
+                fixed_record(
+                    NAME,
+                    Some(NAME),
+                    &detail,
+                    "released to default",
+                    path,
+                    "released",
+                )
+            } else {
+                record(
+                    "issue",
+                    NAME,
+                    false,
+                    Some(NAME),
+                    &detail,
+                    "run `sd doctor fix`",
+                    path,
+                )
+            }
+        })
+        .collect();
+    Check {
+        name: NAME,
+        ok: fix,
+        detail: format!("{} file(s) with stale chunk assignments", issues.len()),
+        hint: None,
+        records,
+    }
+}
+
 pub(super) fn index_stat_cache_check(repo_root: &Path, fix: bool) -> Check {
     let _sample = crate::perf::sample("doctor:index-stat-cache");
     let context = match repo_context(repo_root) {
@@ -684,7 +760,7 @@ pub(super) fn index_stat_cache_check(repo_root: &Path, fix: bool) -> Check {
                 false,
                 Some("missing-stat-cache"),
                 &format!(
-                    "{} index entries have no stat cache; content checks deferred until repair",
+                    "{} index entries have no stat cache; phantom edit check deferred until repair",
                     actionable.len()
                 ),
                 "run sd doctor fix",

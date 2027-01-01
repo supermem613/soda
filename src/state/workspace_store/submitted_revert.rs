@@ -1016,6 +1016,16 @@ impl WorkspaceStore {
         })
     }
 
+    pub(crate) fn repair_stale_chunk_assignments(
+        &self,
+        repository: &crate::git_engine::GitRepository,
+        timestamp: &str,
+    ) -> Result<Vec<crate::workspace_repair::StaleChunkAssignments>, WorkspaceStoreError> {
+        self.mutate_workspace_repair(timestamp, |state| {
+            crate::workspace_repair::repair_stale_chunk_assignments(state, repository, timestamp)
+        })
+    }
+
     pub fn reclaim_completed_ownership_transition<F>(&self, verify: F) -> Result<String, String>
     where
         F: FnOnce(&crate::sidecar::OwnershipTransition) -> Result<(), String>,

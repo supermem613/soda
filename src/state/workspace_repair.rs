@@ -1,11 +1,14 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use crate::chunks::drop_assignments;
+use crate::chunks::{align_lines, drop_assignments, ChunkAssignment};
 use crate::git_engine::{rel_repo_path, GitErrorDetails, GitRepository, GitRepositoryError};
 use crate::sidecar::{OpenedFile, PendingState};
-use crate::workspace::{normalize_workspace_path, prune_empty_named_changelists};
+use crate::workspace::{
+    normalize_workspace_path, prune_empty_named_changelists, DEFAULT_CHANGELIST,
+};
+use crate::workspace_ops::chunk_carry::{edited_hunks_and_claims, UndecidedHunk};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MissingWorkspaceHeal {
@@ -39,6 +42,7 @@ pub struct MissingWorkspaceOpenedRepairResult {
 pub enum WorkspaceRepairError {
     Git(GitRepositoryError),
     RestoreVerification { path: String },
+    MissingDefaultChangelist,
 }
 
 impl fmt::Display for WorkspaceRepairError {
@@ -51,6 +55,7 @@ impl fmt::Display for WorkspaceRepairError {
                     "restored workspace path is still missing: {path}"
                 )
             }
+            Self::MissingDefaultChangelist => write!(formatter, "missing default changelist"),
         }
     }
 }
@@ -59,7 +64,7 @@ impl std::error::Error for WorkspaceRepairError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Git(error) => Some(error),
-            Self::RestoreVerification { .. } => None,
+            Self::RestoreVerification { .. } | Self::MissingDefaultChangelist => None,
         }
     }
 }
@@ -68,6 +73,118 @@ impl From<GitRepositoryError> for WorkspaceRepairError {
     fn from(error: GitRepositoryError) -> Self {
         Self::Git(error)
     }
+}
+
+pub(crate) struct StaleChunkAssignments {
+    pub(crate) path: String,
+    pub(crate) hunks: Vec<UndecidedHunk>,
+    file: OpenedFile,
+    claims: Vec<ChunkAssignment>,
+}
+
+pub(crate) fn audit_stale_chunk_assignments(
+    state: &PendingState,
+    repository: &GitRepository,
+) -> Result<Vec<StaleChunkAssignments>, WorkspaceRepairError> {
+    let Some(ownership) = state.chunk_ownership.as_ref() else {
+        return Ok(Vec::new());
+    };
+    if state.ownership.is_some() || state.transition.is_some() {
+        return Ok(Vec::new());
+    }
+
+    let opened: BTreeMap<_, _> = state
+        .changelists
+        .values()
+        .flat_map(|change| &change.files)
+        .filter(|file| matches!(file.action.as_str(), "edit" | "move"))
+        .map(|file| (&file.depot_path, file))
+        .collect();
+    let mut issues = Vec::new();
+    for (depot_path, assignments) in ownership {
+        if !assignments
+            .iter()
+            .any(|claim| claim.cl != DEFAULT_CHANGELIST)
+        {
+            continue;
+        }
+        let Some(&file) = opened.get(depot_path) else {
+            continue;
+        };
+        let path = repository_relative_path(repository, &file.workspace_path)?;
+        let head_path = repository_relative_path(repository, file.head_workspace_path())?;
+        let Some(head) = repository.read_head_worktree_form(&head_path)? else {
+            continue;
+        };
+        let Some(work) = repository.read_worktree_bytes(&path)? else {
+            continue;
+        };
+        let (hunks, claims) =
+            edited_hunks_and_claims(&align_lines(&head, &work), assignments, DEFAULT_CHANGELIST);
+        if !hunks.is_empty() {
+            issues.push(StaleChunkAssignments {
+                path,
+                hunks,
+                file: file.clone(),
+                claims,
+            });
+        }
+    }
+    Ok(issues)
+}
+
+pub(crate) fn repair_stale_chunk_assignments(
+    state: &mut PendingState,
+    repository: &GitRepository,
+    timestamp: &str,
+) -> Result<(Vec<StaleChunkAssignments>, bool), WorkspaceRepairError> {
+    let issues = audit_stale_chunk_assignments(state, repository)?;
+    if issues.is_empty() {
+        return Ok((issues, false));
+    }
+    let Some(ownership) = state.chunk_ownership.as_mut() else {
+        return Ok((issues, false));
+    };
+    for issue in &issues {
+        let path = &issue.file.depot_path;
+        let Some(assignments) = ownership.get_mut(path) else {
+            continue;
+        };
+        for claim in &issue.claims {
+            // Matching consumes identical claims in order. Release only the unmatched copies.
+            if let Some(index) = assignments
+                .iter()
+                .rposition(|assignment| assignment == claim)
+            {
+                assignments.remove(index);
+            }
+        }
+        let owners: BTreeSet<_> = issue.claims.iter().map(|claim| claim.cl.as_str()).collect();
+        for owner in owners {
+            if !assignments.iter().any(|claim| claim.cl == owner) {
+                if let Some(change) = state.changelists.get_mut(owner) {
+                    change.files.retain(|file| &file.depot_path != path);
+                    change.updated_at = timestamp.to_owned();
+                }
+            }
+        }
+        if assignments.is_empty() {
+            ownership.remove(path);
+        }
+
+        let default = state
+            .changelists
+            .get_mut(DEFAULT_CHANGELIST)
+            .ok_or(WorkspaceRepairError::MissingDefaultChangelist)?;
+        if !default.files.iter().any(|file| &file.depot_path == path) {
+            default.files.push(issue.file.clone());
+        }
+        default.updated_at = timestamp.to_owned();
+    }
+    if ownership.is_empty() {
+        state.chunk_ownership = None;
+    }
+    Ok((issues, true))
 }
 
 pub fn audit_missing_workspace_opened(

@@ -152,6 +152,149 @@ fn envelope(output: &Output) -> Value {
 }
 
 #[test]
+fn doctor_reports_and_releases_stale_chunks_to_default() {
+    let fixture = DoctorRepo::new();
+    let cwd = &fixture.main;
+    let path = cwd.join(TRACKED);
+    fs::write(&path, b"{ \n  \"setting\": true\n} \n").expect("write two separate edits");
+    require_ok(fixture.run_sd(cwd, &["assign", "-c", "keeper", TRACKED]));
+    require_ok(fixture.run_sd(cwd, &["chunk", "-c", "stale-owner", "tracked.json:1-1"]));
+    let edited = b"{  \n  \"setting\": true\n} \n";
+    fs::write(&path, edited).expect("edit the first chunk after assignment");
+
+    let repository = Repository::open(cwd).expect("open fixture repository");
+    let mut index = repository.index().expect("read fixture index");
+    let mut entry = index
+        .get_path(Path::new("real-edit.txt"), 0)
+        .expect("read unrelated clean index entry");
+    entry.ctime = git2::IndexTime::new(0, 0);
+    entry.mtime = git2::IndexTime::new(0, 0);
+    entry.file_size = 0;
+    index.add(&entry).expect("erase unrelated stat cache");
+    index.write().expect("persist erased cache");
+
+    let submit = envelope(&fixture.run_sd(cwd, &["submit", "-c", "stale-owner", "-d", "stale"]));
+    assert!(
+        submit["error"].as_str().is_some_and(
+            |error| error.contains("edited after they were assigned: 1-1 (stale-owner)")
+        ),
+        "fixture must reproduce the stale ownership refusal: {submit}"
+    );
+    let original_head = head(cwd);
+    let pending_path = cwd
+        .join(".sd")
+        .join("worktrees")
+        .join("main")
+        .join("pending.json");
+    let pending_before_scan = fs::read(&pending_path).expect("read pending state before doctor");
+    let scan_output = fixture.run_sd(cwd, &["doctor"]);
+    let scan = envelope(&scan_output);
+    assert!(
+        scan["data"]
+            .as_array()
+            .is_some_and(|records| records.iter().any(|record| {
+                record["recordType"] == "issue" && record["name"] == "index-stat-cache"
+            })),
+        "fixture must reproduce an unrelated stat cache issue: {scan}"
+    );
+    assert!(
+        scan_output.status.code() == Some(1)
+            && scan["data"]
+                .as_array()
+                .is_some_and(|records| records.iter().any(|record| {
+                    record["recordType"] == "issue"
+                        && record["issueKind"] == "stale-chunk-assignment"
+                        && record["path"] == TRACKED
+                        && record["action"] == "run `sd doctor fix`"
+                        && record["detail"]
+                            .as_str()
+                            .is_some_and(|detail| detail.contains("1-1 (stale-owner)"))
+                })),
+        "doctor must identify the stale range and its former owner: {scan}"
+    );
+    assert_eq!(
+        fs::read(&pending_path).expect("read pending state after doctor"),
+        pending_before_scan,
+        "doctor without fix must not change pending state"
+    );
+
+    let repair = require_ok(fixture.run_sd(cwd, &["doctor", "fix"]));
+    assert!(
+        repair["data"]
+            .as_array()
+            .is_some_and(|records| records.iter().any(|record| {
+                record["recordType"] == "fix"
+                    && record["issueKind"] == "stale-chunk-assignment"
+                    && record["action"] == "released to default"
+            })),
+        "doctor fix must report moving the stale range to default: {repair}"
+    );
+    assert_eq!(head(cwd), original_head, "repair must not commit");
+    assert_eq!(fs::read(&path).expect("read repaired worktree"), edited);
+    require_ok(fixture.run_sd(cwd, &["doctor"]));
+    let second_fix = require_ok(fixture.run_sd(cwd, &["doctor", "fix"]));
+    assert_eq!(second_fix["data"], json!([]), "repair must be idempotent");
+
+    require_ok(fixture.run_sd(cwd, &["submit", "-d", "recovered default"]));
+    let repository = GitRepository::discover(cwd).expect("open repaired repository");
+    let committed = repository
+        .read_head_worktree_form(Path::new(TRACKED))
+        .expect("read default commit")
+        .expect("default commit contains tracked file");
+    assert_eq!(
+        committed, b"{  \n  \"setting\": true\n}\n",
+        "default must receive the stale edit but not the valid named edit"
+    );
+    assert_eq!(fs::read(&path).expect("read remaining worktree"), edited);
+    require_ok(fixture.run_sd(cwd, &["submit", "-c", "keeper", "-d", "valid named edit"]));
+}
+
+#[test]
+fn doctor_repairs_stale_chunk_assignments_on_binary_files() {
+    let fixture = DoctorRepo::new();
+    let cwd = &fixture.main;
+    let path = cwd.join("payload.bin");
+    fs::write(&path, b"header\0\nbase\n").expect("write binary file");
+    require_ok(fixture.run_sd(cwd, &["submit", "-d", "track binary file"]));
+    fs::write(&path, b"header\0\nassigned\n").expect("edit binary file");
+    require_ok(fixture.run_sd(cwd, &["chunk", "-c", "binary-owner", "payload.bin:2-2"]));
+    let opened = require_ok(fixture.run_sd(cwd, &["opened", "-c", "binary-owner"]));
+    assert_eq!(
+        opened["data"]["changelists"][0]["files"][0]["type"], "binary",
+        "fixture must exercise a binary-classified file: {opened}"
+    );
+    let edited = b"header\0\nedited again\n";
+    fs::write(&path, edited).expect("edit binary chunk after assignment");
+
+    let submit = envelope(&fixture.run_sd(cwd, &["submit", "-c", "binary-owner", "-d", "stale"]));
+    assert!(
+        submit["error"].as_str().is_some_and(
+            |error| error.contains("edited after they were assigned: 2-2 (binary-owner)")
+        ),
+        "fixture must reproduce the stale ownership refusal: {submit}"
+    );
+    let scan = envelope(&fixture.run_sd(cwd, &["doctor"]));
+    assert!(
+        scan["data"]
+            .as_array()
+            .is_some_and(|records| records.iter().any(|record| {
+                record["issueKind"] == "stale-chunk-assignment" && record["path"] == "payload.bin"
+            })),
+        "doctor must report the same stale binary assignment as submit: {scan}"
+    );
+    require_ok(fixture.run_sd(cwd, &["doctor", "fix"]));
+    require_ok(fixture.run_sd(cwd, &["submit", "-d", "recovered binary edit"]));
+    let repository = GitRepository::discover(cwd).expect("open repaired binary repository");
+    assert_eq!(
+        repository
+            .read_head_worktree_form("payload.bin")
+            .expect("read binary commit")
+            .expect("default commit contains binary file"),
+        edited
+    );
+}
+
+#[test]
 fn doctor_fix_repairs_retired_unsubmit_guard_layout() {
     let fixture = DoctorRepo::new();
     let guard = fixture.main.join(".sd").join("unsubmit-guard");
