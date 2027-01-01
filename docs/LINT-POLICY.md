@@ -11,8 +11,8 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --locked
 cargo xtask check-catalogs
-lawgiver enforce -U
-lawgiver test -U .lawgiver/laws
+lawgiver enforce
+lawgiver test .lawgiver/laws
 cargo run --quiet --package soda-lints -- check-ci src tests windows ui-contract xtask tools
 cargo run --quiet --package soda-lints -- check-policy src tests windows ui-contract xtask tools
 cargo run --quiet --package soda-lints -- check-structure src windows/src ui-contract/src xtask/src tools/soda-lints/src
@@ -25,7 +25,7 @@ runs a mixed submit with an isolated `core.autocrlf=true` global configuration.
 
 ## Lawgiver laws vs `soda-lints`
 
-Declarative repository contracts, single-owner write boundaries, golden-registry and CI integrity guards, and cross-file structural contracts live in `.lawgiver/laws/` and are enforced by `lawgiver enforce -U` with zero baseline entries:
+Declarative repository contracts, single-owner write boundaries, golden-registry and CI integrity guards, and cross-file structural contracts live in `.lawgiver/laws/` and are enforced by `lawgiver enforce` with zero baseline entries:
 
 - `.lawgiver/laws/golden-guards.dl`: `soda/no-lint-suppression`, `soda/no-ignored-tests`, `soda/single-owner-pending-write`, `soda/single-owner-streams-schema`, `soda/single-owner-config-write`, `soda/single-owner-conflict-write`, `soda/golden-registry-valid`, `soda/no-ci-bypass`.
 - `.lawgiver/laws/contracts.dl`: `soda/single-letter-switches`, `soda/capture-flag-reserved`, `soda/no-global-switch-reuse`, `soda/shared-switch-meaning`, `soda/no-production-output`, `soda/no-unchecked-failure`, `soda/no-unsafe-code`, `soda/no-process-spawn`, `soda/push-only-on-request`, `soda/conflict-side-names`, `soda/no-environment-config`, `soda/no-dynamic-boundary`, `soda/unguarded-platform-api`, `soda/single-letter-skill-switches`.

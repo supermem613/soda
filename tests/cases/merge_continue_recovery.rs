@@ -520,6 +520,25 @@ fn continue_advances_automatic_paths_during_completed_recovery() -> TestResult {
     check_automatic_index_advancement(true)
 }
 
+#[test]
+fn continue_keeps_same_size_edits_to_automatic_paths_visible() -> TestResult {
+    let (fixture, merge) = Fixture::with_dependent_change(true)?;
+    let repo = Repository::open(&fixture.root)?;
+    GitRepository::discover(&fixture.root)?
+        .read_tree(repo.find_commit(merge.current)?.tree_id())?;
+    let path = Path::new("unrelated.txt");
+    let mut bytes = fs::read(fixture.root.join(path))?;
+    bytes[0] = b'X';
+    fs::write(fixture.root.join(path), bytes)?;
+
+    let output = fixture.public(&["continue"])?;
+    assert_eq!(output.status.code(), Some(0), "{}", output_text(&output));
+    let repo = Repository::open(&fixture.root)?;
+    assert_eq!(repo.head()?.peel_to_commit()?.tree_id(), merge.resolved);
+    assert_eq!(repo.status_file(path)?, git2::Status::WT_MODIFIED);
+    Ok(())
+}
+
 fn check_automatic_index_advancement(completed: bool) -> TestResult {
     let (fixture, merge) = Fixture::with_dependent_change(true)?;
     let repo = Repository::open(&fixture.root)?;
@@ -559,6 +578,15 @@ fn check_automatic_index_advancement(completed: bool) -> TestResult {
         ),
         "automatic paths must advance without changing staged or working user edits: {}",
         output_text(&output)
+    );
+    let index = Repository::open(&fixture.root)?.index()?;
+    let automatic = index
+        .get_path(Path::new("unrelated.txt"), 0)
+        .ok_or("missing automatic merge entry")?;
+    assert_eq!(
+        u64::from(automatic.file_size),
+        fs::metadata(fixture.root.join("unrelated.txt"))?.len(),
+        "continue must cache the verified worktree size for a clean automatic merge"
     );
     Ok(())
 }

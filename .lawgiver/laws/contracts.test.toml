@@ -426,3 +426,13 @@ fn render() {
 }
 """
 expect = "pass"
+
+[[case]]
+name = "check shared switch meanings only in the canonical schema catalog"
+law = "soda/shared-switch-meaning"
+expect_sites = [
+    { file = "src/schema_catalog.json", line = 1, column = 1, symbol = "-n" },
+]
+[case.files]
+"src/schema_catalog.json" = '{"commands":[{"input":{"flags":[{"name":"-n","type":"boolean","summary":"Exclude."}]}}]}'
+"app/src/schema_catalog.json" = '{"commands":[{"input":{"flags":[{"name":"-n","type":"boolean","summary":"Exclude."}]}}]}'
