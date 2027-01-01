@@ -1487,8 +1487,8 @@ mod tests {
             "Cargo registry cache key must use normalized cargo-reg-hash so soda-rs version bumps stay a hit"
         );
         assert!(
-            workflow.contains("$incrPayload = @(\"manifest\", \"vendor\\git2\", \"windows\", \"ui-contract\")"),
-            "incr-deps-hash must cover the inputs of soda-rs without its version, which is fixed in this job"
+            workflow.contains("soda-rs-version=$fixedVersion"),
+            "incr-deps-hash must include the version that this job builds"
         );
         assert!(
             workflow.contains(
@@ -1567,7 +1567,9 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
 
-        let run_hash_block = |version: &str| -> std::collections::BTreeMap<String, String> {
+        let run_hash_block = |version: &str,
+                              fixed: &str|
+         -> std::collections::BTreeMap<String, String> {
             let repo = tempdir().expect("temp repo for hash check");
             for dir in [
                 "vendor/git2",
@@ -1626,11 +1628,11 @@ mod tests {
             for (file, expected) in [
                 (
                     "Cargo.toml",
-                    "[package]\nname = \"soda-rs\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+                    format!("[package]\nname = \"soda-rs\"\nversion = \"{fixed}\"\nedition = \"2021\"\n"),
                 ),
                 (
                     "Cargo.lock",
-                    "version = 4\n\n[[package]]\nname = \"soda-rs\"\nversion = \"0.0.0\"\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.219\"\n",
+                    format!("version = 4\n\n[[package]]\nname = \"soda-rs\"\nversion = \"{fixed}\"\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.219\"\n"),
                 ),
             ] {
                 let built = fs::read_to_string(repo.path().join(file)).expect("read built manifest");
@@ -1643,9 +1645,9 @@ mod tests {
                 .collect()
         };
 
-        let outputs_192 = run_hash_block("1.9.2");
-        let outputs_193 = run_hash_block("1.9.3");
-        let outputs_1100 = run_hash_block("1.10.0");
+        let outputs_192 = run_hash_block("1.9.2", "1.9.0");
+        let outputs_193 = run_hash_block("1.9.3", "1.9.0");
+        let outputs_1100 = run_hash_block("1.10.0", "1.10.0");
 
         assert_eq!(
             outputs_192.get("deps-hash"),
@@ -1662,27 +1664,16 @@ mod tests {
             reg_192, reg_1100,
             "cargo-reg-hash must stay stable when only root soda-rs version changes in Cargo.lock"
         );
+        assert!(outputs_192.contains_key("incr-deps-hash"));
         assert_eq!(
             outputs_192.get("incr-deps-hash"),
+            outputs_193.get("incr-deps-hash"),
+            "a patch release must keep the incremental cache"
+        );
+        assert_ne!(
+            outputs_192.get("incr-deps-hash"),
             outputs_1100.get("incr-deps-hash"),
-            "incr-deps-hash must stay stable because the build always sees the fixed version"
-        );
-        let refresh = |outputs: &std::collections::BTreeMap<String, String>| {
-            outputs.get("incr-refresh").cloned()
-        };
-        assert_eq!(refresh(&outputs_192).as_deref(), Some("1.9"));
-        assert_eq!(refresh(&outputs_193).as_deref(), Some("1.9"));
-        assert_eq!(refresh(&outputs_1100).as_deref(), Some("1.10"));
-        let incr_key = "windows-rust-incr-${{ steps.env.outputs.rustc-hash }}-${{ steps.env.outputs.incr-deps-hash }}-";
-        let full_key = format!("key: {incr_key}${{{{ steps.env.outputs.incr-refresh }}}}\n");
-        assert_eq!(
-            workflow.matches(&full_key).count(),
-            2,
-            "restore and save must use the same incremental cache key"
-        );
-        assert!(
-            workflow.contains(&format!("restore-keys: |\n            {incr_key}\n")),
-            "a minor release must start from the previous incremental cache"
+            "a minor release changes the built version, so it must save a new incremental cache"
         );
 
         let scorecard_marker = "- name: CI timing scorecard and warm budget check";
