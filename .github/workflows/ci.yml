@@ -601,9 +601,11 @@ jobs:
           Write-Output $summary
           # Warm billing gate measured from 46347167114 (239s wall / 4m billed with extensions)
           # and 46282785970 (237s wall / 4m billed Rust-only). Billing rounds up to 5m at 241s.
-          # Warn above 240s to surface drift across Azure CPU variance; fail above 300s (>=6m billed).
+          # Warn above 240s to surface drift across Azure CPU variance.
+          # Fail above 420s. Passing warm runs on the slowest runner CPU (EPYC 7763) took 361s on
+          # 53147516589 and 380s on 53062058549.
           $warmWarnSec = 240.0
-          $warmFailSec = 300.0
+          $warmFailSec = 420.0
           if ($mode -eq "warm-full" -and $env:CI_RUN_OUTCOME -eq "success") {
             if ($estJobSec -gt $warmFailSec) {
               Write-Output ("::error::Warm CI regression: estimated {0:N1}s wall ({1} min billed) exceeds hard cap {2:N0}s." -f $estJobSec, $estBilledMin, $warmFailSec)

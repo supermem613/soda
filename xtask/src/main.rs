@@ -1735,7 +1735,7 @@ mod tests {
             !warm_ok
                 && warm_out.contains("| Mode | `warm-full` |")
                 && warm_out.contains("::error::Warm CI regression:"),
-            "exact target + incremental cache hits above 300s must classify as warm-full and fail; got ok={warm_ok}, stdout:\n{warm_out}"
+            "exact target + incremental cache hits above the hard cap must classify as warm-full and fail; got ok={warm_ok}, stdout:\n{warm_out}"
         );
     }
 
