@@ -290,7 +290,7 @@ side_text_file(File) :-
     not ends_with(File, "_tests.rs").
 in_side_test_module(File, Line) :-
     string_lit(File, Line, _, _),
-    rust_mod(File, ModLine, _, _, true, true),
+    module_decl(File, ModLine, _, _, true, true),
     ModLine < Line.
 violation(File, Line, Col, Text) :-
     side_text_file(File),
@@ -345,6 +345,6 @@ violation(File, Line, Col, Method) :-
 // that nobody typed.
 violation(File, Line, Col, Callee) :-
     non_test_src(File),
-    rust_call_arg(File, Line, Col, Callee, 0, _, ArgText, false),
+    call_arg(File, Line, Col, Callee, 0, _, ArgText, false),
     matches(Callee, "(^|::)remote_sync::run[a-z_]*$"),
     matches(ArgText, "^\"?(push|sync)\"?(\\.|$)").

@@ -342,7 +342,7 @@ fn run_soda_lints(root: &Path, target_dir: &Path) -> Result<()> {
 }
 
 fn run_lawgiver(root: &Path) -> Result<()> {
-    let args = ["enforce", "-U"];
+    let args = ["enforce"];
     eprintln!("lawgiver {}", args.join(" "));
     let status = Command::new("lawgiver")
         .args(args)
