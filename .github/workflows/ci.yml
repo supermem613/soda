@@ -56,20 +56,6 @@ jobs:
           "cold-run=$coldRun" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           Write-Output "cold-run=$coldRun"
           $fastTemp = "${{ runner.temp }}"
-          # File operations of NTFS are most of the test time. A Dev Drive has no file system filters.
-          try {
-            $driveTimer = [System.Diagnostics.Stopwatch]::StartNew()
-            $volume = New-VHD -Path (Join-Path $fastTemp "soda-dev.vhdx") -SizeBytes 50GB -Dynamic -ErrorAction Stop |
-              Mount-VHD -Passthru -ErrorAction Stop |
-              Initialize-Disk -PassThru -ErrorAction Stop |
-              New-Partition -AssignDriveLetter -UseMaximumSize -ErrorAction Stop |
-              Format-Volume -DevDrive -Confirm:$false -Force -ErrorAction Stop
-            $fastTemp = "$($volume.DriveLetter):\t"
-            New-Item -ItemType Directory -Path $fastTemp -Force | Out-Null
-            Write-Output ("Test volume: {0} in {1:N1}s" -f $fastTemp, $driveTimer.Elapsed.TotalSeconds)
-          } catch {
-            Write-Output "::warning::No Dev Drive, so the tests use $($fastTemp): $_"
-          }
           if ($fastTemp -and (Test-Path $fastTemp)) {
             "TEMP=$fastTemp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
             "TMP=$fastTemp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
