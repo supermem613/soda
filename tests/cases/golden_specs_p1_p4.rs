@@ -645,6 +645,41 @@ fn p1_metadata_is_written_once_per_day_and_not_by_every_command() -> TestResult 
     Ok(())
 }
 
+/// Setup shares one open repository between its steps. It opened the repository 7 times before.
+#[test]
+fn p2_init_shares_one_open_repository_and_still_installs_the_hooks() -> TestResult {
+    let fixture = GoldenFixture::new(&[("a.txt", "hello\n")])?;
+    let (code, stdout, stderr) = fixture.sd_raw(&["init", "-z"]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    let envelope: Value = serde_json::from_str(&stdout)?;
+    let phases = envelope["performance"]["phases"]
+        .as_array()
+        .ok_or("init phases")?;
+    // The setup of every command opens the repository before `init` itself starts.
+    let started = phases
+        .iter()
+        .find(|phase| phase["name"] == "runtime:command")
+        .and_then(|phase| phase["startMs"].as_f64())
+        .ok_or("command phase")?;
+    let opens: u64 = phases
+        .iter()
+        .filter(|phase| {
+            phase["name"] == "git:open"
+                && phase["startMs"]
+                    .as_f64()
+                    .is_some_and(|start| start >= started)
+        })
+        .filter_map(|phase| phase["count"].as_u64())
+        .sum();
+    assert!((1..=4).contains(&opens), "{opens} opens: {envelope}");
+
+    let interlock = fixture.sd_json(&["dev", "git-interlock", "status"])?;
+    assert_eq!(interlock["enabled"], true, "{interlock}");
+    let streams = fixture.streams_json()?;
+    assert!(streams.to_string().contains("main"), "{streams}");
+    Ok(())
+}
+
 /// Capture must name the slow steps of the commands that change history and conflicts.
 /// The default pull replays the local commits, and only `-M merge` opens a merge transaction.
 #[test]

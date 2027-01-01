@@ -830,9 +830,17 @@ fn enable_developer_git_interlock_unlocked(
 pub fn install_git_interlock<P: AsRef<Path>>(
     repository_root: P,
 ) -> Result<GitInterlockInspection, GitInterlockError> {
-    let (_, root) = open_repository(repository_root.as_ref())?;
+    install_git_interlock_with_repository(&GitRepository::discover(repository_root)?)
+}
+
+pub(crate) fn install_git_interlock_with_repository(
+    repository: &GitRepository,
+) -> Result<GitInterlockInspection, GitInterlockError> {
+    let root = repository_worktree(repository)?;
     preflight_managed_installation_provenance(&WorkspacePaths::from_repo_root(&root))?;
-    with_hook_leases(&root, || install_git_interlock_unlocked(&root))
+    with_hook_leases(&root, || {
+        install_git_interlock_unlocked_with_repository(repository, &root)
+    })
 }
 
 #[cfg(test)]
@@ -1955,12 +1963,17 @@ fn remove_managed_hook_scripts(dir: &Path) -> Result<(), GitInterlockError> {
 
 fn open_repository(path: &Path) -> Result<(GitRepository, PathBuf), GitInterlockError> {
     let repository = GitRepository::discover(path)?;
+    let root = repository_worktree(&repository)?;
+    Ok((repository, root))
+}
+
+fn repository_worktree(repository: &GitRepository) -> Result<PathBuf, GitInterlockError> {
     let root = repository
         .info()
         .worktree
-        .clone()
+        .as_ref()
         .ok_or_else(|| GitInterlockError::Invalid("repository has no worktree".to_owned()))?;
-    Ok((repository, absolute_path(&root)?))
+    absolute_path(root)
 }
 
 fn set_effective_hooks_path(repo_root: &Path, value: &str) -> Result<(), GitInterlockError> {

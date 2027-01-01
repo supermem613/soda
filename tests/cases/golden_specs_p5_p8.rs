@@ -1,3 +1,4 @@
+use crate::support::folder_image::FolderImage;
 use crate::support::native_cli::run_in_process_cli;
 use crate::support::oracle::{
     assert_calibration_fails, diff_tree_digests, explore_bfs, run_history, snapshot_tree_digests,
@@ -1300,70 +1301,71 @@ mod p5 {
             "shelf",
             "pending",
         ] {
-            for (side, expected) in [("mine", "mine\n"), ("other", "other\n"), ("base", "base\n")] {
-                let label = format!("{case}, {side}");
-                let fixture = OracleFixture::new("p5-sides")?;
-                run_ok(&fixture, &["pull"])?;
-                submit_file(&fixture, "a.txt", "base\n")?;
-                run_ok(&fixture, &["push"])?;
-                let mut root = fixture.root.clone();
-                let write = |root: &Path, text: &str| fs::write(root.join("a.txt"), text);
-                match case {
-                    "pull" | "pending" => {
-                        publish_remote_text(&fixture, "a.txt", "other\n")?;
-                        if case == "pull" {
-                            submit_file(&fixture, "a.txt", "mine\n")?;
-                            run_ok(&fixture, &["pull", "-M", "merge"])?;
-                        } else {
-                            run_ok(&fixture, &["stream", "create", "topic"])?;
-                            write(&root, "mine\n")?;
-                            run_ok(&fixture, &["pull"])?;
-                        }
-                    }
-                    "stream merge" => {
-                        run_ok(&fixture, &["stream", "create", "feature"])?;
-                        run_ok(&fixture, &["stream", "create", "topic"])?;
-                        run_ok(&fixture, &["stream", "switch", "topic"])?;
-                        submit_file(&fixture, "a.txt", "other\n")?;
-                        run_ok(&fixture, &["stream", "switch", "feature"])?;
+            let fixture = OracleFixture::new("p5-sides")?;
+            run_ok(&fixture, &["pull"])?;
+            submit_file(&fixture, "a.txt", "base\n")?;
+            run_ok(&fixture, &["push"])?;
+            let mut root = fixture.root.clone();
+            let write = |root: &Path, text: &str| fs::write(root.join("a.txt"), text);
+            match case {
+                "pull" | "pending" => {
+                    publish_remote_text(&fixture, "a.txt", "other\n")?;
+                    if case == "pull" {
                         submit_file(&fixture, "a.txt", "mine\n")?;
-                        run_ok(&fixture, &["merge", "topic"])?;
-                    }
-                    "shelf" => {
+                        run_ok(&fixture, &["pull", "-M", "merge"])?;
+                    } else {
+                        run_ok(&fixture, &["stream", "create", "topic"])?;
                         write(&root, "mine\n")?;
-                        run_ok(&fixture, &["shelf", "save", "default"])?;
-                        submit_file(&fixture, "a.txt", "other\n")?;
-                        run_ok(&fixture, &["shelf", "restore"])?;
-                    }
-                    _ => {
-                        let mode = case.trim_start_matches("sidequest ");
-                        let start = ["sidequest", "start", "child", "-s", "off", "-M", mode];
-                        let started = run_ok(&fixture, &start)?;
-                        root =
-                            PathBuf::from(started["data"][0]["path"].as_str().ok_or("child path")?);
-                        write(&root, "mine\n")?;
-                        run_in(&fixture, &root, &["submit", "-d", "mine"])?;
-                        submit_file(&fixture, "a.txt", "other\n")?;
-                        run_ok(&fixture, &["sidequest", "refresh", "child"])?;
+                        run_ok(&fixture, &["pull"])?;
                     }
                 }
+                "stream merge" => {
+                    run_ok(&fixture, &["stream", "create", "feature"])?;
+                    run_ok(&fixture, &["stream", "create", "topic"])?;
+                    run_ok(&fixture, &["stream", "switch", "topic"])?;
+                    submit_file(&fixture, "a.txt", "other\n")?;
+                    run_ok(&fixture, &["stream", "switch", "feature"])?;
+                    submit_file(&fixture, "a.txt", "mine\n")?;
+                    run_ok(&fixture, &["merge", "topic"])?;
+                }
+                "shelf" => {
+                    write(&root, "mine\n")?;
+                    run_ok(&fixture, &["shelf", "save", "default"])?;
+                    submit_file(&fixture, "a.txt", "other\n")?;
+                    run_ok(&fixture, &["shelf", "restore"])?;
+                }
+                _ => {
+                    let mode = case.trim_start_matches("sidequest ");
+                    let start = ["sidequest", "start", "child", "-s", "off", "-M", mode];
+                    let started = run_ok(&fixture, &start)?;
+                    root = PathBuf::from(started["data"][0]["path"].as_str().ok_or("child path")?);
+                    write(&root, "mine\n")?;
+                    run_in(&fixture, &root, &["submit", "-d", "mine"])?;
+                    submit_file(&fixture, "a.txt", "other\n")?;
+                    run_ok(&fixture, &["sidequest", "refresh", "child"])?;
+                }
+            }
 
-                let listed = run_in(&fixture, &root, &["conflicts", "-l"])?;
-                let chunk = &listed["data"][0];
-                assert_eq!(chunk["mine"], "bWluZQo=", "{label}: {listed}");
-                assert_eq!(chunk["other"], "b3RoZXIK", "{label}: {listed}");
-                assert_eq!(chunk["base"], "YmFzZQo=", "{label}: {listed}");
-                assert!(chunk["mineRef"].is_string(), "{label}: {listed}");
-                assert!(chunk["otherRef"].is_string(), "{label}: {listed}");
-                let markers =
-                    fs::read_to_string(root.join("a.txt"))?.replace("||||||| base\nbase\n", "");
-                assert_eq!(
-                    markers, "<<<<<<< mine\nmine\n=======\nother\n>>>>>>> other\n",
-                    "{label}"
-                );
+            let listed = run_in(&fixture, &root, &["conflicts", "-l"])?;
+            let chunk = &listed["data"][0];
+            assert_eq!(chunk["mine"], "bWluZQo=", "{case}: {listed}");
+            assert_eq!(chunk["other"], "b3RoZXIK", "{case}: {listed}");
+            assert_eq!(chunk["base"], "YmFzZQo=", "{case}: {listed}");
+            assert!(chunk["mineRef"].is_string(), "{case}: {listed}");
+            assert!(chunk["otherRef"].is_string(), "{case}: {listed}");
+            let markers =
+                fs::read_to_string(root.join("a.txt"))?.replace("||||||| base\nbase\n", "");
+            assert_eq!(
+                markers, "<<<<<<< mine\nmine\n=======\nother\n>>>>>>> other\n",
+                "{case}"
+            );
 
+            let conflicted = FolderImage::save(&fixture.base);
+            for (side, expected) in [("mine", "mine\n"), ("other", "other\n"), ("base", "base\n")] {
+                conflicted.restore();
                 run_in(&fixture, &root, &["resolve", "a.txt", "-r", side])?;
-                assert_eq!(fs::read_to_string(root.join("a.txt"))?, expected, "{label}");
+                let result = fs::read_to_string(root.join("a.txt"))?;
+                assert_eq!(result, expected, "{case}, {side}");
             }
         }
         Ok(())
@@ -5224,8 +5226,10 @@ mod p8 {
     /// The help showed four features that had no code. Run each documented call to prevent that.
     #[test]
     fn p8_every_documented_call_and_switch_has_code() -> TestResult {
-        let fixture = OracleFixture::new("p8-documented-schema")?;
+        let fixture = OracleFixture::new("p8-documented")?;
         let (_, schema, _) = fixture.raw(&["schema"]);
+        fs::write(fixture.root.join("paths.txt"), "tracked.txt\0")?;
+        let healthy = FolderImage::save(&fixture.base);
         let schema: Value = serde_json::from_str(&schema)?;
         let mut failures = Vec::new();
         let mut calls = 0;
@@ -5279,8 +5283,7 @@ mod p8 {
             }
 
             // One example must not change the result of an example of another command.
-            let fixture = OracleFixture::new("p8-documented")?;
-            fs::write(fixture.root.join("paths.txt"), "tracked.txt\0")?;
+            healthy.restore();
             for args in &mut parsed {
                 // `-T -` reads the standard input of the test program.
                 if let Some(index) = args.iter().position(|arg| arg == "-T") {
