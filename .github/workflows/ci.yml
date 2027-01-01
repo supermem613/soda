@@ -35,6 +35,8 @@ jobs:
           persist-credentials: false
       - name: Install Lawgiver
         uses: supermem613/lawgiver@main
+        with:
+          version: v0.7.0
       - name: Configure fast temp dir, Defender exclusions, and rust-lld
         id: env
         shell: pwsh
@@ -640,6 +642,8 @@ jobs:
           persist-credentials: false
       - name: Install Lawgiver
         uses: supermem613/lawgiver@main
+        with:
+          version: v0.7.0
       - name: Check golden paths on Linux
         shell: bash
         env:
