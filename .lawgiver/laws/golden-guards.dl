@@ -3,35 +3,29 @@
 @law soda/no-lint-suppression
 @severity error
 @lang rust
+@file "{src,tests,windows,ui-contract,xtask,tools}/**"
 @locked true
 @message "Remove the lint suppression and fix the underlying lint instead of using #[allow] or #[expect]."
-in_owned_rust(File) :-
-    file(File, "rust"),
-    matches(File, "^(src|tests|windows|ui-contract|xtask|tools)/").
 violation(File, Line, Col, Text) :-
-    in_owned_rust(File),
     suppression(File, Line, Col, Text).
 
 @law soda/no-ignored-tests
 @severity error
 @lang rust
+@file "{src,tests,windows,ui-contract,xtask,tools}/**"
 @locked true
 @message "Ignored test hides failures from normal CI. Fix: remove #[ignore] and keep the test enabled."
-in_owned_rust(File) :-
-    file(File, "rust"),
-    matches(File, "^(src|tests|windows|ui-contract|xtask|tools)/").
 violation(File, Line, Col, Name) :-
-    in_owned_rust(File),
     ignored_test(File, Line, Col, Name).
 
 @law soda/single-owner-pending-write
 @severity error
 @lang rust
+@file "src/**"
 @locked true
 @message "Pending-state writes must stay behind the canonical persistence owner. Fix: route pending persistence through src/core/sidecar.rs or src/state/workspace_store/."
 non_test_src(File) :-
     file(File, "rust"),
-    starts_with(File, "src/"),
     not contains(File, "/tests/"),
     not ends_with(File, "/tests.rs"),
     not ends_with(File, "_tests.rs").
@@ -56,11 +50,11 @@ violation(File, Line, Col, "write_pending") :-
 @law soda/single-owner-streams-schema
 @severity error
 @lang rust
+@file "src/**"
 @locked true
 @message "Multiple stream schema owners make upgrades ambiguous. Fix: define STREAMS_SCHEMA_VERSION only in src/ops/stream.rs."
 non_test_src(File) :-
     file(File, "rust"),
-    starts_with(File, "src/"),
     not contains(File, "/tests/"),
     not ends_with(File, "/tests.rs"),
     not ends_with(File, "_tests.rs").
@@ -72,11 +66,11 @@ violation(File, Line, Col, "STREAMS_SCHEMA_VERSION") :-
 @law soda/single-owner-config-write
 @severity error
 @lang rust
+@file "src/**"
 @locked true
 @message "Config-file writes must stay behind the canonical config owner. Fix: move config persistence to src/core/config/ and use write_config_file."
 non_test_src(File) :-
     file(File, "rust"),
-    starts_with(File, "src/"),
     not contains(File, "/tests/"),
     not ends_with(File, "/tests.rs"),
     not ends_with(File, "_tests.rs").
