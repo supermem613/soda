@@ -138,12 +138,7 @@ jobs:
               if ($rel -eq "Cargo.toml" -or $rel -eq "Cargo.lock") {
                 # Strip only the root soda-rs package version so release bumps do not
                 # invalidate or clean the 6 unchanged workspace crates.
-                $raw = (Get-Content -Raw -Path $file) -replace "`r`n", "`n"
-                if ($rel -eq "Cargo.toml") {
-                  $raw = [regex]::Replace($raw, '(?ms)(\A\[package\][^\[]*?^version\s*=\s*")[^"]+(")', '${1}0.0.0${2}', 1)
-                } else {
-                  $raw = [regex]::Replace($raw, '(?m)(^\[\[package\]\]\nname = "soda-rs"\nversion = ")[^"]+(")', '${1}0.0.0${2}', 1)
-                }
+                $raw = Get-FixedVersionManifest $rel
                 $fh = ([System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($raw)))).Replace("-", "")
               } else {
                 $fh = ([System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::HashData([System.IO.File]::ReadAllBytes($file)))).Replace("-", "")
@@ -154,9 +149,19 @@ jobs:
             ([System.BitConverter]::ToString($sha.ComputeHash($treeBytes))).Replace("-", "").ToLowerInvariant()
           }
 
+          function Get-FixedVersionManifest([string]$Name) {
+            $raw = (Get-Content -Raw -Path $Name) -replace "`r`n", "`n"
+            $pattern = if ($Name -eq "Cargo.toml") {
+              '(?ms)(\A\[package\][^\[]*?^version\s*=\s*")[^"]+(")'
+            } else {
+              '(?m)(^\[\[package\]\]\nname = "soda-rs"\nversion = ")[^"]+(")'
+            }
+            ([regex]$pattern).Replace($raw, '${1}0.0.0${2}', 1)
+          }
+
           $cargoTomlRaw = (Get-Content -Raw -Path "Cargo.toml") -replace "`r`n", "`n"
-          $versionMatch = [regex]::Match($cargoTomlRaw, '(?ms)\A\[package\][^\[]*?^version\s*=\s*"([^"]+)"')
-          $sodaVersion = if ($versionMatch.Success) { $versionMatch.Groups[1].Value } else { "unknown" }
+          $versionMatch = [regex]::Match($cargoTomlRaw, '(?ms)\A\[package\][^\[]*?^version\s*=\s*"(\d+\.\d+)\.')
+          $sodaMinor = if ($versionMatch.Success) { $versionMatch.Groups[1].Value } else { "unknown" }
           $cargoRegHash = Get-NormalizedTreeHash @("Cargo.lock")
           $crateHashes = [ordered]@{
             "manifest"    = Get-NormalizedTreeHash @("Cargo.toml", "Cargo.lock", ".cargo\config.toml")
@@ -170,12 +175,21 @@ jobs:
           $crateHashes | ConvertTo-Json | Set-Content -Path (Join-Path $hashDir "soda-crate-hashes.json") -Encoding utf8
           $depsPayload = ($crateHashes.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join "`n"
           $depsHash = ([System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($depsPayload)))).Replace("-", "").ToLowerInvariant()
-          # Cargo hashes CARGO_PKG_VERSION into crate metadata, so soda-rs version bumps invalidate 100% of its incremental dirs.
-          $incrPayload = @("soda-rs-version=$sodaVersion") + (@("manifest", "vendor\git2", "windows", "ui-contract") | ForEach-Object { "$_=$($crateHashes[$_])" })
+          # Cargo hashes the package version into crate metadata, so a new version discards all incremental data.
+          # Measured locally with 4 CPUs after a small edit: 12-15s with the same version, 62s with a new one.
+          # This job builds soda-rs with one fixed version. The Linux job builds the real version.
+          foreach ($manifest in @("Cargo.toml", "Cargo.lock")) {
+            $fixed = Get-FixedVersionManifest $manifest
+            if ($fixed -notmatch '(?m)^version = "0\.0\.0"$') { throw "Cannot set the fixed soda-rs version in $manifest" }
+            [System.IO.File]::WriteAllText((Resolve-Path $manifest).Path, $fixed)
+          }
+          $incrPayload = @("manifest", "vendor\git2", "windows", "ui-contract") | ForEach-Object { "$_=$($crateHashes[$_])" }
           $incrDepsHash = ([System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes(($incrPayload -join "`n"))))).Replace("-", "").ToLowerInvariant()
           "cargo-reg-hash=$cargoRegHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           "deps-hash=$depsHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           "incr-deps-hash=$incrDepsHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          # A saved cache never changes, so each minor release saves a new one.
+          "incr-refresh=$sodaMinor" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
           $runExtensions = "true"
           try {
@@ -357,7 +371,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: target/debug/incremental
-          key: windows-rust-incr-${{ steps.env.outputs.rustc-hash }}-${{ steps.env.outputs.incr-deps-hash }}
+          key: windows-rust-incr-${{ steps.env.outputs.rustc-hash }}-${{ steps.env.outputs.incr-deps-hash }}-${{ steps.env.outputs.incr-refresh }}
+          restore-keys: |
+            windows-rust-incr-${{ steps.env.outputs.rustc-hash }}-${{ steps.env.outputs.incr-deps-hash }}-
       - uses: actions/setup-node@v4
         if: steps.env.outputs.run-extensions == 'true'
         with:
@@ -496,7 +512,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: target/debug/incremental
-          key: windows-rust-incr-${{ steps.env.outputs.rustc-hash }}-${{ steps.env.outputs.incr-deps-hash }}
+          key: windows-rust-incr-${{ steps.env.outputs.rustc-hash }}-${{ steps.env.outputs.incr-deps-hash }}-${{ steps.env.outputs.incr-refresh }}
       - name: Trim volatile soda-rs build outputs before cache save
         if: always() && !cancelled() && steps.ci-run.outputs.rust-compiled == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
         shell: pwsh

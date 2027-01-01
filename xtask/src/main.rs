@@ -1487,8 +1487,8 @@ mod tests {
             "Cargo registry cache key must use normalized cargo-reg-hash so soda-rs version bumps stay a hit"
         );
         assert!(
-            workflow.contains("soda-rs-version="),
-            "incr-deps-hash must include the root soda-rs package version so version bumps do not falsely hit stale incremental caches"
+            workflow.contains("$incrPayload = @(\"manifest\", \"vendor\\git2\", \"windows\", \"ui-contract\")"),
+            "incr-deps-hash must cover the inputs of soda-rs without its version, which is fixed in this job"
         );
         assert!(
             workflow.contains(
@@ -1622,6 +1622,20 @@ mod tests {
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
+            // The build must see one version, so that a release keeps the incremental cache.
+            for (file, expected) in [
+                (
+                    "Cargo.toml",
+                    "[package]\nname = \"soda-rs\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+                ),
+                (
+                    "Cargo.lock",
+                    "version = 4\n\n[[package]]\nname = \"soda-rs\"\nversion = \"0.0.0\"\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.219\"\n",
+                ),
+            ] {
+                let built = fs::read_to_string(repo.path().join(file)).expect("read built manifest");
+                assert_eq!(built, expected, "{file} must use the fixed CI version");
+            }
             let raw = fs::read_to_string(&out_file).expect("read GITHUB_OUTPUT");
             raw.lines()
                 .filter_map(|line| line.split_once('='))
@@ -1630,6 +1644,7 @@ mod tests {
         };
 
         let outputs_192 = run_hash_block("1.9.2");
+        let outputs_193 = run_hash_block("1.9.3");
         let outputs_1100 = run_hash_block("1.10.0");
 
         assert_eq!(
@@ -1647,10 +1662,27 @@ mod tests {
             reg_192, reg_1100,
             "cargo-reg-hash must stay stable when only root soda-rs version changes in Cargo.lock"
         );
-        assert_ne!(
+        assert_eq!(
             outputs_192.get("incr-deps-hash"),
             outputs_1100.get("incr-deps-hash"),
-            "incr-deps-hash must change when root soda-rs version bumps so Cargo does not hit a stale incremental cache"
+            "incr-deps-hash must stay stable because the build always sees the fixed version"
+        );
+        let refresh = |outputs: &std::collections::BTreeMap<String, String>| {
+            outputs.get("incr-refresh").cloned()
+        };
+        assert_eq!(refresh(&outputs_192).as_deref(), Some("1.9"));
+        assert_eq!(refresh(&outputs_193).as_deref(), Some("1.9"));
+        assert_eq!(refresh(&outputs_1100).as_deref(), Some("1.10"));
+        let incr_key = "windows-rust-incr-${{ steps.env.outputs.rustc-hash }}-${{ steps.env.outputs.incr-deps-hash }}-";
+        let full_key = format!("key: {incr_key}${{{{ steps.env.outputs.incr-refresh }}}}\n");
+        assert_eq!(
+            workflow.matches(&full_key).count(),
+            2,
+            "restore and save must use the same incremental cache key"
+        );
+        assert!(
+            workflow.contains(&format!("restore-keys: |\n            {incr_key}\n")),
+            "a minor release must start from the previous incremental cache"
         );
 
         let scorecard_marker = "- name: CI timing scorecard and warm budget check";
