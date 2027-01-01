@@ -1,9 +1,13 @@
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 
 mod capture;
 mod catalogs;
+mod ci_lanes;
 mod golden;
+
+use ci_lanes::{BuiltArtifact, EarlyTests, Lane, LaneQueue};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -618,6 +622,7 @@ fn vendor_git2_integration_source(root: &Path) -> PathBuf {
 fn build_workspace_test_binaries(
     root: &Path,
     extra_args: &[&str],
+    mut on_artifact: impl FnMut(BuiltArtifact),
 ) -> Result<Vec<CompiledTestBinary>> {
     let clippy_driver = clippy_driver_path()?;
     let mut args = vec!["test", "--workspace"];
@@ -629,60 +634,38 @@ fn build_workspace_test_binaries(
         clippy_driver.display(),
         ci_clippy_args()
     );
-    let output = clean_cargo_command()
+    let mut child = clean_cargo_command()
         .args(&args)
         .current_dir(root)
         .env("RUSTC_WORKSPACE_WRAPPER", &clippy_driver)
         .env("CLIPPY_ARGS", ci_clippy_args())
-        .output()?;
-    if !output.stderr.is_empty() {
-        eprint!("{}", String::from_utf8_lossy(&output.stderr));
-    }
-    if !output.status.success() {
-        return Err(format!("cargo {} failed: {}", args.join(" "), output.status).into());
-    }
-    let stdout = String::from_utf8(output.stdout)?;
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = child.stdout.take().ok_or("cargo has no stdout pipe")?;
+    let mut stderr = child.stderr.take().ok_or("cargo has no stderr pipe")?;
+    // A test lane can print at the same time, so the Cargo messages stay together until the end.
+    let messages = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        stderr.read_to_end(&mut text).map(|_| text)
+    });
     let mut binaries = Vec::new();
-    for line in stdout.lines() {
-        let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else {
+    for line in BufReader::new(stdout).lines() {
+        let Some(artifact) = parse_built_artifact(&line?) else {
             continue;
         };
-        if message["reason"].as_str() != Some("compiler-artifact") {
-            continue;
+        if let BuiltArtifact::Test(binary) = &artifact {
+            binaries.push(binary.clone());
         }
-        if message["profile"]["test"].as_bool() != Some(true) {
-            continue;
-        }
-        let Some(executable) = message["executable"].as_str() else {
-            continue;
-        };
-        let Some(manifest_path) = message["manifest_path"].as_str() else {
-            continue;
-        };
-        let Some(manifest_dir) = Path::new(manifest_path).parent() else {
-            continue;
-        };
-        let target_name = message["target"]["name"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        let target_kinds = message["target"]["kind"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|value| value.as_str().map(str::to_owned))
-            .collect::<Vec<_>>();
-        let package_name = message["package_id"]
-            .as_str()
-            .and_then(package_name_from_package_id)
-            .unwrap_or_else(|| target_name.clone());
-        binaries.push(CompiledTestBinary {
-            package_name,
-            target_name,
-            target_kinds,
-            manifest_dir: manifest_dir.to_path_buf(),
-            executable: PathBuf::from(executable),
-        });
+        on_artifact(artifact);
+    }
+    let status = child.wait()?;
+    let messages = messages
+        .join()
+        .map_err(|_| "cargo message thread panicked")??;
+    eprint!("{}", String::from_utf8_lossy(&messages));
+    if !status.success() {
+        return Err(format!("cargo {} failed: {status}", args.join(" ")).into());
     }
     binaries.sort_by(|left, right| {
         left.package_name
@@ -692,6 +675,39 @@ fn build_workspace_test_binaries(
     });
     binaries.dedup_by(|left, right| left.executable == right.executable);
     Ok(binaries)
+}
+
+fn parse_built_artifact(line: &str) -> Option<BuiltArtifact> {
+    let message = serde_json::from_str::<serde_json::Value>(line).ok()?;
+    if message["reason"].as_str() != Some("compiler-artifact") {
+        return None;
+    }
+    let executable = message["executable"].as_str()?;
+    let target_name = message["target"]["name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    if message["profile"]["test"].as_bool() != Some(true) {
+        return Some(BuiltArtifact::Program(target_name));
+    }
+    let manifest_dir = Path::new(message["manifest_path"].as_str()?).parent()?;
+    let target_kinds = message["target"]["kind"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|value| value.as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    let package_name = message["package_id"]
+        .as_str()
+        .and_then(package_name_from_package_id)
+        .unwrap_or_else(|| target_name.clone());
+    Some(BuiltArtifact::Test(CompiledTestBinary {
+        package_name,
+        target_name,
+        target_kinds,
+        manifest_dir: manifest_dir.to_path_buf(),
+        executable: PathBuf::from(executable),
+    }))
 }
 
 fn package_name_from_package_id(package_id: &str) -> Option<String> {
@@ -706,12 +722,6 @@ fn package_name_from_package_id(package_id: &str) -> Option<String> {
         return base.rsplit('/').next().map(str::to_owned);
     }
     package_id.split_whitespace().next().map(str::to_owned)
-}
-
-fn pop_shared_aux(
-    queue: &std::sync::Mutex<std::collections::VecDeque<TestInvocation>>,
-) -> Option<TestInvocation> {
-    queue.lock().ok().and_then(|mut guard| guard.pop_front())
 }
 
 fn run_streaming_invocation(
@@ -731,15 +741,9 @@ fn run_streaming_invocation(
     Ok(())
 }
 
-fn run_streaming_lane(
-    invocations: &[TestInvocation],
-    shared_aux: &std::sync::Mutex<std::collections::VecDeque<TestInvocation>>,
-) -> std::result::Result<Vec<String>, String> {
+fn run_streaming_lane(queue: &LaneQueue) -> std::result::Result<Vec<String>, String> {
     let mut failures = Vec::new();
-    for invocation in invocations {
-        run_streaming_invocation(invocation, &mut failures)?;
-    }
-    while let Some(invocation) = pop_shared_aux(shared_aux) {
+    while let Some(invocation) = queue.next(Lane::Main) {
         run_streaming_invocation(&invocation, &mut failures)?;
     }
     Ok(failures)
@@ -778,16 +782,10 @@ fn run_buffered_invocation(
     Ok(())
 }
 
-fn run_buffered_lane(
-    invocations: &[TestInvocation],
-    shared_aux: &std::sync::Mutex<std::collections::VecDeque<TestInvocation>>,
-) -> std::result::Result<BufferedLaneOutcome, String> {
-    let mut logs = Vec::with_capacity(invocations.len());
+fn run_buffered_lane(queue: &LaneQueue) -> std::result::Result<BufferedLaneOutcome, String> {
+    let mut logs = Vec::new();
     let mut failures = Vec::new();
-    for invocation in invocations {
-        run_buffered_invocation(invocation, &mut logs, &mut failures)?;
-    }
-    while let Some(invocation) = pop_shared_aux(shared_aux) {
+    while let Some(invocation) = queue.next(Lane::Gui) {
         run_buffered_invocation(&invocation, &mut logs, &mut failures)?;
     }
     Ok(BufferedLaneOutcome { logs, failures })
@@ -826,23 +824,27 @@ fn ci_lane_skew_warning(non_gui_secs: f64, gui_secs: f64) -> Option<String> {
     ))
 }
 
-struct StaticCiGates {
-    target_dir: PathBuf,
+struct BuildGates {
     binaries: Vec<CompiledTestBinary>,
     build_secs: f64,
 }
 
-fn run_static_ci_gates(root: &Path) -> Result<StaticCiGates> {
+/// Runs the checks that need no build. Returns the target directory.
+fn run_source_gates(root: &Path) -> Result<PathBuf> {
     let target_dir = check_test_targets(root)?;
     catalogs::check(root)?;
     golden::validate_registry(root)?;
     run_lawgiver(root)?;
+    Ok(target_dir)
+}
+
+fn run_build_gates(root: &Path, on_artifact: impl FnMut(BuiltArtifact)) -> Result<BuildGates> {
     let build_start = std::time::Instant::now();
     let lint_commands = ci_lint_commands();
     let (fmt_result, build_result) = std::thread::scope(|scope| {
         let fmt_handle = scope
             .spawn(|| run_cargo_commands(root, &lint_commands).map_err(|error| error.to_string()));
-        let build_result = build_workspace_test_binaries(root, ci_build_test_args())
+        let build_result = build_workspace_test_binaries(root, ci_build_test_args(), on_artifact)
             .map_err(|error| error.to_string());
         let fmt_result = match fmt_handle.join() {
             Ok(result) => result,
@@ -854,79 +856,104 @@ fn run_static_ci_gates(root: &Path) -> Result<StaticCiGates> {
     fmt_result.map_err(std::io::Error::other)?;
     let binaries = build_result.map_err(std::io::Error::other)?;
     verify_expected_test_binaries(&binaries, cfg!(windows)).map_err(std::io::Error::other)?;
-    Ok(StaticCiGates {
-        target_dir,
+    Ok(BuildGates {
         binaries,
         build_secs,
     })
 }
 
 fn lint(root: &Path) -> Result<i32> {
-    let gates = run_static_ci_gates(root)?;
-    run_soda_lints(root, &gates.target_dir)?;
+    let target_dir = run_source_gates(root)?;
+    run_build_gates(root, |_| {})?;
+    run_soda_lints(root, &target_dir)?;
     Ok(0)
 }
 
-fn ci(root: &Path, github_actions: bool) -> Result<i32> {
-    let StaticCiGates {
-        target_dir,
-        binaries,
-        build_secs,
-    } = run_static_ci_gates(root)?;
-    let windows_dual_lane = cfg!(windows);
+/// Builds the workspace and queues its tests. Returns the build time in seconds.
+fn build_and_queue_tests(
+    root: &Path,
+    queue: &LaneQueue,
+    plan: impl Fn(&[CompiledTestBinary]) -> CiTestLanes,
+    windows_dual_lane: bool,
+) -> Result<f64> {
+    let target_dir = run_source_gates(root)?;
     if !windows_dual_lane {
+        let gates = run_build_gates(root, |_| {})?;
         run_soda_lints(root, &target_dir)?;
+        queue.push(plan(&gates.binaries));
+        queue.close();
+        return Ok(gates.build_secs);
     }
+    // The soda-rs build leaves CPUs idle, and most other tests do not need it.
+    // Measured with 4 CPUs: about 2 are busy in the first third of a soda-rs rebuild.
+    let lints = ci_soda_lints_invocations(root, &target_dir);
+    let mut early = EarlyTests::new(queue, lints, plan);
+    let gates = run_build_gates(root, |artifact| early.built(artifact))?;
+    early.finish(gates.binaries);
+    Ok(gates.build_secs)
+}
 
+fn ci(root: &Path, github_actions: bool) -> Result<i32> {
+    let windows_dual_lane = cfg!(windows);
     let (unit_threads, integration_threads) = ci_thread_counts(available_cpus());
-    let lanes = plan_ci_test_lanes(
-        &binaries,
-        unit_threads,
-        integration_threads,
-        windows_dual_lane,
-    );
-    let mut shared_aux = std::collections::VecDeque::new();
-    if windows_dual_lane {
-        shared_aux.extend(ci_soda_lints_invocations(root, &target_dir));
-    }
-    shared_aux.extend(lanes.shared_aux);
-    let shared_aux = std::sync::Mutex::new(shared_aux);
-
-    let has_gui_lane = !lanes.gui_lane.is_empty();
-    let (gui_result, non_gui_result, gui_secs, non_gui_secs) = std::thread::scope(|scope| {
-        let gui_handle = has_gui_lane.then(|| {
-            scope.spawn(|| {
+    let plan = |binaries: &[CompiledTestBinary]| {
+        plan_ci_test_lanes(
+            binaries,
+            unit_threads,
+            integration_threads,
+            windows_dual_lane,
+        )
+    };
+    let queue = LaneQueue::default();
+    let (build_result, gui_result, non_gui_result, gui_secs, non_gui_secs) =
+        std::thread::scope(|scope| {
+            let gui_handle = windows_dual_lane.then(|| {
+                scope.spawn(|| {
+                    let start = std::time::Instant::now();
+                    let outcome = run_buffered_lane(&queue);
+                    (outcome, start.elapsed().as_secs_f64())
+                })
+            });
+            let non_gui_handle = scope.spawn(|| {
                 let start = std::time::Instant::now();
-                let outcome = run_buffered_lane(&lanes.gui_lane, &shared_aux);
+                let outcome = run_streaming_lane(&queue);
                 (outcome, start.elapsed().as_secs_f64())
-            })
+            });
+            // Every return path must close the queue, because the lanes wait for it.
+            let build_result = build_and_queue_tests(root, &queue, plan, windows_dual_lane)
+                .inspect_err(|_| queue.cancel())
+                .map_err(|error| error.to_string());
+            let panicked = || "test lane panicked".to_owned();
+            let (non_gui_result, non_gui_secs) = non_gui_handle
+                .join()
+                .unwrap_or_else(|_| (Err(panicked()), 0.0));
+            let (gui_result, gui_secs) = match gui_handle {
+                Some(handle) => handle.join().unwrap_or_else(|_| (Err(panicked()), 0.0)),
+                None => (
+                    Ok(BufferedLaneOutcome {
+                        logs: Vec::new(),
+                        failures: Vec::new(),
+                    }),
+                    0.0,
+                ),
+            };
+            (
+                build_result,
+                gui_result,
+                non_gui_result,
+                gui_secs,
+                non_gui_secs,
+            )
         });
-        let non_gui_start = std::time::Instant::now();
-        let non_gui_result = run_streaming_lane(&lanes.main_non_gui, &shared_aux);
-        let non_gui_secs = non_gui_start.elapsed().as_secs_f64();
-        let (gui_result, gui_secs) = match gui_handle {
-            Some(handle) => match handle.join() {
-                Ok(joined) => joined,
-                Err(_) => (Err("gui test lane panicked".to_owned()), 0.0),
-            },
-            None => (
-                Ok(BufferedLaneOutcome {
-                    logs: Vec::new(),
-                    failures: Vec::new(),
-                }),
-                0.0,
-            ),
-        };
-        (gui_result, non_gui_result, gui_secs, non_gui_secs)
-    });
 
     let gui_outcome = gui_result.map_err(std::io::Error::other)?;
     for log in gui_outcome.logs {
         eprint!("{log}");
     }
+    let build_secs = build_result.map_err(std::io::Error::other)?;
     let non_gui_failures = non_gui_result.map_err(std::io::Error::other)?;
 
-    if windows_dual_lane && has_gui_lane {
+    if windows_dual_lane {
         let skew = (non_gui_secs - gui_secs).abs();
         eprintln!(
             "ci-timing: build={build_secs:.1}s non_gui_lane={non_gui_secs:.1}s gui_lane={gui_secs:.1}s lane_skew={skew:.1}s"
