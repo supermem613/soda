@@ -865,7 +865,16 @@ pub(super) fn git_index_check(repo_root: &Path, fix: bool) -> Check {
         }
         preceding = Some(check);
     }
-    if !index_path.exists() {
+    // Without an index, every file of the current commit shows as deleted. Git keeps none only
+    // while there is nothing to list.
+    let missing = !index_path.exists();
+    if missing
+        && (context.repository.info().head.is_none()
+            || context
+                .repository
+                .staged_index_paths()
+                .is_ok_and(|paths| paths.is_empty()))
+    {
         return merge_git_index_check(preceding, Check::ok("git-index", "no git index; skipped"));
     }
 
@@ -1095,6 +1104,7 @@ pub(super) fn git_index_check(repo_root: &Path, fix: bool) -> Check {
             .is_ok_and(|age| age >= stale_after)
     }
     let unreadable = match context.repository.list_index_entries() {
+        Ok(_) if missing => true,
         Ok(_) => {
             let staged_paths = match context.repository.staged_index_paths() {
                 Ok(paths) if paths.is_empty() => {
@@ -1222,14 +1232,22 @@ pub(super) fn git_index_check(repo_root: &Path, fix: bool) -> Check {
     if !fix {
         return Check::issue(
             "git-index",
-            "git index is unreadable",
+            if missing {
+                "git index is missing"
+            } else {
+                "git index is unreadable"
+            },
             "run `sd doctor fix` to rebuild the git index from HEAD",
             CheckRecord::new(
                 "issue",
                 "git-index",
                 false,
                 Some("git-index-unreadable"),
-                "the git index is unreadable",
+                if missing {
+                    "the git index is missing"
+                } else {
+                    "the git index is unreadable"
+                },
                 "run `sd doctor fix`",
                 Some(&index_path),
             ),

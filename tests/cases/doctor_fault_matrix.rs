@@ -4,6 +4,7 @@
 //! INVARIANT: `STATE` names every file that Soda keeps. A new state file fails
 //! `every_state_file_is_in_the_matrix` until it is added here.
 
+use crate::support::folder_image::FolderImage;
 use git2::{Repository, RepositoryInitOptions};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -66,13 +67,16 @@ const READS: &[&[&str]] = &[
     &["hooks", "status"],
 ];
 
-type Fault = Box<dyn Fn(&Lab)>;
+type Fault = Box<dyn Fn(&Lab) + Send + Sync>;
 
 struct Lab {
     root: PathBuf,
     main: PathBuf,
     home: PathBuf,
     side: PathBuf,
+    healthy: Option<FolderImage>,
+    /// Whether `sd doctor` found the last damage.
+    reported: bool,
 }
 
 impl Drop for Lab {
@@ -82,29 +86,6 @@ impl Drop for Lab {
 }
 
 impl Lab {
-    /// Copies one prepared repository, because its setup takes longer than most checks.
-    fn new() -> Self {
-        static TEMPLATE: std::sync::LazyLock<Lab> = std::sync::LazyLock::new(Lab::prepare);
-        let id = Uuid::new_v4().to_string();
-        let root = std::env::temp_dir().join(format!("soda-doctor-matrix-{id}"));
-        let name = TEMPLATE.root.file_name().expect("the template name");
-        let name = name.to_string_lossy().into_owned();
-        // Both names have the same length, so a binary file stays valid.
-        let old = name.trim_start_matches("soda-doctor-matrix-").to_owned();
-        copy(&TEMPLATE.root, &root, old.as_bytes(), id.as_bytes());
-        Self {
-            main: root.join("main"),
-            home: root.join("home"),
-            side: root.join(
-                TEMPLATE
-                    .side
-                    .strip_prefix(&TEMPLATE.root)
-                    .expect("a path in the lab"),
-            ),
-            root,
-        }
-    }
-
     fn prepare() -> Self {
         let root = std::env::temp_dir().join(format!("soda-doctor-matrix-{}", Uuid::new_v4()));
         let main = root.join("main");
@@ -130,6 +111,8 @@ impl Lab {
             root,
             main,
             home,
+            healthy: None,
+            reported: false,
         };
         lab.write("a.txt", "one\n");
         lab.write("b.txt", "one\n");
@@ -137,6 +120,10 @@ impl Lab {
         lab.must(&["submit", "-d", "base"]);
         lab.write("a.txt", "shelved\n");
         lab.must(&["shelf", "save", "default"]);
+        lab.must(&["change", "work"]);
+        lab.write("n.txt", "new\n");
+        lab.must(&["assign", "-c", "work", "n.txt"]);
+        // The undo copy of this submit is the only other record of the changelist.
         lab.write("b.txt", "two\n");
         lab.must(&["submit", "-d", "two"]);
         lab.must(&["stream", "create", "topic"]);
@@ -148,12 +135,19 @@ impl Lab {
         );
         lab.run_in(&lab.side, &["change", "inside"]);
         lab.must(&["config", "set", "sidequest.enabled", "true"]);
-        lab.must(&["change", "work"]);
-        lab.write("n.txt", "new\n");
-        lab.must(&["assign", "-c", "work", "n.txt"]);
         lab.write("a.txt", "edited\n");
         lab.must(&["status"]);
+        lab.healthy = Some(FolderImage::save(&lab.root));
         lab
+    }
+
+    fn restore(&mut self) {
+        // A new worktree file has another identity in the index, so only a new setup is healthy.
+        if self.side.join("a.txt").is_file() {
+            self.healthy.as_ref().expect("a saved image").restore();
+        } else {
+            *self = Self::prepare();
+        }
     }
 
     fn write(&self, name: &str, text: &str) {
@@ -221,24 +215,6 @@ impl Lab {
     }
 }
 
-fn copy(source: &Path, target: &Path, old: &[u8], new: &[u8]) {
-    fs::create_dir_all(target).expect("create a folder of the copy");
-    for entry in fs::read_dir(source).expect("read the template").flatten() {
-        let target = target.join(entry.file_name());
-        if entry.path().is_dir() {
-            copy(&entry.path(), &target, old, new);
-            continue;
-        }
-        let mut bytes = fs::read(entry.path()).expect("read a template file");
-        for start in 0..(bytes.len() + 1).saturating_sub(old.len()) {
-            if bytes[start..].starts_with(old) {
-                bytes[start..start + old.len()].copy_from_slice(new);
-            }
-        }
-        fs::write(target, bytes).expect("write a file of the copy");
-    }
-}
-
 fn findings(result: &Value) -> Vec<&Value> {
     result["data"]
         .as_array()
@@ -246,11 +222,10 @@ fn findings(result: &Value) -> Vec<&Value> {
         .unwrap_or_default()
 }
 
-/// Damages one thing and returns what is still wrong after `sd doctor fix`.
-fn check(name: &str, damage: &dyn Fn(&Lab)) -> Vec<String> {
-    let lab = Lab::new();
-    damage(&lab);
-    let files = lab.user_files();
+/// Damages one thing and returns what is wrong with the report of `sd doctor`.
+fn detect(lab: &mut Lab, name: &str, damage: &dyn Fn(&Lab)) -> Vec<String> {
+    lab.restore();
+    damage(lab);
     let mut problems = Vec::new();
     let mut problem = |text: String| problems.push(format!("{name}: {text}"));
 
@@ -271,13 +246,22 @@ fn check(name: &str, damage: &dyn Fn(&Lab)) -> Vec<String> {
     for (path, count) in paths.iter().filter(|(_, count)| **count > 1) {
         problem(format!("{count} findings for {path}"));
     }
-    if paths.is_empty() {
+    lab.reported = !paths.is_empty();
+    if !lab.reported {
         for command in lab.broken() {
             problem(format!(
                 "doctor reported nothing, but this fails: {command}"
             ));
         }
     }
+    problems
+}
+
+/// Damages one thing and returns what is still wrong after `sd doctor fix`.
+fn check(lab: &mut Lab, name: &str, damage: &dyn Fn(&Lab)) -> Vec<String> {
+    let mut problems = detect(lab, name, damage);
+    let files = lab.user_files();
+    let mut problem = |text: String| problems.push(format!("{name}: {text}"));
     let fixed = lab.run(&["doctor", "fix"]);
     if fixed["ok"] != true {
         problem(format!("doctor fix failed: {fixed}"));
@@ -318,20 +302,24 @@ fn damage_file(lab: &Lab, name: &str, how: &str) {
     fs::write(&path, bytes).expect("write damaged state");
 }
 
-fn check_all(how: &str) {
+const WORKERS: usize = 4;
+
+/// Divides the faults between workers that each keep one repository, because its setup is slow.
+fn run_all<T: Sync>(items: &[T], run: impl Fn(&mut Lab, &T) -> Vec<String> + Sync) {
+    let run = &run;
     let problems = std::thread::scope(|scope| {
-        // Four workers in each test keep the load on the other tests low.
-        let workers = (0..4)
+        let workers = (0..WORKERS)
             .map(|worker| {
                 scope.spawn(move || {
-                    STATE
+                    let mut lab = Lab::prepare();
+                    let problems = items
                         .iter()
                         .skip(worker)
-                        .step_by(4)
-                        .flat_map(|name| {
-                            check(&format!("{how} {name}"), &|lab| damage_file(lab, name, how))
-                        })
-                        .collect::<Vec<_>>()
+                        .step_by(WORKERS)
+                        .flat_map(|item| run(&mut lab, item))
+                        .collect::<Vec<_>>();
+                    check_restored(&mut lab);
+                    problems
                 })
             })
             .collect::<Vec<_>>();
@@ -341,6 +329,13 @@ fn check_all(how: &str) {
             .collect::<Vec<_>>()
     });
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// Proves that the restored repository was healthy, so each check had only its own damage.
+fn check_restored(lab: &mut Lab) {
+    lab.restore();
+    let found = lab.run(&["doctor"]);
+    assert_eq!(found["data"], serde_json::json!([]), "{found}");
 }
 
 /// All worktrees share the state folder, so doctor must find its damage from each of them.
@@ -374,15 +369,15 @@ fn doctor_repairs_shared_state_from_a_sidequest_folder() {
 
 #[test]
 fn doctor_finds_nothing_in_a_healthy_repository() {
-    assert_eq!(check("healthy", &|_| {}), Vec::<String>::new());
-    // A copy has other file times, so only an original repository has nothing to report.
-    let lab = Lab::prepare();
+    let mut lab = Lab::prepare();
     assert!(findings(&lab.run(&["doctor"])).is_empty());
+    assert_eq!(check(&mut lab, "healthy", &|_| {}), Vec::<String>::new());
+    check_restored(&mut lab);
 }
 
 #[test]
 fn every_state_file_is_in_the_matrix() {
-    let lab = Lab::new();
+    let lab = Lab::prepare();
     let mut unknown = Vec::new();
     let mut folders = vec![lab.main.join(".sd"), lab.home.join(".sd")];
     while let Some(folder) = folders.pop() {
@@ -422,34 +417,31 @@ fn every_state_file_is_in_the_matrix() {
     );
 }
 
+/// Each kind of damage to each file must be found on its own. Two kinds are also repaired on their
+/// own, and the others with all files damaged at once, because a repair of each pair took more than
+/// two minutes of processor time.
 #[test]
-fn doctor_fix_repairs_partial_state_files() {
-    check_all("partial");
-}
-
-#[test]
-fn doctor_fix_repairs_empty_state_files() {
-    check_all("empty");
-}
-
-#[test]
-fn doctor_fix_repairs_zeroed_state_files() {
-    check_all("zeros");
-}
-
-#[test]
-fn doctor_fix_replaces_state_from_a_newer_version() {
-    check_all("newer");
-}
-
-#[test]
-fn doctor_fix_repairs_missing_state_files() {
-    check_all("missing");
-}
-
-#[test]
-fn doctor_fix_replaces_a_folder_in_the_place_of_a_state_file() {
-    check_all("folder");
+fn doctor_fix_repairs_every_kind_of_damage_to_every_state_file() {
+    let mut damages = ["empty", "zeros", "newer", "folder"]
+        .map(|how| (how, None))
+        .to_vec();
+    for how in ["partial", "missing", "empty", "zeros", "newer", "folder"] {
+        damages.extend(STATE.iter().map(|name| (how, Some(*name))));
+    }
+    run_all(&damages, |lab, (how, name)| match name {
+        None => check(lab, &format!("{how} state"), &|lab| {
+            for name in STATE {
+                damage_file(lab, name, how);
+            }
+        }),
+        Some(name) => {
+            let alone = ["partial", "missing"].contains(how);
+            let run = if alone { check } else { detect };
+            run(lab, &format!("{how} {name}"), &|lab| {
+                damage_file(lab, name, how);
+            })
+        }
+    });
 }
 
 #[test]
@@ -647,9 +639,17 @@ fn doctor_fix_repairs_git_references_and_worktrees() {
             }),
         ),
     ];
-    let problems = faults
-        .iter()
-        .flat_map(|(name, damage)| check(name, damage.as_ref()))
-        .collect::<Vec<_>>();
-    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    run_all(&faults, |lab, (name, damage)| {
+        let mut problems = check(lab, name, damage.as_ref());
+        if !lab.reported {
+            problems.push(format!("{name}: doctor reported nothing"));
+        }
+        let opened = lab.run(&["opened"]);
+        // This fault replaces the only file of the changelist.
+        let replaced = *name == "pending path outside the repository";
+        if !replaced && !opened.to_string().contains("\"cl\":\"work\"") {
+            problems.push(format!("{name}: the changelist is lost: {opened}"));
+        }
+        problems
+    });
 }

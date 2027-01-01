@@ -285,6 +285,8 @@ pub(super) fn inspect_worktrees(area: &Area) -> Vec<Damage> {
         .flatten()
         .filter(|entry| entry.path().is_dir())
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        // The folder itself can be missing, and only Git knows its name then.
+        .chain(area.worktrees().into_iter().map(|(name, _)| name))
         .collect::<BTreeSet<_>>();
     names
         .iter()

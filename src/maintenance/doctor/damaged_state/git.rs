@@ -155,12 +155,15 @@ pub(super) fn inspect_references(area: &Area) -> Vec<Damage> {
             }
         }
     }
-    // A branch that HEAD names can be absent only while the repository has no commit.
-    if let Some(name) = head_text(&area.common)
+    // A branch that HEAD or the default stream names can be absent only while it has no commit.
+    let head = head_text(&area.common)
         .as_deref()
         .and_then(|head| head.strip_prefix("ref:"))
-        .map(|name| name.trim().to_owned())
-    {
+        .map(|name| name.trim().to_owned());
+    let default = streams::recorded(area)["defaultBranch"]
+        .as_str()
+        .map(|name| format!("refs/heads/{name}"));
+    for name in head.into_iter().chain(default) {
         let had_commits = area.common.join("logs").join(&name).is_file();
         if had_commits && !damaged.contains(&name) && loose_or_packed(area, &name).is_none() {
             damaged.push(name);
