@@ -819,6 +819,19 @@ fn restore_head(repository: &GitRepository, location: &HeadLocation) -> Result<(
     }
 }
 
+/// Restores HEAD without writing files, so uncommitted work stays in place.
+fn restore_head_at_same_tip(
+    repository: &GitRepository,
+    original: &HeadLocation,
+    tip: Oid,
+) -> Result<(), StreamError> {
+    match original {
+        HeadLocation::Branch(branch) => repository.attach_branch(branch, tip),
+        HeadLocation::Detached(oid) => repository.set_head_detached(*oid),
+    }
+    .map_err(|error| StreamError::Failed(error.to_string()))
+}
+
 fn write_state(loaded: &LoadedState) -> Result<(), StreamError> {
     write_streams_state_file(&loaded.path, &loaded.state).map_err(StreamError::Failed)
 }
@@ -829,14 +842,9 @@ fn rollback_head(
     operation_error: StreamError,
     same_tip: Option<Oid>,
 ) -> StreamError {
-    let restored = match (same_tip, original) {
-        (Some(expected), HeadLocation::Branch(branch)) => repository
-            .attach_branch(branch, expected)
-            .map_err(|error| StreamError::Failed(error.to_string())),
-        (Some(_), HeadLocation::Detached(oid)) => repository
-            .set_head_detached(*oid)
-            .map_err(|error| StreamError::Failed(error.to_string())),
-        (None, _) => restore_head(repository, original),
+    let restored = match same_tip {
+        Some(tip) => restore_head_at_same_tip(repository, original, tip),
+        None => restore_head(repository, original),
     };
     match restored {
         Ok(()) => operation_error,
@@ -1176,15 +1184,16 @@ fn create_stream(
         .update_reference_cas(&named_ref(name), head, None)
         .map_err(|error| StreamError::Failed(error.to_string()))?;
     phases.next("stream:checkout");
+    // The new stream starts at HEAD. A checkout here would overwrite uncommitted work.
     let checkout_result = context
         .repository
-        .checkout_detached(head)
+        .set_head_detached(head)
         .map_err(|error| StreamError::Failed(error.to_string()));
     if let Err(error) = checkout_result {
         let cleanup = context
             .repository
             .delete_reference(&named_ref(name), Some(head));
-        let rollback = restore_head(&context.repository, &original);
+        let rollback = restore_head_at_same_tip(&context.repository, &original, head);
         return Err(compose_cleanup_error(error, cleanup, rollback));
     }
 
@@ -1211,7 +1220,7 @@ fn create_stream(
         let cleanup = context
             .repository
             .delete_reference(&named_ref(name), Some(head));
-        let rollback = restore_head(&context.repository, &original);
+        let rollback = restore_head_at_same_tip(&context.repository, &original, head);
         return Err(compose_cleanup_error(error, cleanup, rollback));
     }
     loaded.changed = false;
@@ -1443,8 +1452,9 @@ fn compose_reference_restore_error(
 #[cfg(test)]
 mod tests {
     use super::{
-        cli_workspace, current_stream_name, load_state, register_sidequest_worktree, run,
-        submit_target, switch_stream, worktree_name, write_state, WorkspacePaths, DEFAULT_STREAM,
+        cli_workspace, create_stream, current_stream_name, load_state, named_ref,
+        register_sidequest_worktree, run, submit_target, switch_stream, worktree_name, write_state,
+        WorkspacePaths, DEFAULT_STREAM,
     };
     use crate::git_engine::GitRepository;
     use crate::test_support::{Required, RequiredErr};
@@ -1608,6 +1618,45 @@ mod tests {
                 .required("restored branch"),
             original
         );
+    }
+
+    #[test]
+    fn create_preserves_staged_and_working_content() {
+        let fixture = TestRepository::new();
+        let tree = staged_pending(&fixture.path);
+        fixture.run(&["create", "feature"]);
+        assert_staged_pending(&fixture.path, tree);
+        assert_eq!(stream_file(&fixture.path)["current"]["main"], "feature");
+        assert!(repository(&fixture.path)
+            .head_detached()
+            .required("named attachment"));
+    }
+
+    #[test]
+    fn create_failed_state_write_preserves_staged_content_and_original_attachment() {
+        let fixture = TestRepository::new();
+        fixture.run(&[]);
+        let head_name = || {
+            repository(&fixture.path)
+                .head()
+                .required("HEAD")
+                .name()
+                .required("attachment")
+                .to_owned()
+        };
+        let original_head = head_name();
+        let tree = staged_pending(&fixture.path);
+        let context = cli_workspace(&fixture.path, "1").required("open create context");
+        let paths = WorkspacePaths::new(context.store.workspace_root());
+        let mut loaded = load_state(&paths, &context, "1").required("load create state");
+        loaded.path = fixture.path.join(".sd");
+        create_stream(&mut loaded, &context, "feature", "1")
+            .required_err("replacing a directory must fail");
+        assert_staged_pending(&fixture.path, tree);
+        assert_eq!(head_name(), original_head);
+        assert!(repository(&fixture.path)
+            .find_reference(&named_ref("feature"))
+            .is_err());
     }
 
     #[test]
