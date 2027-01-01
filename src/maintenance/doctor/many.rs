@@ -53,7 +53,7 @@ fn check_repository(repository: &Path, fix: bool) -> Value {
     let action = match (ok, fix) {
         (true, _) => "none",
         (false, false) => "run `sd doctor fix` in this repository",
-        (false, true) => "inspect the findings and repair manually",
+        (false, true) => "follow the action of each finding",
     };
     json!({
         "recordType": "repository",

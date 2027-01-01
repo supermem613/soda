@@ -24,7 +24,7 @@ use uuid::Uuid;
 use crate::git_engine::{GitErrorDetails, GitRepository, GitRepositoryError};
 use crate::locks::{self, GuardedError, LockError, LockReleaseError};
 use crate::sidecar::{self, SidecarError};
-use crate::workspace_paths::WorkspacePaths;
+use crate::workspace_paths::{paths_equal, WorkspacePaths};
 use crate::workspace_store::WorkspaceStore;
 
 const REPO_ID_FILE: &str = "repo-id";
@@ -478,10 +478,13 @@ fn initialize_with_repository(
     let worktree_name = worktree_name(repository)?;
 
     create_layout(&paths, &worktree_name)?;
+    let main_root = main_worktree_root(repository, repo_root);
     let metadata = match existing_metadata {
         Some(existing) => {
             let mut updated = existing.clone();
-            updated.repo_path = repo_root.to_string_lossy().into_owned();
+            if !paths_equal(Path::new(&existing.repo_path), &main_root) {
+                updated.repo_path = main_root.to_string_lossy().into_owned();
+            }
             updated.origin_url = origin_url;
             if let Some(first_commit) = first_commit {
                 updated.first_commit_sha = Some(first_commit.to_string());
@@ -498,7 +501,7 @@ fn initialize_with_repository(
             let metadata = RepoMeta {
                 version: META_VERSION,
                 repo_id: clone_prefix.clone(),
-                repo_path: repo_root.to_string_lossy().into_owned(),
+                repo_path: main_root.to_string_lossy().into_owned(),
                 origin_url,
                 first_commit_sha: first_commit.map(|commit| commit.to_string()),
                 created_at: timestamp.clone(),
@@ -1091,6 +1094,16 @@ pub fn read_optional_profile_dir(
         });
     }
     Ok(Some(PathBuf::from(value)))
+}
+
+/// All worktrees share one metadata file, so it names the main worktree, also when a command runs in
+/// a linked one.
+pub(crate) fn main_worktree_root(repository: &GitRepository, repo_root: &Path) -> PathBuf {
+    let info = repository.info();
+    match info.common_git_dir.parent() {
+        Some(root) if info.git_dir != info.common_git_dir => root.to_path_buf(),
+        _ => repo_root.to_path_buf(),
+    }
 }
 
 fn paths_for_repository(repository: &GitRepository) -> Result<WorkspacePaths, WorkspaceInitError> {

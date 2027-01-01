@@ -1369,6 +1369,71 @@ mod p5 {
         Ok(())
     }
 
+    /// A sidequest replay writes only its conflicts to the worktree, and kept pending edits have no
+    /// merge record. In both cases `abort` must not touch the user's other files.
+    #[test]
+    fn p5_abort_with_damaged_records_keeps_the_users_files() -> TestResult {
+        for case in ["merge", "rebase", "pending"] {
+            let fixture = OracleFixture::new("p5-damaged")?;
+            run_ok(&fixture, &["pull"])?;
+            submit_file(&fixture, "a.txt", "base\n")?;
+            submit_file(&fixture, "own.txt", "base\n")?;
+            run_ok(&fixture, &["push"])?;
+            let mut root = fixture.root.clone();
+            if case == "pending" {
+                publish_remote_text(&fixture, "a.txt", "other\n")?;
+                run_ok(&fixture, &["stream", "create", "topic"])?;
+                fs::write(root.join("a.txt"), "mine\n")?;
+                run_ok(&fixture, &["pull"])?;
+            } else {
+                let start = ["sidequest", "start", "child", "-s", "off", "-M", case];
+                let started = run_ok(&fixture, &start)?;
+                root = PathBuf::from(started["data"][0]["path"].as_str().ok_or("child path")?);
+                fs::write(root.join("a.txt"), "mine\n")?;
+                run_in(&fixture, &root, &["submit", "-d", "mine"])?;
+                submit_file(&fixture, "a.txt", "other\n")?;
+                run_ok(&fixture, &["sidequest", "refresh", "child"])?;
+            }
+            fs::write(root.join("own.txt"), "my edit\n")?;
+            let before = fs::read_to_string(root.join("a.txt"))?;
+            assert!(before.contains("<<<<<<< mine"), "{case}: {before}");
+
+            let state = run_in(&fixture, &root, &["status"])?;
+            let main = state["data"]["summary"]["repoRoot"]
+                .as_str()
+                .ok_or("root")?;
+            assert!(!main.is_empty());
+            let mut lists = Vec::new();
+            for entry in fs::read_dir(fixture.root.join(".sd/worktrees"))? {
+                let list = entry?.path().join("conflicts.json");
+                if list.is_file() && fs::read_to_string(&list)?.contains("a.txt") {
+                    lists.push(list);
+                }
+            }
+            let [list] = lists.as_slice() else {
+                return Err(format!("{case}: {lists:?}").into());
+            };
+            fs::write(list, "{")?;
+
+            let aborted = run_in(&fixture, &root, &["abort"])?;
+            let receipt = &aborted["data"][0];
+            let own = fs::read_to_string(root.join("own.txt"))?;
+            assert_eq!(own, "my edit\n", "{case}: {aborted}");
+            let after = fs::read_to_string(root.join("a.txt"))?;
+            if case == "pending" {
+                assert_eq!(after, before, "{aborted}");
+                assert_eq!(receipt["check"], json!(["a.txt", "own.txt"]), "{aborted}");
+            } else {
+                assert_eq!(after, "mine\n", "{case}: {aborted}");
+                assert_eq!(receipt["restored"], json!(["a.txt"]), "{case}: {aborted}");
+                fs::write(root.join("own.txt"), "base\n")?;
+                run_ok(&fixture, &["sidequest", "refresh", "child"])?;
+            }
+            run_in(&fixture, &root, &["status"])?;
+        }
+        Ok(())
+    }
+
     fn run_in(fixture: &OracleFixture, root: &Path, args: &[&str]) -> TestResult<Value> {
         let (code, stdout, stderr) = run_in_process_cli(root, &fixture.home, args.iter().copied());
         assert_eq!(code, 0, "{args:?}: {stdout}{stderr}");
@@ -2208,6 +2273,37 @@ mod p5 {
             assert_eq!(code, 0, "{out} {err}");
             let offline: Value = serde_json::from_str(&out)?;
             assert_eq!(offline["data"].get("pushEndpointId"), Some(&Value::Null));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn p5_doctor_fix_restores_a_damaged_stream_list_so_that_push_works() -> TestResult {
+        let fixture = OracleFixture::new("p5-damaged-streams")?;
+        let list = fixture.root.join(".sd/streams.json");
+        for damage in ["", "{", "[]"] {
+            fs::write(&list, damage)?;
+            let (code, stdout, _) = fixture.raw(&["doctor"]);
+            assert_eq!(code, 1, "{damage:?}: {stdout}");
+            assert!(stdout.contains("streams.json"), "{damage:?}: {stdout}");
+            assert_eq!(fs::read_to_string(&list)?, damage, "plain doctor wrote");
+
+            let (code, stdout, stderr) = fixture.raw(&["doctor", "fix"]);
+            assert_eq!(code, 0, "{damage:?}: {stdout}\n{stderr}");
+            fs::write(
+                fixture.root.join("tracked.txt"),
+                format!("after {damage:?}\n"),
+            )?;
+            for args in [&["submit", "-d", "after the repair"][..], &["push"]] {
+                let (code, stdout, stderr) = fixture.raw(args);
+                assert_eq!(code, 0, "{damage:?} {args:?}: {stdout}\n{stderr}");
+            }
+            let head = |path: &Path| -> TestResult<Option<Oid>> {
+                Ok(Repository::open(path)?
+                    .find_reference("refs/heads/main")?
+                    .target())
+            };
+            assert_eq!(head(&fixture.origin)?, head(&fixture.root)?, "{damage:?}");
         }
         Ok(())
     }
@@ -3974,6 +4070,39 @@ mod p7 {
         Ok(())
     }
 
+    /// An included file has the same setting, so only a value at the end of the config is in effect.
+    #[test]
+    fn p7_doctor_fix_rebuilds_hooks_behind_an_included_setting() -> TestResult {
+        let fixture = OracleFixture::new("p7-included-hooks")?;
+        let user_hooks = fixture.base.join("user-hooks");
+        fs::create_dir_all(&user_hooks)?;
+        let included = fixture.root.join(".git/hooks.inc");
+        let user_text = user_hooks.to_string_lossy().replace('\\', "/");
+        let included_text = format!("[core]\n\thooksPath = {user_text}\n");
+        fs::write(&included, &included_text)?;
+        fs::remove_file(fixture.root.join(".sd/git-hooks-meta.json"))?;
+        fs::remove_dir_all(fixture.root.join(".sd/git-hooks"))?;
+        let config = fixture.root.join(".git/config");
+        git2::Config::open(&config)?.remove("core.hooksPath")?;
+        let text = fs::read_to_string(&config)?;
+        fs::write(&config, format!("{text}\n[include]\n\tpath = hooks.inc\n"))?;
+
+        let (code, stdout, stderr) = fixture.raw(&["doctor", "fix"]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        let effective = Repository::open(&fixture.root)?
+            .config()?
+            .get_string("core.hooksPath")?;
+        assert!(Path::new(&effective).join("pre-commit").is_file());
+        assert_eq!(
+            fs::read_to_string(Path::new(&effective).join("prior.path"))?.trim(),
+            user_text,
+            "the hooks of the user must stay active"
+        );
+        assert_eq!(fs::read_to_string(&included)?, included_text);
+        assert!(!fixture.root.join(".git/config.lock").exists());
+        Ok(())
+    }
+
     #[test]
     fn p7_interlock_empty_managed_hooks_recovered_by_doctor_fix() -> TestResult {
         let fixture = OracleFixture::new("p7-interlock-empty-hooks")?;
@@ -5255,6 +5384,32 @@ mod p8 {
         let envelope: Value = serde_json::from_str(&stdout)?;
         assert_eq!(envelope["data"][0]["stream"], "review", "{envelope}");
         assert!(Path::new(&children).join("bound/tracked.txt").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn p8_doctor_fix_drops_only_the_invalid_setting() -> TestResult {
+        let fixture = OracleFixture::new("p8-invalid-setting")?;
+        let path = fixture.root.join(".sd/config.json");
+        let mut config = json!({ "version": 1, "commit": { "blocked": "true" } });
+        let valid = config.clone();
+        config["doctor"] = json!({ "indexLockStaleHours": "text" });
+        let damaged = serde_json::to_vec(&config)?;
+        fs::write(&path, &damaged)?;
+
+        let (code, stdout, stderr) = fixture.raw(&["doctor", "fix"]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        let result: Value = serde_json::from_str(&stdout)?;
+        let backup = result["data"][0]["backup"].as_str().ok_or("backup")?;
+        assert_eq!(
+            fs::read(Path::new(backup).join(".sd/config.json"))?,
+            damaged
+        );
+        let repaired: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        assert!(repaired["doctor"]["indexLockStaleHours"].is_null());
+        for (key, value) in valid.as_object().ok_or("config object")? {
+            assert_eq!(&repaired[key], value, "{key}: {repaired}");
+        }
         Ok(())
     }
 

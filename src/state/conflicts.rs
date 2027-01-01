@@ -307,7 +307,7 @@ fn validate_raw_conflict_store(path: &Path, raw: &Value) -> Result<(), SidecarEr
         {
             return Err(schema_error(
                 path,
-                format!("{record_path} does not have the sides base, mine, and other. An older sd version wrote it. Use that version to resolve or abort the conflict"),
+                format!("{record_path} does not have the sides base, mine, and other. An older sd version wrote it. Run `sd abort` to back it up and clear it, or resolve the conflict with that version"),
             ));
         }
         required_string(path, record, "path")?;

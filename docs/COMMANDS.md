@@ -151,7 +151,7 @@ See [`PACK-FORMAT.md`](./PACK-FORMAT.md) and [`AGENTIC.md`](./AGENTIC.md) for pa
 | `sd undo <event-id>` | Undo a captured local `sd` operation by journal event ID. It refuses to remove published commits. |
 | `sd redo <event-id>` | Redo an operation previously undone with `sd undo`. |
 | `sd recovery` | Inspect, export, import, or repair explicit Soda recovery artifacts. `sd recovery shelve <event-id>` turns work that undo or redo set aside into a shelf. |
-| `sd doctor [fix] [-w <directory>]` | Verify environment, hooks, worktree ledgers, sidequest state, and schemas. `sd doctor fix` applies safe repairs. `-w` runs in each sd repository below the directory, at any depth. |
+| `sd doctor [fix] [-w <directory>]` | Verify environment, hooks, worktree ledgers, sidequest state, and schemas. `sd doctor fix` repairs each finding and saves replaced files in `.sd/damaged-state`. `-w` runs in each sd repository below the directory, at any depth. |
 | `sd repair` | Preview or execute a safe `default`-stream repair transaction. |
 | `sd hooks status` | Report live managed-hooks state without auto-reconciling contention. |
 | `sd hooks rebind` | Back up and rebind valid copied hook provenance to the current checkout. |

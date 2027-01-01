@@ -26,12 +26,12 @@ impl std::fmt::Display for SidequestStoreError {
         match self {
             Self::Corrupt { path, detail } => write!(
                 formatter,
-                "sidequest registry {} is corrupt ({detail}). Restore from backup or delete it manually to reset; soda will not silently overwrite it.",
+                "sidequest registry {} is damaged ({detail}). Run `sd doctor fix`",
                 path.display()
             ),
             Self::UnsupportedVersion { path, version } => write!(
                 formatter,
-                "sidequest registry {} is version {version}, but this soda speaks version {REGISTRY_VERSION}. Upgrade soda; it will not silently drop sidequest bindings it cannot read.",
+                "sidequest registry {} is version {version}, but this sd uses version {REGISTRY_VERSION}. Update sd, or run `sd doctor fix`",
                 path.display()
             ),
             Self::Lock(detail) => formatter.write_str(detail),
@@ -712,7 +712,8 @@ mod tests {
         let error = read_global_sidequests(&home)
             .err()
             .ok_or_else(|| std::io::Error::other("expected corrupt registry to return an error"))?;
-        assert!(error.to_string().contains("will not silently overwrite"));
+        assert!(error.to_string().contains("Run `sd doctor fix`"));
+        assert_eq!(fs::read_to_string(registry_path(&home))?, "{");
         fs::write(registry_path(&home), "{\"version\":9,\"sidequests\":{}}")?;
         let error = read_global_sidequests(&home).err().ok_or_else(|| {
             std::io::Error::other("expected future registry version to return an error")

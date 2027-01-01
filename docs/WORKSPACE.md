@@ -53,13 +53,22 @@ See [`GIT-INTERLOCK.md`](./GIT-INTERLOCK.md) for the full hook coexistence and l
 
 `sd doctor` cross-checks `.sd/` metadata against live Git state for the repository path, origin URL, first commit SHA, stream identity, hook path, per-worktree ledgers, sidequest registry entries, and pending-state schemas.
 
-`sd doctor fix` repairs safe drift:
+`sd doctor fix` repairs each finding, so the repository works afterwards. The files in the worktree do not change, except a file that an abort of an unreadable merge restores.
 
-- Removes unexpected top-level `.sd/` files, links, and directories, including nonempty directories. Link targets stay intact. Plain `sd doctor` reports these entries without changing them.
-- Reclaims verified orphan worktree ledgers and verified merged sidequest residue.
-- Migrates supported legacy pending state and restores missing workspace filesystem parity.
-- Upgrades undo data in an older format. See [`JOURNAL.md`](./JOURNAL.md#undo-storage).
-- Retains pending changelist files, live reviews, open review tasks, selected hook dispatchers, unverified atomic temp files, and unknown recovery artifacts for manual inspection.
+- It repairs a damaged, empty, missing, or newer state file in this order: from Git, from the newest valid undo snapshot, and then with a new file. Each replaced file goes to `.sd/damaged-state/<id>` first, and the record names that folder in `backup`.
+- It repairs a damaged Git `HEAD`, `config`, `packed-refs`, reference, or index. If Git lost objects of the current commit, it makes them again from the files in the worktree.
+- It closes a merge whose records no command can read. See [`CONFLICTS.md`](./CONFLICTS.md#abort-with-unreadable-records).
+- It connects a sidequest folder with files to the repository again. If the folder is gone, it removes the sidequest from the list and keeps the stream.
+- It rebuilds the managed Git hooks. Your own hooks stay active behind them.
+- It moves unknown entries in `.sd/` to `.sd/damaged-state`. Link targets stay intact.
+- It reclaims verified orphan worktree ledgers and verified merged sidequest residue. A merged sidequest that still has data becomes active again.
+- It upgrades older pending state and undo data. See [`JOURNAL.md`](./JOURNAL.md#undo-storage).
+
+Three states stay, because a repair would destroy work or is impossible:
+
+- A lock of a live process, or a new lock without an owner. See `doctor.indexLockStaleHours` in [`CONFIG.md`](./CONFIG.md).
+- Two paths in Git that differ only in case. The record gives the command to choose one.
+- A Git object that exists nowhere in this clone. The record names each file that is lost.
 
 `sd doctor -w <directory>` checks each sd repository below a directory, at any depth, and `sd doctor fix -w <directory>` repairs them one at a time. A failure in one repository does not stop the others. The search skips hidden directories, links, and `node_modules`, and does not look inside a repository that it found.
 

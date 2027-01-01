@@ -253,7 +253,7 @@ fn stale_worktree_does_not_break_submit_journal_or_doctor() {
 }
 
 #[test]
-fn doctor_fix_retains_prunable_worktree_owned_by_active_sidequest() {
+fn doctor_fix_clears_a_sidequest_whose_folder_is_gone_and_keeps_its_stream() {
     let fixture = StaleWorktreeFixture::new();
 
     let sidequest_names_before = worktree_names(&fixture.main);
@@ -313,15 +313,17 @@ fn doctor_fix_retains_prunable_worktree_owned_by_active_sidequest() {
         "doctor fix must prune the orphan worktree admin directory"
     );
     assert!(
-        sidequest_admin.is_dir(),
-        "doctor fix must retain the active sidequest worktree admin directory"
+        !sidequest_admin.exists() && worktree_names(&fixture.main).is_empty(),
+        "doctor fix must clear the Git data of a sidequest without a folder"
     );
-    assert!(records(&repaired).iter().any(|record| {
-        record["name"] == "sidequest-integrity"
-            && record["issueKind"] == "broken-worktree"
-            && record["fixStatus"] == "retained"
-            && record["ok"] == false
-    }));
+    assert!(records(&repaired)
+        .iter()
+        .any(|record| { record["issueKind"] == "sidequest-worktree" && record["ok"] == true }));
+    git_repository
+        .find_reference("refs/sd/streams/stale-sq")
+        .expect("the stream keeps the submitted work");
+    let again = require_ok(fixture.run_sd(&fixture.main, &["doctor"]));
+    assert!(records(&again).is_empty(), "{again}");
 }
 
 #[cfg(windows)]
@@ -368,40 +370,21 @@ fn doctor_fix_completes_interrupted_sidequest_abandon() {
         .is_none());
     let held = envelope(fixture.run_sd(&fixture.main, &["doctor", "fix"]));
     assert!(
-        records(&held).iter().any(|record| {
-            record["name"] == "sidequest-integrity"
-                && record["fixStatus"] == "retained"
-                && record["ok"] == false
-        }),
-        "doctor fix must retain an occupied root: {held}"
+        records(&held)
+            .iter()
+            .any(|record| { record["issueKind"] == "sidequest-worktree" && record["ok"] == false }),
+        "doctor fix must report an occupied root: {held}"
     );
     drop(held_root);
 
     let diagnosis = envelope(fixture.run_sd(&fixture.main, &["doctor"]));
     assert!(
-        records(&diagnosis).iter().any(|record| {
-            record["name"] == "sidequest-integrity" && record["issueKind"] == "broken-worktree"
-        }),
+        records(&diagnosis)
+            .iter()
+            .any(|record| { record["ok"] == false && record["issueKind"] == "sidequest-worktree" }),
         "plain doctor must report the interrupted abandon: {diagnosis}"
     );
     assert!(sidequest_path.is_dir(), "plain doctor must retain the root");
-
-    let remaining_work = sidequest_path.join("remaining.txt");
-    fs::write(&remaining_work, b"remaining work").expect("write file in the empty root");
-    let nonempty = envelope(fixture.run_sd(&fixture.main, &["doctor", "fix"]));
-    assert!(
-        records(&nonempty).iter().any(|record| {
-            record["name"] == "sidequest-integrity"
-                && record["fixStatus"] == "retained"
-                && record["ok"] == false
-        }),
-        "doctor fix must retain a nonempty root: {nonempty}"
-    );
-    assert_eq!(
-        fs::read(&remaining_work).expect("preserved file"),
-        b"remaining work"
-    );
-    fs::remove_file(remaining_work).expect("remove the test file before retry");
 
     let output = fixture.run_sd(&fixture.main, &["doctor", "fix"]);
     let status = output.status.code();
@@ -410,9 +393,7 @@ fn doctor_fix_completes_interrupted_sidequest_abandon() {
         status == Some(0)
             && records(&repaired).iter().any(|record| {
                 record["recordType"] == "fix"
-                    && record["name"] == "sidequest-integrity"
-                    && record["issueKind"] == "broken-worktree"
-                    && record["fixStatus"] == "removed"
+                    && record["issueKind"] == "sidequest-worktree"
                     && record["ok"] == true
                     && record["path"].as_str().map(PathBuf::from).as_ref() == Some(&sidequest_path)
             }),
@@ -432,12 +413,12 @@ fn doctor_fix_completes_interrupted_sidequest_abandon() {
     let follow_up = require_ok(fixture.run_sd(&fixture.main, &["doctor"]));
     assert!(!records(&follow_up)
         .iter()
-        .any(|record| record["name"] == "sidequest-integrity"));
+        .any(|record| record["issueKind"] == "sidequest-worktree"));
 }
 
 #[cfg(windows)]
 #[test]
-fn doctor_fix_retains_a_sidequest_registered_outside_its_profile() {
+fn doctor_fix_keeps_the_folder_of_a_sidequest_outside_its_profile() {
     let fixture = StaleWorktreeFixture::new();
     let outside = fixture.root.join("outside");
     let started = require_ok(fixture.run_sd(
@@ -478,9 +459,9 @@ fn doctor_fix_retains_a_sidequest_registered_outside_its_profile() {
         .expect("inspect retained registry");
     assert!(
         external.is_dir()
-            && registry.sidequests.contains_key("aliased-root")
+            && !registry.sidequests.contains_key("aliased-root")
             && records(&result).iter().any(|record| {
-                record["name"] == "sidequest-integrity" && record["fixStatus"] == "retained"
+                record["issueKind"] == "sidequest-worktree" && record["ok"] == true
             }),
         "doctor fix must not remove an external directory aliased by a profile junction: {result}"
     );
@@ -510,7 +491,7 @@ fn doctor_fix_retries_when_only_the_sidequest_registry_entry_remains() {
         status == Some(0)
             && !registry.sidequests.contains_key("removed-root")
             && records(&repaired).iter().any(|record| {
-                record["name"] == "sidequest-integrity" && record["fixStatus"] == "removed"
+                record["issueKind"] == "sidequest-worktree" && record["ok"] == true
             }),
         "doctor fix must clear the registry after the directory is already removed: {repaired}"
     );

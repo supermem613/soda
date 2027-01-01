@@ -921,6 +921,26 @@ pub(super) fn diff_trees_exact(
 }
 
 impl GitRepository {
+    /// Returns each path whose content or mode differs between a commit and a tree.
+    pub(crate) fn paths_changed_in_tree(
+        &self,
+        commit: Oid,
+        tree: Oid,
+    ) -> Result<Vec<String>, GitRepositoryError> {
+        let old = self.tree_for_commit(commit)?;
+        let new = self
+            ._repository
+            .find_tree(tree)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        diff_trees_exact(&self._repository, &old, &new, true, None)?
+            .unwrap_or_default()
+            .into_iter()
+            .map(|delta| {
+                String::from_utf8(delta.path_bytes).map_err(|_| GitRepositoryError::NonUtf8Path)
+            })
+            .collect()
+    }
+
     pub fn list_tree(&self, commit: Oid) -> Result<Vec<GitTreeEntry>, GitRepositoryError> {
         let _sample = crate::perf::sample("git:list-tree");
         let object = self

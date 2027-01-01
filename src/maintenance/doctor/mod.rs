@@ -143,14 +143,66 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
     run_one(options.fix, repo_root)
 }
 
+/// A repair can show or cause other damage, so `fix` looks again after each change. It succeeds only
+/// if the last look finds nothing.
 fn run_one(fix: bool, repo_root: &Path) -> Result<DoctorResult, DoctorError> {
+    // The second pass can repair what the first one uncovered, and the third one confirms it.
+    const PASSES: usize = 3;
     let _session = DoctorContextScope::enter(repo_root);
+    let mut result = run_checks(fix, repo_root)?;
+    let mut repaired = Vec::new();
+    for _ in 1..PASSES {
+        let records = result.data.as_array().map_or(&[][..], Vec::as_slice);
+        let new = records
+            .iter()
+            .filter(|entry| entry["recordType"] == "fix" && entry["ok"] == true)
+            .filter(|entry| !repaired.contains(*entry))
+            .cloned()
+            .collect::<Vec<_>>();
+        if !fix || new.is_empty() {
+            break;
+        }
+        repaired.extend(new);
+        invalidate_doctor_context();
+        result = run_checks(fix, repo_root)?;
+    }
+    if let Some(records) = result.data.as_array_mut() {
+        records.retain(|entry| !repaired.contains(entry));
+        repaired.append(records);
+        *records = repaired;
+    }
+    Ok(result)
+}
+
+fn run_checks(fix: bool, repo_root: &Path) -> Result<DoctorResult, DoctorError> {
     let record_step = |check: Check| -> Check {
         if fix && (!check.records.is_empty() || !check.ok) {
             invalidate_doctor_context();
         }
         check
     };
+
+    // A stale lock would stop the repair of a reference, so the locks come first. Git cannot open
+    // a repository with a damaged HEAD, and then the locks wait for that repair.
+    let locks_first = GitRepository::discover(repo_root).is_ok();
+    let mut locks = Vec::new();
+    if locks_first {
+        locks = git_reference_locks_check(repo_root, fix);
+    }
+
+    // The other checks read the same files, so each of them would report the damage again.
+    let damaged = damaged_state::damaged_state_check(repo_root, fix).map(record_step);
+    if let Some(check) = damaged.as_ref().filter(|check| !fix || !check.ok) {
+        // A lock check that could not read the damaged state adds nothing to the finding.
+        let found = locks
+            .iter()
+            .flat_map(|check| &check.records)
+            .filter(|entry| entry["issueKind"] != "inspection-error");
+        return Ok(DoctorResult {
+            data: found.chain(&check.records).cloned().collect(),
+            failed: true,
+        });
+    }
 
     // The other checks read or change the workspace, so an unsupported format stops them.
     let format = record_step(undo_format_check(repo_root, fix));
@@ -168,8 +220,12 @@ fn run_one(fix: bool, repo_root: &Path) -> Result<DoctorResult, DoctorError> {
         Check::ok("index-stat-cache", "deferred until the index is repaired")
     };
     let inspect_contents = git_index.ok && stat_cache.ok;
-    let mut checks = vec![format, git_index, stat_cache];
-    checks.extend(git_reference_locks_check(repo_root, fix));
+    let mut checks = damaged.into_iter().collect::<Vec<_>>();
+    if !locks_first {
+        locks = git_reference_locks_check(repo_root, fix);
+    }
+    checks.extend([format, git_index, stat_cache]);
+    checks.extend(locks);
     crate::progress::phase("Checking repository health");
     for check in stream_diagnostics(repo_root, fix) {
         checks.push(record_step(check));
@@ -177,27 +233,7 @@ fn run_one(fix: bool, repo_root: &Path) -> Result<DoctorResult, DoctorError> {
 
     checks.push(node_check());
     checks.push(record_step(profile_sd_structure_check(repo_root, fix)));
-    checks.push(record_step(repo_sd_structure_check(repo_root, fix)));
-    checks.push(record_step(journal_structure_check(repo_root, fix)));
-    checks.push(record_step(registered_temp_residue_check(repo_root, fix)));
-    checks.push(record_step(undo_retention_check(repo_root, fix)));
-    checks.push(record_step(undo_storage_check(repo_root, fix)));
-    checks.push(record_step(undo_hygiene_check(repo_root, fix)));
-    checks.push(record_step(persistent_state_schema_check(repo_root, fix)));
-    checks.push(record_step(resolution_cache_retention_check(
-        repo_root, fix,
-    )));
-    checks.push(record_step(repo_meta_check(repo_root, fix)));
-    checks.push(record_step(repo_identity_check(repo_root, fix)));
-    checks.push(record_step(workspace_fs_parity_check(repo_root, fix)));
-    checks.push(record_step(sidequest_identity_check(repo_root, fix)));
-    checks.push(record_step(sidequest_metadata_check(repo_root, fix)));
-    checks.push(record_step(sidequest_integrity_check(repo_root, fix)));
-    checks.push(record_step(sidequest_root_check(repo_root, fix)));
-    checks.push(record_step(worktree_ledger_check(repo_root, fix)));
-    checks.push(record_step(git_worktrees_check(repo_root, fix)));
-    checks.push(record_step(perf_reports_check(repo_root, fix)));
-    checks.push(record_step(vdiff_logs_check(repo_root, fix)));
+    checks.extend(shared_checks(repo_root, fix).into_iter().map(record_step));
     checks.push(record_step(stale_opened_check(repo_root, fix)));
     checks.push(record_step(sidecar_opened_check(repo_root, fix)));
     checks.push(record_step(missing_workspace_opened_check(repo_root, fix)));
@@ -210,6 +246,13 @@ fn run_one(fix: bool, repo_root: &Path) -> Result<DoctorResult, DoctorError> {
     checks.push(record_step(git_interlock_check(repo_root, fix, None, None)));
     checks.push(record_step(semantic_recovery_check(repo_root, fix)));
 
+    // A linked worktree shares the state folder of the main worktree.
+    if let Some(main) = damaged_state::other_main_root(repo_root) {
+        let _session = DoctorContextScope::enter(&main);
+        checks.extend(shared_checks(&main, fix));
+        checks.push(git_interlock_check(&main, fix, None, None));
+    }
+
     let mut data = Vec::new();
     for check in checks {
         let mut records = check.records;
@@ -220,14 +263,15 @@ fn run_one(fix: bool, repo_root: &Path) -> Result<DoctorResult, DoctorError> {
                 false,
                 None,
                 &check.detail,
-                check
-                    .hint
-                    .as_deref()
-                    .unwrap_or("inspect and repair manually"),
+                check.hint.as_deref().unwrap_or(RETRY),
                 None,
             ));
         }
-        data.extend(records);
+        for entry in records {
+            if !data.contains(&entry) {
+                data.push(entry);
+            }
+        }
     }
 
     let failed = data.iter().any(|entry| entry["ok"] == Value::Bool(false));
@@ -235,6 +279,38 @@ fn run_one(fix: bool, repo_root: &Path) -> Result<DoctorResult, DoctorError> {
         data: Value::Array(data),
         failed,
     })
+}
+
+/// The checks of the state that all worktrees share.
+fn shared_checks(repo_root: &Path, fix: bool) -> Vec<Check> {
+    let checks: [fn(&Path, bool) -> Check; 18] = [
+        repo_sd_structure_check,
+        journal_structure_check,
+        registered_temp_residue_check,
+        undo_retention_check,
+        undo_storage_check,
+        undo_hygiene_check,
+        persistent_state_schema_check,
+        resolution_cache_retention_check,
+        repo_meta_check,
+        repo_identity_check,
+        workspace_fs_parity_check,
+        sidequest_identity_check,
+        sidequest_metadata_check,
+        sidequest_root_check,
+        worktree_ledger_check,
+        git_worktrees_check,
+        perf_reports_check,
+        vdiff_logs_check,
+    ];
+    let run = |check: &fn(&Path, bool) -> Check| {
+        let result = check(repo_root, fix);
+        if fix && (!result.records.is_empty() || !result.ok) {
+            invalidate_doctor_context();
+        }
+        result
+    };
+    checks.iter().map(run).collect()
 }
 
 #[derive(Default)]
@@ -454,19 +530,23 @@ fn completed_ownership_transition(
     Ok(())
 }
 
+/// The next step after a repair stopped, for example because another program has the file open.
+const RETRY: &str =
+    "resolve the reported cause, then run `sd doctor fix`. If it stays, run `sd report create`";
+
 fn error_check(name: &'static str, error: impl ToString) -> Check {
     let detail = error.to_string();
     Check::issue(
         name,
         detail.clone(),
-        "inspect the reported state and repair it manually",
+        RETRY,
         CheckRecord::new(
             "issue",
             name,
             false,
             Some("inspection-error"),
             &detail,
-            "manual action required",
+            RETRY,
             None,
         ),
     )
@@ -667,14 +747,14 @@ fn stream_diagnostics(repo_root: &Path, fix: bool) -> Vec<Check> {
         return vec![Check::issue(
             "streams-schema",
             "workspace streams.json must contain an object",
-            "restore the stream store from backup; automatic repair would discard unknown state",
+            RETRY,
             CheckRecord::new(
                 "issue",
                 "streams-schema",
                 false,
                 Some("invalid-streams-store"),
                 "workspace streams.json must contain an object",
-                "restore the stream store from backup",
+                RETRY,
                 Some(&path),
             ),
         )];
@@ -689,14 +769,14 @@ fn stream_diagnostics(repo_root: &Path, fix: bool) -> Vec<Check> {
                 "workspace streams.json uses unsupported schema version {}",
                 schema_version.map_or_else(|| "missing".to_owned(), |version| version.to_string())
             ),
-            "restore a supported stream store or use a compatible sd version",
+            RETRY,
             CheckRecord::new(
                 "issue",
                 "streams-schema",
                 false,
                 Some("legacy-streams-schema"),
                 "workspace streams.json is not at the current schema version",
-                "restore a supported stream store or use a compatible sd version",
+                RETRY,
                 Some(&path),
             ),
         ));
@@ -709,7 +789,7 @@ fn stream_diagnostics(repo_root: &Path, fix: bool) -> Vec<Check> {
     {
         checks.push(error_check(
             "streams-current-pointer",
-            "the current stream map is not an object; restore it from backup",
+            "the current stream map is not an object; run `sd doctor fix`",
         ));
         return checks;
     }
@@ -988,6 +1068,8 @@ fn known_workspace_entries() -> BTreeSet<&'static str> {
         "cl-counter",
         "streams.json",
         "worktrees",
+        "aborted-conflicts",
+        "damaged-state",
         "shelves",
         "locks",
         "journal",
@@ -1057,26 +1139,16 @@ fn repo_sd_structure_check(repo_root: &Path, fix: bool) -> Check {
             if name == ".lock" || name.ends_with(".lock") || name.ends_with(".lock.owner") {
                 return fs::remove_dir(&path);
             }
-            entry.file_type().and_then(|kind| {
-                let is_directory = kind.is_dir();
-                #[cfg(windows)]
-                let is_directory = {
-                    use std::os::windows::fs::FileTypeExt;
-                    is_directory || kind.is_symlink_dir()
-                };
-                if is_directory {
-                    fs::remove_dir_all(&path)
-                } else {
-                    fs::remove_file(&path)
-                }
-            })
+            damaged_state::set_aside(repo_root, &path)
+                .map(drop)
+                .map_err(std::io::Error::other)
         });
         match removal {
             Some(Ok(())) => {
                 records.push(fixed_record(
                     "repo-sd-structure",
                     Some("unexpected-entry"),
-                    &format!("removed unexpected entry {name}"),
+                    &format!("moved unexpected entry {name} to .sd/damaged-state"),
                     "removed",
                     Some(&path),
                     "removed",
@@ -1096,11 +1168,7 @@ fn repo_sd_structure_check(repo_root: &Path, fix: bool) -> Check {
                     false,
                     Some("unexpected-entry"),
                     &detail,
-                    if fix {
-                        "manual action required"
-                    } else {
-                        "run sd doctor fix"
-                    },
+                    if fix { RETRY } else { "run sd doctor fix" },
                     Some(&path),
                 ));
             }
@@ -1464,12 +1532,13 @@ fn undo_hygiene_check(repo_root: &Path, fix: bool) -> Check {
     }
 }
 
+mod damaged_state;
 mod many;
 mod reference_locks;
 mod schema_and_sidequests;
 mod undo_storage;
 mod workspace_and_index;
-use reference_locks::git_reference_locks_check;
+use reference_locks::{git_reference_locks_check, unowned_lock_stale_age};
 use schema_and_sidequests::*;
 use undo_storage::{undo_format_check, undo_storage_check};
 use workspace_and_index::*;

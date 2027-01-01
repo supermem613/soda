@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use git2::{IndexAddOption, Repository, RepositoryInitOptions, Signature, Time};
-use serde_json::Value;
+use serde_json::{json, Value};
 use soda_rs::sidecar::PendingState;
 use soda_rs::workspace_paths::WorkspacePaths;
 use uuid::Uuid;
@@ -3407,19 +3407,35 @@ fn p1_old_undo_format_stops_commands_until_doctor_fix_upgrades_it() -> TestResul
 }
 
 #[test]
-fn p1_newer_format_is_refused_and_doctor_fix_leaves_it_alone() -> TestResult {
+fn p1_newer_format_is_refused_and_doctor_fix_replaces_it_after_a_backup() -> TestResult {
     let fixture = upgrade_fixture()?;
     set_format_version(&fixture, 3)?;
     let before = fixture.snapshot_root()?;
-    for args in [vec!["status"], vec!["doctor"], vec!["doctor", "fix"]] {
-        let (code, stdout, _) = fixture.sd_raw(&args);
-        assert_eq!(code, 1, "{args:?}: {stdout}");
-        assert!(
-            stdout.contains("This repository needs a newer sd."),
-            "{stdout}"
-        );
-        assert_eq!(fixture.snapshot_root()?, before, "{args:?} changed files");
-    }
+    let (code, stdout, _) = fixture.sd_raw(&["status"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(
+        stdout.contains("This repository needs a newer sd."),
+        "{stdout}"
+    );
+    let (code, stdout, _) = fixture.sd_raw(&["doctor"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(
+        stdout.contains("a newer sd wrote this repository data"),
+        "{stdout}"
+    );
+    assert_eq!(fixture.snapshot_root()?, before, "doctor changed files");
+
+    let newer = fs::read(fixture.root.join(".sd/meta.json"))?;
+    let fixed = fixture.sd_json(&["doctor", "fix"])?;
+    let backup = fixed
+        .as_array()
+        .ok_or("records")?
+        .iter()
+        .find_map(|record| record["backup"].as_str())
+        .ok_or("backup folder")?;
+    assert_eq!(fs::read(Path::new(backup).join(".sd/meta.json"))?, newer);
+    fixture.sd_json(&["status"])?;
+    assert_eq!(fixture.sd_json(&["doctor"])?, json!([]));
     Ok(())
 }
 
@@ -3540,9 +3556,9 @@ fn p1_doctor_checks_and_repairs_each_repository_in_a_folder() -> TestResult {
         Ok(serde_json::from_slice::<Value>(&bytes)?["version"].clone())
     };
     let argument = folder.to_str().ok_or("folder")?;
-    let run = |args: &[&str]| -> TestResult<Vec<Value>> {
+    let run = |args: &[&str], expected: i32| -> TestResult<Vec<Value>> {
         let (code, stdout, _) = caller.sd_raw(args);
-        assert_eq!(code, 1, "{stdout}");
+        assert_eq!(code, expected, "{stdout}");
         let reply: Value = serde_json::from_str(&stdout)?;
         Ok(reply["data"].as_array().ok_or("data")?.clone())
     };
@@ -3555,7 +3571,7 @@ fn p1_doctor_checks_and_repairs_each_repository_in_a_folder() -> TestResult {
     let old: PathBuf = old.components().collect();
     let expected = vec![serde_json::json!(newer), serde_json::json!(old)];
 
-    let checked = run(&["doctor", "-w", argument])?;
+    let checked = run(&["doctor", "-w", argument], 1)?;
     assert_eq!(paths(&checked), expected);
     assert_eq!(
         (&checked[0]["ok"], &checked[1]["ok"]),
@@ -3567,14 +3583,14 @@ fn p1_doctor_checks_and_repairs_each_repository_in_a_folder() -> TestResult {
     );
     assert_eq!(version(&old)?, 1, "doctor changed a repository");
 
-    let fixed = run(&["doctor", "fix", "-w", argument])?;
+    let fixed = run(&["doctor", "fix", "-w", argument], 0)?;
     assert_eq!(paths(&fixed), expected);
     assert_eq!(
         (&fixed[0]["ok"], &fixed[1]["ok"]),
-        (&false.into(), &true.into()),
+        (&true.into(), &true.into()),
         "{fixed:?}"
     );
-    assert_eq!(version(&newer)?, 3);
+    assert_eq!(version(&newer)?, 2);
     assert_eq!(version(&old)?, 2);
     for skipped in [hidden, packages, nested] {
         assert_eq!(version(&skipped)?, 1, "{}", skipped.display());
@@ -4061,6 +4077,131 @@ fn p4_a_finished_stream_merge_is_published_only_by_a_push_request() -> TestResul
         assert_eq!(tip.to_string(), expected, "{done}");
         drop(remote);
         fs::remove_dir_all(&origin)?;
+    }
+    Ok(())
+}
+
+/// `abort` must leave a conflict also when no command can read its records. It keeps a backup.
+#[test]
+fn p4_abort_leaves_a_merge_with_unreadable_records() -> TestResult {
+    leave_a_merge_with_unreadable_records("abort")
+}
+
+#[test]
+fn p4_doctor_fix_leaves_a_merge_with_unreadable_records() -> TestResult {
+    leave_a_merge_with_unreadable_records("doctor fix")
+}
+
+fn leave_a_merge_with_unreadable_records(command: &str) -> TestResult {
+    for damage in [
+        "old version",
+        "damaged list",
+        "missing list",
+        "damaged merge",
+        "moved head",
+    ] {
+        let fixture =
+            GoldenFixture::new(&[("a.txt", "0\n"), ("b.txt", "0\n"), ("own.txt", "0\n")])?;
+        fixture.sd_json(&["init"])?;
+        fixture.sd_json(&["stream", "create", "feature"])?;
+        fixture.sd_json(&["stream", "create", "topic"])?;
+        fixture.sd_json(&["stream", "switch", "topic"])?;
+        fixture.write("a.txt", "topic\n")?;
+        fixture.write("b.txt", "topic\n")?;
+        fixture.sd_json(&["submit", "-d", "topic"])?;
+        fixture.sd_json(&["stream", "switch", "feature"])?;
+        fixture.write("a.txt", "feature\n")?;
+        fixture.sd_json(&["submit", "-d", "feature"])?;
+        fixture.sd_raw(&["merge", "topic"]);
+        fixture.write("a.txt", "half resolved\n")?;
+        fixture.write("own.txt", "my edit\n")?;
+
+        let records = fs::read_dir(fixture.root.join(".sd/worktrees"))?
+            .next()
+            .ok_or("worktree state")??
+            .path();
+        let list = records.join("conflicts.json");
+        let merge = records.join("merge-transaction.json");
+        let rename = |path: &Path, from: &str, to: &str| -> TestResult {
+            let text = fs::read_to_string(path)?;
+            assert!(text.contains(from), "{text}");
+            Ok(fs::write(path, text.replace(from, to))?)
+        };
+        match damage {
+            "old version" => {
+                rename(&merge, "mineCommit", "currentCommit")?;
+                rename(&list, "\"mine\"", "\"left\"")?;
+            }
+            "damaged list" => fs::write(&list, "{")?,
+            "missing list" => fs::remove_file(&list)?,
+            "damaged merge" => fs::write(&merge, "{")?,
+            _ => {
+                let mut record: Value = serde_json::from_str(&fs::read_to_string(&merge)?)?;
+                record["mineCommit"] = json!("a".repeat(40));
+                fs::write(&merge, record.to_string())?;
+                fs::write(&list, "{")?;
+            }
+        }
+        let (_, doctor, _) = fixture.sd_raw(&["doctor"]);
+        assert!(doctor.contains("run `sd doctor fix`"), "{damage}: {doctor}");
+
+        let aborted = if command == "abort" {
+            fixture.sd_json(&["abort"])?
+        } else {
+            // Both commands use one implementation. The report of doctor names the same backup.
+            let fixed = fixture.sd_json(&["doctor", "fix"])?;
+            let detail = fixed[0]["detail"].as_str().ok_or("detail")?;
+            let backup = detail.rsplit(" in ").next().ok_or("backup")?;
+            let changed = !matches!(damage, "damaged merge" | "moved head");
+            let list = |present: bool, names: Value| if present { names } else { json!([]) };
+            json!([{
+                "backup": backup,
+                "restored": list(changed, json!(["a.txt", "b.txt"])),
+                "check": list(!changed, json!(["a.txt", "b.txt", "own.txt"])),
+            }])
+        };
+        let receipt = &aborted[0];
+        let backup = Path::new(
+            receipt["backup"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{damage}: {aborted}")),
+        );
+        assert!(
+            backup.join("records/merge-transaction.json").is_file(),
+            "{aborted}"
+        );
+        assert_eq!(fixture.read("own.txt")?, "my edit\n", "{damage}");
+        if matches!(damage, "damaged merge" | "moved head") {
+            assert_eq!(receipt["restored"], json!([]), "{damage}: {aborted}");
+            assert_eq!(
+                receipt["check"],
+                json!(["a.txt", "b.txt", "own.txt"]),
+                "{damage}"
+            );
+            assert_eq!(fixture.read("a.txt")?, "half resolved\n", "{damage}");
+        } else {
+            assert_eq!(
+                receipt["restored"],
+                json!(["a.txt", "b.txt"]),
+                "{damage}: {aborted}"
+            );
+            assert_eq!(receipt["check"], json!([]), "{damage}");
+            assert_eq!(fixture.read("a.txt")?, "feature\n", "{damage}");
+            assert_eq!(fixture.read("b.txt")?, "0\n", "{damage}");
+            let saved = fs::read_to_string(backup.join("files/a.txt"))?;
+            assert_eq!(saved, "half resolved\n", "{damage}");
+        }
+        fixture.sd_json(&["status"])?;
+        assert_eq!(fixture.sd_json(&["conflicts"])?, json!([]), "{damage}");
+        let (_, doctor, _) = fixture.sd_raw(&["doctor"]);
+        for name in ["persistent-state-schema", "repo-sd-structure"] {
+            assert!(
+                !doctor.contains(&format!("\"name\":\"{name}\"")),
+                "{doctor}"
+            );
+        }
+        assert!(backup.join("records").is_dir());
+        fixture.sd_json(&["submit", "-d", "after"])?;
     }
     Ok(())
 }

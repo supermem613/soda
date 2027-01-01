@@ -73,7 +73,7 @@ impl DoctorRepo {
         let mut meta: Value =
             serde_json::from_slice(&fs::read(&meta_path).expect("read fixture metadata"))
                 .expect("parse fixture metadata");
-        meta["repoPath"] = json!(cwd);
+        meta["repoPath"] = json!(self.main);
         fs::write(
             meta_path,
             serde_json::to_vec(&meta).expect("serialize fixture metadata"),
@@ -405,20 +405,18 @@ fn doctor_fix_recovers_stale_reference_locks_without_live_handles() {
     let output = fixture.run_sd(&fixture.main, &["doctor", "fix"]);
     let result = envelope(&output);
     let records = result["data"].as_array().expect("doctor repair records");
-    let expected_type = if cfg!(windows) { "fix" } else { "issue" };
     assert!(
         locks.iter().all(|path| records.iter().any(|record| {
-            record["recordType"] == expected_type
-                && record["path"].as_str().is_some_and(|value| Path::new(value) == path)
-                && if cfg!(windows) {
-                    record["ok"] == true && record["fixStatus"] == "removed"
-                } else {
-                    record["action"].as_str().is_some_and(|action| action.contains("cannot verify"))
-                }
+            record["recordType"] == "fix"
+                && record["path"]
+                    .as_str()
+                    .is_some_and(|value| Path::new(value) == path)
+                && record["ok"] == true
+                && record["fixStatus"] == "removed"
         })),
-        "doctor fix must recover the stale locks with verified owner absence, or report why owner absence cannot be verified: {result}"
+        "doctor fix must recover the stale locks: {result}"
     );
-    if cfg!(windows) {
+    {
         require_ok(output);
         let healthy = require_ok(fixture.run_sd(&fixture.main, &["doctor"]));
         assert_eq!(healthy["data"], json!([]));
@@ -431,110 +429,90 @@ fn doctor_fix_recovers_stale_reference_locks_without_live_handles() {
     }
 }
 
+/// One method covers every lock file of Git. A crashed Git leaves content in most of them, and a
+/// config that cannot be read must not stop the repair.
 #[test]
-fn doctor_fix_reclaims_unowned_reference_locks_past_default_five_minute_window() {
-    let fixture = DoctorRepo::new();
-    let locks = [
-        fixture.main.join(".git").join("HEAD.lock"),
-        fixture.main.join(".git").join("refs/heads/main.lock"),
-    ];
-    for path in &locks {
-        let file = OpenOptions::new()
+fn doctor_fix_reclaims_every_unowned_git_lock_past_the_default_age() {
+    // Only Windows can prove that no process has the file open, so other platforms wait longer.
+    let default_age = Duration::from_secs(if cfg!(windows) { 5 * 60 } else { 24 * 60 * 60 });
+    let age = |path: &Path, age: Duration| {
+        OpenOptions::new()
             .write(true)
-            .create_new(true)
             .open(path)
-            .expect("seed pre-1.17.6 empty unowned reference lock");
-        file.set_times(
-            FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(10 * 60)),
-        )
-        .expect("age unowned reference lock past the 5-minute default window");
+            .expect("open lock")
+            .set_times(FileTimes::new().set_modified(SystemTime::now() - age))
+            .expect("age lock");
+    };
+    let mentions = |result: &Value, kind: &str, path: &Path| {
+        result["data"]
+            .as_array()
+            .expect("doctor records")
+            .iter()
+            .any(|record| {
+                record["recordType"] == kind
+                    && record["ok"] == (kind == "fix")
+                    && record["path"]
+                        .as_str()
+                        .is_some_and(|value| Path::new(value) == path)
+            })
+    };
+    let fixture = DoctorRepo::new();
+    require_ok(fixture.run_sd(&fixture.main, &["stream", "create", "other"]));
+    require_ok(fixture.run_sd(&fixture.main, &["stream", "switch", "default"]));
+    let git_dir = fixture.main.join(".git");
+    let names = [
+        "HEAD.lock",
+        "refs/heads/main.lock",
+        "refs/sd/streams/other.lock",
+        "index.lock",
+        "config.lock",
+        "packed-refs.lock",
+    ];
+    let locks = names.map(|name| git_dir.join(name));
+    for path in &locks {
+        fs::create_dir_all(path.parent().expect("lock directory")).expect("lock directory");
+        fs::write(path, b"unfinished write\n").expect("seed lock");
+        age(path, default_age + Duration::from_secs(60));
     }
 
     let check = envelope(&fixture.run_sd(&fixture.main, &["doctor"]));
-    let check_records = check["data"].as_array().expect("doctor check records");
-    assert!(
-        locks.iter().all(|path| check_records.iter().any(|record| {
-            record["recordType"] == "issue"
-                && record["ok"] == false
-                && record["path"]
-                    .as_str()
-                    .is_some_and(|value| Path::new(value) == path)
-                && if cfg!(windows) {
-                    record["action"]
-                        .as_str()
-                        .is_some_and(|action| action.contains("sd doctor fix"))
-                } else {
-                    record["action"]
-                        .as_str()
-                        .is_some_and(|action| action.contains("cannot verify"))
-                }
-        })),
-        "doctor must classify 10-minute-old unowned reference locks as past the default stale window: {check}"
-    );
-
+    for path in &locks {
+        assert!(mentions(&check, "issue", path), "{path:?}: {check}");
+    }
     let output = fixture.run_sd(&fixture.main, &["doctor", "fix"]);
     let result = envelope(&output);
-    let records = result["data"].as_array().expect("doctor repair records");
-    let expected_type = if cfg!(windows) { "fix" } else { "issue" };
-    assert!(
-        locks.iter().all(|path| records.iter().any(|record| {
-            record["recordType"] == expected_type
-                && record["path"]
-                    .as_str()
-                    .is_some_and(|value| Path::new(value) == path)
-                && if cfg!(windows) {
-                    record["ok"] == true && record["fixStatus"] == "removed"
-                } else {
-                    record["action"]
-                        .as_str()
-                        .is_some_and(|action| action.contains("cannot verify"))
-                }
-        })),
-        "doctor fix must reclaim 10-minute-old unowned reference locks on Windows or report platform limitation on Unix: {result}"
-    );
-    if cfg!(windows) {
-        require_ok(output);
-        assert!(locks.iter().all(|path| !path.exists()));
-        let healthy = require_ok(fixture.run_sd(&fixture.main, &["doctor"]));
-        assert_eq!(healthy["data"], json!([]));
-        fs::write(fixture.main.join(TRACKED), b"{\"setting\": false}\n")
-            .expect("write content after unowned lock recovery");
-        require_ok(fixture.run_sd(
-            &fixture.main,
-            &["submit", "-d", "Submit after default-window lock recovery"],
-        ));
-
-        let recent_lock = fixture.main.join(".git").join("refs/heads/main.lock");
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&recent_lock)
-            .expect("seed 4-minute-old unowned reference lock");
-        file.set_times(
-            FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(4 * 60)),
-        )
-        .expect("age unowned reference lock just below the 5-minute default window");
-        drop(file);
-        let preserved = envelope(&fixture.run_sd(&fixture.main, &["doctor", "fix"]));
-        assert!(
-            preserved["data"]
-                .as_array()
-                .expect("doctor records")
-                .iter()
-                .any(|record| {
-                    record["recordType"] == "issue"
-                        && record["ok"] == false
-                        && record["path"]
-                            .as_str()
-                            .is_some_and(|value| Path::new(value) == recent_lock)
-                        && record["detail"]
-                            .as_str()
-                            .is_some_and(|detail| detail.contains("blocked by a recent lock"))
-                }),
-            "doctor fix must preserve unowned reference locks younger than 5 minutes: {preserved}"
-        );
-        assert!(recent_lock.exists());
+    for path in &locks {
+        assert!(mentions(&result, "fix", path), "{path:?}: {result}");
+        assert!(!path.exists(), "{path:?}");
     }
+    require_ok(output);
+    let healthy = require_ok(fixture.run_sd(&fixture.main, &["doctor"]));
+    assert_eq!(healthy["data"], json!([]));
+    fs::write(fixture.main.join(TRACKED), b"{\"setting\": false}\n").expect("edit");
+    require_ok(fixture.run_sd(&fixture.main, &["submit", "-d", "After lock recovery"]));
+
+    for path in &locks {
+        fs::write(path, []).expect("seed recent lock");
+        age(path, default_age - Duration::from_secs(60));
+    }
+    let recent = envelope(&fixture.run_sd(&fixture.main, &["doctor", "fix"]));
+    for path in &locks {
+        // A recent lock on a stream that this worktree does not use is normal.
+        let reported = !path.ends_with("other.lock");
+        assert_eq!(
+            mentions(&recent, "issue", path),
+            reported,
+            "{path:?}: {recent}"
+        );
+        assert!(path.exists(), "{path:?}");
+        fs::remove_file(path).expect("release lock");
+    }
+
+    fs::write(fixture.main.join(".sd").join("config.json"), b"{").expect("damage config");
+    fs::write(&locks[3], b"unfinished write\n").expect("seed index lock");
+    age(&locks[3], default_age + Duration::from_secs(60));
+    let result = envelope(&fixture.run_sd(&fixture.main, &["doctor", "fix"]));
+    assert!(mentions(&result, "fix", &locks[3]), "{result}");
 }
 
 #[test]
@@ -643,18 +621,11 @@ fn doctor_fix_reclaims_recent_dead_soda_reference_locks() {
 
 #[test]
 fn doctor_fix_preserves_reference_locks_without_safe_recovery_proof() {
-    for case in ["recent", "nonempty", "directory", "held", "configured"] {
+    for case in ["recent", "held", "configured"] {
         let fixture = DoctorRepo::new();
         let lock_path = fixture.main.join(".git").join("refs/heads/main.lock");
-        let contents: &[u8] = if case == "nonempty" {
-            b"pending ref\n"
-        } else {
-            b""
-        };
-        let held = if case == "directory" {
-            fs::create_dir(&lock_path).expect("seed nonregular reference lock");
-            None
-        } else {
+        let contents: &[u8] = b"";
+        let held = {
             fs::write(&lock_path, contents).expect("seed reference lock");
             let file = OpenOptions::new()
                 .write(true)
@@ -679,6 +650,22 @@ fn doctor_fix_preserves_reference_locks_without_safe_recovery_proof() {
             vec!["doctor", "fix"]
         };
         let result = envelope(&fixture.run_sd(&fixture.main, &args));
+        // Only Windows can prove that a process has the file open. Elsewhere the age of 24 hours decides.
+        if case == "held" && !cfg!(windows) {
+            let records = result["data"].as_array().expect("doctor records");
+            assert!(
+                records.iter().any(|record| {
+                    record["recordType"] == "fix"
+                        && record["ok"] == true
+                        && record["path"]
+                            .as_str()
+                            .is_some_and(|value| Path::new(value) == lock_path)
+                }),
+                "doctor must remove a lock that is older than 24 hours: {result}"
+            );
+            assert!(!lock_path.exists());
+            continue;
+        }
         assert!(
             result["data"]
                 .as_array()
@@ -693,14 +680,10 @@ fn doctor_fix_preserves_reference_locks_without_safe_recovery_proof() {
                 }),
             "doctor must preserve and report the {case} reference lock: {result}"
         );
-        if case == "directory" {
-            assert!(lock_path.is_dir());
-        } else {
-            assert_eq!(
-                fs::read(&lock_path).expect("reference lock retained"),
-                contents
-            );
-        }
+        assert_eq!(
+            fs::read(&lock_path).expect("reference lock retained"),
+            contents
+        );
         drop(held);
     }
 }

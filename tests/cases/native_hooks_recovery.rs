@@ -116,12 +116,6 @@ impl Fixture {
     }
 
     fn output(&self, root: &Path, args: &[&str]) -> TestResult<Output> {
-        if args.first() == Some(&"doctor") {
-            let meta_path = self.root.join(".sd").join("meta.json");
-            let mut meta: Value = serde_json::from_slice(&fs::read(&meta_path)?)?;
-            meta["repoPath"] = json!(root);
-            fs::write(meta_path, serde_json::to_vec(&meta)?)?;
-        }
         Ok(crate::support::native_cli::run_in_process_output(
             root, &self.home, args,
         ))
@@ -406,22 +400,6 @@ fn doctor_fix_recovers_moved_repository_with_native_default_prior_hooks() -> Tes
     moved_repository_recovers_hook_provenance(false, MovedHookPolicy::Default)
 }
 
-fn has_failed_named_check(value: &Value, name: &str) -> bool {
-    match value {
-        Value::Object(object) => {
-            (object.get("name").and_then(Value::as_str) == Some(name)
-                && object.get("ok") == Some(&Value::Bool(false)))
-                || object
-                    .values()
-                    .any(|child| has_failed_named_check(child, name))
-        }
-        Value::Array(values) => values
-            .iter()
-            .any(|child| has_failed_named_check(child, name)),
-        _ => false,
-    }
-}
-
 fn has_successful_named_check(value: &Value, name: &str) -> bool {
     match value {
         Value::Object(object) => {
@@ -619,7 +597,6 @@ impl MissingState {
 enum MissingOperation {
     Install,
     HooksStatus,
-    DoctorFix,
 }
 
 impl MissingOperation {
@@ -627,12 +604,7 @@ impl MissingOperation {
         match self {
             Self::Install => "install_git_interlock",
             Self::HooksStatus => "hooks status",
-            Self::DoctorFix => "doctor fix",
         }
-    }
-
-    fn is_doctor(self) -> bool {
-        matches!(self, Self::DoctorFix)
     }
 }
 
@@ -642,7 +614,6 @@ struct MissingEvidence {
     before: Vec<(String, Vec<u8>)>,
     after: Vec<(String, Vec<u8>)>,
     output: String,
-    failed_git_interlock: bool,
 }
 
 fn run_missing_provenance_case(
@@ -658,24 +629,15 @@ fn run_missing_provenance_case(
     fs::remove_file(&metadata_path)?;
     let before = fixture.snapshot(target)?;
 
-    let (output, failed_git_interlock) = match operation {
-        MissingOperation::Install => {
-            let output = match install_git_interlock(target) {
-                Ok(inspection) => serde_json::to_string(&inspection)?,
-                Err(error) => error.to_string(),
-            };
-            (output, false)
-        }
+    let output = match operation {
+        MissingOperation::Install => match install_git_interlock(target) {
+            Ok(inspection) => serde_json::to_string(&inspection)?,
+            Err(error) => error.to_string(),
+        },
         MissingOperation::HooksStatus => {
             let result = fixture.output(target, &["hooks", "status"])?;
             let response: Value = serde_json::from_slice(&result.stdout)?;
-            (format!("{}\n{response}", output_text(&result)), false)
-        }
-        MissingOperation::DoctorFix => {
-            let result = fixture.output(target, &["doctor", "fix"])?;
-            let response: Value = serde_json::from_slice(&result.stdout)?;
-            let failed = has_failed_named_check(&response, "git-interlock");
-            (format!("{}\n{response}", output_text(&result)), failed)
+            format!("{}\n{response}", output_text(&result))
         }
     };
     let after = fixture.snapshot(target)?;
@@ -685,12 +647,11 @@ fn run_missing_provenance_case(
         before,
         after,
         output,
-        failed_git_interlock,
     })
 }
 
 #[test]
-fn missing_provenance_is_rejected_without_rewriting_hooks() -> TestResult {
+fn missing_provenance_is_rejected_by_all_commands_except_doctor_fix() -> TestResult {
     positive_provenance_cases()?;
 
     let mut evidence = Vec::new();
@@ -698,11 +659,7 @@ fn missing_provenance_is_rejected_without_rewriting_hooks() -> TestResult {
         MissingState::OriginPointsAtLinked,
         MissingState::LinkedPointsAtItself,
     ] {
-        for operation in [
-            MissingOperation::Install,
-            MissingOperation::HooksStatus,
-            MissingOperation::DoctorFix,
-        ] {
+        for operation in [MissingOperation::Install, MissingOperation::HooksStatus] {
             evidence.push(run_missing_provenance_case(state, operation)?);
         }
     }
@@ -723,12 +680,42 @@ fn missing_provenance_is_rejected_without_rewriting_hooks() -> TestResult {
             item.operation.label(),
             item.state.label()
         );
-        if item.operation.is_doctor() {
-            assert!(
-                item.failed_git_interlock,
-                "missing-provenance recovery contract: doctor fix must report an unsuccessful git-interlock check for {}",
-                item.state.label()
-            );
+    }
+    Ok(())
+}
+
+#[test]
+fn doctor_fix_rebuilds_hooks_without_provenance() -> TestResult {
+    for state in [
+        MissingState::OriginPointsAtLinked,
+        MissingState::LinkedPointsAtItself,
+    ] {
+        let fixture = Fixture::new()?;
+        let target = state.target(&fixture);
+        fixture.set_hooks_path(target, &Fixture::hooks_dir(&fixture.linked))?;
+        fs::remove_file(Fixture::metadata_path(target))?;
+
+        let fix = fixture.output(target, &["doctor", "fix"])?;
+        assert_eq!(
+            fix.status.code(),
+            Some(0),
+            "{}: {}",
+            state.label(),
+            output_text(&fix)
+        );
+        let metadata: Value = serde_json::from_slice(&fs::read(Fixture::metadata_path(target))?)?;
+        let prior = metadata["priorHooksPath"]
+            .as_str()
+            .ok_or_else(|| format!("{}: {metadata}", state.label()))?;
+        assert_eq!(
+            Path::new(prior).file_name(),
+            fixture.prior.file_name(),
+            "{}: the hooks of the user must stay active",
+            state.label()
+        );
+        for root in [&fixture.root, &fixture.linked] {
+            let inspection = soda_rs::interlock::inspect_git_interlock(root)?;
+            assert!(inspection.healthy, "{}: {inspection:?}", state.label());
         }
     }
     Ok(())

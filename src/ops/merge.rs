@@ -25,6 +25,7 @@ use crate::workspace_init::WorkspaceContext;
 use crate::workspace_paths::WorkspacePaths;
 
 pub(crate) mod rebase;
+mod unreadable;
 
 #[derive(Debug)]
 pub enum MergeError {
@@ -58,6 +59,13 @@ fn guarded_merge_context(requested_root: &Path) -> Result<(WorkspaceContext, Str
     )
     .map_err(|error| MergeError::Failed(error.to_string()))?;
     Ok((context, timestamp))
+}
+
+/// Closes a conflict whose records cannot be read. Returns `None` if they are readable.
+pub(crate) fn abort_unreadable(requested_root: &Path) -> Result<Option<Value>, MergeError> {
+    let (context, _) = guarded_merge_context(requested_root)?;
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    run_locked(&context, || unreadable::abort(&context, &paths))
 }
 
 pub fn run(args: &[String], requested_root: &Path) -> Result<Value, MergeError> {
@@ -1152,6 +1160,11 @@ fn abort_merge_locked(
 ) -> Result<Value, MergeError> {
     let _sample = crate::perf::sample("merge:abort");
     let paths = WorkspacePaths::new(context.store.workspace_root());
+    if expected_transaction_id.is_none() {
+        if let Some(receipt) = unreadable::abort(context, &paths)? {
+            return Ok(receipt);
+        }
+    }
     let transaction_path = paths.merge_transaction_path(&context.worktree);
     let transaction = read_transaction(&transaction_path)?.ok_or_else(|| {
         MergeError::Failed(

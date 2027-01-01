@@ -1726,10 +1726,56 @@ impl GitRepository {
         }
         let mut config = git2::Config::open(&source_path)
             .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
-        config
-            .set_str(key, value)
+        let Err(error) = config.set_str(key, value) else {
+            return Ok(());
+        };
+        // libgit2 refuses to set a value that an included file also has.
+        if !error.message().contains("not unique") {
+            return Err(GitRepositoryError::Config(error_details(error)));
+        }
+        self.append_local_config_value(key, value)
+    }
+
+    /// Writes the value at the end of the config file. There it has priority over the value of an
+    /// included file, and the included file stays as it is.
+    pub(crate) fn append_local_config_value(
+        &self,
+        key: &str,
+        value: &str,
+    ) -> Result<(), GitRepositoryError> {
+        let source_path = self._repository.commondir().join("config");
+        let (section, name) = key
+            .split_once('.')
+            .filter(|(_, name)| !name.contains('.'))
+            .ok_or_else(|| invalid_config_entry_error("entry key has a subsection"))?;
+        let mut config = git2::Config::open(&source_path)
             .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
-        Ok(())
+        match config.remove_multivar(key, ".*") {
+            Err(error) if error.code() != ErrorCode::NotFound => {
+                return Err(GitRepositoryError::Config(error_details(error)));
+            }
+            _ => {}
+        }
+        let quoted = value.replace('\\', "\\\\").replace('"', "\\\"");
+        // Git writes its config through this lock file, so another Git process cannot write now.
+        let lock_path = source_path.with_file_name("config.lock");
+        let mut lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+            .map_err(|error| config_file_error(&lock_path, error))?;
+        let written = std::fs::read(&source_path).and_then(|mut bytes| {
+            bytes.extend(format!("\n[{section}]\n\t{name} = \"{quoted}\"\n").into_bytes());
+            std::io::Write::write_all(&mut lock, &bytes)?;
+            lock.sync_all()
+        });
+        drop(lock);
+        written
+            .and_then(|()| std::fs::rename(&lock_path, &source_path))
+            .map_err(|error| {
+                let _ = std::fs::remove_file(&lock_path);
+                config_file_error(&source_path, error)
+            })
     }
 
     pub fn unset_local_config_value(&self, key: &str) -> Result<(), GitRepositoryError> {

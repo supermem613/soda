@@ -90,7 +90,7 @@ sd config repo-defaults apply [-n]            # copy matching defaults into this
 | `journal.undo.maxBytes` | `1073741824` (1 GiB) | Max retained undo snapshot bytes |
 | `journal.undo.minEntries` | `10` | Minimum newest undo operations always preserved |
 | `lifecycleHooks.enabled` | `true` | Run repo `post-merge` / `post-checkout` hooks at verb boundaries (`-k` skips once) |
-| `doctor.indexLockStaleHours` | `24` | Min age in hours before `doctor` flags/removes a stale `.git/index.lock` |
+| `doctor.indexLockStaleHours` | `24` | Min age in hours before `doctor` removes a Git lock without a live owner. Unset on Windows: 5 minutes, after proof that no process has it open |
 | `remote.trace.enabled` | `false` | Enable remote transport tracing |
 | `remote.trace.path` | `~/.sd/traces` | Profile-only output path for remote transport trace logs |
 | `update.sourceRoot` | Profile-only / unset | Explicit absolute Soda source checkout path for `sd update` outside a checkout (rejected in workspace scope) |

@@ -1070,7 +1070,14 @@ fn walk_workspace(
 fn is_excluded_directory(name: &str) -> bool {
     matches!(
         name,
-        "journal" | "carry-guard" | "git-hooks" | "vdiff" | "locks" | "perf"
+        "aborted-conflicts"
+            | "damaged-state"
+            | "journal"
+            | "carry-guard"
+            | "git-hooks"
+            | "vdiff"
+            | "locks"
+            | "perf"
     )
 }
 

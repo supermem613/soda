@@ -24,6 +24,8 @@ mod cli_schema_contract;
 mod config_compatibility;
 #[path = "cases/diff_compact_projection.rs"]
 mod diff_compact_projection;
+#[path = "cases/doctor_fault_matrix.rs"]
+mod doctor_fault_matrix;
 #[path = "cases/doctor_worktree_repairs.rs"]
 mod doctor_worktree_repairs;
 #[path = "cases/dpk_large_workflow.rs"]

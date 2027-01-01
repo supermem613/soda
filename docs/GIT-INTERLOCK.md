@@ -92,15 +92,17 @@ Git hooks. Restoration retains the configured managed path. Guard hooks report
 an error before the guarded operation; lifecycle hooks report the error in the
 hook result.
 
-An existing managed installation with missing original provenance cannot generally be safely repaired by recapturing the current `core.hooksPath`, which may name a managed dispatcher rather than the original user policy. Normal commands (including `sd hooks status` and normal installation) refuse provenance-less legacy hooks and point at `sd doctor fix` to migrate them to native provenance. `sd doctor` reports this state without changing hooks or Git config, and identifies the affected worktrees.
+Normal commands (including `sd hooks status` and normal installation) refuse managed hooks without original provenance and point at `sd doctor fix`. `sd doctor` reports this state without changing hooks or Git config, and identifies the affected worktrees.
 
-During `sd doctor fix`, an exact, enabled legacy guard set with no prior-hook pointer can be migrated to native provenance. Detection may be local or from a verified owner in the same Git worktree set, including when `core.hooksPath` is unset, points to a null-device sentinel (`/dev/null`, `nul`), or names a non-managed user hooks directory (which is adopted as the prior hooks path; unset and null-device sentinels normalize to an empty prior hooks path). Original default user hooks remain in the common Git directory. Migration accepts only the three required regular guards (flat or inside verified `gen-*` subdirectories) and an optional regular `.lock`. A linked worktree's entire local `.sd` directory may be absent. Its local guard directory may also be absent, empty, contain only its lease sentinel, or contain the complete healthy set. Unknown entries, damaged or partial guards, disabled markers, redirected paths, prior-hook pointers, invalid metadata, and unknown or foreign owners block automatic migration. Inherited protection after migration can be healthy and protected while `isManaged` is false.
+`sd doctor fix` rebuilds such hooks. It reads the folder with your own hooks from Git config, or from `prior.path` in the managed hook folders, and uses `.git/hooks` if neither names one. The replaced hooks, provenance, and Git config go to `.sd/damaged-state/<id>`. Your own hooks stay active, and `sd dev git-interlock disable` stays in effect.
 
-When strict provenance recovery is required, restore the intact original provenance if it is available. Otherwise, explicitly select a new user-hook baseline with the doctor recovery below. Do not disable hooks, edit restoration tokens, guess the original directory, or delete `.sd`.
+During `sd doctor fix`, an exact, enabled legacy guard set with no prior-hook pointer can be migrated to native provenance. Detection may be local or from a verified owner in the same Git worktree set, including when `core.hooksPath` is unset, points to a null-device sentinel (`/dev/null`, `nul`), or names a non-managed user hooks directory (which is adopted as the prior hooks path; unset and null-device sentinels normalize to an empty prior hooks path). Original default user hooks remain in the common Git directory. Migration accepts only the three required regular guards (flat or inside verified `gen-*` subdirectories) and an optional regular `.lock`. A linked worktree's entire local `.sd` directory may be absent. Its local guard directory may also be absent, empty, contain only its lease sentinel, or contain the complete healthy set. Other states use the rebuild above. Inherited protection after migration can be healthy and protected while `isManaged` is false.
+
+To choose the folder with your own hooks yourself, use the doctor recovery below. Do not disable hooks, edit restoration tokens, guess the original directory, or delete `.sd`.
 
 ## Explicit fresh-baseline recovery
 
-For missing or invalid provenance, or a cycle between managed prior-hook paths:
+To select the user-hook folder explicitly:
 
 ```text
 sd doctor
@@ -108,7 +110,7 @@ sd doctor fix -p "<existing-user-hook-directory>" -o "<new-external-backup.zip>"
 ```
 
 Both options require `fix` and must be used together. This invocation repairs
-hooks only. Plain `sd doctor fix` retains its normal conservative health repairs.
+hooks only.
 The selected directory is a new baseline, not a claim about the original policy.
 The new authenticated record uses scope `doctor-fresh-baseline-recovery`.
 Restoring original provenance and authenticated `sd hooks rebind` remain separate.

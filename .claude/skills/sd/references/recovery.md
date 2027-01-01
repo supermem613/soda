@@ -21,32 +21,34 @@ Inspect every category returned in one pass:
 
 ```text
 sd doctor                                       # read-only health check (never mutates or auto-reconciles hooks)
-sd doctor fix                                   # repair stale checkout markers, hooks, orphaned worktrees, stale index.lock, undo residue
+sd doctor fix                                   # repair every finding; replaced files go to .sd/damaged-state
 sd doctor fix -p <hook-dir> -o <backup.zip>     # rebuild managed hooks from an explicit fresh user-hook baseline
 ```
 
 What `sd doctor` checks and `sd doctor fix` repairs:
 
+- **Damaged, missing, or newer files** (`damaged-state`): state files, Git
+  `HEAD`, `config`, `packed-refs`, references, and lost objects. Repaired from Git,
+  then from undo snapshots, else a clean file. `detail` names what was lost and
+  `backup` names the folder with the replaced files. Tell the user about both.
+- **Unreadable conflict records**: closes the operation as `sd abort` does. A
+  readable conflict stays open.
 - **Stale checkout markers** (`semantic-recovery` / `stale-checkout-marker`):
   repaired via the same guarded refresh path as `sd recovery fix`.
-- **Managed hooks**: restores missing hook files or rebinds intact moved repos;
+- **Managed hooks**: rebuilds missing or damaged hooks and keeps the user's own hooks active;
   use `-p <dir> -o <backup>` when an explicit fresh baseline is needed, or
   `sd hooks rebind -o <backup>` after copying a checkout.
 - **Orphaned sidequest worktrees**: reclaims directories left behind after
   inside-sidequest finish.
-- **Interrupted sidequest abandon**: clears the stale registry entry when its
-  unregistered profile directory is empty or already gone. The stream and
-  pending ledger are kept. Directories with files or native registrations remain
-  for inspection.
-- **Stale `.git/index.lock`**: flagged/removed only when older than
-  `doctor.indexLockStaleHours` (default 24h).
-- **Reference locks**: reports private `HEAD.lock` and the current branch or
-  named-stream lock, including shared refs in linked worktrees. On Windows,
-  `doctor fix` can recover an empty regular reference lock older than
-  `doctor.indexLockStaleHours` only after exclusive-handle verification.
-  File identity and last-write time must remain unchanged. Live Soda owners,
-  other-host owners, open handles, recent locks, nonempty files, and redirected
-  paths prevent recovery. Anonymous locks remain intact on other platforms.
+- **Broken sidequests**: connects a folder with files again. Without a folder, it
+  removes the registry entry and keeps the stream.
+- **Git lock files** (`index.lock`, `HEAD.lock`, `config.lock`,
+  `packed-refs.lock`, and every ref lock): one rule for all. A lock of a dead
+  Soda process goes at once. A lock without a live owner goes after 5 minutes on
+  Windows, if no process has the file open, and after 24 hours on other
+  platforms, which cannot prove that. `doctor.indexLockStaleHours` replaces
+  both limits. A lock of a live Soda process always stays, and `doctor` names
+  the process.
 - **Undo storage hygiene**: reclaims grace-expired unreachable undo snapshots
   and temp files under the reclamation lease (reports `reclaimedBytes`).
 - **Interlock bypasses**: reports when `sd dev git-interlock disable` is active.

@@ -44,6 +44,10 @@ pub(super) fn persistent_state_schema_check(repo_root: &Path, fix: bool) -> Chec
             if let Err(error) = crate::conflicts::read_conflict_store(&conflicts) {
                 problems.push(("conflict-store".to_owned(), conflicts, error.to_string()));
             }
+            let merge = path.join("merge-transaction.json");
+            if let Err(error) = crate::transaction_markers::read_merge_transaction(&merge) {
+                problems.push(("merge-transaction".to_owned(), merge, error));
+            }
             inspect_version_file(
                 &path.join("state.json"),
                 u64::from(sidecar::STATE_VERSION),
@@ -84,13 +88,17 @@ pub(super) fn persistent_state_schema_check(repo_root: &Path, fix: bool) -> Chec
         problems
             .into_iter()
             .map(|(kind, path, detail)| {
+                let action = match kind.as_str() {
+                    "conflict-store" | "merge-transaction" => "run sd abort in this worktree",
+                    _ => "run `sd doctor fix`",
+                };
                 record(
                     "issue",
                     "persistent-state-schema",
                     false,
                     Some(&kind),
                     &detail,
-                    "inspect and repair manually",
+                    action,
                     Some(&path),
                 )
             })
@@ -258,18 +266,19 @@ pub(super) fn repo_meta_check(repo_root: &Path, fix: bool) -> Check {
         .flatten()
         .map(|commit| commit.to_string());
     let origin = context.repository.origin_url().ok().flatten();
+    let main_root = workspace_init::main_worktree_root(&context.repository, repo_root);
     let mut issues = Vec::new();
     match meta.as_ref() {
         None => issues.push("repo metadata file is missing".to_owned()),
         Some(meta) => {
             if !interlock::paths_equal(
                 &interlock::normalize_path(Path::new(&meta.repo_path)),
-                &interlock::normalize_path(repo_root),
+                &interlock::normalize_path(&main_root),
             ) {
                 issues.push(format!(
                     "repo meta repoPath {} does not match current repo root {}",
                     meta.repo_path,
-                    repo_root.display()
+                    main_root.display()
                 ));
             }
             if meta.origin_url != origin {
@@ -616,199 +625,6 @@ pub(super) fn sidequest_belongs_to_repo(
         .is_none_or(|entry_id| Some(entry_id) == identity)
 }
 
-pub(super) fn sidequest_integrity_check(repo_root: &Path, fix: bool) -> Check {
-    let _sample = crate::perf::sample("doctor:sidequest-integrity");
-    let profile = match profile_store_path(repo_root) {
-        Ok(profile) => profile,
-        Err(error) => return error_check("sidequest-integrity", error),
-    };
-    let registry = match crate::sidequest_registry::read_profile_sidequests(&profile) {
-        Ok(registry) => registry,
-        Err(error) => return error_check("sidequest-integrity", error),
-    };
-    let identity = match workspace_init::read_repo_identity(repo_root) {
-        Ok(identity) => identity.map(|identity| identity.to_string()),
-        Err(workspace_init::WorkspaceInitError::Discovery(error)) => {
-            return repository_error_check("sidequest-integrity", error);
-        }
-        Err(error) => return error_check("sidequest-integrity", error),
-    };
-    let origin_context = match repo_context(repo_root) {
-        Ok(context) => context,
-        Err(_) => match GitRepository::discover(repo_root) {
-            Ok(_) => return error_check("sidequest-integrity", "could not inspect repository"),
-            Err(error) => return repository_error_check("sidequest-integrity", error),
-        },
-    };
-    let origin = &origin_context.repository;
-    let records: Vec<_> = registry
-        .sidequests
-        .values()
-        .filter(|entry| {
-            matches!(entry.state.as_str(), "active" | "finishing")
-                && sidequest_belongs_to_repo(entry, repo_root, identity.as_deref())
-        })
-        .filter_map(|entry| {
-            let path = Path::new(&entry.path);
-            let valid = crate::git_engine::open_native_repository(path).is_ok_and(|repository| {
-                repository.is_worktree()
-                    && interlock::paths_equal(repository.commondir(), &origin.info().common_git_dir)
-            });
-            if valid {
-                None
-            } else if fix && entry.state == "active" {
-                Some(match repair_partial_sidequest_abandon(
-                    &origin_context,
-                    &profile,
-                    entry,
-                    identity.as_deref(),
-                ) {
-                    Ok(()) => fixed_record(
-                        "sidequest-integrity",
-                        Some("broken-worktree"),
-                        &format!("cleared stale registry entry for sidequest {}", entry.name),
-                        "removed the empty directory if present; kept the stream and ledger",
-                        Some(path),
-                        "removed",
-                    ),
-                    Err(error) => {
-                        let mut retained = record(
-                            "fix",
-                            "sidequest-integrity",
-                            false,
-                            Some("broken-worktree"),
-                            &format!("could not repair sidequest {}: {error}", entry.name),
-                            "inspect the sidequest path and Git worktree registration before recovery",
-                            Some(path),
-                        );
-                        retained["fixStatus"] = Value::String("retained".to_owned());
-                        retained
-                    }
-                })
-            } else {
-                Some(record(
-                    "issue",
-                    "sidequest-integrity",
-                    false,
-                    Some("broken-worktree"),
-                    &format!(
-                        "sidequest {} has invalid native worktree bookkeeping",
-                        entry.name
-                    ),
-                    "inspect the sidequest path and Git worktree registration before recovery",
-                    Some(path),
-                ))
-            }
-        })
-        .collect();
-    Check {
-        name: "sidequest-integrity",
-        ok: records.iter().all(|record| record["ok"] == true),
-        detail: format!("{} local sidequest worktree finding(s)", records.len()),
-        hint: None,
-        records,
-    }
-}
-
-fn repair_partial_sidequest_abandon(
-    context: &RepoContext,
-    profile: &Path,
-    entry: &crate::sidequest_registry::SidequestEntry,
-    identity: Option<&str>,
-) -> Result<(), String> {
-    use crate::sidequest_registry::{mutate_profile_sidequests, SidequestStoreError};
-
-    crate::workspace::validate_changelist_name(&entry.name).map_err(|error| error.to_string())?;
-    let registered_path = Path::new(&entry.path);
-    let expected_path = profile.join("sidequests").join(&entry.name);
-    let path = expected_path.as_path();
-    // Filesystem equivalence is insufficient here: a profile junction can alias an outside root.
-    let same_path = if cfg!(windows) {
-        interlock::slash_path(registered_path).eq_ignore_ascii_case(&interlock::slash_path(path))
-    } else {
-        registered_path == path
-    };
-    if identity.is_none()
-        || entry.repo_identity.as_deref() != identity
-        || entry.wt_name != entry.name
-        || entry.wt_name == context.worktree
-        || entry.wt_name == "main"
-        || !registered_path.is_absolute()
-        || registered_path
-            .components()
-            .any(|part| part == std::path::Component::ParentDir)
-        || !same_path
-    {
-        return Err(
-            "sidequest does not have a verified profile path and repository identity".to_owned(),
-        );
-    }
-
-    mutate_profile_sidequests(profile, |registry| {
-        let error = |detail| SidequestStoreError::Io {
-            path: path.to_path_buf(),
-            detail,
-        };
-        if registry.sidequests.get(&entry.name) != Some(entry)
-            || registry.sidequests.iter().any(|(name, other)| {
-                name != &entry.name && interlock::paths_equal(Path::new(&other.path), path)
-            })
-        {
-            return Err(error(
-                "sidequest ownership changed or is ambiguous".to_owned(),
-            ));
-        }
-
-        let repository = crate::git_engine::open_native_repository(
-            context.repository.info().common_git_dir.as_path(),
-        )
-        .map_err(|err| error(err.to_string()))?;
-        let admin = repository
-            .commondir()
-            .join("worktrees")
-            .join(&entry.wt_name);
-        match fs::symlink_metadata(&admin) {
-            Ok(_) => {
-                return Err(error(
-                    "native worktree administration data remains".to_owned(),
-                ))
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(error(err.to_string())),
-        }
-        let canonical = crate::workspace_paths::try_canonical_existing_path(path)
-            .map_err(|err| error(err.to_string()))?;
-        let names = repository
-            .worktrees()
-            .map_err(|err| error(err.to_string()))?;
-        for name in &names {
-            let name = name
-                .map_err(|err| error(err.to_string()))?
-                .ok_or_else(|| error("invalid native worktree name".to_owned()))?;
-            let worktree = repository
-                .find_worktree(name)
-                .map_err(|err| error(err.to_string()))?;
-            let registered = crate::workspace_paths::try_canonical_existing_path(worktree.path())
-                .map_err(|err| error(err.to_string()))?;
-            if name == entry.wt_name || interlock::paths_equal(&canonical, &registered) {
-                return Err(error("the native worktree is still registered".to_owned()));
-            }
-        }
-
-        // The stream and ledger can still contain work even when the checkout is empty.
-        match crate::workflows::sidequest_lifecycle::remove_empty_sidequest_directory(path) {
-            Ok(()) => {}
-            // A prior repair can remove the directory before its registry update persists.
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(error(err.to_string())),
-        }
-        registry.sidequests.remove(&entry.name);
-        Ok(())
-    })
-    .map(|_| ())
-    .map_err(|error| error.to_string())
-}
-
 pub(super) fn git_worktrees_check(repo_root: &Path, fix: bool) -> Check {
     let _sample = crate::perf::sample("doctor:git-worktrees");
     let context = match repo_context(repo_root) {
@@ -902,7 +718,7 @@ pub(super) fn git_worktrees_check(repo_root: &Path, fix: bool) -> Check {
                             entry.worktree_path.display(),
                             error
                         ),
-                        "manual action required",
+                        RETRY,
                         Some(&entry.admin_dir),
                     );
                     if let Some(object) = failed.as_object_mut() {
@@ -1039,7 +855,7 @@ pub(super) fn worktree_ledger_check(repo_root: &Path, fix: bool) -> Check {
                             "failed to remove orphan worktree ledger at {}: {error}",
                             path.display()
                         ),
-                        "manual action required",
+                        RETRY,
                         Some(&path),
                     );
                     failed["fixStatus"] = Value::String("failed".to_owned());
@@ -1220,21 +1036,26 @@ pub(super) fn sidequest_root_check(repo_root: &Path, fix: bool) -> Check {
                 "run sd doctor fix",
                 Some(path),
             ),
-            Err(error) => {
-                let mut retained = record(
-                    if fix { "fix" } else { "issue" },
+            Err(error) if fix => match reactivate(&profile, name, entry) {
+                Ok(()) => fixed_record(
                     "sidequest-root",
-                    false,
                     Some("orphaned-sidequest"),
-                    &format!("retained sidequest {name}: {error}"),
-                    "inspect retained sidequest data and ownership before cleanup",
+                    &format!("sidequest {name} still has data ({error}), so it is active again. Finish it with `sd sidequest finish {name}` or remove it with `sd sidequest abandon {name}`"),
+                    "reactivated",
                     Some(path),
-                );
-                if fix {
-                    retained["fixStatus"] = Value::String("retained".to_owned());
-                }
-                retained
-            }
+                    "reactivated",
+                ),
+                Err(cause) => error_check("sidequest-root", cause).records.remove(0),
+            },
+            Err(error) => record(
+                "issue",
+                "sidequest-root",
+                false,
+                Some("orphaned-sidequest"),
+                &format!("merged sidequest {name} still has data: {error}"),
+                "run `sd doctor fix`",
+                Some(path),
+            ),
         });
     }
     Check {
@@ -1244,6 +1065,27 @@ pub(super) fn sidequest_root_check(repo_root: &Path, fix: bool) -> Check {
         hint: None,
         records,
     }
+}
+
+/// Keeps the data of a sidequest that cannot be removed safely, in a state that has a next command.
+fn reactivate(
+    profile: &Path,
+    name: &str,
+    entry: &crate::sidequest_registry::SidequestEntry,
+) -> Result<(), String> {
+    crate::sidequest_registry::mutate_profile_sidequests(profile, |registry| {
+        if let Some(current) = registry
+            .sidequests
+            .get_mut(name)
+            .filter(|current| *current == entry)
+        {
+            current.state = "active".to_owned();
+            current.merged_commit = None;
+        }
+        Ok(())
+    })
+    .map(drop)
+    .map_err(|error| error.to_string())
 }
 
 pub(super) fn repair_orphan(
