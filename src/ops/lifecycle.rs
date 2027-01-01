@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 
 use crate::git_engine::{GitRepository, GitRepositoryError};
-use crate::workspace_init::{initialize_or_adopt, RepoMeta};
+use crate::workspace_init::{initialize_for_repository, RepoMeta};
 use crate::workspace_paths::WorkspacePaths;
 
 #[derive(Debug)]
@@ -359,12 +359,16 @@ fn ensure_no_hooks_paths_inside_workspace(
 
 fn initialize(repository_root: &Path) -> Result<RepoMeta, LifecycleError> {
     let timestamp = timestamp_now()?;
-    let metadata = initialize_or_adopt(repository_root, timestamp.clone())
+    // Each open reads many small files, so all steps use one open repository.
+    let repository = GitRepository::discover(repository_root)
         .map_err(|error| failed(format!("could not initialize workspace: {error}")))?;
-    crate::interlock::install_git_interlock(repository_root)
+    let metadata = initialize_for_repository(&repository, repository_root, timestamp.clone())
+        .map_err(|error| failed(format!("could not initialize workspace: {error}")))?;
+    crate::interlock::install_git_interlock_with_repository(&repository)
         .map_err(|error| failed(format!("could not install git interlock: {error}")))?;
-    let context = crate::workspace_init::cli_workspace(repository_root, timestamp.clone())
-        .map_err(|error| failed(format!("could not load initialized workspace: {error}")))?;
+    let context =
+        crate::workspace_init::cli_workspace_from_repository(repository, timestamp.clone())
+            .map_err(|error| failed(format!("could not load initialized workspace: {error}")))?;
     crate::stream::current_binding(&context, &timestamp)
         .map_err(|error| failed(format!("could not initialize stream binding: {error}")))?;
     Ok(metadata)
