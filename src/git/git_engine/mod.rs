@@ -1148,7 +1148,12 @@ pub(crate) fn discover_native_repository<P: AsRef<Path>>(
     path: P,
 ) -> Result<Repository, git2::Error> {
     let _sample = crate::perf::sample("git:open");
-    let repository = Repository::discover(path)?;
+    // `Repository::discover` finds the repository and then searches for it again to open it.
+    let repository = Repository::open_ext(
+        path,
+        git2::RepositoryOpenFlags::CROSS_FS,
+        std::iter::empty::<&std::ffi::OsStr>(),
+    )?;
     configure_windows_longpaths_defaults(&repository)?;
     Ok(repository)
 }
@@ -1202,10 +1207,12 @@ impl GitRepository {
 
     fn from_native_repository(repository: Repository) -> Result<Self, GitRepositoryError> {
         let sample = crate::perf::sample("git:read-format");
-        let config_path = repository.commondir().join("config");
-        let config = git2::Config::open(&config_path)
-            .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
-        let configured_object_format = match config.get_string("extensions.objectFormat") {
+        // The repository already holds its parsed local config.
+        let configured_object_format = match repository
+            .config()
+            .and_then(|config| config.open_level(git2::ConfigLevel::Local))
+            .and_then(|config| config.get_string("extensions.objectFormat"))
+        {
             Ok(value) => Some(value),
             Err(error) if error.code() == ErrorCode::NotFound => None,
             Err(error) => return Err(GitRepositoryError::Config(error_details(error))),
@@ -1243,10 +1250,12 @@ impl GitRepository {
     ) -> Result<(Option<String>, Option<String>, bool), GitRepositoryError> {
         match repository.head() {
             Ok(reference) => {
-                let detached = repository
-                    .head_detached()
-                    .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
                 let name = reference_name(&reference)?;
+                // `head` resolves a branch, so only a detached HEAD keeps the name HEAD.
+                let detached = name == "HEAD"
+                    && repository
+                        .head_detached()
+                        .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
                 Ok((
                     reference.target().map(|oid| oid.to_string()),
                     (!detached).then_some(name),

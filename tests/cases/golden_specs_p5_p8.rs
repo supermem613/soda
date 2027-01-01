@@ -1566,6 +1566,57 @@ mod p5 {
     }
 
     #[test]
+    fn p5_stream_create_keeps_pending_work() -> TestResult {
+        let fixture = OracleFixture::new("p5-create-pending")?;
+        submit_file(&fixture, "edited.txt", "base\n")?;
+        submit_file(&fixture, "deleted.txt", "base\n")?;
+        fs::write(fixture.root.join("edited.txt"), "pending\n")?;
+        fs::write(fixture.root.join("added.txt"), "pending\n")?;
+        fs::remove_file(fixture.root.join("deleted.txt"))?;
+        let before = run_ok(&fixture, &["status"])?["data"]["files"].clone();
+        assert_eq!(before.as_array().map(Vec::len), Some(3), "{before}");
+
+        run_ok(&fixture, &["stream", "create", "topic"])?;
+
+        for path in ["edited.txt", "added.txt"] {
+            assert_eq!(fs::read_to_string(fixture.root.join(path))?, "pending\n");
+        }
+        assert!(!fixture.root.join("deleted.txt").exists());
+        let after = run_ok(&fixture, &["status"])?["data"]["files"].clone();
+        assert_eq!(after, before);
+        Ok(())
+    }
+
+    #[test]
+    fn p5_a_subfolder_opens_the_same_repository_state() -> TestResult {
+        let fixture = OracleFixture::new("p5-open-subfolder")?;
+        submit_file(&fixture, "folder/file.txt", "base\n")?;
+        let summary_in = |directory: &Path| -> TestResult<Value> {
+            let (code, stdout, stderr) = run_in_process_cli(directory, &fixture.home, ["status"]);
+            assert_eq!(code, 0, "{stdout}\n{stderr}");
+            let summary = &serde_json::from_str::<Value>(&stdout)?["data"]["summary"];
+            Ok(json!([
+                summary["head"],
+                summary["attachedRef"],
+                summary["stream"],
+                summary["repoRoot"]
+            ]))
+        };
+        let folder = fixture.root.join("folder");
+        let attached = summary_in(&fixture.root)?;
+        assert_eq!(attached[1], "main");
+        assert_eq!(summary_in(&folder)?, attached);
+
+        run_ok(&fixture, &["stream", "create", "topic"])?;
+        let detached = summary_in(&fixture.root)?;
+        assert_eq!(detached[0], attached[0]);
+        assert_ne!(detached[1], "main");
+        assert_eq!(detached[2], "topic");
+        assert_eq!(summary_in(&folder)?, detached);
+        Ok(())
+    }
+
+    #[test]
     fn p5_stream_commands_work_beside_a_nested_repository() -> TestResult {
         for (path, allowed) in [("source.txt", true), ("nested/own.txt", false)] {
             let fixture = OracleFixture::new("p5-streams-nested")?;

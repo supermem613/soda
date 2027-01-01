@@ -1526,7 +1526,7 @@ fn inspect_git_interlock_state(
         }
         Err(_) => return Check::ok("git-interlock", "not in a repo; skipped"),
     };
-    let legacy = match interlock::inspect_legacy_interlock_for_doctor(repo_root) {
+    let legacy = match interlock::inspect_legacy_interlock_for_doctor(&context.repository) {
         Ok(legacy) => legacy,
         Err(error) => return error_check("git-interlock", error),
     };

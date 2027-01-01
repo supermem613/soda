@@ -122,21 +122,22 @@ struct ManifestPayload {
 }
 
 pub fn diagnose(repo_root: &Path) -> Result<Diagnosis, String> {
-    let roots = match roots_for(repo_root) {
-        Ok(roots) => roots,
-        Err(_error) if GitRepository::discover(repo_root).is_err() => {
-            return Ok(Diagnosis {
-                worktrees: Vec::new(),
-                issue: None,
-            })
-        }
-        Err(error) => return Err(error),
+    let Ok(repository) = GitRepository::discover(repo_root) else {
+        return Ok(Diagnosis {
+            worktrees: Vec::new(),
+            issue: None,
+        });
     };
+    let roots = roots_of_repository(&repository)?;
+    // All worktrees share the local config.
+    let configured = repository
+        .local_config_value("core.hooksPath")
+        .map_err(|error| error.to_string())?;
     let mut adopted = Vec::new();
     let mut explicitly_disabled_roots = BTreeSet::new();
     let mut issue = None;
     for root in &roots {
-        if uses_hooks_of_another_worktree(root, &roots)? {
+        if uses_hooks_of_another_worktree(root, &roots, configured.as_deref()) {
             continue;
         }
         let workspace = WorkspacePaths::from_repo_root(&root.repo_root);
@@ -207,11 +208,6 @@ pub fn diagnose(repo_root: &Path) -> Result<Diagnosis, String> {
                 false
             }
         };
-        let repository =
-            GitRepository::discover(&root.repo_root).map_err(|error| error.to_string())?;
-        let configured = repository
-            .local_config_value("core.hooksPath")
-            .map_err(|error| error.to_string())?;
         let configured_here = configured.as_deref().is_some_and(|value| {
             interlock::is_managed_hooks_path_for(
                 &absolute_config_path(&root.repo_root, value),
@@ -266,7 +262,7 @@ pub fn diagnose(repo_root: &Path) -> Result<Diagnosis, String> {
                 .any(|worktree| worktree.repo_root == root.repo_root)
                 && !explicitly_disabled_roots.contains(&root.repo_root)
             {
-                if let Err(error) = validate_prior_graph(root) {
+                if let Err(error) = validate_prior_graph(&repository, root) {
                     issue = Some(error);
                     break;
                 }
@@ -566,7 +562,10 @@ fn recover_under_leases(
 }
 
 fn roots_for(repo_root: &Path) -> Result<Vec<Root>, String> {
-    let current = GitRepository::discover(repo_root).map_err(|error| error.to_string())?;
+    roots_of_repository(&GitRepository::discover(repo_root).map_err(|error| error.to_string())?)
+}
+
+fn roots_of_repository(current: &GitRepository) -> Result<Vec<Root>, String> {
     let mut roots = BTreeMap::new();
     for worktree in current
         .list_worktrees()
@@ -576,12 +575,17 @@ fn roots_for(repo_root: &Path) -> Result<Vec<Root>, String> {
             GitRepository::discover(&worktree.path).map_err(|error| error.to_string())?;
         let name =
             crate::workspace_init::worktree_name(&repository).map_err(|error| error.to_string())?;
-        add_root(&mut roots, &worktree.path, &name)?;
+        add_root(&mut roots, &repository, &worktree.path, &name)?;
     }
     Ok(roots.into_values().collect())
 }
 
-fn add_root(roots: &mut BTreeMap<PathBuf, Root>, path: &Path, name: &str) -> Result<(), String> {
+fn add_root(
+    roots: &mut BTreeMap<PathBuf, Root>,
+    repository: &GitRepository,
+    path: &Path,
+    name: &str,
+) -> Result<(), String> {
     let metadata = fs::symlink_metadata(path).map_err(|error| {
         format!(
             "affected worktree {} is inaccessible: {error}",
@@ -600,22 +604,17 @@ fn add_root(roots: &mut BTreeMap<PathBuf, Root>, path: &Path, name: &str) -> Res
             path.display()
         )
     })?;
-    let repository = crate::git_engine::open_native_repository(&repo_root).map_err(|error| {
-        format!(
-            "cannot open affected worktree {}: {error}",
-            repo_root.display()
-        )
-    })?;
-    let git_dir = canonical_path(repository.path()).map_err(|error| {
+    let info = repository.info();
+    let git_dir = canonical_path(&info.git_dir).map_err(|error| {
         format!(
             "cannot canonicalize Git directory {}: {error}",
-            repository.path().display()
+            info.git_dir.display()
         )
     })?;
-    let common_git_dir = canonical_path(repository.commondir()).map_err(|error| {
+    let common_git_dir = canonical_path(&info.common_git_dir).map_err(|error| {
         format!(
             "cannot canonicalize common Git directory {}: {error}",
-            repository.commondir().display()
+            info.common_git_dir.display()
         )
     })?;
     roots.insert(
@@ -647,32 +646,28 @@ fn affected_worktrees(roots: &[Root]) -> Vec<AffectedWorktree> {
 
 /// Other tools add Git worktrees that sd never set up. Git shares the hook setting with them, so the
 /// record of the worktree that owns the hooks is the complete record.
-fn uses_hooks_of_another_worktree(root: &Root, roots: &[Root]) -> Result<bool, String> {
+fn uses_hooks_of_another_worktree(root: &Root, roots: &[Root], configured: Option<&str>) -> bool {
     let workspace = WorkspacePaths::from_repo_root(&root.repo_root);
     match fs::symlink_metadata(workspace.root()) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        _ => return Ok(false),
+        _ => return false,
     }
-    let configured = GitRepository::discover(&root.repo_root)
-        .map_err(|error| error.to_string())?
-        .local_config_value("core.hooksPath")
-        .map_err(|error| error.to_string())?;
     let owner = configured.and_then(|value| {
-        interlock::managed_hooks_owner(&absolute_config_path(&root.repo_root, &value))
+        interlock::managed_hooks_owner(&absolute_config_path(&root.repo_root, value))
     });
-    Ok(owner.is_some_and(|owner| {
+    owner.is_some_and(|owner| {
         let record = WorkspacePaths::from_repo_root(&owner).git_interlock_meta_path();
         !interlock::paths_equal(&owner, &root.repo_root)
             && roots
                 .iter()
                 .any(|other| interlock::paths_equal(&owner, &other.repo_root))
             && fs::symlink_metadata(record).is_ok_and(|record| record.is_file())
-    }))
+    })
 }
 
-fn validate_prior_graph(root: &Root) -> Result<(), String> {
+fn validate_prior_graph(repository: &GitRepository, root: &Root) -> Result<(), String> {
     let managed = interlock::active_managed_hooks_path(&root.repo_root);
-    interlock::resolve_adopted_prior_hooks_path(&root.repo_root, &slash(&managed))
+    interlock::resolve_adopted_prior_hooks_path(repository, &root.repo_root, &slash(&managed))
         .map(|_| ())
         .map_err(|error| error.to_string())
 }
@@ -1888,8 +1883,12 @@ mod tests {
         fs::create_dir_all(&hooks)?;
         let evidence = other.join(".sd").join("git-hooks-meta.json");
         fs::write(&evidence, b"external policy sentinel")?;
-        let error = interlock::resolve_adopted_prior_hooks_path(&root, &slash(&hooks))
-            .expect_err("cross-workspace dispatchers cannot be adopted as user hooks");
+        let error = interlock::resolve_adopted_prior_hooks_path(
+            &GitRepository::discover(&root)?,
+            &root,
+            &slash(&hooks),
+        )
+        .expect_err("cross-workspace dispatchers cannot be adopted as user hooks");
         assert!(
             error.to_string().contains("another Git workspace"),
             "{error}"

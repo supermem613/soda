@@ -443,10 +443,12 @@ fn with_legacy_disabled_check(body: &str) -> String {
 }
 
 pub(crate) fn resolve_adopted_prior_hooks_path(
+    repository: &GitRepository,
     repository_root: &Path,
     configured: &str,
 ) -> Result<String, GitInterlockError> {
-    let (_, adoption_override) = resolve_prior_hooks_policy(repository_root, configured, false)?;
+    let (_, adoption_override) =
+        resolve_prior_hooks_policy_with_repository(repository, repository_root, configured, false)?;
     Ok(adoption_override.map_or_else(|| configured.to_owned(), |path| slash_path(&path)))
 }
 

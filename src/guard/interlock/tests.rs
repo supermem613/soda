@@ -63,8 +63,10 @@ fn healthy_no_prior_managed_hooks_require_doctor_migration_without_provenance() 
         "normal inspection must not silently write provenance"
     );
 
-    let legacy = inspect_legacy_interlock_for_doctor(&repository.root)
-        .required("doctor inspects legacy provenance-less hooks");
+    let legacy = inspect_legacy_interlock_for_doctor(
+        &GitRepository::discover(&repository.root).required("discover fixture"),
+    )
+    .required("doctor inspects legacy provenance-less hooks");
     assert!(legacy.legacy_hooks_dir.is_some());
     let actions = migrate_legacy_interlock_for_doctor(&repository.root)
         .required("doctor migrates provenance-less legacy hooks");
@@ -103,8 +105,10 @@ fn legacy_disabled_marker_is_rejected_outside_doctor_and_migrated_by_doctor() {
         "normal commands must leave .disabled untouched"
     );
 
-    let legacy = inspect_legacy_interlock_for_doctor(&repository.root)
-        .required("doctor detects legacy .disabled marker");
+    let legacy = inspect_legacy_interlock_for_doctor(
+        &GitRepository::discover(&repository.root).required("discover fixture"),
+    )
+    .required("doctor detects legacy .disabled marker");
     assert!(legacy.legacy_disabled_marker);
     let actions = migrate_legacy_interlock_for_doctor(&repository.root)
         .required("doctor migrates .disabled marker");
@@ -297,8 +301,10 @@ fn legacy_hooks_require_doctor_migration_and_preserve_meaningful_path_spaces() {
         bytes
     );
 
-    let legacy = inspect_legacy_interlock_for_doctor(&repository.root)
-        .required("doctor detects legacy provenance");
+    let legacy = inspect_legacy_interlock_for_doctor(
+        &GitRepository::discover(&repository.root).required("discover fixture"),
+    )
+    .required("doctor detects legacy provenance");
     assert!(legacy.legacy_provenance);
     let actions = migrate_legacy_interlock_for_doctor(&repository.root)
         .required("doctor migrates legacy provenance");

@@ -882,9 +882,9 @@ impl LegacyInterlockInspection {
 }
 
 pub(crate) fn inspect_legacy_interlock_for_doctor(
-    repository_root: &Path,
+    repository: &GitRepository,
 ) -> Result<LegacyInterlockInspection, GitInterlockError> {
-    let (repository, root) = open_repository(repository_root)?;
+    let root = repository_worktree(repository)?;
     let workspace = WorkspacePaths::from_repo_root(&root);
     let hooks_dir = workspace.git_interlock_hooks_dir();
     let legacy_disabled_marker = match fs::symlink_metadata(hooks_dir.join(".disabled")) {
@@ -908,7 +908,7 @@ pub(crate) fn inspect_legacy_interlock_for_doctor(
         Err(SidecarError::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound => false,
         Err(_) => false,
     };
-    let legacy_hooks_dir = legacy_hooks_dir_with_repository(&repository, &root)?;
+    let legacy_hooks_dir = legacy_hooks_dir_with_repository(repository, &root)?;
     Ok(LegacyInterlockInspection {
         legacy_disabled_marker,
         legacy_provenance,
@@ -1010,7 +1010,8 @@ pub(crate) fn migrate_legacy_interlock_for_doctor(
             } else {
                 match configured_hooks_path.as_deref() {
                     Some(value) if !is_null_hooks_path(value) => {
-                        let adopted = resolve_adopted_prior_hooks_path(&owner_root, value)?;
+                        let adopted =
+                            resolve_adopted_prior_hooks_path(&repository, &owner_root, value)?;
                         let resolved = resolve_legacy_path(&owner_root, &adopted);
                         // WHY: Owner-resolved absolute path keeps shared_baseline_protection identical across worktrees.
                         (slash_path(&resolved), Some(resolved))
@@ -1287,7 +1288,9 @@ fn install_git_interlock_unlocked_with_repository(
         .as_deref()
         .filter(|value| !value.is_empty())
     {
-        Some(configured) => Some(resolve_adopted_prior_hooks_path(root, configured)?),
+        Some(configured) => Some(resolve_adopted_prior_hooks_path(
+            repository, root, configured,
+        )?),
         None => None,
     };
     let prior_hooks_path = captured_prior.as_deref().unwrap_or("");
